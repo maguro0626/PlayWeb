@@ -2158,7 +2158,7 @@
   var HEADER_H = 46;
   var GAME_TITLES = {
     portal: 'PlayWeb', tetris: 'テトリス', suica: 'スイカゲーム', crepe: 'クレープ工房',
-    survivors: 'まじょねこサバイバーズ', frostline: 'フロストライン', blockblast: 'ブロックブラスト',
+    survivors: 'まじょねこサバイバーズ', frostline: 'フロストライン', blockblast: 'ブロック数独',
     minesweeper: 'マインスイーパ', reversi: 'オセロ', shogi: '将棋', majan: '麻雀',
     daihugou: '大富豪', hanahuda: '花札', uno: 'UNO', blockzushi: 'ブロック崩し',
     jump: 'ジャンプラン', caring: '育成ゲーム', gamedev: 'ゲーム工房物語',

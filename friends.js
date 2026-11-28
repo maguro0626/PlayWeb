@@ -72,7 +72,7 @@
     tetris:     { title: 'テトリス',               file: 'tetris.html' },
     suica:      { title: 'スイカゲーム',           file: 'suica.html' },
     survivors:  { title: 'まじょねこサバイバーズ', file: 'survivors.html', coop: true },
-    blockblast: { title: 'ブロックブラスト',       file: 'blockblast.html' },
+    blockblast: { title: 'ブロック数独',       file: 'blockblast.html' },
     minesweeper:{ title: 'マインスイーパ',         file: 'minesweeper.html' },
     reversi:    { title: 'オセロ',                 file: 'reversi.html' },
     shogi:      { title: '将棋',                   file: 'shogi.html' },
