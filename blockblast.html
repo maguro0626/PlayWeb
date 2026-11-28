@@ -209,6 +209,11 @@ html,body{overscroll-behavior:none;}
    （低音・太い胴鳴り・帯域を下げた接触音、リバーブ撤去、揺らぎ最小限）。
    消去時は振動（対応端末のみ）を強め、ヒットストップ＋衝撃波リング＋残光で
    快感を強化した。
+   v162: (1) 描画バグ修正: 描画用時刻を fxNow に統一（performance.now() との
+   乖離で配置ブロックが小チップ化・トレイが半サイズに固まっていた問題）。
+   (2) 音を調査ベースのモーダル合成に作り替え（約500Hz のボディ共鳴が主役、
+   高次モードは速減衰、励起ノイズは最小限）。(3) 消去演出をさらに強化
+   （波状の順次発光・画面フラッシュ・盤面微振動・ヒットストップ 50〜90ms）。
    エンドレス＆オンライン対戦（同シード・スコアバトル）。
    セーブキーは新ルール用に blocksudoku_* を使用（旧 blockblast_best は引き継がない）。
 ================================================================ */
@@ -300,7 +305,7 @@ best = loadBest();
 function emptyBoard(){ return Array.from({length:N}, ()=>Array(N).fill(0)); }
 function newPiece(bornDelay){
   return { shape: pickShape(), color: 1 + Math.floor(rngFn()*8), used:false,
-           bornAt: performance.now() + (bornDelay || 0), id: ++pieceSeq };
+           bornAt: fxNow + (bornDelay || 0), id: ++pieceSeq };
 }
 function canPlaceAt(bd, sh, bx, by){
   for(const [cx,cy] of sh.cells){
@@ -324,7 +329,7 @@ function genTray(){
     if(t.some(p=>anyPlacement(board, p.shape))) return t;
   }
   const t = [newPiece(0), newPiece(90), newPiece(180)];
-  t[0] = { shape: SHAPES[0].s, color: 4, used:false, bornAt: performance.now(), id: ++pieceSeq };
+  t[0] = { shape: SHAPES[0].s, color: 4, used:false, bornAt: fxNow, id: ++pieceSeq };
   return t;
 }
 /* 消去判定: 行・列・3x3ボックス。同時にそろったものは全て返す */
@@ -352,17 +357,22 @@ function clearCellSet(cl){
 }
 function clearUnits(cl){ return cl.rows.length + cl.cols.length + cl.boxes.length; }
 
-/* ---------- サウンド（v161 改訂: 「重い積み木」の重厚なコトコト） ----------
-   v160 の ASMR 化（薄リバーブ・明るい共鳴層・大きな揺らぎ）は不評だったため、
-   v159 のシンプルな合成に戻し、音色の目標を「重い積み木を積み上げる音」に変更:
-   - 低く・太く・重く: 基音は低音域（配置 128Hz）、基音とサブ（0.5倍）の胴鳴りを
-     厚くし、接触ノイズの帯域は 1000Hz 前後まで下げて「カチッ」でなく「コトッ」
-   - 減衰は重さを感じる程度に少し長く（配置で約0.13s）、ダラダラ残さない
-   - 追い打ちは「積み木が落ち着く二度目のコトン」として低く小さく（30〜45ms後）
-   - 消去は音程を上げず、低音のまま「コトコトコト」と連なる。ストリークでも
-     上げ幅は最大2半音に抑制
-   - リバーブは撤去。揺らぎは機械感が出ない最小限（ピッチ±1%／音量±5%）
-   信号経路: thock → sfxBus → masterGain(0.85) → 緩いコンプレッサ → 出力
+/* ---------- サウンド（v162 改訂: 調査に基づくモーダル合成「コトッ」） ----------
+   v161 は基音 128Hz＋帯域 1000Hz のノイズ主体で、本人から「コトコト感が
+   全然ない。カスカスしてる」と不評。木材学会誌の打音研究では、木の打音の
+   「自然さ」は【約500Hz のボディ共鳴】と【高音ほど速く減衰する】ことに強く
+   相関し、高域ノイズが目立つほど人工的・カスカスに聞こえる。そこで定石の
+   モーダル合成に作り替えた:
+   - 励起: ごく短い（約16ms）ローパス済みパルス。アタックを約3ms 丸め、
+     ノイズ量は最小限・低域寄り（LP 約780Hz）にして「カチッ」を消す
+   - ボディ: 基音 約500Hz の共鳴を主役に、木のバーの振動モード比
+     （1 / 2.76 / 5.40）を非整数倍音として重ね、高次ほど小さく・速く消す
+   - 重さ: 0.25倍（約125Hz）のサブ胴鳴りを下に敷く。主役はあくまで
+     500Hz 帯の「コトッ」で、低音だけに寄せない
+   - 配置＝単発＋落ち着きの小さい二度打ち。消去＝音程を上げず低音域の
+     まま連なる「コトコトッ」。ストリークでも旋律化しない
+   - 揺らぎは最小限（ピッチ±1%／音量±4%）。リバーブなし
+   信号経路: kotoku → sfxBus → masterGain(0.85) → 緩いコンプレッサ → 出力
    ノイズは共通バッファ（0.25s）を1回だけ作って開始位置をずらし再利用する */
 let AC = null, masterGain = null, sfxBus = null, noiseBuf = null, soundOn = true;
 try { soundOn = localStorage.getItem('blockblast_sound') !== 'off'; } catch(e) {}
@@ -387,77 +397,90 @@ function ac(){
   if(AC.state==='suspended') AC.resume();
   return AC;
 }
-/* 重い木が当たる音「コトッ」の1打（v161）。
-   opt: dur=ボディの減衰時間 / bounce=追い打ちの音量比（0 で無し） /
-        bright=接触音の帯域倍率（1 で約1000Hz） */
-function thock(freq, vol, when=0, opt){
+/* 木が当たる音「コトッ」の1打（v162: モーダル合成）。
+   freq = ボディ共鳴（第1モード）の周波数。opt: dur=減衰の倍率 /
+   bounce=落ち着きの二度打ちの音量比（0 で無し） / dull=鈍い音（無効音用） */
+function kotoku(freq, vol, when=0, opt){
   if(!soundOn) return;
-  const o = Object.assign({ dur: 0.11, bounce: 0, bright: 1 }, opt || {});
+  const o = Object.assign({ dur: 1, bounce: 0, dull: 0 }, opt || {});
   try{
-    const a = ac(), t0 = a.currentTime + when + rnd(-0.002, 0.002);
-    const hit = (t, vv, ff, dd) => {
-      /* 接触「コトッ」: 帯域を 1000Hz 前後まで下げたノイズを少し長めに切る */
+    const a = ac(), t0 = a.currentTime + when;
+    const hit = (t, vv, ff, dScale) => {
+      /* 励起: ごく短くローパスしたパルス。アタックを丸め、高域の
+         「カスカス」成分を残さない（量は最小限） */
       const src = a.createBufferSource(); src.buffer = noiseBuf;
-      src.playbackRate.value = jit(0.04);
-      const bp = a.createBiquadFilter(); bp.type = 'bandpass';
-      bp.frequency.value = 1000 * o.bright * jit(0.06); bp.Q.value = 0.9;
-      const ng = a.createGain(); ng.gain.value = vv * 0.55;
-      src.connect(bp); bp.connect(ng); ng.connect(sfxBus);
-      src.start(t, rnd(0, 0.2), 0.05);
-      /* ボディ: 基音を厚く、サブ（0.5倍）の胴鳴りで重さを出す。
-         木らしい倍音（2.02倍）は控えめに。ピッチフォールは浅く（0.86） */
-      [[1, 1, 1], [0.5, 0.62, 0.85], [2.02, 0.16, 0.32]].forEach(([mul, ratio, dScale]) => {
+      src.playbackRate.value = jit(0.03);
+      const lp = a.createBiquadFilter(); lp.type = 'lowpass';
+      lp.frequency.value = (o.dull ? 480 : 780) * jit(0.05); lp.Q.value = 0.4;
+      const ng = a.createGain();
+      ng.gain.setValueAtTime(0, t);
+      ng.gain.linearRampToValueAtTime(vv * 0.20, t + 0.003);
+      ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.016);
+      src.connect(lp); lp.connect(ng); ng.connect(sfxBus);
+      src.start(t, rnd(0, 0.2), 0.03);
+      /* 共鳴モード: [倍率, ゲイン比, 減衰(s), ピッチフォール]。
+         高次モードほど小さく・速く消す（木の打音の自然さの条件） */
+      const modes = [
+        [0.25, 0.50, 0.115, 0.90],   /* サブ胴鳴り: 重さ担当（約125Hz） */
+        [1.00, 1.00, 0.160, 0.95],   /* ボディ共鳴: 主役（約500Hz） */
+        [2.76, 0.22, 0.055, 1.00],   /* 木のバーの第2モード */
+        [5.40, 0.07, 0.028, 1.00],   /* 第3モード: 一瞬の芯 */
+      ];
+      for(const [mul, g0, dec, fall] of modes){
+        const high = mul >= 2.76;
+        const d = dec * o.dur * dScale * (o.dull && high ? 0.6 : 1);
         const osc = a.createOscillator(), g = a.createGain();
-        const ddd = dd * dScale, f = ff * mul * jit(0.01);
+        const f = ff * mul * jit(0.01);
         osc.type = 'sine';
         osc.frequency.setValueAtTime(f, t);
-        osc.frequency.exponentialRampToValueAtTime(Math.max(34, f * 0.86), t + ddd);
+        if(fall !== 1) osc.frequency.exponentialRampToValueAtTime(Math.max(30, f * fall), t + d);
         g.gain.setValueAtTime(0, t);
-        g.gain.linearRampToValueAtTime(vv * ratio, t + 0.004);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + ddd);
+        g.gain.linearRampToValueAtTime(vv * g0 * (o.dull && high ? 0.5 : 1), t + 0.003);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + d);
         osc.connect(g); g.connect(sfxBus);
-        osc.start(t); osc.stop(t + ddd + 0.03);
-      });
+        osc.start(t); osc.stop(t + d + 0.03);
+      }
     };
-    hit(t0, vol * jit(0.05), freq * jit(0.01), o.dur);
-    /* 追い打ち: 積み木が落ち着く二度目の「コトン」。低く小さく */
-    if(o.bounce > 0) hit(t0 + rnd(0.030, 0.045), vol * o.bounce * jit(0.08), freq * 0.92 * jit(0.01), o.dur * 0.75);
+    hit(t0, vol * jit(0.04), freq * jit(0.01), 1);
+    /* 二度打ち: 積み木が落ち着く小さな「コトン」。少し低く・短く */
+    if(o.bounce > 0) hit(t0 + rnd(0.034, 0.048), vol * o.bounce * jit(0.06), freq * 0.94 * jit(0.01), 0.8);
   }catch(e){}
 }
-/* 旧 tap 呼び出し互換の薄いラッパ（実体は thock） */
-function tap(freq, vol, when=0, dur=0.09){ thock(freq, vol, when, { dur }); }
+/* 旧 tap 呼び出し互換の薄いラッパ（実体は kotoku） */
+function tap(freq, vol, when=0, dur=0.09){ kotoku(freq, vol, when, { dur: Math.max(0.3, dur / 0.16) }); }
 const sfx = {
-  pickup(){ thock(300, 0.08, 0, { dur: 0.06, bounce: 0.2 }); },
-  place(){ thock(128, 0.34, 0, { dur: 0.13, bounce: 0.30 }); },
-  invalid(){ thock(95, 0.18, 0, { dur: 0.12, bright: 0.7 }); },
+  pickup(){ kotoku(640, 0.10, 0, { dur: 0.6, bounce: 0.18 }); },
+  place(){ kotoku(505, 0.32, 0, { dur: 1, bounce: 0.30 }); },
+  invalid(){ kotoku(300, 0.20, 0, { dur: 0.9, dull: 1 }); },
   clear(units, stk){
-    /* 重い木片が低音のまま連なる「コトコトコト」。音程は上げず（ストリークでも
-       最大2半音）、間隔は重さを感じる 55〜75ms。同時消しが多いほど数が増え、
-       最後の1打だけ落ち着く追い打ちで締める */
-    const base = 148 * Math.pow(2, Math.min(Math.max(stk - 1, 0), 2) / 12);
+    /* 木片が低音域のまま連なる「コトコトッ」。音程は上げない（ストリーク
+       でも base は固定し、steps の微差だけで表情を付ける）。間隔は重さを
+       感じる 55〜75ms。同時消しが多いほど数が増え、最後の1打だけ
+       落ち着く二度打ちで締める */
+    const base = 470;
     const n = Math.min(3 + units, 6);
-    const steps = [1, 0.96, 1.03, 0.94, 1.0, 0.92];
+    const steps = [1, 0.97, 1.02, 0.95, 1.0, 0.93];
     let t = 0;
     for(let i = 0; i < n; i++){
-      thock(base * steps[i], 0.23 - i * 0.01, t, {
-        dur: 0.085,
-        bounce: i === n - 1 ? 0.28 : 0
+      kotoku(base * steps[i], 0.26 - i * 0.012, t, {
+        dur: 0.8,
+        bounce: i === n - 1 ? 0.26 : 0
       });
       t += rnd(0.055, 0.075);
     }
   },
   refill(){
-    /* 次の木片が置かれる低い触れ合い: 不規則な間隔で小さく */
+    /* 次の木片が触れ合う小さな音: 不規則な間隔で軽く */
     let t = 0;
-    [186, 164, 196, 172].forEach(f => { thock(f, 0.07, t, { dur: 0.055 }); t += rnd(0.05, 0.10); });
+    [560, 520, 585, 540].forEach(f => { kotoku(f, 0.08, t, { dur: 0.55 }); t += rnd(0.05, 0.10); });
   },
   over(){
-    /* 低く重いノック列で締める（下降・長めのボディ） */
+    /* 低く沈むノック列で締める（下降・長めのボディ） */
     let t = 0;
-    [220, 184, 148, 118].forEach(f => { thock(f, 0.15, t, { dur: 0.14, bounce: 0.18 }); t += rnd(0.12, 0.145); });
+    [430, 360, 300, 245].forEach(f => { kotoku(f, 0.17, t, { dur: 1.15, bounce: 0.16 }); t += rnd(0.12, 0.145); });
   },
-  best(){ [262, 330, 392, 494].forEach((f, i) => thock(f, 0.11, i * 0.07, { dur: 0.10, bounce: 0.2 })); },
-  click(){ thock(500, 0.04, 0, { dur: 0.04, bright: 1.2 }); },
+  best(){ [523, 622, 740, 880].forEach((f, i) => kotoku(f, 0.12, i * 0.07, { dur: 0.8, bounce: 0.18 })); },
+  click(){ kotoku(720, 0.05, 0, { dur: 0.35 }); },
 };
 /* 振動: 存在チェック＋try で囲み、未対応環境では何も起きない。
    iPhone の Safari／ホーム画面アプリは Vibration API 非対応のため鳴らない
@@ -473,14 +496,22 @@ function vibrate(pat){ try{ if(navigator.vibrate) navigator.vibrate(pat); }catch
    - heat: ストリークで盤面の縁が暖色に熱を持つ
    v161 追加: ヒットストップ（消去の瞬間に 40〜70ms 静止）／ rings（衝撃波
    リング）／ glows（消去セルの残光）／ 木片の量と勢いの同時消し連動
+   v162 追加: 消去セルの波状の順次発光と木片の波及遅延／ ヒットストップ
+   強化（50〜90ms）／ flashFx（画面フラッシュ）／ shakeFx（盤面の微振動）
 ================================================================ */
 let chips = [], floats = [], waves = [], cellFx = {}, bannerFx = null;
 let rings = [], glows = {};   /* v161: 衝撃波リングと消去セルの残光 */
+let flashFx = null, shakeFx = null;   /* v162: 消去時の画面フラッシュと盤面の微振動 */
 let chipBoost = 1;            /* v161: 同時消し数で木片の勢いを底上げする倍率 */
 let heat = 0;
 const MAX_CHIPS = 240;
 /* v161 ヒットストップ: loop 側で表示時計 fxNow を進める。freezeLeft が残っている
-   間は fxNow を止めるので、全アニメが一瞬静止して消去の手応えになる */
+   間は fxNow を止めるので、全アニメが一瞬静止して消去の手応えになる
+   v162: 【重要】描画で消費する時刻（cellFx/bornAt/粒子/バナー等の t0）は全て
+   fxNow で打つこと。performance.now() と混ぜると、dt クランプ（100ms）と
+   ヒットストップ凍結で fxNow が恒常的に遅れ、配置アニメが初期スケール
+   0.35 の小チップのまま・トレイが pop 0.5 のまま固まる（実機報告の描画バグ）。
+   performance.now() は入力ロック等のロジック専用時刻にだけ使う */
 let freezeLeft = 0, fxNow = 0, lastReal = 0;
 function hitStop(ms){ freezeLeft = Math.max(freezeLeft, ms); }
 
@@ -594,7 +625,7 @@ function trayPieceRect(p){
   const tcs = Math.min(cell * 0.92, (slotW * 0.8) / p.shape.w, (trayH * 0.78) / p.shape.h);
   return { ox: slotCx - (p.shape.w * tcs) / 2, oy: slotCy - (p.shape.h * tcs) / 2, tcs };
 }
-function spawnChips(bx, by, colorIdx, cxPx, cyPx, perCell){
+function spawnChips(bx, by, colorIdx, cxPx, cyPx, perCell, delay){
   const { x, y } = cellXY(bx, by);
   const c = COLORS[colorIdx]; if(!c) return;
   for(let i=0; i<perCell; i++){
@@ -608,23 +639,38 @@ function spawnChips(bx, by, colorIdx, cxPx, cyPx, perCell){
       rot: Math.random() * 6.28, vr: (Math.random()-0.5) * 9,
       size: 3 + Math.random() * cell * 0.20,
       color: [c.base, c.light, c.dark][i % 3],
-      t0: performance.now(), life: 520 + Math.random() * 300,
+      t0: fxNow, life: 520 + Math.random() * 300,
+      delay: delay || 0,   /* v162: 消去の波及に合わせて出現を遅らせる */
     });
   }
 }
 function addFloat(text, x, y, size, color, boost){
-  floats.push({ text, x, y, size: size || 26, color: color || '#ffe9a8', t0: performance.now(), boost: !!boost });
+  floats.push({ text, x, y, size: size || 26, color: color || '#ffe9a8', t0: fxNow, boost: !!boost });
   if(floats.length > 8) floats.splice(0, floats.length - 8);
 }
 
 function render(now){
   ctx.clearRect(0, 0, VW, VH);
-  heat += ((Math.min(streak, 5) / 5) - heat) * 0.06;
+  heat += ((Math.min(streak, 5) / 5) - heat) * 0.09;
+
+  /* v162: 消去時の盤面微振動。全体を減衰振動でずらす（末尾で restore） */
+  let shakeX = 0, shakeY = 0;
+  if(shakeFx){
+    const st = (now - shakeFx.t0) / 220;
+    if(st >= 1) shakeFx = null;
+    else{
+      const d = (1 - st) * (1 - st);
+      shakeX = Math.sin(st * 40) * shakeFx.amp * d;
+      shakeY = Math.cos(st * 34) * shakeFx.amp * 0.6 * d;
+    }
+  }
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
 
   /* 背景: ストリークで暖まる柔らかい光 */
   if(heat > 0.02){
     const grd = ctx.createRadialGradient(VW/2, boardY + boardPx/2, boardPx * 0.2, VW/2, boardY + boardPx/2, boardPx * 0.85);
-    grd.addColorStop(0, `rgba(245,150,50,${0.10 * heat})`);
+    grd.addColorStop(0, `rgba(245,150,50,${0.13 * heat})`);
     grd.addColorStop(1, 'rgba(245,150,50,0)');
     ctx.fillStyle = grd;
     ctx.fillRect(0, 0, VW, VH);
@@ -632,7 +678,7 @@ function render(now){
 
   /* 盤面の土台（木のテーブル板） */
   ctx.save();
-  if(heat > 0.03){ ctx.shadowColor = `rgba(245,150,50,${0.45 * heat})`; ctx.shadowBlur = 26 * heat; }
+  if(heat > 0.03){ ctx.shadowColor = `rgba(245,150,50,${0.55 * heat})`; ctx.shadowBlur = 34 * heat; }
   const bg = ctx.createLinearGradient(boardX, boardY, boardX, boardY + boardPx);
   bg.addColorStop(0, '#3d2c17'); bg.addColorStop(1, '#2a1e10');
   ctx.fillStyle = bg;
@@ -764,6 +810,21 @@ function render(now){
     ctx.restore();
   }
 
+  /* v162: 消去時の画面フラッシュ（重心から広がる温かい光。同時消し連動） */
+  if(flashFx){
+    const ft = (now - flashFx.t0) / flashFx.dur;
+    if(ft >= 1) flashFx = null;
+    else{
+      const fg = ctx.createRadialGradient(flashFx.x, flashFx.y, cell * 0.4, flashFx.x, flashFx.y, boardPx * 0.72);
+      fg.addColorStop(0, `rgba(255,214,140,${flashFx.str * (1 - ft)})`);
+      fg.addColorStop(1, 'rgba(255,214,140,0)');
+      ctx.save();
+      ctx.fillStyle = fg;
+      ctx.fillRect(0, 0, VW, VH);
+      ctx.restore();
+    }
+  }
+
   /* トレイの土台 */
   ctx.fillStyle = 'rgba(255,240,210,0.045)';
   rr(boardX - 9, trayY - 6, boardPx + 18, trayH + 4, 18); ctx.fill();
@@ -813,11 +874,13 @@ function render(now){
     ctx.restore();
   }
 
-  /* 木片パーティクル */
-  chips = chips.filter(pt => now - pt.t0 < pt.life);
+  /* 木片パーティクル（v162: delay 経過前は出さない＝消去の波及表現） */
+  chips = chips.filter(pt => now - pt.t0 - (pt.delay || 0) < pt.life);
   for(const pt of chips){
-    const age = (now - pt.t0) / 1000;
-    const t = (now - pt.t0) / pt.life;
+    const ageMs = now - pt.t0 - (pt.delay || 0);
+    if(ageMs < 0) continue;
+    const age = ageMs / 1000;
+    const t = ageMs / pt.life;
     const x = pt.x + pt.vx * age * 62, y = pt.y + pt.vy * age * 62 + 300 * age * age;
     ctx.save();
     ctx.globalAlpha = 1 - t;
@@ -873,6 +936,8 @@ function render(now){
     dispScore += Math.abs(diff) < 2 ? diff : Math.sign(diff) * Math.max(1, Math.round(Math.abs(diff) * 0.24));
     document.getElementById('scoreVal').textContent = dispScore.toLocaleString();
   }
+
+  ctx.restore();   /* v162: 微振動の translate を戻す */
 }
 let invalidFx = null;   /* 置けない場所へドロップした時の赤フラッシュ {cells, t0} */
 
@@ -936,7 +1001,7 @@ function newGame(deferSave){
   board = emptyBoard();
   score = 0; dispScore = 0; streak = 0; maxStreak = 0; linesTotal = 0; piecesPlaced = 0;
   gameOver = false; drag = null; returning = null; bannerFx = null;
-  chips = []; floats = []; waves = []; cellFx = {};
+  chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null;
   overFxAt = 0; heat = 0;
   tray = genTray();
   $('scoreVal').textContent = '0';
@@ -963,13 +1028,13 @@ function restoreState(){
     if(!Array.isArray(st.tray)) return false;
     board = st.board.map(r => r.map(v => v | 0));
     tray = st.tray.map(tp => (tp && Array.isArray(tp.cells) && tp.cells.length)
-      ? { shape: shape(tp.cells), color: tp.color | 0 || 1, used: !!tp.used, bornAt: performance.now() - 400, id: ++pieceSeq } : null);
+      ? { shape: shape(tp.cells), color: tp.color | 0 || 1, used: !!tp.used, bornAt: fxNow - 400, id: ++pieceSeq } : null);
     /* 使えるピースが1つも無い保存データはそのまま復元すると詰むため、トレイだけ補充する */
     if(!tray.some(p => p && !p.used)) tray = genTray();
     score = st.score || 0; dispScore = score; streak = st.streak || 0;
     maxStreak = st.maxStreak || 0; linesTotal = st.linesTotal || 0; piecesPlaced = st.piecesPlaced || 0;
     gameOver = false; drag = null; returning = null; bannerFx = null;
-    chips = []; floats = []; waves = []; cellFx = {};
+    chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null;
     overFxAt = 0;
     $('scoreVal').textContent = score.toLocaleString();
     $('overOv').classList.add('hidden');
@@ -997,13 +1062,13 @@ function tryLateRestore(){
 function doPlace(slot, bx, by){
   const p = tray[slot]; if(!p || p.used) return;
   lateRestoreArmed = false;   /* 自分のプレイが始まったら後着マージで盤面を差し替えない */
-  const now = performance.now();
+  const now = performance.now();   /* 入力ロック専用（ロジック時刻） */
   const ccx = bx + (p.shape.w - 1) / 2, ccy = by + (p.shape.h - 1) / 2;
   for(const [cx,cy] of p.shape.cells){
     board[by+cy][bx+cx] = p.color;
-    /* 置いたセルはピース中心から波及して弾む（吸着ポップ） */
+    /* 置いたセルはピース中心から波及して弾む（吸着ポップ）。t0 は表示時計 fxNow（v162） */
     const d = Math.hypot(bx+cx-ccx, by+cy-ccy);
-    cellFx[(bx+cx) + ',' + (by+cy)] = { kind:'place', t0: now + d * 30, dur: 240 };
+    cellFx[(bx+cx) + ',' + (by+cy)] = { kind:'place', t0: fxNow + d * 30, dur: 240 };
   }
   p.used = true;
   piecesPlaced++;
@@ -1020,39 +1085,49 @@ function doPlace(slot, bx, by){
   }
 }
 function resolveClears(cl){
-  const now = performance.now();
+  const now = fxNow;   /* v162: 描画用 t0 は表示時計に統一 */
   const units = clearUnits(cl);
   streak++;
   maxStreak = Math.max(maxStreak, streak);
   const cells = clearCellSet(cl);
   /* スコア: 同時消しは二乗で伸び、連続消し（ストリーク）が倍率になる */
   const pts = units * units * 10 * streak + cells.size;
-  /* 第1幕: 消えるセルが発光し、ユニットの輪郭が広がる */
-  cells.forEach(k => { cellFx[k] = { kind:'flash', t0: now, dur: 140 }; });
+  /* 消去の重心（波及の起点） */
+  let sx = 0, sy = 0;
+  cells.forEach(k => { const [x, y] = k.split(',').map(Number); sx += x; sy += y; });
+  const ccx = sx / cells.size, ccy = sy / cells.size;
+  const cp = cellXY(ccx, ccy);
+  const waveDelay = k => { const [x, y] = k.split(',').map(Number); return Math.min(120, Math.hypot(x - ccx, y - ccy) * 16); };
+  /* 第1幕: 消えるセルが重心から波状に順次発光し、ユニットの輪郭が広がる（v162） */
+  cells.forEach(k => { cellFx[k] = { kind:'flash', t0: now + waveDelay(k), dur: 160 }; });
   cl.rows.forEach(y => waves.push({ x: boardX, y: boardY + y*cell, w: boardPx, h: cell, t0: now }));
   cl.cols.forEach(x => waves.push({ x: boardX + x*cell, y: boardY, w: cell, h: boardPx, t0: now }));
   cl.boxes.forEach(b => waves.push({ x: boardX + (b % 3) * 3 * cell, y: boardY + Math.floor(b / 3) * 3 * cell, w: cell * 3, h: cell * 3, t0: now }));
   sfx.clear(units, streak);
   /* v161: 振動は同時消しが多いほど強く・長く（対応端末のみ。iOS は非対応） */
   vibrate(units >= 4 ? [45, 45, 45, 45, 45] : units === 3 ? [38, 45, 38] : units === 2 ? [30, 40, 30] : 20);
-  let sx = 0, sy = 0;
-  cells.forEach(k => { const [x, y] = k.split(',').map(Number); sx += x; sy += y; });
-  const cp = cellXY(sx / cells.size, sy / cells.size);
   /* 第2幕: 木片になって弾け、スコアが伸びる */
   setTimeout(()=>{
-    /* v161: ヒットストップ（一瞬の静止）＋衝撃波リング＋残光で手応えを足す */
-    hitStop(units >= 3 ? 70 : units === 2 ? 55 : 40);
-    rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: performance.now(), dur: 420, maxR: boardPx * (0.30 + 0.09 * units) });
-    if(units >= 3) rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: performance.now() + 90, dur: 460, maxR: boardPx * 0.62 });
-    chipBoost = 1 + Math.min(units - 1, 3) * 0.22;
+    /* v161: ヒットストップ（一瞬の静止）＋衝撃波リング＋残光で手応えを足す
+       v162: 静止を一段強くし、画面フラッシュと盤面の微振動を同時消し連動で追加 */
+    hitStop(units >= 3 ? 90 : units === 2 ? 70 : 50);
+    if(units >= 2){
+      flashFx = { t0: fxNow, dur: 200, str: Math.min(0.08 + 0.04 * units, 0.20), x: cp.x + cell/2, y: cp.y + cell/2 };
+      shakeFx = { t0: fxNow, amp: Math.min(1.5 + units * 0.8, 5) };
+    }
+    rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: fxNow, dur: 420, maxR: boardPx * (0.30 + 0.09 * units) });
+    if(units >= 3) rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: fxNow + 90, dur: 460, maxR: boardPx * 0.62 });
+    if(units >= 4) rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: fxNow + 180, dur: 500, maxR: boardPx * 0.85 });
+    chipBoost = 1 + Math.min(units - 1, 3) * 0.3;
     const perCellBase = cells.size > 40 ? 2 : (cells.size > 24 ? 3 : 5);
-    const perCell = perCellBase + Math.min(units - 1, 2);
+    const perCell = perCellBase + Math.min(units - 1, 3);
     cells.forEach(k => {
       const [x, y] = k.split(',').map(Number);
-      spawnChips(x, y, board[y][x], cp.x + cell/2, cp.y + cell/2, perCell);
+      const dl = waveDelay(k);
+      spawnChips(x, y, board[y][x], cp.x + cell/2, cp.y + cell/2, perCell, dl);
       board[y][x] = 0;
       delete cellFx[k];
-      glows[k] = performance.now();
+      glows[k] = fxNow + dl;
     });
     chipBoost = 1;
     addScore(pts);
@@ -1063,7 +1138,7 @@ function resolveClears(cl){
       bannerFx = { text: units >= 4 ? 'すごい！ ' + units + 'つ同時消し！'
                         : units === 3 ? 'トリプル！'
                         : units === 2 ? 'ダブル！'
-                        : 'ストリーク ×' + streak + '！', t0: performance.now() };
+                        : 'ストリーク ×' + streak + '！', t0: fxNow };
     }
     updateHUD();
     afterMove();
@@ -1083,7 +1158,7 @@ function afterMove(){
 function showGameOver(){
   if(gameOver) return;
   gameOver = true;
-  overFxAt = performance.now();   /* 盤面は斜めの波で色を落としていく */
+  overFxAt = fxNow;   /* 盤面は斜めの波で色を落としていく（v162: 表示時計） */
   refreshBest();   /* 後着マージで大きなベストが来ていれば先に取り込む（更新判定の取り違え防止） */
   const isBest = score > best;
   if(isBest) saveBest();
@@ -1097,7 +1172,7 @@ function showGameOver(){
           vx: (Math.random()-0.5) * 2.4, vy: -0.6 - Math.random() * 1.6,
           rot: Math.random() * 6.28, vr: (Math.random()-0.5) * 9,
           size: 4 + Math.random() * cell * 0.2, color: ['#f5b942','#ffe9a8','#e07a3f','#ffffff'][i % 4],
-          t0: performance.now(), life: 700 + Math.random() * 400,
+          t0: fxNow, life: 700 + Math.random() * 400,
         });
       }
     } else {
@@ -1189,7 +1264,7 @@ function endDrag(e){
   if(ok){
     doPlace(d.slot, gx, gy);
   } else {
-    returning = { piece: d.piece, slot: d.slot, fx: d.px - d.grabDX * cell, fy: d.py - d.grabDY * cell, t0: performance.now() };
+    returning = { piece: d.piece, slot: d.slot, fx: d.px - d.grabDX * cell, fy: d.py - d.grabDY * cell, t0: fxNow };
     /* 盤面に重なる無効ドロップだけ「置けない」フィードバックを出す。
        トレイ側へ戻すだけのキャンセルは無音にする */
     const overlap = d.piece.shape.cells.filter(([cx,cy]) => {
@@ -1197,7 +1272,7 @@ function endDrag(e){
       return x >= 0 && y >= 0 && x < N && y < N;
     });
     if(overlap.length){
-      invalidFx = { cells: overlap.map(([cx,cy]) => [gx + cx, gy + cy]), t0: performance.now() };
+      invalidFx = { cells: overlap.map(([cx,cy]) => [gx + cx, gy + cy]), t0: fxNow };
       const cc = cellXY(gx + d.piece.shape.w / 2 - 0.5, gy);
       addFloat('置けない！', cc.x + cell / 2, Math.max(boardY + 26, cc.y), 20, '#f87171');
       sfx.invalid(); vibrate([30, 40, 30]);
@@ -1312,7 +1387,7 @@ function startBattle(seed, sendStart){
   board = emptyBoard();
   score = 0; dispScore = 0; streak = 0; maxStreak = 0; linesTotal = 0; piecesPlaced = 0;
   gameOver = false; drag = null; returning = null; bannerFx = null;
-  chips = []; floats = []; waves = []; cellFx = {};
+  chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null;
   overFxAt = 0; heat = 0;
   tray = genTray();
   $('scoreVal').textContent = '0';
