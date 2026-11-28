@@ -204,6 +204,7 @@ html,body{overscroll-behavior:none;}
    演出・効果音は v158 で全て作り直し（旧エフェクト／おじさんボイスは撤去）。
    v159: ピンチ演出（警告表示・盤面の赤い脈打ち・金の輪・警告音）を撤去し、
    効果音を乾いた木の「コトコト」質感に作り替えた。
+   v160: 効果音を ASMR 寄りに作り込み（多層レイヤー＋毎回のゆらぎ＋薄いリバーブ）。
    エンドレス＆オンライン対戦（同シード・スコアバトル）。
    セーブキーは新ルール用に blocksudoku_* を使用（旧 blockblast_best は引き継がない）。
 ================================================================ */
@@ -347,65 +348,134 @@ function clearCellSet(cl){
 }
 function clearUnits(cl){ return cl.rows.length + cl.cols.length + cl.boxes.length; }
 
-/* ---------- サウンド（v159 改訂: 乾いた木の「コトコト」質感の WebAudio 合成） ---------- */
-let AC = null, masterGain = null, soundOn = true;
+/* ---------- サウンド（v160 改訂: ASMR 級を目指した木の音の多層合成） ----------
+   v159 の tap（接触ノイズ＋部分音2つ）を土台に、質を上げるための作り込み:
+   1) 毎回のゆらぎ: ピッチ ±3% / 音量 ±12% / タイミング ±4ms のランダムで
+      機械的な反復感を消す（同じ音が二度と鳴らない）
+   2) 多層レイヤー: 接触「カチッ」＋木の共鳴モード（基音比 1 / 2.76 / 5.4 の
+      非整数倍音＝木バーの振動モード）＋基音 0.5 倍の薄い胴鳴り。
+      場面によっては 18〜30ms 後の小さい追い打ち（ダブレット＝木片の跳ね返り）
+   3) 空気感: 生成インパルス応答（減衰ノイズ 0.38s）のリバーブを wet 0.14 で薄く
+   4) ステレオ: 打鍵ごとにパン ±0.22 ランダム（消去カスケードは左右に流れる）
+   信号経路: woodHit → sfxBus → masterGain(0.85) → 緩いコンプレッサ → 出力
+             sfxBus → コンボルバ → wet → masterGain（並行送り）
+   ノイズは共通バッファ（0.25s）を1回だけ作って開始位置をずらし再利用し、
+   打鍵ごとのノード生成は最小構成に抑える（モバイル負荷対策） */
+let AC = null, masterGain = null, sfxBus = null, noiseBuf = null, soundOn = true;
 try { soundOn = localStorage.getItem('blockblast_sound') !== 'off'; } catch(e) {}
+const rnd = (a, b) => a + Math.random() * (b - a);   // 一様乱数
+const jit = amt => 1 + (Math.random() * 2 - 1) * amt; // ±amt の乗算ゆらぎ
+/* 生成インパルス応答: 減衰ノイズ。L/R で減衰カーブを少し変えて広がりを出す */
+function makeIR(a){
+  const rate = a.sampleRate, len = Math.floor(rate * 0.38);
+  const buf = a.createBuffer(2, len, rate);
+  for(let ch = 0; ch < 2; ch++){
+    const d = buf.getChannelData(ch), dec = 3.4 + ch * 0.5;
+    for(let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, dec);
+  }
+  return buf;
+}
 function ac(){
   if(!AC){
     AC = new (window.AudioContext||window.webkitAudioContext)();
+    const comp = AC.createDynamicsCompressor();
+    comp.threshold.value = -18; comp.knee.value = 18; comp.ratio.value = 3;
+    comp.attack.value = 0.002; comp.release.value = 0.18;
+    comp.connect(AC.destination);
     masterGain = AC.createGain(); masterGain.gain.value = 0.85;
-    masterGain.connect(AC.destination);
+    masterGain.connect(comp);
+    sfxBus = AC.createGain(); sfxBus.gain.value = 1;
+    sfxBus.connect(masterGain);
+    try{
+      const verb = AC.createConvolver(); verb.buffer = makeIR(AC);
+      const wet = AC.createGain(); wet.gain.value = 0.14;
+      sfxBus.connect(verb); verb.connect(wet); wet.connect(masterGain);
+    }catch(e){}
+    const len = Math.floor(AC.sampleRate * 0.25);
+    noiseBuf = AC.createBuffer(1, len, AC.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for(let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
   }
   if(AC.state==='suspended') AC.resume();
   return AC;
 }
-/* 木片同士が当たる音「コトッ」（v159 で作り替え）:
-   - 接触音: 帯域を絞ったノイズ（2400Hz / Q 1.4）を 18ms だけ鳴らし「カチッ」を作る
-   - ボディ: 基音＋2.7倍の部分音（木のバー特有の非整数倍音）を数十msで減衰。
-     胴鳴りは最小限に抑え、乾いて短い「コトッ」に寄せる
-   - v158 のサイン胴鳴り knock とマリンバ風 pling は、響きが音楽っぽいため廃止 */
-function tap(freq, vol, when=0, dur=0.055){
+/* 木片が当たる音「コトッ」の1打（v160）。
+   opt: dur=ボディの減衰時間 / pan=固定パン（null でランダム） /
+        bounce=ダブレットの音量比（0 で無し） / bright=接触音の帯域倍率 */
+function woodHit(freq, vol, when=0, opt){
   if(!soundOn) return;
+  const o = Object.assign({ dur: 0.06, pan: null, bounce: 0, bright: 1 }, opt || {});
   try{
-    const a = ac(), t = a.currentTime + when;
-    const len = Math.max(1, Math.floor(a.sampleRate * 0.018));
-    const buf = a.createBuffer(1, len, a.sampleRate), d = buf.getChannelData(0);
-    for(let i=0;i<len;i++) d[i] = (Math.random()*2-1) * Math.pow(1 - i/len, 1.5);
-    const src = a.createBufferSource(); src.buffer = buf;
-    const bp = a.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2400; bp.Q.value = 1.4;
-    const ng = a.createGain(); ng.gain.value = vol * 0.85;
-    src.connect(bp); bp.connect(ng); ng.connect(masterGain);
-    src.start(t);
-    [[1, 1], [2.7, 0.28]].forEach(([mul, ratio]) => {
-      const o = a.createOscillator(), g = a.createGain();
-      const dd = dur * (mul === 1 ? 1 : 0.45);
-      o.type = 'sine';
-      o.frequency.setValueAtTime(freq * mul, t);
-      o.frequency.exponentialRampToValueAtTime(Math.max(40, freq * mul * 0.72), t + dd);
-      g.gain.setValueAtTime(0, t);
-      g.gain.linearRampToValueAtTime(vol * ratio, t + 0.004);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dd);
-      o.connect(g); g.connect(masterGain);
-      o.start(t); o.stop(t + dd + 0.03);
-    });
+    const a = ac(), t0 = a.currentTime + when + rnd(-0.004, 0.004);
+    let dest = sfxBus;
+    if(a.createStereoPanner){
+      const p = a.createStereoPanner();
+      p.pan.value = o.pan !== null ? o.pan : rnd(-0.22, 0.22);
+      p.connect(sfxBus); dest = p;
+    }
+    const hit = (t, vv, ff, dd) => {
+      /* 接触「カチッ」: 共通ノイズバッファを帯域 2500Hz 前後で短く切る */
+      const src = a.createBufferSource(); src.buffer = noiseBuf;
+      src.playbackRate.value = jit(0.08);
+      const bp = a.createBiquadFilter(); bp.type = 'bandpass';
+      bp.frequency.value = 2500 * o.bright * jit(0.15); bp.Q.value = 1.1;
+      const ng = a.createGain(); ng.gain.value = vv * 0.8;
+      src.connect(bp); bp.connect(ng); ng.connect(dest);
+      src.start(t, rnd(0, 0.2), 0.03);
+      /* 共鳴モード（1 / 2.76 / 5.4）と胴鳴り（0.5）: 高いモードほど短く小さい */
+      [[1, 1, 1], [2.76, 0.30, 0.42], [5.4, 0.11, 0.20], [0.5, 0.35, 0.55]].forEach(([mul, ratio, dScale]) => {
+        const osc = a.createOscillator(), g = a.createGain();
+        const ddd = dd * dScale, f = ff * mul * jit(0.015);
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(38, f * 0.74), t + ddd);
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(vv * ratio, t + 0.003);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + ddd);
+        osc.connect(g); g.connect(dest);
+        osc.start(t); osc.stop(t + ddd + 0.03);
+      });
+    };
+    hit(t0, vol * jit(0.12), freq * jit(0.03), o.dur);
+    /* ダブレット: 木片が小さく跳ねて二度目に触れる音 */
+    if(o.bounce > 0) hit(t0 + rnd(0.018, 0.030), vol * o.bounce * jit(0.15), freq * jit(0.05), o.dur * 0.7);
   }catch(e){}
 }
+/* 旧 tap 呼び出し互換の薄いラッパ（実体は woodHit） */
+function tap(freq, vol, when=0, dur=0.055){ woodHit(freq, vol, when, { dur }); }
 const sfx = {
-  pickup(){ tap(540, 0.10, 0, 0.04); },
-  place(){ tap(205, 0.32, 0, 0.06); tap(300, 0.10, 0.016, 0.04); },
-  invalid(){ tap(120, 0.18, 0, 0.09); },
+  pickup(){ woodHit(520, 0.09, 0, { dur: 0.04, bounce: 0.25, bright: 1.15 }); },
+  place(){ woodHit(198, 0.30, 0, { dur: 0.065, bounce: 0.38 }); },
+  invalid(){ woodHit(115, 0.16, 0, { dur: 0.09, bright: 0.6 }); },
   clear(units, stk){
-    /* 消えた木片が連なって当たる「コトコトッ」。同時消しが多いほど数が増える。
-       ストリークで半音ずつ（最大5半音）だけ音程が上がる。旋律に寄せすぎない */
-    const base = 265 * Math.pow(2, Math.min(Math.max(stk - 1, 0), 5) / 12);
-    const n = Math.min(2 + units, 5);
-    const steps = [1, 1.22, 1.1, 1.35, 1.5];
-    for(let i=0; i<n; i++) tap(base * steps[i], 0.20 - i * 0.015, i * 0.045, 0.05);
+    /* 消えた木片がカスケード状に連なる「コトコトッ」。間隔 40〜58ms にゆらぎ、
+       音程はストリークで半音ずつ（最大5半音）、パンは左右へ小さく流れ、
+       最後の1打だけ跳ね返り（ダブレット）で締める。同時消しが多いほど数が増える */
+    const base = 258 * Math.pow(2, Math.min(Math.max(stk - 1, 0), 5) / 12);
+    const n = Math.min(3 + units, 6);
+    const steps = [1, 1.24, 1.1, 1.38, 1.22, 1.52];
+    let t = 0;
+    for(let i = 0; i < n; i++){
+      woodHit(base * steps[i], 0.19 - i * 0.012, t, {
+        dur: 0.05,
+        pan: (n === 1 ? 0 : -0.3 + 0.6 * (i / (n - 1))) + rnd(-0.06, 0.06),
+        bounce: i === n - 1 ? 0.3 : 0
+      });
+      t += rnd(0.040, 0.058);
+    }
   },
-  refill(){ tap(300, 0.10, 0, 0.05); tap(385, 0.10, 0.065, 0.05); },
-  over(){ [290, 242, 200, 165].forEach((f,i)=>tap(f, 0.15, i * 0.12, 0.085)); },
-  best(){ [360, 430, 515, 615, 730].forEach((f,i)=>tap(f, 0.15, i * 0.06, 0.055)); },
-  click(){ tap(760, 0.06, 0, 0.03); },
+  refill(){
+    /* 木片が軽く触れ合うシャッフル: 不規則な間隔で小さいタップを散らす */
+    let t = 0;
+    [330, 285, 372, 310].forEach(f => { woodHit(f, 0.075, t, { dur: 0.04, bright: 1.2 }); t += rnd(0.05, 0.11); });
+  },
+  over(){
+    /* 低く温かいノック列で締める（下降・長めのボディ） */
+    let t = 0;
+    [278, 232, 192, 158].forEach(f => { woodHit(f, 0.14, t, { dur: 0.095, bounce: 0.2 }); t += rnd(0.11, 0.135); });
+  },
+  best(){ [352, 424, 508, 606, 724].forEach((f, i) => woodHit(f, 0.13, i * 0.062, { dur: 0.075, bounce: 0.22 })); },
+  click(){ woodHit(740, 0.05, 0, { dur: 0.028, bright: 1.3 }); },
 };
 function vibrate(pat){ try{ if(navigator.vibrate) navigator.vibrate(pat); }catch(e){} }
 
