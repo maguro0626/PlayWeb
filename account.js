@@ -209,6 +209,33 @@
      ホームへの正規の導線は共通ヘッダーの 🏠 アイコンのまま。
      誤って戻ろうとした初回（1ページにつき1回）だけ、控えめな
      ヒントトーストを短時間出す。 */
+  /* 長押しガード（v166・全ページ共通）: iOS Safari の長押しコールアウト
+     （コピー／画像保存などのポップアップ）とテキスト選択を、入力欄以外で
+     一括無効化する。本人が複数ゲームで繰り返し指摘した不具合への恒久対策。
+     入力欄（input / textarea / contenteditable）では選択とメニューを許可する。 */
+  (function installLongPressGuard() {
+    if (window.__pwLongPressGuard) return;
+    window.__pwLongPressGuard = true;
+    function addStyle() {
+      try {
+        if (document.getElementById('pwLongPressStyle')) return;
+        var st = document.createElement('style');
+        st.id = 'pwLongPressStyle';
+        st.textContent =
+          'html{-webkit-touch-callout:none !important}' +
+          'body{-webkit-user-select:none;user-select:none}' +
+          'input,textarea,select,[contenteditable="true"]{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}';
+        (document.head || document.documentElement).appendChild(st);
+      } catch (e) {}
+    }
+    if (document.head) addStyle();
+    else document.addEventListener('DOMContentLoaded', addStyle, { once: true });
+    document.addEventListener('contextmenu', function (ev) {
+      var t = ev.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      ev.preventDefault();
+    }, { capture: true });
+  })();
   (function installHistoryGuard() {
     if (window.__pwHistoryGuard) return;
     window.__pwHistoryGuard = true;
