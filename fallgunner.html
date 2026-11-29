@@ -1,0 +1,1407 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>フォールガンナー | PlayWeb</title>
+<link rel="apple-touch-icon" href="icon-192.png">
+<script src="account.js"></script>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+html, body { width:100%; height:100%; overflow:hidden; background:#0b0714;}
+body { font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",system-ui,sans-serif; color:#f3eaff;
+touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none;}
+button { font-family:inherit; cursor:pointer;}
+/* v163 フォールガンナー: 縦穴落下シューター */
+#stage { position:fixed; left:0; right:0; top:var(--pw-header-h,46px); bottom:0; overflow:hidden;
+background:radial-gradient(ellipse at 50% 0%, #241640 0%, #120a24 60%, #0b0714 100%);}
+#cv { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none;}
+/* ── HUD ── */
+#hud { position:absolute; left:0; right:0; top:0; padding:8px 10px 0; display:none; pointer-events:none; z-index:5;}
+#hud.show { display:block;}
+.hudRow { display:flex; align-items:flex-start; gap:8px;}
+.hudBox { background:rgba(10,6,24,.62); border:1px solid rgba(190,160,255,.35); border-radius:12px; padding:5px 10px;}
+#hpBox { font-size:17px; letter-spacing:2px; line-height:1.25; color:#ff5d7a; text-shadow:0 0 8px rgba(255,60,100,.6);}
+#hpBox.off { color:rgba(255,255,255,.22); text-shadow:none;}
+#depthBox { text-align:center; min-width:96px;}
+#depthVal { font-size:21px; font-weight:900; color:#ffe9a8; line-height:1.1;}
+#depthBox.lbl, #scoreBox.lbl { font-size:9.5px; letter-spacing:.18em; color:#c9b8ff; font-weight:700;}
+#scoreBox { margin-left:auto; text-align:right; min-width:110px;}
+#scoreVal { font-size:21px; font-weight:900; color:#fff; line-height:1.1;}
+#gemVal { font-size:12.5px; font-weight:800; color:#7df0ff;}
+#comboBox { margin:7px auto 0; width:max-content; max-width:92%; text-align:center; padding:3px 16px; border-radius:999px;
+background:rgba(60,20,90,.55); border:1px solid rgba(255,190,90,.55); opacity:0; transform:scale(.8); transition:opacity.12s, transform.12s;}
+#comboBox.show { opacity:1; transform:scale(1);}
+#comboVal { font-size:17px; font-weight:900; color:#ffd76e; text-shadow:0 0 10px rgba(255,170,40,.7);}
+#comboBox.mult { font-size:12px; color:#ffb3c8; font-weight:800; margin-left:6px;}
+#ammoBox { margin-top:7px; width:max-content; padding:3px 10px;}
+#ammoPips { font-size:12px; letter-spacing:2.5px; color:#8be0ff;}
+#ammoPips.off { color:rgba(255,255,255,.18);}
+/* 対戦バー */
+#vsBar { position:absolute; left:0; right:0; top:0; padding:8px 10px 0; display:none; z-index:6; pointer-events:none;}
+#vsBar.show { display:block;}
+#vsCard { background:rgba(24,8,20,.68); border:1px solid rgba(255,140,170,.5); border-radius:12px; padding:6px 12px;
+display:flex; align-items:center; gap:10px; font-size:13px; font-weight:800;}
+#vsCard.opp { color:#ffb3c8;}
+#vsStatus { display:block; margin-top:6px; font-size:12px; color:#ffd7e2; font-weight:700; text-shadow:0 1px 4px #000;}
+#goalGauge { position:absolute; right:8px; top:110px; width:16px; height:180px; border-radius:9px; z-index:6;
+background:rgba(10,6,24,.55); border:1px solid rgba(190,160,255,.4); display:none;}
+#goalGauge.show { display:block;}
+#goalGauge.track { position:absolute; left:50%; top:6px; bottom:6px; width:2px; margin-left:-1px; background:rgba(255,255,255,.25);}
+.gDot { position:absolute; left:50%; width:11px; height:11px; border-radius:50%; margin-left:-5.5px; transform:translateY(-50%);}
+#gMe { background:#ffd76e; box-shadow:0 0 8px rgba(255,200,60,.9);}
+#gOpp { background:#ff5d7a; box-shadow:0 0 8px rgba(255,80,120,.9);}
+#goalGauge.goalLbl { position:absolute; bottom:-17px; left:50%; transform:translateX(-50%); font-size:9px; color:#c9b8ff; white-space:nowrap;}
+/* ── オーバーレイ共通 ── */
+.ov { position:absolute; inset:0; z-index:20; display:none; flex-direction:column; align-items:center; justify-content:center;
+padding:18px 14px; background:rgba(8,4,18,.72); backdrop-filter:blur(3px); overflow-y:auto;}
+.ov.show { display:flex;}
+.card { width:min(520px,94vw); background:rgba(22,13,44,.95); border:1px solid rgba(190,160,255,.4); border-radius:20px;
+padding:24px 20px; box-shadow:0 18px 50px rgba(0,0,0,.6); text-align:center; margin:auto;}
+.gameTitle { font-size:clamp(30px,8.5vw,46px); font-weight:900; letter-spacing:.03em; color:#ffe9a8;
+text-shadow:0 0 22px rgba(255,170,60,.55), 0 3px 0 #7a3c10;}
+.gameSub { font-size:13px; color:#d9c8ff; margin:9px 0 2px; line-height:1.75;}
+.bigBtn { display:block; width:100%; margin:11px 0 0; padding:15px; border:none; border-radius:13px; min-height:52px;
+font-size:17px; font-weight:900; color:#42200a; background:linear-gradient(90deg,#ffb340,#ffd76e); box-shadow:0 5px 0 #a86a12;}
+.bigBtn:active { transform:translateY(2px); box-shadow:0 3px 0 #a86a12;}
+.subBtn { display:block; width:100%; margin:10px 0 0; padding:12px; border-radius:13px; min-height:46px; font-size:15px; font-weight:800;
+color:#ffe9c9; background:rgba(255,255,255,.08); border:1px solid rgba(255,205,120,.45);}
+.subBtn:active { transform:translateY(1px);}
+.miniBtn { pointer-events:auto; padding:8px 13px; border-radius:10px; border:1px solid rgba(255,255,255,.35); min-height:38px;
+background:rgba(0,0,0,.35); color:#fff; font-weight:800; font-size:13px;}
+#bestLine { margin-top:10px; font-size:13.5px; font-weight:800; color:#7df0ff;}
+.howto { text-align:left; font-size:12.5px; line-height:1.8; color:#e6dcff; background:rgba(255,255,255,.05);
+border:1px solid rgba(255,255,255,.12); border-radius:12px; padding:10px 14px; margin-top:13px;}
+.howto b.w { color:#fff;}.howto b.r { color:#ff8fa5;}.howto b.g { color:#ffd76e;}
+.statTable { margin:12px auto 2px; font-size:14.5px; line-height:1.9; color:#e6dcff;}
+.statTable b { color:#ffe9a8; font-size:17px;}
+.newBest { font-size:15px; font-weight:900; color:#ffd76e; text-shadow:0 0 12px rgba(255,190,60,.8); margin-top:6px;}
+/* ロビー */
+.codeInput { width:150px; padding:11px; font-size:19px; font-weight:900; text-align:center; letter-spacing:.25em; text-transform:uppercase;
+border-radius:11px; border:1px solid rgba(255,205,120,.5); background:rgba(0,0,0,.4); color:#fff;}
+#fgRoomCode { font-size:30px; font-weight:900; letter-spacing:.3em; color:#ffd76e; margin:4px 0;}
+#onlineStatus { font-size:12.5px; line-height:1.7; color:#d9c8ff; margin-top:10px; min-height:20px;}
+#onlineStatus.err { color:#ff9db1;}
+.btnRow { display:flex; gap:9px; justify-content:center; align-items:center; flex-wrap:wrap; margin-top:10px;}
+.btnRow.bigBtn,.btnRow.subBtn { width:auto; flex:1 1 150px; margin-top:0;}
+.hidden { display:none!important;}
+#toast { position:absolute; left:50%; top:64px; transform:translateX(-50%); z-index:30; pointer-events:none;
+background:rgba(20,10,40,.9); border:1px solid rgba(255,215,110,.6); color:#ffe9a8; font-weight:900; font-size:15px;
+padding:8px 18px; border-radius:999px; opacity:0; transition:opacity.2s; white-space:nowrap;}
+#toast.show { opacity:1;}
+#dmgFlash { position:absolute; inset:0; z-index:8; pointer-events:none; opacity:0; background:radial-gradient(ellipse at center, transparent 42%, rgba(255,30,50,.5) 100%);}
+#goalBanner { position:absolute; left:0; right:0; top:34%; z-index:9; text-align:center; pointer-events:none; display:none;}
+#goalBanner.t1 { font-size:clamp(26px,7vw,40px); font-weight:900; color:#ffd76e; text-shadow:0 0 24px rgba(255,180,40,.9), 0 3px 0 #7a3c10;}
+#goalBanner.t2 { font-size:14px; font-weight:800; color:#fff; margin-top:4px; text-shadow:0 1px 6px #000;}
+</style>
+</head>
+<body>
+<div id="stage">
+<canvas id="cv"></canvas>
+<div id="dmgFlash"></div>
+
+<div id="hud">
+<div class="hudRow">
+<div class="hudBox" id="hpBox"></div>
+<div class="hudBox" id="depthBox"><div class="lbl">DEPTH</div><div id="depthVal">0m</div></div>
+<div class="hudBox" id="scoreBox"><div class="lbl">SCORE</div><div id="scoreVal">0</div><div id="gemVal">◆ 0</div></div>
+</div>
+<div class="hudBox" id="ammoBox"><span id="ammoPips"></span></div>
+<div id="comboBox"><span id="comboVal">0 COMBO</span><span class="mult" id="comboMult"></span></div>
+</div>
+
+<div id="vsBar">
+<div id="vsCard"><span>⚔️ 対戦中</span><span class="opp" id="oppInfo">相手: 0m / 0点</span><span id="myVsInfo" style="margin-left:auto">あなた: 0m</span></div>
+<span id="vsStatus"></span>
+</div>
+<div id="goalGauge"><div class="track"></div><div class="gDot" id="gOpp"></div><div class="gDot" id="gMe"></div><div class="goalLbl">底 500m</div></div>
+
+<div id="goalBanner"><div class="t1">🎉 井戸の底に到達！</div><div class="t2">ボーナス +2,000点！そのまま潜って記録を伸ばそう</div></div>
+<div id="toast"></div>
+
+<!-- タイトル -->
+<div class="ov show" id="titleOv">
+<div class="card">
+<div class="gameTitle">🕳️ フォールガンナー</div>
+<p class="gameSub">落ちながら撃て。踏んで跳ねて、井戸の底を目指せ。<br>空中に居続けるほどコンボで稼げるけど、着地点を見失うと終わる。</p>
+<div id="bestLine">ベスト: ---</div>
+<button class="bigBtn" id="startBtn">▶ 潜る（ソロ）</button>
+<button class="subBtn" id="onlineBtn">🌐 オンライン対戦（フレンド招待制）</button>
+<button class="subBtn" id="soundBtn">🔊 サウンド: ON</button>
+<div class="howto">
+<br>
+・スマホ: 画面を触って左右に動かす（指の位置へ移動）／ PC: ←→ または A・D<br>
+・空中では自動で真下に連射。撃つ反動で落下が少しゆるむ<br>
+・<b class="w">白い敵は踏める</b>（踏むと跳ねて弾も回復）。<b class="r">赤い敵は踏むとダメージ</b>、撃って倒すか避ける<br>
+・着地すると弾は全回復するけど<b class="g">コンボが切れる</b>。空中で倒し続けるほど倍率アップ<br>
+・道中のモジュールで武器が変化（拡散・連射・貫通など）。深さ500mが井戸の底！
+</div>
+</div>
+</div>
+
+<!-- ゲームオーバー -->
+<div class="ov" id="overOv">
+<div class="card">
+<div class="gameTitle" style="font-size:clamp(26px,7vw,38px)">💥 ゲームオーバー</div>
+<div class="newBest hidden" id="newBestLine">🏆 ベスト更新！</div>
+<div class="statTable" id="overStats"></div>
+<button class="bigBtn" id="retryBtn">↻ すぐもう一度（リトライ）</button>
+<button class="subBtn" id="overTitleBtn">タイトルへ</button>
+</div>
+</div>
+
+<!-- オンラインロビー -->
+<div class="ov" id="onlineOv">
+<div class="card">
+<div class="gameTitle" style="font-size:clamp(24px,6.5vw,34px)">🌐 オンライン対戦</div>
+<p class="gameSub">同じ縦穴を同時に潜るレース対戦。先に落ちるか、先に底（500m）に着いた方の勝ち。<br>オンラインはフレンド招待制です。「フレンドを招待して対戦」から招待してください。</p>
+<button class="bigBtn" id="hostBtn">部屋を作る</button>
+<div id="fgCodeWrap" class="hidden">
+<div style="font-size:12px;color:#c9b8ff">ルームコード</div>
+<div id="fgRoomCode">------</div>
+<div class="btnRow"><button class="subBtn" id="copyCodeBtn" style="flex:0 1 auto">コードをコピー</button></div>
+</div>
+<div class="btnRow">
+<input class="codeInput" id="joinCode" maxlength="6" placeholder="コード" autocomplete="off">
+<button class="subBtn" id="joinBtn" style="flex:0 1 auto;margin-top:0">参加する</button>
+</div>
+<p id="onlineStatus">フレンド招待から参加すると自動で部屋に入ります。</p>
+<button class="subBtn" id="onlineBackBtn">もどる</button>
+</div>
+</div>
+
+<!-- 対戦結果 -->
+<div class="ov" id="battleOv">
+<div class="card">
+<div class="gameTitle" id="battleTitle" style="font-size:clamp(26px,7vw,38px)">🏆 勝利！</div>
+<div class="statTable" id="battleStats"></div>
+<p id="battleWait" style="font-size:12.5px;color:#d9c8ff;min-height:18px"></p>
+<button class="bigBtn" id="rematchBtn">↻ 再戦する</button>
+<button class="subBtn" id="battleExitBtn">退出する</button>
+</div>
+</div>
+</div>
+
+<script>
+'use strict';
+/* ================================================================
+フォールガンナー (v163)
+縦穴を落ちながら撃つ一画面アクション。
+核の駆け引き: 空中に居続けるほどコンボ倍率で稼げるが、
+着地点を見失うと死ぬ。白い敵は踏める／赤い敵は踏むと痛い。
+単位: ワールド座標は「ユニット」。井戸の幅 = 100 ユニット、10 ユニット = 1m。
+速度はユニット/秒で統一する（桜井スキル: 速度の単位を最初に決める）。
+================================================================ */
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a? a: (v > b? b: v);
+const lerp = (a, b, t) => a + (b - a) * t;
+
+/* ---------- 乱数（シード付き: 対戦の同シード生成に使う） ---------- */
+function mulberry32(seed){
+let a = seed >>> 0;
+return function(){
+a = (a + 0x6D2B79F5) >>> 0;
+let t = a;
+t = Math.imul(t ^ (t >>> 15), t | 1);
+t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+}
+
+/* ---------- パラメーター（調整値はここに集約） ---------- */
+const P = {
+WW: 100, /* 井戸の幅 */
+ROW_H: 13, /* 足場の行間隔 */
+GRAV: 300, /* 重力 */
+MAXFALL: 106, /* 最大落下速度 */
+MOVE: 60, /* 横移動の最高速 */
+MOVE_ACC: 520, /* 横移動の加速 */
+FIRE_INT: 0.155, /* 連射間隔（秒） */
+AMMO: 8, /* 弾数（着地で全回復） */
+RECOIL: 30, /* 1発の反動（上向き初速の減衰量） */
+BULLET_V: 250, /* 弾速 */
+STOMP_V: -64, /* 踏みつけ跳ね返り速度 */
+GOAL_M: 500, /* 井戸の底 */
+REST_EVERY: 68, /* 安全な全幅足場の間隔（行） */
+MOD_EVERY: 84, /* モジュール足場の間隔（行） */
+MOD_OFF: 40,
+};
+const ENEMY_DEF = {
+slime: { hp:1, score:30, w:8.6, h:6.4, stomp:true, name:'ぷに'},
+bat: { hp:1, score:30, w:9.6, h:5.6, stomp:true, name:'コウモリ'},
+spike: { hp:3, score:80, w:8.2, h:8.2, stomp:false, name:'トゲ玉'},
+wasp: { hp:2, score:50, w:8.8, h:6.8, stomp:false, name:'ダーツ蜂'},
+};
+const MODULES = [
+{ id:'spread', icon:'🔱', name:'スプレッド', desc:'弾が拡散する'},
+{ id:'rapid', icon:'💨', name:'ラピッド', desc:'連射が速くなる'},
+{ id:'pierce', icon:'🎯', name:'ピアス', desc:'弾が敵を貫通する'},
+{ id:'tank', icon:'❤️', name:'タンク', desc:'HP上限+1＆回復'},
+{ id:'magnet', icon:'🧲', name:'マグネット', desc:'ジェムを引き寄せる'},
+{ id:'boost', icon:'🕊️', name:'ブースト', desc:'撃つ反動で浮きやすくなる'},
+];
+</script>
+<script>
+/* ================= 状態 ================= */
+const cv = $('cv'), ctx = cv.getContext('2d');
+let stageW = 0, stageH = 0, dpr = 1, pxU = 1, wellX = 0; /* pxU = 1ユニットのpx数 */
+function fitCanvas(){
+  const st = $('stage').getBoundingClientRect();
+  stageW = Math.max(280, st.width); stageH = Math.max(320, st.height);
+  dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(stageW * dpr); cv.height = Math.round(stageH * dpr);
+  const wellPx = (stageW >= stageH) ? Math.min(stageW, stageH * 1.0) : stageW;
+  pxU = wellPx / P.WW;
+  wellX = (stageW - wellPx) / 2;
+}
+window.addEventListener('resize', fitCanvas);
+
+let mode = 'title';           /* title | solo | online */
+let running = false;
+let runSeed = 1, rng = mulberry32(1);
+let camY = 0;                 /* カメラ上端のワールドy */
+let timeNow = 0;
+let hitstopT = 0, shakeT = 0, shakeAmp = 0;
+let rows = [], genGapX = 50;
+let enemies = [], bullets = [], parts = [], pickups = [];
+let score = 0, killPts = 0, gems = 0, kills = 0;
+let maxDepthU = 0, goalReached = false, goalBonusGiven = false;
+let mods = { spread:0, rapid:0, pierce:0, magnet:0, boost:0 };
+let fireT = 0, invulnT = 0, deadT = -1, landT = 0;
+let soloRecorded = false;
+
+const player = {
+  x: 50, y: 6, w: 7.2, h: 9.4, vx: 0, vy: 0,
+  hp: 4, maxHp: 4, ammo: P.AMMO, combo: 0, grounded: false, face: 1, squash: 0,
+};
+function depthM(){ return Math.max(0, Math.floor(maxDepthU / 10)); }
+function comboMult(){ return 1 + Math.min(player.combo, 40) * 0.05; }
+function curScore(){ return killPts + gems * 20 + depthM() * 5 + (goalBonusGiven ? 2000 : 0); }
+function zoneOf(depthMeters){ return depthMeters < 150 ? 0 : (depthMeters < 350 ? 1 : 2); }
+
+/* ================= サウンド（WebAudio合成） ================= */
+let AC = null, masterGain = null, noiseBuf = null;
+let soundOn = (function(){ try { return localStorage.getItem('fallgunner_sound') !== '0'; } catch(e){ return true; } })();
+function ensureAudio(){
+  if(AC) { if(AC.state === 'suspended') AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = AC.createGain(); masterGain.gain.value = 0.5; masterGain.connect(AC.destination);
+    noiseBuf = AC.createBuffer(1, AC.sampleRate * 0.3, AC.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for(let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  } catch(e) { AC = null; }
+}
+function tone(f0, f1, dur, type, vol, delay){
+  if(!AC || !soundOn) return;
+  const t = AC.currentTime + (delay || 0);
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type || 'square';
+  o.frequency.setValueAtTime(f0, t);
+  o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g); g.connect(masterGain);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function noiseHit(dur, freq, vol, delay){
+  if(!AC || !soundOn) return;
+  const t = AC.currentTime + (delay || 0);
+  const src = AC.createBufferSource(); src.buffer = noiseBuf;
+  const f = AC.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 0.9;
+  const g = AC.createGain();
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(f); f.connect(g); g.connect(masterGain);
+  src.start(t); src.stop(t + dur + 0.02);
+}
+/* 効果音の優先度: 被弾・撃破 ＞ 踏みつけ ＞ 取得 ＞ 射撃（桜井スキル: 影響度順、アタック強め残響ほどほど） */
+const sfx = {
+  click(){ tone(660, 520, 0.06, 'square', 0.12); },
+  shoot(){ tone(880 + Math.random() * 120, 220, 0.07, 'square', 0.10); },
+  stomp(c){ noiseHit(0.09, 700, 0.30); tone(300 + Math.min(c, 20) * 22, 90, 0.13, 'sine', 0.34); },
+  pop(){ noiseHit(0.06, 1500, 0.22); tone(520, 180, 0.08, 'triangle', 0.20); },
+  gem(c){ const f = 740 * Math.pow(1.059, Math.min(c, 24)); tone(f, f * 1.5, 0.09, 'sine', 0.16); },
+  hurt(){ tone(220, 55, 0.28, 'sawtooth', 0.32); noiseHit(0.2, 400, 0.26); },
+  module(){ [523, 659, 784, 1046].forEach((f, i) => tone(f, f, 0.11, 'triangle', 0.18, i * 0.055)); },
+  heart(){ tone(620, 930, 0.14, 'sine', 0.2); },
+  goal(){ [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, f, 0.16, 'triangle', 0.2, i * 0.07)); },
+  over(){ [392, 330, 262, 196].forEach((f, i) => tone(f, f * 0.94, 0.22, 'triangle', 0.22, i * 0.13)); },
+};
+
+/* ================= 入力 ================= */
+const keys = {};
+let pointerDown = false, pointerX = null; /* pointerX はステージpx座標 */
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if(['arrowleft','arrowright',' '].includes(e.key.toLowerCase()) || e.key.startsWith('Arrow')) e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+function bindPointer(el){
+  const set = e => { const r = $('stage').getBoundingClientRect(); pointerX = e.clientX - r.left; };
+  el.addEventListener('pointerdown', e => { ensureAudio(); pointerDown = true; set(e); try{ el.setPointerCapture(e.pointerId); }catch(err){} });
+  el.addEventListener('pointermove', e => { if(pointerDown) set(e); });
+  const off = () => { pointerDown = false; pointerX = null; };
+  el.addEventListener('pointerup', off);
+  el.addEventListener('pointercancel', off);
+}
+bindPointer(cv);
+function inputDir(){
+  let d = 0;
+  if(keys['arrowleft'] || keys['a']) d -= 1;
+  if(keys['arrowright'] || keys['d']) d += 1;
+  if(d !== 0) return d;
+  if(pointerDown && pointerX !== null){
+    const playerPx = wellX + (player.x + player.w / 2) * pxU;
+    const dx = pointerX - playerPx;
+    if(Math.abs(dx) > 6) return Math.sign(dx) * Math.min(1, Math.abs(dx) / 46);
+  }
+  return 0;
+}
+
+/* ================= ワールド生成（シード決定的） ================= */
+function genRow(i){
+  const y = 16 + i * P.ROW_H;
+  const depth = y / 10;
+  const zone = zoneOf(depth);
+  const row = { i, y, segs: [], enemies: [], gems: [], pickup: null, rest: false };
+  const isRest = i > 0 && i % P.REST_EVERY === 0;
+  const isMod = i > 0 && i % P.MOD_EVERY === P.MOD_OFF;
+  if(isRest || isMod){
+    row.rest = true;
+    /* 休憩・モジュール行も必ず降り口の隙間を残す（全幅だと着地後に詰む） */
+    genGapX = clamp(genGapX + (rng() * 2 - 1) * 21, 17, 83);
+    const rGapW = 13, rgx0 = genGapX - rGapW / 2, rgx1 = genGapX + rGapW / 2;
+    if(rgx0 > 5) row.segs.push({ x: 0, w: rgx0 });
+    if(rgx1 < 95) row.segs.push({ x: rgx1, w: P.WW - rgx1 });
+    if(row.segs.length === 0) row.segs.push({ x: 0, w: 30 });
+    const wideSeg = row.segs.reduce((a, b) => (b.w > a.w ? b : a), row.segs[0]);
+    if(isMod){
+      const m = MODULES[Math.floor(rng() * MODULES.length)];
+      row.pickup = { kind: 'module', mtype: m.id, x: wideSeg.x + wideSeg.w / 2 - 4, y: y - 8, w: 8, h: 8 };
+    } else if(rng() < 0.4){
+      row.pickup = { kind: 'heart', x: wideSeg.x + wideSeg.w / 2 - 3, y: y - 6.4, w: 6, h: 6 };
+    }
+    return row;
+  }
+  /* 隙間の中心をランダムウォークさせ、必ず降りられる形にする */
+  genGapX = clamp(genGapX + (rng() * 2 - 1) * 21, 17, 83);
+  const gapW = clamp(24 - zone * 2.5 - Math.min(4, depth / 120), 15, 24);
+  const gx0 = genGapX - gapW / 2, gx1 = genGapX + gapW / 2;
+  if(gx0 > 5) row.segs.push({ x: 0, w: gx0 });
+  if(gx1 < 95) row.segs.push({ x: gx1, w: P.WW - gx1 });
+  if(row.segs.length === 0) row.segs.push({ x: 0, w: 30 });
+  /* 敵: 最初の6行は安全地帯 */
+  if(i >= 6){
+    const pEnemy = [0.5, 0.66, 0.82][zone];
+    if(rng() < pEnemy){
+      spawnEnemyInRow(row, zone, depth);
+      if(zone === 2 && rng() < 0.3) spawnEnemyInRow(row, zone, depth);
+    }
+  }
+  /* ジェム: 隙間の近くに弧を描く */
+  if(rng() < 0.3){
+    const n = 3 + Math.floor(rng() * 3);
+    for(let k = 0; k < n; k++){
+      row.gems.push({ x: clamp(genGapX - (n - 1) * 2.2 + k * 4.4, 3, 94), y: y + 2 + Math.sin(k / (n - 1 || 1) * Math.PI) * -2.4, taken: false });
+    }
+  }
+  return row;
+}
+function spawnEnemyInRow(row, zone, depth){
+  const r = rng();
+  let type;
+  if(zone === 0) type = r < 0.55 ? 'slime' : 'bat';
+  else if(zone === 1) type = r < 0.34 ? 'slime' : (r < 0.58 ? 'bat' : (r < 0.82 ? 'spike' : 'wasp'));
+  else type = r < 0.24 ? 'slime' : (r < 0.44 ? 'bat' : (r < 0.72 ? 'spike' : 'wasp'));
+  const def = ENEMY_DEF[type];
+  const e = { type, hp: def.hp, w: def.w, h: def.h, phase: rng() * Math.PI * 2, dead: false, flash: 0, t: 0 };
+  if(type === 'slime' || type === 'spike'){
+    const seg = row.segs[Math.floor(rng() * row.segs.length)];
+    e.x = clamp(seg.x + rng() * Math.max(1, seg.w - def.w), seg.x, seg.x + seg.w - def.w);
+    e.y = row.y - def.h;
+    e.baseX = e.x; e.range = type === 'slime' ? Math.min(7, Math.max(0, seg.w - def.w) / 2) : 0;
+    e.segL = seg.x; e.segR = seg.x + seg.w - def.w;
+  } else {
+    e.x = 6 + rng() * (P.WW - 12 - def.w);
+    e.y = row.y + 1 + rng() * 5;
+    e.baseX = e.x; e.baseY = e.y;
+    e.range = 8 + rng() * 10;
+  }
+  e.speed = (type === 'bat' ? 0.9 + zone * 0.25 : type === 'wasp' ? 0.7 + zone * 0.2 : 0.55) * (0.85 + rng() * 0.3);
+  row.enemies.push(e);
+}
+function ensureRows(uptoY){
+  while(true){
+    const nextY = 16 + rows.length * P.ROW_H;
+    if(nextY > uptoY) break;
+    rows.push(genRow(rows.length));
+  }
+}
+function activateRow(row){
+  if(row.activated) return;
+  row.activated = true;
+  for(const e of row.enemies) enemies.push(e);
+  for(const g of row.gems) pickups.push({ kind: 'gem', x: g.x, y: g.y, w: 3.4, h: 3.4, gemRef: g, taken: false });
+  if(row.pickup) pickups.push(Object.assign({}, row.pickup, { taken: false }));
+}
+</script>
+<script>
+/* ================= ゲーム進行 ================= */
+function resetRun(seed, gameMode){
+  runSeed = seed >>> 0;
+  rng = mulberry32(runSeed);
+  mode = gameMode;
+  rows = []; genGapX = 50;
+  enemies = []; bullets = []; parts = []; pickups = [];
+  score = 0; killPts = 0; gems = 0; kills = 0;
+  maxDepthU = 0; goalReached = false; goalBonusGiven = false;
+  mods = { spread:0, rapid:0, pierce:0, magnet:0, boost:0 };
+  fireT = 0; invulnT = 0; deadT = -1; landT = 0;
+  hitstopT = 0; shakeT = 0;
+  soloRecorded = false;
+  player.x = 46.4; player.y = 4; player.vx = 0; player.vy = 0;
+  player.hp = 4; player.maxHp = 4; player.ammo = P.AMMO;
+  player.combo = 0; player.grounded = false; player.squash = 0;
+  camY = 0; timeNow = 0;
+  ensureRows(240);
+  for(let i = 0; i < 8 && i < rows.length; i++) activateRow(rows[i]);
+  running = true;
+  $('hud').classList.add('show');
+  updateHUD();
+}
+function endRunToTitle(){
+  running = false;
+  $('hud').classList.remove('show');
+  $('vsBar').classList.remove('show');
+  $('goalGauge').classList.remove('show');
+  showOv('titleOv');
+  refreshBestLine();
+}
+function showOv(id){
+  ['titleOv','overOv','onlineOv','battleOv'].forEach(o => $(o).classList.toggle('show', o === id));
+}
+function hideOv(){ ['titleOv','overOv','onlineOv','battleOv'].forEach(o => $(o).classList.remove('show')); }
+let toastTimer = null;
+function toast(msg, ms){
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms || 1800);
+}
+
+/* ---------- パーティクル ---------- */
+function spawnParts(x, y, n, colors, spd, life, size, grav){
+  for(let i = 0; i < n; i++){
+    if(parts.length > 260) parts.shift();
+    const a = Math.random() * Math.PI * 2, s = (0.3 + Math.random() * 0.7) * spd;
+    parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - spd * 0.25,
+      life: life * (0.6 + Math.random() * 0.7), maxLife: life,
+      color: colors[(Math.random() * colors.length) | 0], size: size * (0.6 + Math.random() * 0.8), grav: grav || 0 });
+  }
+}
+function doHitstop(sec){ hitstopT = Math.max(hitstopT, sec); }
+function doShake(amp, dur){ shakeAmp = Math.max(shakeAmp, amp); shakeT = Math.max(shakeT, dur); }
+
+/* ---------- 戦闘 ---------- */
+function fireInterval(){ return P.FIRE_INT * Math.pow(0.76, mods.rapid); }
+function fireBullets(){
+  const streams = 1 + mods.spread;
+  const cx = player.x + player.w / 2, by = player.y + player.h - 0.5;
+  const angles = streams === 1 ? [0] : (streams === 2 ? [-0.16, 0.16] : [-0.24, 0, 0.24]);
+  for(const a of angles){
+    bullets.push({ x: cx - 0.55, y: by, w: 1.1, h: 2.6, vx: Math.sin(a) * P.BULLET_V, vy: Math.cos(a) * P.BULLET_V, pierce: mods.pierce, hitSet: null });
+  }
+  player.vy -= P.RECOIL * (mods.boost ? 1.35 : 1) / streams * (streams > 1 ? 1.25 : 1);
+  if(player.vy < -26) player.vy = -26;
+  sfx.shoot();
+  spawnParts(cx, by + 1, 2, ['#ffd76e', '#fff3c4'], 14, 0.14, 0.8, 0);
+}
+function killEnemy(e, byStomp){
+  e.dead = true;
+  kills++;
+  player.combo++;
+  const pts = Math.round(ENEMY_DEF[e.type].score * comboMult());
+  killPts += pts;
+  score = curScore();
+  const cx = e.x + e.w / 2, cy = e.y + e.h / 2;
+  spawnParts(cx, cy, byStomp ? 16 : 12, ['#ffffff', '#ffe9a8', '#3a2b18', '#8be0ff'], byStomp ? 34 : 26, 0.5, 1.5, 60);
+  if(Math.random() < 0.22) pickups.push({ kind: 'gem', x: cx - 1.7, y: cy - 1.7, w: 3.4, h: 3.4, taken: false, vx: (Math.random() - 0.5) * 8, vy: -12, phys: true });
+  if(byStomp){ sfx.stomp(player.combo); doHitstop(0.055); doShake(1.1, 0.12); }
+  else { sfx.pop(); doHitstop(0.028); }
+  updateHUD();
+}
+function damagePlayer(fromX){
+  if(invulnT > 0 || deadT >= 0) return;
+  player.hp--;
+  invulnT = 1.25;
+  player.combo = 0;
+  player.vy = -52;
+  player.vx = (player.x + player.w / 2 < fromX ? -1 : 1) * 26;
+  doHitstop(0.11); doShake(2.6, 0.22);
+  sfx.hurt();
+  const df = $('dmgFlash'); df.style.transition = 'none'; df.style.opacity = '1';
+  requestAnimationFrame(() => { df.style.transition = 'opacity .45s'; df.style.opacity = '0'; });
+  spawnParts(player.x + player.w / 2, player.y + player.h / 2, 14, ['#ff5d7a', '#ffffff', '#5c1220'], 30, 0.5, 1.5, 40);
+  updateHUD();
+  if(player.hp <= 0) startDeath();
+}
+function startDeath(){
+  if(deadT >= 0) return;
+  deadT = 0;
+  doHitstop(0.16); doShake(3.6, 0.3);
+  spawnParts(player.x + player.w / 2, player.y + player.h / 2, 30, ['#ffb340', '#ff5d7a', '#ffffff', '#3a2b18'], 44, 0.8, 1.9, 50);
+  sfx.over();
+  if(mode === 'online') netSend({ t: 'over', s: curScore(), d: depthM() });
+}
+function finishDeath(){
+  running = false;
+  const sc = curScore(), dm = depthM();
+  const best = loadBest();
+  const isNew = sc > best;
+  if(isNew) saveBest(sc);
+  if(mode === 'solo' && !soloRecorded){
+    soloRecorded = true;
+    try { if(window.PWFriends && PWFriends.recordSoloMatch) PWFriends.recordSoloMatch(goalReached ? 'win' : 'lose', { cleared: goalReached ? 1 : 0 }); } catch(e){}
+  }
+  if(mode === 'online'){ onMyBattleEnd(); return; }
+  $('overStats').innerHTML =
+    'スコア <b>' + sc.toLocaleString() + '</b><br>' +
+    '到達深度 <b>' + dm + 'm</b>' + (goalReached ? '（底到達！）' : '') + '<br>' +
+    '撃破 <b>' + kills + '</b> ／ ジェム <b>' + gems + '</b><br>' +
+    'ベスト <b>' + Math.max(best, sc).toLocaleString() + '</b>';
+  $('newBestLine').classList.toggle('hidden', !isNew);
+  showOv('overOv');
+  $('hud').classList.remove('show');
+}
+function loadBest(){ try { return parseInt(localStorage.getItem('fallgunner_best') || '0', 10) || 0; } catch(e){ return 0; } }
+function saveBest(v){ try { localStorage.setItem('fallgunner_best', String(v)); } catch(e){} }
+function refreshBestLine(){
+  const b = loadBest();
+  $('bestLine').textContent = b > 0 ? ('ベスト: ' + b.toLocaleString() + '点') : 'ベスト: ---（初挑戦！）';
+}
+
+/* ---------- 取得物 ---------- */
+function applyPickup(pk){
+  pk.taken = true;
+  const cx = pk.x + pk.w / 2, cy = pk.y + pk.h / 2;
+  if(pk.kind === 'gem'){
+    gems++;
+    score = curScore();
+    sfx.gem(player.combo);
+    spawnParts(cx, cy, 4, ['#7df0ff', '#ffffff'], 12, 0.3, 1, 0);
+  } else if(pk.kind === 'heart'){
+    player.hp = Math.min(player.maxHp, player.hp + 1);
+    sfx.heart();
+    toast('❤️ HP回復！');
+    spawnParts(cx, cy, 8, ['#ff8fa5', '#ffffff'], 14, 0.4, 1.2, 0);
+  } else if(pk.kind === 'module'){
+    const m = MODULES.find(mm => mm.id === pk.mtype);
+    if(pk.mtype === 'tank'){ player.maxHp++; player.hp = Math.min(player.maxHp, player.hp + 1); }
+    else if(pk.mtype === 'spread') mods.spread = Math.min(2, mods.spread + 1);
+    else if(pk.mtype === 'rapid') mods.rapid = Math.min(3, mods.rapid + 1);
+    else if(pk.mtype === 'pierce') mods.pierce = Math.min(2, mods.pierce + 1);
+    else if(pk.mtype === 'magnet') mods.magnet = Math.min(2, mods.magnet + 1);
+    else if(pk.mtype === 'boost') mods.boost = 1;
+    sfx.module();
+    toast(m.icon + ' ' + m.name + '！ ' + m.desc);
+    spawnParts(cx, cy, 16, ['#ffd76e', '#ffffff', '#b18cff'], 22, 0.55, 1.4, 0);
+  }
+  updateHUD();
+}
+
+/* ================= 更新 ================= */
+function viewHU(){ return stageH / pxU; }
+function update(dt){
+  timeNow += dt;
+  if(invulnT > 0) invulnT -= dt;
+  if(deadT >= 0){
+    deadT += dt;
+    updateParts(dt);
+    if(deadT > 0.75) finishDeath();
+    return;
+  }
+  /* --- 横移動 --- */
+  const dir = inputDir();
+  const targetV = dir * P.MOVE;
+  const acc = P.MOVE_ACC * dt;
+  player.vx = player.vx < targetV ? Math.min(targetV, player.vx + acc) : Math.max(targetV, player.vx - acc);
+  if(dir !== 0) player.face = Math.sign(dir);
+  player.x += player.vx * dt;
+  if(player.x < 0.6){ player.x = 0.6; player.vx = Math.max(0, player.vx); }
+  if(player.x > P.WW - 0.6 - player.w){ player.x = P.WW - 0.6 - player.w; player.vx = Math.min(0, player.vx); }
+
+  /* --- 縦移動と足場 --- */
+  const prevFeet = player.y + player.h;
+  player.vy = Math.min(P.MAXFALL, player.vy + P.GRAV * dt);
+  player.y += player.vy * dt;
+  const feet = player.y + player.h;
+  let landed = false;
+  if(player.vy >= 0){
+    for(const row of rows){
+      if(row.y < feet - 1 || row.y > feet + Math.max(2.5, player.vy * dt + 1)) continue;
+      for(const seg of row.segs){
+        if(player.x + player.w * 0.78 > seg.x && player.x + player.w * 0.22 < seg.x + seg.w){
+          if(prevFeet <= row.y + 0.6 && feet >= row.y){
+            player.y = row.y - player.h; player.vy = 0; landed = true; break;
+          }
+        }
+      }
+      if(landed) break;
+    }
+  }
+  if(landed && !player.grounded){
+    player.squash = 1;
+    if(player.combo >= 3) toast('コンボ終了 ×' + player.combo, 900);
+    player.combo = 0;
+    player.ammo = P.AMMO; /* 着地で全回復 */
+    spawnParts(player.x + player.w / 2, player.y + player.h, 5, ['#cbb8ff', '#8a76b8'], 10, 0.3, 1, 30);
+    updateHUD();
+  }
+  player.grounded = landed;
+  if(player.grounded && player.vy === 0){
+    /* 足場の上を歩く: 支えを失ったら落ちる */
+    let support = false;
+    const f2 = player.y + player.h;
+    for(const row of rows){
+      if(Math.abs(row.y - f2) > 0.8) continue;
+      for(const seg of row.segs){
+        if(player.x + player.w * 0.78 > seg.x && player.x + player.w * 0.22 < seg.x + seg.w){ support = true; break; }
+      }
+      if(support) break;
+    }
+    if(!support) player.grounded = false;
+  }
+  if(player.squash > 0) player.squash = Math.max(0, player.squash - dt * 6);
+
+  /* --- 射撃（空中のみ） --- */
+  if(!player.grounded && deadT < 0){
+    fireT -= dt;
+    if(player.ammo > 0 && fireT <= 0){
+      fireBullets();
+      player.ammo--;
+      fireT = fireInterval();
+      updateHUD();
+    }
+  } else fireT = 0;
+
+  /* --- 弾 --- */
+  for(const b of bullets){
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if(b.y - camY > viewHU() + 30 || b.x < -4 || b.x > P.WW + 4) b.dead = true;
+  }
+  bullets = bullets.filter(b => !b.dead);
+
+  /* --- 敵 --- */
+  const pCx = player.x + player.w / 2, pCy = player.y + player.h / 2;
+  for(const e of enemies){
+    if(e.dead) continue;
+    e.t += dt;
+    if(e.flash > 0) e.flash -= dt;
+    if(e.type === 'slime'){
+      e.x += Math.sin(e.t * e.speed) * 6 * dt * (e.range > 0 ? 1 : 0);
+      e.x = clamp(e.x, e.segL, e.segR);
+    } else if(e.type === 'bat'){
+      e.x = e.baseX + Math.sin(e.t * e.speed) * e.range;
+      e.y = e.baseY + Math.sin(e.t * e.speed * 1.7) * 2.2;
+    } else if(e.type === 'wasp'){
+      e.x = e.baseX + Math.sin(e.t * e.speed) * e.range;
+      e.y = e.baseY + Math.cos(e.t * e.speed * 1.3) * 2.6;
+      e.baseX += clamp(pCx - (e.x + e.w / 2), -1, 1) * 2.6 * dt;
+      e.baseX = clamp(e.baseX, 4, P.WW - 4 - e.w);
+    }
+    /* 弾との当たり */
+    for(const b of bullets){
+      if(b.dead) continue;
+      if(b.x + b.w > e.x && b.x < e.x + e.w && b.y + b.h > e.y && b.y < e.y + e.h){
+        if(b.hitSet && b.hitSet.has(e)) continue;
+        e.hp--; e.flash = 0.09;
+        spawnParts(b.x + b.w / 2, b.y + b.h, 3, ['#fff3c4', '#ffd76e'], 16, 0.2, 0.9, 0);
+        if(b.pierce > 0){ b.pierce--; if(!b.hitSet) b.hitSet = new Set(); b.hitSet.add(e); }
+        else b.dead = true;
+        if(e.hp <= 0){ killEnemy(e, false); }
+        break;
+      }
+    }
+    if(e.dead) continue;
+    /* プレイヤーとの接触 */
+    if(player.x + player.w > e.x + 0.7 && player.x < e.x + e.w - 0.7 && player.y + player.h > e.y + 0.7 && player.y < e.y + e.h - 0.7){
+      const stompable = ENEMY_DEF[e.type].stomp;
+      const fallingOnto = player.vy > 18 && (player.y + player.h) - e.y < e.h * 0.62;
+      if(stompable && fallingOnto){
+        killEnemy(e, true);
+        player.vy = P.STOMP_V;
+        player.ammo = Math.min(P.AMMO, player.ammo + 4);
+        updateHUD();
+      } else {
+        damagePlayer(e.x + e.w / 2);
+      }
+    }
+  }
+  enemies = enemies.filter(e => !e.dead && e.y > camY - 60);
+
+  /* --- 取得物 --- */
+  for(const pk of pickups){
+    if(pk.taken) continue;
+    if(pk.phys){
+      pk.vy = (pk.vy || 0) + 90 * dt; pk.x += (pk.vx || 0) * dt; pk.y += pk.vy * dt;
+      if(pk.y - camY > viewHU() + 20) pk.taken = true;
+    }
+    if(mods.magnet > 0 && pk.kind === 'gem'){
+      const dx = pCx - (pk.x + pk.w / 2), dy = pCy - (pk.y + pk.h / 2);
+      const d2 = dx * dx + dy * dy, R = 9 + mods.magnet * 5;
+      if(d2 < R * R && d2 > 0.01){ const d = Math.sqrt(d2); pk.x += dx / d * 42 * dt; pk.y += dy / d * 42 * dt; }
+    }
+    if(player.x + player.w > pk.x && player.x < pk.x + pk.w && player.y + player.h > pk.y && player.y < pk.y + pk.h) applyPickup(pk);
+  }
+  pickups = pickups.filter(pk => !pk.taken);
+
+  /* --- 深度・ゴール --- */
+  if(player.y > maxDepthU){
+    maxDepthU = player.y;
+    score = curScore();
+    if(!goalReached && depthM() >= P.GOAL_M){
+      goalReached = true; goalBonusGiven = true;
+      score = curScore();
+      sfx.goal();
+      $('goalBanner').style.display = 'block';
+      setTimeout(() => { $('goalBanner').style.display = 'none'; }, 2600);
+      if(mode === 'online') netSend({ t: 'goal', s: score, d: depthM() });
+      updateHUD();
+    }
+  }
+
+  /* --- カメラ: プレイヤーを画面の約38%位置に（落下方向の視界を広く） --- */
+  const vh = viewHU();
+  const targetCam = player.y + player.h / 2 - vh * 0.38;
+  camY = Math.max(camY, targetCam); /* カメラは下へだけ進む */
+  if(camY < 0) camY = 0;
+  ensureRows(camY + vh + 280);
+  const actTop = camY - 30, actBot = camY + vh + 46;
+  for(const row of rows){
+    if(!row.activated && row.y > actTop && row.y < actBot) activateRow(row);
+  }
+
+  updateParts(dt);
+  if(mode === 'online') netTick(dt);
+}
+function updateParts(dt){
+  for(const p of parts){
+    p.life -= dt;
+    p.vy += (p.grav || 0) * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+  }
+  parts = parts.filter(p => p.life > 0);
+}
+</script>
+<script>
+/* ================= HUD ================= */
+function updateHUD(){
+  let hp = '';
+  for(let i = 0; i < player.maxHp; i++) hp += (i < player.hp ? '♥' : '<span class="off">♥</span>');
+  $('hpBox').innerHTML = hp;
+  $('depthVal').textContent = depthM() + 'm';
+  $('scoreVal').textContent = curScore().toLocaleString();
+  $('gemVal').textContent = '◆ ' + gems;
+  let pips = '';
+  const maxA = P.AMMO;
+  for(let i = 0; i < maxA; i++) pips += (i < player.ammo ? '▮' : '<span class="off">▮</span>');
+  $('ammoPips').innerHTML = pips;
+  const cb = $('comboBox');
+  if(player.combo >= 2){
+    cb.classList.add('show');
+    $('comboVal').textContent = player.combo + ' COMBO';
+    $('comboMult').textContent = 'スコア ×' + comboMult().toFixed(2);
+  } else cb.classList.remove('show');
+  if(mode === 'online') updateVsBar();
+}
+
+/* ================= 描画 ================= */
+const ZONE_COL = [
+  { wall:'#4a3566', wallD:'#33234d', plat:'#8a6d4f', platT:'#c9a06b', bg:[26,16,48] },
+  { wall:'#3d2b5e', wallD:'#271a42', plat:'#5d5470', platT:'#9d8fc4', bg:[20,12,42] },
+  { wall:'#4d2430', wallD:'#33141e', plat:'#6e4a3a', platT:'#c47b52', bg:[30,10,18] },
+];
+function zoneBlend(depth){
+  const z = zoneOf(depth);
+  const zn = Math.min(2, z + 1);
+  let f = 0;
+  if(z === 0) f = clamp((depth - 130) / 40, 0, 1);
+  else if(z === 1) f = clamp((depth - 330) / 40, 0, 1);
+  return { a: ZONE_COL[z], b: ZONE_COL[zn], f };
+}
+function mixCol(a, b, f){
+  const pa = [parseInt(a.slice(1,3),16), parseInt(a.slice(3,5),16), parseInt(a.slice(5,7),16)];
+  const pb = [parseInt(b.slice(1,3),16), parseInt(b.slice(3,5),16), parseInt(b.slice(5,7),16)];
+  return 'rgb(' + Math.round(lerp(pa[0],pb[0],f)) + ',' + Math.round(lerp(pa[1],pb[1],f)) + ',' + Math.round(lerp(pa[2],pb[2],f)) + ')';
+}
+function rr(x, y, w, h, r){
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function W2S(wx, wy){ return [wellX + wx * pxU, (wy - camY) * pxU]; }
+
+function draw(){
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const zb = zoneBlend(depthM());
+  ctx.fillStyle = 'rgb(' + Math.round(lerp(zb.a.bg[0], zb.b.bg[0], zb.f)) + ',' + Math.round(lerp(zb.a.bg[1], zb.b.bg[1], zb.f)) + ',' + Math.round(lerp(zb.a.bg[2], zb.b.bg[2], zb.f)) + ')';
+  ctx.fillRect(0, 0, stageW, stageH);
+  let shX = 0, shY = 0;
+  if(shakeT > 0){
+    const a = shakeAmp * pxU * 0.14 * (shakeT / 0.22);
+    shX = (Math.random() * 2 - 1) * a; shY = (Math.random() * 2 - 1) * a;
+  }
+  ctx.save();
+  ctx.translate(shX, shY);
+  const vh = viewHU();
+  /* 背景の岩盤模様（決定的な簡易パターン） */
+  ctx.fillStyle = 'rgba(255,255,255,0.03)';
+  const bgOff = Math.floor(camY / 26);
+  for(let i = -1; i < vh / 26 + 2; i++){
+    const wy = (bgOff + i) * 26;
+    const hx = ((wy * 7919) % 61 + 61) % 61;
+    const [bx, by] = W2S(6 + hx * 0.4, wy);
+    ctx.fillRect(bx, by, 3.2 * pxU, 1.1 * pxU);
+    const [bx2, by2] = W2S(70 + ((wy * 104729) % 40 + 40) % 40 * 0.5, wy + 12);
+    ctx.fillRect(bx2, by2, 2.4 * pxU, 0.9 * pxU);
+  }
+  /* 側壁 */
+  const wallW = Math.max(0, wellX);
+  ctx.fillStyle = mixCol(zb.a.wallD, zb.b.wallD, zb.f);
+  ctx.fillRect(0, 0, wallW, stageH);
+  ctx.fillRect(stageW - wallW, 0, wallW, stageH);
+  ctx.fillStyle = mixCol(zb.a.wall, zb.b.wall, zb.f);
+  ctx.fillRect(Math.max(0, wallW - 0.55 * pxU), 0, 0.55 * pxU, stageH);
+  ctx.fillRect(stageW - wallW, 0, 0.55 * pxU, stageH);
+  /* 深度マーカー（50mごと） */
+  ctx.fillStyle = 'rgba(255,233,168,0.75)';
+  ctx.font = '700 ' + Math.max(10, 2.6 * pxU) + 'px sans-serif';
+  ctx.textAlign = 'left';
+  const mStart = Math.floor(camY / 500) * 500;
+  for(let m = mStart; m < camY + vh + 500; m += 500){
+    if(m <= 0) continue;
+    const [, my] = W2S(0, m);
+    ctx.fillText((m / 10) + 'm', wellX + 4, my - 4);
+    ctx.fillRect(wellX, my, 100 * pxU, 1);
+  }
+  /* 足場 */
+  for(const row of rows){
+    if(row.y < camY - 4 || row.y > camY + vh + 4) continue;
+    for(const seg of row.segs){
+      const [sx, sy] = W2S(seg.x, row.y);
+      const sw = seg.w * pxU, sh = 2.6 * pxU;
+      ctx.fillStyle = mixCol(zb.a.plat, zb.b.plat, zb.f);
+      rr(sx, sy, sw, sh, 0.5 * pxU); ctx.fill();
+      ctx.fillStyle = mixCol(zb.a.platT, zb.b.platT, zb.f);
+      rr(sx, sy, sw, 0.8 * pxU, 0.4 * pxU); ctx.fill();
+      if(row.rest){
+        ctx.fillStyle = 'rgba(255,255,255,0.10)';
+        ctx.fillRect(sx, sy + sh, sw, 0.35 * pxU);
+      }
+    }
+  }
+  /* 取得物 */
+  for(const pk of pickups){
+    if(pk.taken) continue;
+    const [px, py] = W2S(pk.x, pk.y);
+    const s = pk.w * pxU;
+    if(pk.kind === 'gem'){
+      ctx.save();
+      ctx.translate(px + s / 2, py + s / 2);
+      ctx.rotate(Math.PI / 4 + Math.sin(timeNow * 3 + pk.x) * 0.15);
+      ctx.fillStyle = '#7df0ff';
+      ctx.shadowColor = '#7df0ff'; ctx.shadowBlur = 8;
+      ctx.fillRect(-s * 0.3, -s * 0.3, s * 0.6, s * 0.6);
+      ctx.restore();
+    } else if(pk.kind === 'heart'){
+      ctx.font = s + 'px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('❤️', px + s / 2, py + s * 0.92);
+    } else if(pk.kind === 'module'){
+      const m = MODULES.find(mm => mm.id === pk.mtype);
+      const bob = Math.sin(timeNow * 2.4 + pk.x) * 0.5 * pxU;
+      ctx.fillStyle = 'rgba(255,215,110,0.16)';
+      ctx.beginPath(); ctx.arc(px + s / 2, py + s / 2 + bob, s * 0.85, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#ffd76e'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(px + s / 2, py + s / 2 + bob, s * 0.62, 0, Math.PI * 2); ctx.stroke();
+      ctx.font = (s * 0.95) + 'px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(m.icon, px + s / 2, py + s * 0.78 + bob);
+    }
+  }
+  /* 敵 */
+  for(const e of enemies){ if(!e.dead) drawEnemy(e); }
+  /* 弾 */
+  ctx.fillStyle = '#ffe9a8';
+  ctx.shadowColor = '#ffb340'; ctx.shadowBlur = 6;
+  for(const b of bullets){
+    const [bx, by] = W2S(b.x, b.y);
+    rr(bx, by, b.w * pxU, b.h * pxU, 0.5 * pxU); ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+  /* パーティクル */
+  for(const p of parts){
+    const [px, py] = W2S(p.x, p.y);
+    ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
+    ctx.fillStyle = p.color;
+    const s = p.size * pxU;
+    ctx.fillRect(px - s / 2, py - s / 2, s, s);
+  }
+  ctx.globalAlpha = 1;
+  /* プレイヤー */
+  if(deadT < 0) drawPlayer();
+  ctx.restore();
+  /* ゴールまでの残り表示（ソロ） */
+  if(running && mode === 'solo' && !goalReached){
+    ctx.fillStyle = 'rgba(255,233,168,0.85)';
+    ctx.font = '700 12px sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText('底まで あと ' + Math.max(0, P.GOAL_M - depthM()) + 'm', stageW - 10, stageH - 10);
+  }
+}
+function drawPlayer(){
+  const [px, py] = W2S(player.x, player.y);
+  const w = player.w * pxU, h = player.h * pxU;
+  const blink = invulnT > 0 && Math.floor(timeNow * 14) % 2 === 0;
+  ctx.save();
+  ctx.translate(px + w / 2, py + h / 2);
+  const sq = player.squash;
+  const stretch = clamp(player.vy / 300, 0, 0.16);
+  ctx.scale(1 + sq * 0.22 - stretch * 0.4, 1 - sq * 0.22 + stretch);
+  ctx.globalAlpha = blink ? 0.35 : 1;
+  /* 脚（ガンブーツ） */
+  ctx.fillStyle = '#5b4a8a';
+  ctx.fillRect(-w * 0.34, h * 0.28, w * 0.26, h * 0.24);
+  ctx.fillRect(w * 0.08, h * 0.28, w * 0.26, h * 0.24);
+  if(!player.grounded && player.ammo > 0 && fireT < fireInterval() * 0.5){
+    ctx.fillStyle = '#ffb340';
+    ctx.beginPath(); ctx.arc(-w * 0.21, h * 0.58, w * 0.1, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(w * 0.21, h * 0.58, w * 0.1, 0, Math.PI * 2); ctx.fill();
+  }
+  /* 体 */
+  ctx.fillStyle = '#ff8c42';
+  rr(-w * 0.42, -h * 0.5, w * 0.84, h * 0.82, w * 0.22); ctx.fill();
+  ctx.fillStyle = '#ffd76e';
+  rr(-w * 0.42, -h * 0.08, w * 0.84, h * 0.14, w * 0.06); ctx.fill();
+  /* ヘルメット */
+  ctx.fillStyle = '#fff3c4';
+  ctx.beginPath(); ctx.arc(0, -h * 0.34, w * 0.30, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = '#274b73';
+  rr(-w * 0.24, -h * 0.36, w * 0.48, h * 0.2, w * 0.09); ctx.fill();
+  ctx.fillStyle = '#bfe9ff';
+  ctx.fillRect(-w * 0.24 + player.face * w * 0.05, -h * 0.33, w * 0.16, h * 0.08);
+  ctx.restore();
+}
+function drawEnemy(e){
+  const [px, py] = W2S(e.x, e.y);
+  const w = e.w * pxU, h = e.h * pxU;
+  ctx.save();
+  ctx.translate(px + w / 2, py + h / 2);
+  if(e.flash > 0){ ctx.globalAlpha = 0.75; }
+  if(e.type === 'slime'){
+    const b = Math.sin(e.t * 5) * 0.05;
+    ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#f4f7ff';
+    ctx.strokeStyle = '#9fb6d8'; ctx.lineWidth = 1.5;
+    rr(-w * 0.5, -h * (0.42 + b), w, h * (0.92 + b), w * 0.3); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#22304a';
+    ctx.beginPath(); ctx.arc(-w * 0.16, -h * 0.05, w * 0.055, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(w * 0.16, -h * 0.05, w * 0.055, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#22304a'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(0, h * 0.1, w * 0.13, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+  } else if(e.type === 'bat'){
+    const flap = Math.sin(e.t * 16) * 0.5;
+    ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#dfe8ff';
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.1, 0);
+    ctx.quadraticCurveTo(-w * 0.55, -h * (0.5 + flap), -w * 0.52, h * 0.25);
+    ctx.quadraticCurveTo(-w * 0.25, h * 0.05, -w * 0.08, h * 0.2);
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(w * 0.1, 0);
+    ctx.quadraticCurveTo(w * 0.55, -h * (0.5 + flap), w * 0.52, h * 0.25);
+    ctx.quadraticCurveTo(w * 0.25, h * 0.05, w * 0.08, h * 0.2);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#eef3ff';
+    ctx.beginPath(); ctx.ellipse(0, 0, w * 0.2, h * 0.34, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#c22f4d';
+    ctx.beginPath(); ctx.arc(-w * 0.07, -h * 0.05, w * 0.045, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(w * 0.07, -h * 0.05, w * 0.045, 0, Math.PI * 2); ctx.fill();
+  } else if(e.type === 'spike'){
+    ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#e33e5c';
+    const n = 9;
+    ctx.beginPath();
+    for(let i = 0; i < n * 2; i++){
+      const a = (i / (n * 2)) * Math.PI * 2 + e.t * 0.4;
+      const r = i % 2 === 0 ? w * 0.52 : w * 0.36;
+      const vx = Math.cos(a) * r, vy = Math.sin(a) * r;
+      if(i === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ff8fa5';
+    ctx.beginPath(); ctx.arc(0, 0, w * 0.26, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#3d0a16';
+    ctx.beginPath(); ctx.arc(-w * 0.09, -h * 0.02, w * 0.05, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(w * 0.09, -h * 0.02, w * 0.05, 0, Math.PI * 2); ctx.fill();
+  } else if(e.type === 'wasp'){
+    const flap = Math.sin(e.t * 30) * 0.4;
+    ctx.fillStyle = 'rgba(230,240,255,0.85)';
+    ctx.beginPath(); ctx.ellipse(-w * 0.28, -h * 0.42, w * 0.2, h * (0.16 + flap * 0.1), -0.5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(w * 0.28, -h * 0.42, w * 0.2, h * (0.16 + flap * 0.1), 0.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#ff5340';
+    ctx.beginPath(); ctx.ellipse(0, 0, w * 0.42, h * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffd76e';
+    ctx.fillRect(-w * 0.1, -h * 0.3, w * 0.09, h * 0.6);
+    ctx.fillRect(w * 0.08, -h * 0.3, w * 0.09, h * 0.6);
+    ctx.fillStyle = '#e33e5c';
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.3); ctx.lineTo(-w * 0.07, h * 0.55); ctx.lineTo(w * 0.07, h * 0.55);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#2b0a06';
+    ctx.beginPath(); ctx.arc(-w * 0.16, -h * 0.06, w * 0.05, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(w * 0.16, -h * 0.06, w * 0.05, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+  /* 耐久のある敵はHPゲージ */
+  if(e.hp < ENEMY_DEF[e.type].hp && ENEMY_DEF[e.type].hp > 1){
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(px + 1, py - 2.2 * pxU * 0.4, w - 2, 3);
+    ctx.fillStyle = '#ff8fa5';
+    ctx.fillRect(px + 1, py - 2.2 * pxU * 0.4, (w - 2) * (e.hp / ENEMY_DEF[e.type].hp), 3);
+  }
+}
+
+/* ================= メインループ ================= */
+let lastTs = 0, hudT = 0;
+function frame(ts){
+  requestAnimationFrame(frame);
+  if(!lastTs) lastTs = ts;
+  let dt = Math.min(0.033, (ts - lastTs) / 1000);
+  lastTs = ts;
+  if(shakeT > 0) shakeT -= dt;
+  if(running){
+    hudT += dt;
+    if(hudT > 0.1){ hudT = 0; updateHUD(); }
+    if(hitstopT > 0){ hitstopT -= dt; }
+    else {
+      const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+      const sdt = dt / steps;
+      for(let i = 0; i < steps; i++) update(sdt);
+    }
+  }
+  draw();
+}
+fitCanvas();
+refreshBestLine();
+requestAnimationFrame(frame);
+</script>
+<script>
+/* ================================================================
+   オンライン対戦（PeerJS / 同シード並走レース）
+   ホストがシードを決めて {t:'start', seed} を送り、2人が同じ縦穴を潜る。
+   進捗 {t:'prog'} を送り合い、先に落ちるか先に底(500m)到達で勝敗。
+================================================================ */
+const FG_PEER_PREFIX = 'playweb-fg-';
+const PEER_OPTS = { config: { iceServers: [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+] } };
+let peer = null, conn = null, isHost = false, roomCode = '', onlineClosing = false;
+let battleActive = false, resultShown = false, matchRecorded = false;
+let myOver = false, oppOver = false, myGoal = false, oppGoal = false;
+let oppDepth = 0, oppScore = 0, oppHp = 4, progT = 0, connTimer = null, heartbeatTimer = null;
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function genRoomCode(){ let c = ''; for(let i = 0; i < 6; i++) c += CODE_CHARS[(Math.random() * CODE_CHARS.length) | 0]; return c; }
+function peerAvailable(){ return typeof window.Peer !== 'undefined'; }
+function setOnlineStatus(html){ const el = $('onlineStatus'); if(el) el.innerHTML = html; }
+function onlineLoadError(){ setOnlineStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); }
+function setVsStatus(t){ const el = $('vsStatus'); if(el) el.textContent = t; }
+function armConnTimer(msg){ clearTimeout(connTimer); connTimer = setTimeout(() => { if(!battleActive) setOnlineStatus('<span class="err">' + msg + '</span>'); }, 25000); }
+function disarmConnTimer(){ clearTimeout(connTimer); }
+function startHeartbeat(){ stopHeartbeat(); heartbeatTimer = setInterval(() => netSend({ t: 'ping' }), 8000); }
+function stopHeartbeat(){ if(heartbeatTimer) clearInterval(heartbeatTimer); heartbeatTimer = null; }
+function netSend(obj){ if(conn && conn.open){ try{ conn.send(obj); }catch(e){} } }
+function netTick(dt){
+  progT -= dt;
+  if(progT <= 0 && battleActive && !resultShown){
+    progT = 0.15;
+    netSend({ t: 'prog', d: depthM(), s: curScore(), hp: Math.max(0, player.hp) });
+  }
+}
+function updateVsBar(){
+  $('oppInfo').textContent = '相手: ' + oppDepth + 'm / ' + oppScore.toLocaleString() + '点' + (oppOver ? '（落下）' : oppGoal ? '（底到達）' : '');
+  $('myVsInfo').textContent = 'あなた: ' + depthM() + 'm / ' + curScore().toLocaleString() + '点';
+  const H = 180 - 12;
+  $('gMe').style.top = (6 + clamp(depthM() / P.GOAL_M, 0, 1) * H) + 'px';
+  $('gOpp').style.top = (6 + clamp(oppDepth / P.GOAL_M, 0, 1) * H) + 'px';
+}
+function startBattle(seed, sendStart){
+  battleActive = true; resultShown = false; matchRecorded = false;
+  myOver = false; oppOver = false; myGoal = false; oppGoal = false;
+  oppDepth = 0; oppScore = 0; oppHp = 4; progT = 0;
+  hideOv();
+  resetRun(seed, 'online');
+  myGoal = false;
+  $('vsBar').classList.add('show');
+  $('goalGauge').classList.add('show');
+  setVsStatus('対戦開始！同じ縦穴を潜るレース');
+  updateVsBar();
+  if(sendStart) netSend({ t: 'start', seed: seed >>> 0 });
+  startHeartbeat();
+  netSend({ t: 'prog', d: 0, s: 0, hp: player.hp });
+}
+function decideBattle(){
+  if(resultShown) return null;
+  if(myGoal && oppGoal) return curScore() > oppScore ? 'win' : (curScore() < oppScore ? 'lose' : 'draw');
+  if(myGoal) return 'win';
+  if(oppGoal) return 'lose';
+  if(myOver && oppOver) return curScore() > oppScore ? 'win' : (curScore() < oppScore ? 'lose' : (depthM() > oppDepth ? 'win' : (depthM() < oppDepth ? 'lose' : 'draw')));
+  if(myOver) return 'lose';
+  if(oppOver) return 'win';
+  return null;
+}
+function showBattleResult(reason){
+  const res = decideBattle();
+  if(!res) return;
+  resultShown = true;
+  running = false;
+  const titles = { win: '🏆 勝利！', lose: '😢 敗北…', draw: '🤝 引き分け' };
+  $('battleTitle').textContent = titles[res];
+  $('battleStats').innerHTML =
+    'あなた: <b>' + curScore().toLocaleString() + '</b>点 ／ ' + depthM() + 'm' + (myGoal ? '（底到達）' : myOver ? '（落下）' : '') + '<br>' +
+    '相手: <b>' + oppScore.toLocaleString() + '</b>点 ／ ' + oppDepth + 'm' + (oppGoal ? '（底到達）' : oppOver ? '（落下）' : '') +
+    (reason ? '<br><span style="font-size:12px;color:#c9b8ff">' + reason + '</span>' : '');
+  $('battleWait').textContent = '';
+  $('hud').classList.remove('show');
+  showOv('battleOv');
+  if(!matchRecorded){
+    matchRecorded = true;
+    try { if(window.PWFriends && PWFriends.recordMatch) PWFriends.recordMatch(res, {}); } catch(e){}
+  }
+  if(res === 'win') sfx.goal();
+}
+function onMyBattleEnd(){
+  myOver = true;
+  myGoal = goalReached;
+  if(oppOver || oppGoal) showBattleResult();
+  else showBattleResult(); /* 自分が先に落ちたら即敗北 */
+}
+function handleNetData(msg){
+  if(!msg || typeof msg !== 'object') return;
+  if(msg.t === 'ping') return;
+  if(msg.t === 'hello'){
+    if(!isHost) return;
+    if(battleActive && !resultShown){ netSend({ t: 'prog', d: depthM(), s: curScore(), hp: Math.max(0, player.hp) }); return; }
+    startBattle((Math.random() * 0xffffffff) >>> 0, true);
+  }
+  else if(msg.t === 'start'){
+    if(isHost) return;
+    startBattle(msg.seed >>> 0, false);
+  }
+  else if(msg.t === 'prog'){
+    if(typeof msg.d === 'number') oppDepth = msg.d;
+    if(typeof msg.s === 'number') oppScore = msg.s;
+    if(typeof msg.hp === 'number') oppHp = msg.hp;
+    updateVsBar();
+  }
+  else if(msg.t === 'over'){
+    if(typeof msg.s === 'number') oppScore = msg.s;
+    if(typeof msg.d === 'number') oppDepth = msg.d;
+    oppOver = true;
+    updateVsBar();
+    if(battleActive) showBattleResult();
+  }
+  else if(msg.t === 'goal'){
+    if(typeof msg.s === 'number') oppScore = msg.s;
+    if(typeof msg.d === 'number') oppDepth = msg.d;
+    oppGoal = true;
+    updateVsBar();
+    if(battleActive) showBattleResult();
+  }
+  else if(msg.t === 'rematch'){
+    if(isHost && resultShown) startBattle((Math.random() * 0xffffffff) >>> 0, true);
+  }
+}
+function onNetDisconnected(){
+  if(onlineClosing) return;
+  if(battleActive && !resultShown){
+    /* 対戦中の切断: 相手の退出として勝敗を確定する（盤面レースのため再接続はしない） */
+    oppOver = true;
+    showBattleResult('相手との接続が切れました');
+    return;
+  }
+  if(conn) setOnlineStatus('<span class="err">相手との接続が切れました。</span>部屋を作り直すか、もう一度参加してください。');
+  conn = null;
+}
+function setupConn(c){
+  conn = c;
+  c.on('data', handleNetData);
+  c.on('close', () => { if(conn === c) onNetDisconnected(); });
+  c.on('error', () => { if(conn === c) onNetDisconnected(); });
+  c.on('open', () => {
+    disarmConnTimer();
+    if(!isHost){
+      netSend({ t: 'hello' });
+      setOnlineStatus('接続しました！ホストからの対戦開始を待っています…');
+    }
+  });
+  c.on('iceStateChanged', st => {
+    if(conn !== c) return;
+    if((st === 'failed' || st === 'disconnected') && !battleActive){
+      disarmConnTimer();
+      setOnlineStatus('<span class="err">接続を確立できませんでした。ネットワーク環境を変えてもう一度お試しください。</span>');
+    }
+  });
+}
+function teardownNet(){
+  onlineClosing = true;
+  stopHeartbeat();
+  disarmConnTimer();
+  try{ if(conn) conn.close(); }catch(e){}
+  try{ if(peer) peer.destroy(); }catch(e){}
+  conn = null; peer = null;
+  battleActive = false;
+  window.PW_ROOM_CODE = '';
+  $('fgRoomCode').textContent = '';
+  $('fgCodeWrap').classList.add('hidden');
+}
+function hostRoom(){
+  if(!peerAvailable()){ onlineLoadError(); return; }
+  teardownNet();
+  onlineClosing = false;
+  isHost = true;
+  roomCode = genRoomCode();
+  setOnlineStatus('部屋を作成中…');
+  try{ peer = new Peer(FG_PEER_PREFIX + roomCode, PEER_OPTS); }
+  catch(e){ setOnlineStatus('<span class="err">接続の作成に失敗しました。</span>'); return; }
+  const hostPeer = peer; let hostOpened = false;
+  setTimeout(() => {
+    if(peer === hostPeer && !hostOpened){
+      teardownNet(); onlineClosing = false;
+      setOnlineStatus('<span class="err">接続を確立できませんでした（部屋の作成がタイムアウトしました）。通信環境を確認してもう一度お試しください。</span>');
+    }
+  }, 15000);
+  peer.on('open', () => {
+    hostOpened = true;
+    window.PW_ROOM_CODE = roomCode;
+    $('fgRoomCode').textContent = roomCode;
+    $('fgCodeWrap').classList.remove('hidden');
+    setOnlineStatus('フレンドの参加を待っています…（オンラインはフレンド招待制です）');
+  });
+  peer.on('connection', c => {
+    setupConn(c);
+    setOnlineStatus('相手が接続しました。対戦の準備中…');
+    armConnTimer('相手との接続を確立できませんでした。相手にもう一度参加してもらうか、ネットワーク環境を変えてお試しください。');
+  });
+  peer.on('error', err => {
+    if(err && err.type === 'unavailable-id'){
+      setOnlineStatus('<span class="err">コードが重複しました。もう一度「部屋を作る」を押してください。</span>');
+    } else if(!battleActive){
+      setOnlineStatus('<span class="err">接続エラーが発生しました。</span>');
+    }
+  });
+  peer.on('disconnected', () => { try{ peer.reconnect(); }catch(e){} });
+}
+function joinRoom(){
+  if(!peerAvailable()){ onlineLoadError(); return; }
+  const code = ($('joinCode').value || '').trim().toUpperCase();
+  if(code.length !== 6){ setOnlineStatus('<span class="err">6文字のルームコードを入力してください。</span>'); return; }
+  teardownNet();
+  onlineClosing = false;
+  isHost = false;
+  roomCode = code;
+  setOnlineStatus('接続中…');
+  try{ peer = new Peer(undefined, PEER_OPTS); }
+  catch(e){ setOnlineStatus('<span class="err">接続の作成に失敗しました。</span>'); return; }
+  const joinPeer = peer;
+  const joinDeadline = Date.now() + 20000;
+  let joinPeerOpen = false;
+  const tryJoinConnect = () => {
+    armConnTimer('接続を確立できませんでした。コードが正しいか確認し、ネットワーク環境を変えてもう一度お試しください。');
+    const c = peer.connect(FG_PEER_PREFIX + code, { reliable: true });
+    setupConn(c);
+    c.on('open', () => { joinPeerOpen = true; });
+  };
+  peer.on('open', () => { joinPeerOpen = true; tryJoinConnect(); });
+  setTimeout(() => {
+    if(peer === joinPeer && !(conn && conn.open) && !battleActive && !joinPeerOpen){
+      teardownNet(); onlineClosing = false;
+      setOnlineStatus('<span class="err">接続を確立できませんでした（タイムアウト）。通信環境を確認してもう一度お試しください。</span>');
+    }
+  }, 15000);
+  peer.on('error', err => {
+    if(err && err.type === 'peer-unavailable'){
+      if(!(conn && conn.open) && Date.now() < joinDeadline){
+        setOnlineStatus('接続中…（部屋を探しています）');
+        setTimeout(() => { if(peer === joinPeer && !(conn && conn.open)) tryJoinConnect(); }, 1500);
+        return;
+      }
+      setOnlineStatus('<span class="err">部屋が見つかりませんでした。コードを確認してください。</span>');
+    } else if(!battleActive){
+      setOnlineStatus('<span class="err">接続エラーが発生しました。</span>');
+    }
+  });
+}
+function copyRoomCode(){
+  if(!roomCode) return;
+  const done = () => setOnlineStatus('コードをコピーしました。そのまま相手に送ってください。');
+  const fallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = roomCode; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); }catch(e){}
+    ta.remove(); done();
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(roomCode).then(done).catch(fallback);
+  else fallback();
+}
+
+/* ================= UI配線 ================= */
+function startSolo(){
+  ensureAudio();
+  hideOv();
+  teardownNet();
+  resetRun((Math.random() * 0xffffffff) >>> 0, 'solo');
+}
+$('startBtn').addEventListener('click', () => { sfx.click(); startSolo(); });
+$('retryBtn').addEventListener('click', () => { sfx.click(); startSolo(); });
+$('overTitleBtn').addEventListener('click', () => { sfx.click(); endRunToTitle(); });
+$('onlineBtn').addEventListener('click', () => {
+  ensureAudio(); sfx.click();
+  showOv('onlineOv');
+  if(!peerAvailable()) onlineLoadError();
+});
+$('hostBtn').addEventListener('click', () => { sfx.click(); hostRoom(); });
+$('joinBtn').addEventListener('click', () => { sfx.click(); joinRoom(); });
+$('copyCodeBtn').addEventListener('click', () => { sfx.click(); copyRoomCode(); });
+$('onlineBackBtn').addEventListener('click', () => { sfx.click(); if(!battleActive) teardownNet(); showOv('titleOv'); refreshBestLine(); });
+$('battleExitBtn').addEventListener('click', () => { sfx.click(); teardownNet(); $('vsBar').classList.remove('show'); $('goalGauge').classList.remove('show'); endRunToTitle(); });
+$('rematchBtn').addEventListener('click', () => {
+  sfx.click();
+  if(isHost) startBattle((Math.random() * 0xffffffff) >>> 0, true);
+  else { netSend({ t: 'rematch' }); $('battleWait').textContent = 'ホストの開始を待っています…'; }
+});
+function refreshSoundBtn(){ $('soundBtn').textContent = soundOn ? '🔊 サウンド: ON' : '🔇 サウンド: OFF'; }
+$('soundBtn').addEventListener('click', () => {
+  soundOn = !soundOn;
+  try{ localStorage.setItem('fallgunner_sound', soundOn ? '1' : '0'); }catch(e){}
+  refreshSoundBtn();
+  if(soundOn){ ensureAudio(); sfx.click(); }
+});
+refreshSoundBtn();
+/* 対戦中に自機が底へ着いた場合の勝敗確定（update から goal を検知した直後に呼ぶ） */
+setInterval(() => {
+  if(mode === 'online' && battleActive && !resultShown && goalReached){
+    myGoal = true;
+    showBattleResult();
+  }
+}, 250);
+</script>
+<script>window.PW_GAME='fallgunner';window.PW_JOIN_CFG={openers:[{click:'#onlineBtn'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>
+<script src="friends.js"></script>
+</body>
+</html>
