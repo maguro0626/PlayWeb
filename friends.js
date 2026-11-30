@@ -89,9 +89,10 @@
     starrhythm: { title: 'スターリズム',           file: 'starrhythm.html' },
     mofusen:    { title: 'にゃんこ小戦争',         file: 'mofusen.html' },
     knockback:  { title: 'ふっとばしアリーナ',     file: 'knockback.html' },
-    asmr:       { title: 'ASMR工房',               file: 'asmr.html' }
+    asmr:       { title: 'ASMR工房',               file: 'asmr.html' },
+    bandstudio: { title: 'みんなのバンドスタジオ', file: 'bandstudio.html' }
   };
-  var GAME_ORDER = ['tetris','suica','survivors','blockblast','minesweeper','reversi','shogi','majan','daihugou','hanahuda','uno','blockzushi','jump','caring','rpg','taiko','snake','starrhythm','mofusen','knockback','asmr'];
+  var GAME_ORDER = ['tetris','suica','survivors','blockblast','minesweeper','reversi','shogi','majan','daihugou','hanahuda','uno','blockzushi','jump','caring','rpg','taiko','snake','starrhythm','mofusen','knockback','asmr','bandstudio'];
   var PEER_OPTS = { config: { iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
