@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v173';
+const CACHE_NAME = 'game-platform-cache-v174';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -12,6 +12,9 @@ const RUNTIME_CACHE = 'game-platform-runtime-v1';
 // 画像だけで数十MBあり、更新のたびに全再ダウンロードが走っていた）。
 const urlsToCache = [
   'index.html',
+  'arcade.html',
+  'arcade_data.js',
+  'arcade_net.js',
   'friends.js',
   'account.js',
   'match.js',
