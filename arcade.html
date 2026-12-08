@@ -9,6 +9,7 @@
 <script src="account.js"></script>
 <script src="arcade_data.js"></script>
 <script src="arcade_net.js"></script>
+<script src="lib/pixi_loader.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { height:100%; overflow:hidden; overscroll-behavior:none; background:#070a16; }
@@ -35,15 +36,12 @@
   /* ── 下部ヒント ── */
   #hint { position:absolute; left:50%; bottom:calc(12px + env(safe-area-inset-bottom)); transform:translateX(-50%);
           border-radius:999px; padding:7px 16px; font-size:12.5px; white-space:nowrap; z-index:3; pointer-events:none; opacity:.92; }
-  /* ── 仮想スティック ── */
-  #stick { position:absolute; left:16px; bottom:calc(16px + env(safe-area-inset-bottom)); width:138px; height:138px; z-index:6;
-           border-radius:50%; border:2px solid rgba(255,255,255,.28); touch-action:none;
-           background:radial-gradient(circle at 50% 42%, rgba(70,84,140,.5), rgba(12,16,34,.62) 68%);
-           box-shadow:0 12px 30px rgba(0,0,0,.5), inset 0 2px 10px rgba(255,255,255,.14), inset 0 -10px 22px rgba(0,0,0,.45); }
-  #stickKnob { position:absolute; left:50%; top:50%; width:60px; height:60px; margin:-30px 0 0 -30px; border-radius:50%;
-               background:radial-gradient(circle at 38% 30%, #f8fafc, #94a3b8 55%, #475569);
-               box-shadow:0 6px 14px rgba(0,0,0,.55), inset 0 -4px 8px rgba(0,0,0,.3); pointer-events:none; }
-  #stick.on { border-color:rgba(253,224,71,.75); }
+  /* ── 仮想スティック（まじょさば式フローティング: 触れた場所に出る） ── */
+  #stickBase { position:fixed; width:110px; height:110px; border-radius:50%; border:2px solid rgba(200,190,255,.55);
+               background:rgba(90,80,200,.14); display:none; z-index:6; pointer-events:none; transform:translate(-50%,-50%); }
+  #stickKnob { position:fixed; width:48px; height:48px; border-radius:50%; display:none; z-index:6; pointer-events:none;
+               background:radial-gradient(circle at 35% 32%,#cfc6ff,#7c6cff); transform:translate(-50%,-50%);
+               box-shadow:0 4px 14px rgba(0,0,0,.5); }
   /* ── ミニマップ／ワープ ── */
   #mapBox { position:absolute; right:10px; bottom:calc(10px + env(safe-area-inset-bottom)); z-index:5;
             border-radius:16px; padding:8px; }
@@ -129,7 +127,6 @@
     #topbar #modePill { display:none; }
     .tbtn { min-width:40px; min-height:34px; padding:5px 9px; font-size:13px; }
     #exitBtn { font-size:12px; }
-    #stick { width:126px; height:126px; left:14px; }
     /* 縦持ちではタイトルピルを畳んで HUD を1行に収める（共通ヘッダーに arcade と出ている） */
     #topbar .title { display:none; }
     #exitBtn { font-size:0; padding:5px 8px; min-width:38px; }
@@ -147,8 +144,6 @@
   @media (max-height:520px) and (orientation: landscape) {
     #mapBox { transform:scale(.8); transform-origin:bottom right; }
     #memberPanel { max-height:calc(100% - 190px); }
-    #stick { width:118px; height:118px; }
-    #stickKnob { width:52px; height:52px; margin:-26px 0 0 -26px; }
     #hint { display:none; }
   }
 </style>
@@ -183,8 +178,9 @@
   <div class="mpNote">タップでその人の場所へカメラが移動します</div>
 </div>
 
-<div id="stick"><div id="stickKnob"></div></div>
-<div id="hint" class="glass">スティックで移動 ／ 台をタップすると台パネルが開くよ</div>
+<div id="vignette" style="position:absolute;inset:0;z-index:2;pointer-events:none;display:none;background:radial-gradient(ellipse at center, rgba(2,4,12,0) 42%, rgba(2,4,12,.34) 80%);"></div>
+<div id="stickBase"></div><div id="stickKnob"></div>
+<div id="hint" class="glass">画面を押したままドラッグで移動 ／ 台をタップすると台パネルが開くよ</div>
 
 <!-- 台パネル -->
 <div class="sheet" id="panel">
@@ -250,12 +246,19 @@ const byId = {}; MACHINES.forEach(m => byId[m.id] = m);
 const cornerByKey = {}; CORNERS.forEach(c => cornerByKey[c.key] = c);
 
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+let pixiApp = null;      // PixiJS(WebGL) が有効な間だけ入る（描画層の差し替え点）
+let frameDt = 0.016;     // 直近フレームの dt（パーティクル更新用）
 const mini = document.getElementById('mini'), mctx = mini.getContext('2d');
 let VW = 0, VH = 0, DPR = 1;
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
   VW = window.innerWidth; VH = window.innerHeight;
   cv.width = VW * DPR; cv.height = VH * DPR;
+  if (pixiApp) {
+    pixiApp.renderer.resolution = DPR;
+    pixiApp.renderer.resize(VW, VH);
+    if (window.PWPixiOnResize) window.PWPixiOnResize();
+  }
 }
 window.addEventListener('resize', resize); resize();
 const isPortrait = () => VH >= VW;
@@ -284,7 +287,7 @@ net.on('pos', p => {
   const o = others[p.id] || (others[p.id] = Object.assign({}, p));
   o.tx = p.x; o.ty = p.y; o.state = p.state; o.machineId = p.machineId; o.name = p.name; o.avatar = p.avatar; o.npc = p.npc;
 });
-net.on('seat', s => { refreshPanelIf(s.machineId); refreshMembers(); });
+net.on('seat', s => { refreshPanelIf(s.machineId); refreshMembers(); if (window.PWPixiFx) window.PWPixiFx.seatBurst(s.machineId); });
 net.on('stamp', s => { stampFx[s.id] = { stamp: s.stamp, until: Date.now() + 2200 }; });
 net.on('stats', s => { refreshPanelIf(s.machineId); });
 net.on('spectate', ev => {
@@ -303,44 +306,63 @@ function pushFeed(line) {
 }
 net.connect({ name: myName(), avatar: savedAvatar });
 
-/* ── 入力：仮想スティック＋キーボード ──
-   桜井原則: アナログスティックは「倒し量」も入力。倒し量で速度が変わり、
-   離せば短い惰性でピタッと止まる（加速・減速の手触りで重さを作る）。 */
-const stickEl = document.getElementById('stick'), knobEl = document.getElementById('stickKnob');
-const stick = { active: false, pid: null, x: 0, y: 0, mag: 0 };
-function stickVecFromEvent(e) {
-  const r = stickEl.getBoundingClientRect();
-  let dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
-  let dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+/* ── 入力：仮想スティック（まじょさば式フローティング）＋キーボード ──
+   survivors.html の実装に寄せた: キャンバスに触れた場所にベース(110px)が
+   出現し、ノブ(48px)は指から最大46pxまで追従、倒し量(dx,dy ∈ -1..1)が
+   そのまま移動入力になる。デッドゾーンは各軸0.12（元実装の判定と同じ）。
+   離すとベース/ノブは消える。速度への反映は arcade の移動モデル
+   （目標速度へ指数接近＝出だし素早く・離せば短い惰性で停止）に合わせ、
+   倒し量で最高速度が比例するアナログ仕様は維持する。
+   タップ（台の選択）は「短く・ほぼ動かさず離した」ときだけ発火させる。 */
+const stickBaseEl = document.getElementById('stickBase'), knobEl = document.getElementById('stickKnob');
+const JOY_MAX = 46, JOY_DEAD = 0.12;
+const joy = { active: false, pid: null, ox: 0, oy: 0, dx: 0, dy: 0 };
+let tapStart = null; // {x, y, t, wx, wy} 押した瞬間の画面/ワールド座標
+function joyShow(x, y) {
+  stickBaseEl.style.left = x + 'px'; stickBaseEl.style.top = y + 'px'; stickBaseEl.style.display = 'block';
+  knobEl.style.left = x + 'px'; knobEl.style.top = y + 'px'; knobEl.style.display = 'block';
+}
+function joyHide() { stickBaseEl.style.display = 'none'; knobEl.style.display = 'none'; }
+cv.addEventListener('pointerdown', e => {
+  poke();
+  if (joy.active) return;
+  joy.active = true; joy.pid = e.pointerId; joy.ox = e.clientX; joy.oy = e.clientY; joy.dx = 0; joy.dy = 0;
+  try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  joyShow(e.clientX, e.clientY);
+  const w = toWorld(e.clientX, e.clientY);
+  tapStart = { x: e.clientX, y: e.clientY, t: Date.now(), wx: w.x, wy: w.y };
+});
+cv.addEventListener('pointermove', e => {
+  if (!joy.active || e.pointerId !== joy.pid) return;
+  let dx = e.clientX - joy.ox, dy = e.clientY - joy.oy;
   const d = Math.hypot(dx, dy);
-  if (d > 1) { dx /= d; dy /= d; }
-  return { dx, dy, mag: Math.min(1, d) };
-}
-function applyStickVisual() {
-  const max = stickEl.clientWidth / 2 - 34;
-  knobEl.style.transform = 'translate(' + (stick.x * max) + 'px,' + (stick.y * max) + 'px)';
-  stickEl.classList.toggle('on', stick.mag > 0.18);
-}
-stickEl.addEventListener('pointerdown', e => {
-  e.preventDefault();
-  stick.active = true; stick.pid = e.pointerId;
-  try { stickEl.setPointerCapture(e.pointerId); } catch (err) {}
-  const v = stickVecFromEvent(e); stick.x = v.dx; stick.y = v.dy; stick.mag = v.mag;
-  applyStickVisual(); poke();
+  if (d > JOY_MAX) { dx = dx / d * JOY_MAX; dy = dy / d * JOY_MAX; }
+  joy.dx = dx / JOY_MAX; joy.dy = dy / JOY_MAX;
+  knobEl.style.left = (joy.ox + dx) + 'px'; knobEl.style.top = (joy.oy + dy) + 'px';
 });
-stickEl.addEventListener('pointermove', e => {
-  if (!stick.active || e.pointerId !== stick.pid) return;
-  e.preventDefault();
-  const v = stickVecFromEvent(e); stick.x = v.dx; stick.y = v.dy; stick.mag = v.mag;
-  applyStickVisual();
-});
-function stickEnd(e) {
-  if (e.pointerId !== stick.pid) return;
-  stick.active = false; stick.pid = null; stick.x = stick.y = stick.mag = 0;
-  knobEl.style.transform = ''; stickEl.classList.remove('on');
+function joyEnd(e) {
+  if (!joy.active || e.pointerId !== joy.pid) return;
+  joy.active = false; joy.pid = null; joy.dx = 0; joy.dy = 0;
+  joyHide();
+  /* タップ判定: 500ms以内・移動12px未満なら台の選択として扱う */
+  if (tapStart && Date.now() - tapStart.t < 500 &&
+      Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 12) {
+    tapSelect(tapStart.wx, tapStart.wy);
+  }
+  tapStart = null;
 }
-stickEl.addEventListener('pointerup', stickEnd);
-stickEl.addEventListener('pointercancel', stickEnd);
+cv.addEventListener('pointerup', joyEnd);
+cv.addEventListener('pointercancel', joyEnd);
+function tapSelect(wx, wy) {
+  for (const m of MACHINES) {
+    if (Math.abs(wx - m.x) < 82 && wy > m.y - 112 && wy < m.y + 96) { openPanel(m); return; }
+  }
+  const shelf = newShelfItems();
+  for (const it of shelf) {
+    if (Math.abs(wx - it.x) < 66 && Math.abs(wy - it.y) < 96) { openPanel(it.m); return; }
+  }
+  /* 床タップでは何も起きない（移動はスティック専用） */
+}
 
 const keys = {};
 window.addEventListener('keydown', e => {
@@ -350,11 +372,19 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
 function inputVec() {
   let x = 0, y = 0, mag = 0;
-  if (stick.active && stick.mag > 0.18) { x = stick.x; y = stick.y; mag = Math.max(0, (stick.mag - 0.18) / 0.82); }
+  /* まじょさば式: デッドゾーンは各軸0.12。倒し量の長さをデッドゾーン分
+     差し引いて再スケールし、方向は倒した向きそのまま（アナログ） */
+  if (joy.active && (Math.abs(joy.dx) > JOY_DEAD || Math.abs(joy.dy) > JOY_DEAD)) {
+    const len = Math.hypot(joy.dx, joy.dy);
+    if (len > JOY_DEAD) {
+      const m = Math.min(1, (len - JOY_DEAD) / (1 - JOY_DEAD));
+      x = joy.dx / len; y = joy.dy / len; mag = m;
+    }
+  }
   let kx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
   let ky = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
   if (kx || ky) { const d = Math.hypot(kx, ky); x = kx / d; y = ky / d; mag = 1; }
-  if (mag > 0) { const d = Math.hypot(x, y) || 1; return { x: x / d, y: y / d, mag: Math.min(1, mag) }; }
+  if (mag > 0) return { x, y, mag: Math.min(1, mag) };
   return { x: 0, y: 0, mag: 0 };
 }
 function poke() { me.lastAct = Date.now(); me.afk = false; focus = null; }
@@ -368,18 +398,7 @@ function viewScale() {
 }
 function fs(px) { return px / viewScale(); }          // 画面px基準の文字サイズ（ズームに依らず読める大きさに）
 function toWorld(sx, sy) { const s = viewScale(); return { x: cam.x + (sx - VW / 2) / s, y: cam.y + (sy - VH / 2) / s }; }
-cv.addEventListener('pointerdown', e => {
-  poke();
-  const w = toWorld(e.clientX, e.clientY);
-  for (const m of MACHINES) {
-    if (Math.abs(w.x - m.x) < 82 && w.y > m.y - 112 && w.y < m.y + 96) { openPanel(m); return; }
-  }
-  const shelf = newShelfItems();
-  for (const it of shelf) {
-    if (Math.abs(w.x - it.x) < 66 && Math.abs(w.y - it.y) < 96) { openPanel(it.m); return; }
-  }
-  /* 床タップでは何も起きない（移動はスティック専用） */
-});
+/* タップ選択はスティック側（joyEnd のタップ判定 → tapSelect）に統合済み */
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 function newShelfItems() {
   const s = window.PW_ARCADE_NEW_SHELF;
@@ -637,6 +656,7 @@ function step(dt) {
   const gy = cyMin > cyMax ? WORLD.h / 2 : clamp(typ, cyMin, cyMax);
   const ck = Math.min(1, dt * 5);
   cam.x += (gx - cam.x) * ck; cam.y += (gy - cam.y) * ck;
+  frameDt = dt;
   draw();
   requestAnimationFrame(loop);
 }
@@ -644,6 +664,10 @@ let lastT = performance.now();
 function loop(t) { const dt = Math.min(0.05, (t - lastT) / 1000); lastT = t; step(dt); }
 
 function draw() {
+  if (pixiApp) { drawPixi(); drawMini(); return; }
+  draw2D();
+}
+function draw2D() {
   const s = viewScale();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.fillStyle = '#070a16'; ctx.fillRect(0, 0, VW, VH);
@@ -864,10 +888,491 @@ function drawMini() {
   mctx.strokeStyle = 'rgba(255,255,255,.7)'; mctx.lineWidth = 1;
   mctx.strokeRect((cam.x - VW / 2 / viewScale()) * sx, (cam.y - VH / 2 / viewScale()) * sy, VW / viewScale() * sx, VH / viewScale() * sy);
 }
+/* ============================================================
+   PixiJS（WebGL）描画層 ― v177
+   ------------------------------------------------------------
+   ワールド描画（床・台・アバター・ラベル・エフェクト）を Pixi に移行。
+   ・Pixi 本体は lib/pixi_loader.js が分割 base64 から復元して読み込む
+   ・WebGL が使えない／読込に失敗した場合は従来の Canvas2D 描画
+     （draw2D 以下）にそのまま落ちる二重実装
+   ・Pixi のキャンバスは #cv の上に重ねる別キャンバス（pointer-events:
+     none）。入力は従来どおり #cv 側のリスナーで受ける
+   ・HUD・パネル類は DOM のまま（ここでは触らない）
+   ============================================================ */
+let PXI = null;
+let camScaleC = null, camPanC = null, floorLayer = null, cabinetsLayer = null,
+    avatarsLayer = null, labelsLayer = null, fxLayer = null, screenLayer = null;
+let glowTex = null, vignetteSprite = null;
+let APP = null, floorBakedTex = null; // 床は静的レイヤーを RenderTexture に焼いて1枚化する（描画負荷対策）
+let pixiCabs = [], pixiAvatars = new Map(), neonPulse = [];
+let lastSignFs = 0, sparkleT = 0;
+const particles = [], particlePool = [];
+
+function hexInt(hex) { return parseInt(String(hex).slice(1), 16); }
+function shadeInt(hex, f) {
+  const n = parseInt(String(hex).slice(1), 16);
+  const r = clamp(Math.round(((n >> 16) & 255) * f), 0, 255),
+        g = clamp(Math.round(((n >> 8) & 255) * f), 0, 255),
+        b = clamp(Math.round((n & 255) * f), 0, 255);
+  return (r << 16) | (g << 8) | b;
+}
+function pText(str, size, fill, weight) {
+  const t = new PXI.Text(str, { fontFamily: '"Hiragino Maru Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif', fontSize: size, fontWeight: weight || '700', fill: fill });
+  t.resolution = DPR;
+  return t;
+}
+function makeGlowTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 2, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,.85)'); gr.addColorStop(0.4, 'rgba(255,255,255,.28)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  return PXI.Texture.from(c);
+}
+function makeVignetteTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(128, 128, 100, 128, 128, 190);
+  gr.addColorStop(0, 'rgba(2,4,12,0)'); gr.addColorStop(1, 'rgba(2,4,12,.34)');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  return PXI.Texture.from(c);
+}
+
+/* ── 床 ── */
+function buildFloorP() {
+  if (floorLayer) { const old = floorLayer; camPanC.removeChild(old); old.destroy({ children: true }); }
+  if (floorBakedTex) { floorBakedTex.destroy(); floorBakedTex = null; }
+  floorLayer = new PXI.Container(); camPanC.addChildAt(floorLayer, 0);
+  neonPulse = [];
+  const st = new PXI.Container(); // 静的部品の受け皿（最後に RenderTexture へ焼く）
+  const G = new PXI.Graphics();
+  G.beginFill(0x161c31); G.drawRect(0, 0, WORLD.w, WORLD.h); G.endFill();
+  G.lineStyle(2, 0xffffff, 0.04);
+  for (let gx = 0; gx <= WORLD.w; gx += 128) { G.moveTo(gx, 0); G.lineTo(gx, WORLD.h); }
+  for (let gy = 0; gy <= WORLD.h; gy += 128) { G.moveTo(0, gy); G.lineTo(WORLD.w, gy); }
+  /* 通路 */
+  G.lineStyle(0); G.beginFill(0x788cc8, 0.10);
+  G.drawRect(0, 626, WORLD.w, 38); G.drawRect(838, 0, 36, WORLD.h); G.drawRect(1646, 0, 36, WORLD.h);
+  G.drawRect(1150, 1100, 250, WORLD.h - 1100); G.endFill();
+  G.beginFill(0xb4c8ff, 0.20);
+  for (let dx = 0; dx < WORLD.w; dx += 30) G.drawRect(dx, 644, 14, 2);
+  for (let dy = 0; dy < WORLD.h; dy += 30) { G.drawRect(855, dy, 2, 14); G.drawRect(1663, dy, 2, 14); }
+  G.endFill();
+  st.addChild(G);
+  /* 通路のほのかな光（床の反射感） */
+  [[1280, 645, 1500, 190], [856, 720, 300, 900], [1664, 720, 300, 900]].forEach(z => {
+    const sp = new PXI.Sprite(glowTex);
+    sp.anchor.set(0.5); sp.position.set(z[0], z[1]); sp.width = z[2]; sp.height = z[3];
+    sp.tint = 0x8fb4ff; sp.alpha = 0.05; sp.blendMode = PXI.BLEND_MODES.ADD;
+    st.addChild(sp);
+  });
+  /* コーナー */
+  CORNERS.forEach(c => {
+    const col = hexInt(c.color);
+    const cg = new PXI.Graphics();
+    cg.lineStyle(3, col, 0.85); cg.beginFill(col, 0.13); cg.drawRoundedRect(c.x, c.y, c.w, c.h, 26); cg.endFill();
+    cg.lineStyle(2, col, 0.30); cg.beginFill(0x000000, 0); cg.drawRoundedRect(c.x + 11, c.y + 11, c.w - 22, c.h - 22, 18); cg.endFill();
+    st.addChild(cg);
+    const ghost = pText(c.icon, 190, 0xffffff);
+    ghost.anchor.set(0.5); ghost.position.set(c.x + c.w / 2, c.y + c.h / 2); ghost.alpha = 0.055;
+    st.addChild(ghost);
+    /* 看板プレート */
+    const label = c.icon + ' ' + c.name;
+    const lt = pText(label, fs(14.5), 0xffffff, '700');
+    const tw = lt.width;
+    const pg = new PXI.Graphics();
+    pg.lineStyle(1.6, col, 1); pg.beginFill(0x080b18, 0.88);
+    pg.drawRoundedRect(c.x + 18, c.y + 15, tw + 26, fs(14.5) + 17, 9); pg.endFill();
+    st.addChild(pg);
+    lt.position.set(c.x + 31, c.y + 15 + 3);
+    st.addChild(lt);
+  });
+  lastSignFs = fs(14.5);
+  /* 入口ネオン */
+  const ng = new PXI.Graphics();
+  ng.lineStyle(2, 0x22d3ee, 1); ng.beginFill(0x061422, 0.92); ng.drawRoundedRect(1030, 1316, 490, 58, 12); ng.endFill();
+  st.addChild(ng);
+  [[1160, 1345, 0x22d3ee], [1390, 1345, 0xf0abfc]].forEach(z => {
+    const sp = new PXI.Sprite(glowTex);
+    sp.anchor.set(0.5); sp.position.set(z[0], z[1]); sp.width = 300; sp.height = 110;
+    sp.tint = z[2]; sp.alpha = 0.3; sp.blendMode = PXI.BLEND_MODES.ADD;
+    floorLayer.addChild(sp); neonPulse.push(sp);
+  });
+  const nt = pText('✦ GAME CENTER ✦', fs(21), 0xa5f3fc, '900');
+  nt.anchor.set(0.5, 0); nt.position.set(1275, 1316 + 12);
+  st.addChild(nt);
+  const dg = new PXI.Graphics();
+  dg.beginFill(0x0ea5e9); dg.drawRoundedRect(1155, 1392, 240, 40, 10); dg.endFill();
+  st.addChild(dg);
+  const dt2 = pText('🚪 入口', fs(13.5), 0xffffff, '700');
+  dt2.anchor.set(0.5, 0); dt2.position.set(1275, 1392 + 7);
+  st.addChild(dt2);
+  /* 静的床を1枚のテクスチャに焼く（毎フレームのベクタ描画を排除） */
+  const rt = PXI.RenderTexture.create({ width: WORLD.w, height: WORLD.h, resolution: Math.min(DPR, 1.5) });
+  APP.renderer.render(st, { renderTexture: rt });
+  floorBakedTex = rt;
+  floorLayer.addChildAt(new PXI.Sprite(rt), 0);
+  st.destroy({ children: true });
+}
+
+/* ── 筐体 ── */
+function buildCabinetP(m, x, y, mini) {
+  const w = mini ? 108 : 140, h = mini ? 100 : 124;
+  const [c1, c2] = gradColors(m.grad);
+  const col1 = hexInt(c1), col2 = hexInt(c2);
+  const root = new PXI.Container(); root.position.set(x, y); root.zIndex = y;
+  /* 画面の光だまり（床への反射） */
+  const pool = new PXI.Sprite(glowTex);
+  pool.anchor.set(0.5); pool.position.set(0, 26); pool.width = 200; pool.height = 104;
+  pool.tint = col1; pool.alpha = 0.16; pool.blendMode = PXI.BLEND_MODES.ADD;
+  root.addChild(pool);
+  const G = new PXI.Graphics();
+  /* 影＋本体 */
+  G.beginFill(0x000000, 0.42); G.drawRoundedRect(-w / 2 + 6, -h / 2 + 10, w, h, 16); G.endFill();
+  G.beginFill(shadeInt(c2, 0.72)); G.drawRoundedRect(-w / 2, -h / 2, w, h, 16); G.endFill();
+  G.beginFill(col1, 0.92); G.drawRoundedRect(-w / 2, -h / 2, w, h * 0.62, 16); G.endFill();
+  G.lineStyle(2, 0xffffff, 0.28); G.beginFill(0x000000, 0); G.drawRoundedRect(-w / 2 + 2.5, -h / 2 + 2.5, w - 5, h - 5, 13); G.endFill();
+  /* マーキー */
+  G.lineStyle(0); G.beginFill(0xffffff, 0.24); G.drawRoundedRect(-w / 2 + 6, -h / 2 + 6, w - 12, 27, 8); G.endFill();
+  /* 画面 */
+  G.beginFill(0x0a1128); G.drawRoundedRect(-w / 2 + 12, -h / 2 + 38, w - 24, 52, 8); G.endFill();
+  G.beginFill(0x24356e, 0.55); G.drawRoundedRect(-w / 2 + 12, -h / 2 + 38, w - 24, 22, 8); G.endFill();
+  G.lineStyle(1.6, col1, 0.75); G.beginFill(0x000000, 0); G.drawRoundedRect(-w / 2 + 12, -h / 2 + 38, w - 24, 52, 8); G.endFill();
+  G.lineStyle(0); G.beginFill(0xffffff, 0.05);
+  for (let ly = -h / 2 + 46; ly < -h / 2 + 88; ly += 7) G.drawRect(-w / 2 + 14, ly, w - 28, 1);
+  G.endFill();
+  /* 操作パネル＋ボタン＋コイン口 */
+  G.beginFill(0x000000, 0.38); G.drawRoundedRect(-w / 2 + 12, h / 2 - 24, w - 24, 15, 7); G.endFill();
+  [0xf87171, 0xfacc15, 0x4ade80].forEach((bc, i) => {
+    G.beginFill(bc); G.drawCircle(-w / 2 + 30 + i * 17, h / 2 - 16.5, 4.4); G.endFill();
+    G.beginFill(0xffffff, 0.5); G.drawCircle(-w / 2 + 28.5 + i * 17, h / 2 - 18.5, 1.5); G.endFill();
+  });
+  G.beginFill(0xd4d4d8); G.drawRoundedRect(w / 2 - 26, h / 2 - 21, 5, 10, 2); G.endFill();
+  /* 静的ボディは筐体ごとに1枚へ焼く（ベクタ形状の毎フレーム描画を排除） */
+  const holder = new PXI.Container();
+  holder.addChild(G);
+  holder.position.set(w / 2 + 8, h / 2 + 8);
+  const crt = PXI.RenderTexture.create({ width: w + 16, height: h + 16, resolution: Math.min(DPR, 1.5) });
+  APP.renderer.render(holder, { renderTexture: crt });
+  const bodySpr = new PXI.Sprite(crt);
+  bodySpr.anchor.set(0.5);
+  root.addChild(bodySpr);
+  holder.destroy({ children: true });
+  /* 画面グロー＋絵文字（発光） */
+  const scrGlow = new PXI.Sprite(glowTex);
+  scrGlow.anchor.set(0.5); scrGlow.position.set(0, -h / 2 + 64); scrGlow.width = 96; scrGlow.height = 64;
+  scrGlow.tint = col1; scrGlow.alpha = 0.45; scrGlow.blendMode = PXI.BLEND_MODES.ADD;
+  root.addChild(scrGlow);
+  const em = pText(m.emoji, mini ? 28 : 34, 0xffffff);
+  em.anchor.set(0.5); em.position.set(0, -h / 2 + 64);
+  root.addChild(em);
+  /* タイトル */
+  const tt = pText(m.title, mini ? 12.5 : 14.5, 0xffffff, '800');
+  tt.anchor.set(0.5, 0); tt.position.set(m.isNew && !mini ? -8 : 0, -h / 2 + 10);
+  root.addChild(tt);
+  if (m.isNew && !mini) {
+    const nb = new PXI.Graphics();
+    nb.beginFill(0xef4444); nb.drawRoundedRect(w / 2 - 46, -h / 2 + 9, 38, 18, 6); nb.endFill();
+    root.addChild(nb);
+    const nt2 = pText('NEW', 11.5, 0xffffff, '800');
+    nt2.anchor.set(0.5, 0); nt2.position.set(w / 2 - 27, -h / 2 + 12);
+    root.addChild(nt2);
+  }
+  /* 状態ランプ（グロー付き） */
+  const lampGlow = new PXI.Sprite(glowTex);
+  lampGlow.anchor.set(0.5); lampGlow.position.set(-w / 2 + 15, -h / 2 + 19);
+  lampGlow.width = 36; lampGlow.height = 36; lampGlow.alpha = 0.55; lampGlow.blendMode = PXI.BLEND_MODES.ADD;
+  root.addChild(lampGlow);
+  const lampG = new PXI.Graphics();
+  root.addChild(lampG);
+  /* 椅子（空席時のみ） */
+  const chair = new PXI.Graphics();
+  chair.beginFill(0x000000, 0.3); chair.drawEllipse(0, h / 2 + 26, 27, 7); chair.endFill();
+  chair.beginFill(0x46536f); chair.drawRoundedRect(-23, h / 2 - 2, 46, 9, 5); chair.endFill();
+  chair.beginFill(0x39496a); chair.drawRoundedRect(-23, h / 2 + 8, 46, 13, 6); chair.endFill();
+  root.addChild(chair);
+  /* 選択アウトライン */
+  const outline = new PXI.Graphics();
+  outline.lineStyle(3.5, 0xfde68a, 1); outline.beginFill(0x000000, 0); outline.drawRoundedRect(-w / 2, -h / 2, w, h, 16); outline.endFill();
+  outline.visible = false;
+  root.addChild(outline);
+  cabinetsLayer.addChild(root);
+  const cab = { m, root, lampG, lampGlow, chair, pool, scrGlow, outline, lampCol: -1, lx: -w / 2 + 15, ly: -h / 2 + 19 };
+  pixiCabs.push(cab);
+  return cab;
+}
+function buildCabinetsP() {
+  cabinetsLayer.sortableChildren = true;
+  MACHINES.slice().sort((a, b) => a.y - b.y).forEach(m => buildCabinetP(m, m.x, m.y, false));
+  newShelfItems().forEach(it => buildCabinetP(it.m, it.x, it.y, true));
+}
+function drawLampP(cab, col) {
+  if (cab.lampCol === col) return;
+  cab.lampCol = col;
+  cab.lampG.clear();
+  cab.lampG.beginFill(col); cab.lampG.drawCircle(cab.lx, cab.ly, 5.5); cab.lampG.endFill();
+  cab.lampGlow.tint = col;
+}
+
+/* ── アバター ── */
+function buildAvatarP(p) {
+  const root = new PXI.Container();
+  const shadowG = new PXI.Graphics();
+  shadowG.beginFill(0x000000, 0.34); shadowG.drawEllipse(0, 17, 18, 6.5); shadowG.endFill();
+  root.addChild(shadowG);
+  const ringG = new PXI.Graphics();
+  ringG.lineStyle(3, 0xfde68a, 1); ringG.drawEllipse(0, 16, 23, 8.5);
+  ringG.visible = !!p.me;
+  root.addChild(ringG);
+  const footL = new PXI.Graphics(), footR = new PXI.Graphics();
+  [footL, footR].forEach(f => { f.beginFill(0x2f3648); f.drawEllipse(0, 21, 5.5, 3.6); f.endFill(); root.addChild(f); });
+  const bodyG = new PXI.Graphics();
+  root.addChild(bodyG);
+  const headG = new PXI.Graphics();
+  headG.beginFill(0xfad3a1); headG.drawCircle(0, -17, 15); headG.endFill();
+  root.addChild(headG);
+  const hairG = new PXI.Graphics();
+  root.addChild(hairG);
+  const eyesC = new PXI.Container();
+  const eyeG = new PXI.Graphics();
+  eyeG.beginFill(0x26221f); eyeG.drawCircle(-5, -16, 1.9); eyeG.drawCircle(5, -16, 1.9); eyeG.endFill();
+  eyeG.beginFill(0xe67878, 0.4); eyeG.drawCircle(-9.5, -11.5, 2.6); eyeG.drawCircle(9.5, -11.5, 2.6); eyeG.endFill();
+  eyesC.addChild(eyeG);
+  root.addChild(eyesC);
+  /* ラベル（画面px空間: labelsLayer 側で 1/viewScale にスケール） */
+  const label = new PXI.Container();
+  const lBg = new PXI.Graphics(); label.addChild(lBg);
+  const lTxt = pText('', 12.5, 0xffffff, '700'); lTxt.anchor.set(0.5, 1); lTxt.position.y = -46; label.addChild(lTxt);
+  const lMark = pText('▼', 11, 0xfde047); lMark.anchor.set(0.5, 1); lMark.visible = false; label.addChild(lMark);
+  const lIcon = pText('', 12, 0xffffff); lIcon.anchor.set(0.5, 1); lIcon.position.y = -46; label.addChild(lIcon);
+  const bubble = new PXI.Container();
+  const bBg = new PXI.Graphics();
+  bBg.beginFill(0xffffff, 0.96); bBg.drawRoundedRect(12, -93, 30, 27, 9); bBg.endFill();
+  bubble.addChild(bBg);
+  const bTxt = pText('', 17, 0xffffff); bTxt.anchor.set(0.5); bTxt.position.set(27, -79.5); bubble.addChild(bTxt);
+  bubble.visible = false;
+  label.addChild(bubble);
+  const A = { root, label, shadowG, ringG, footL, footR, bodyG, hairG, eyesC, lBg, lTxt, lMark, lIcon, bubble, bTxt, avKey: '', labelKey: '', stampKey: '' };
+  paintAvatarP(A, p);
+  return A;
+}
+function paintAvatarP(A, p) {
+  const a = p.avatar || { hair: 0, body: 1, style: 0 };
+  const key = (a.hair || 0) + '-' + (a.body || 0) + '-' + (a.style || 0) + '-' + (a.npc ? 1 : 0);
+  if (A.avKey === key) return;
+  A.avKey = key;
+  const bodyC = a.npc ? AV.npcBodyColors[(a.body || 0) % AV.npcBodyColors.length] : AV.bodyColors[(a.body || 0) % AV.bodyColors.length];
+  const hairC = AV.hairColors[(a.hair || 0) % AV.hairColors.length];
+  const bInt = hexInt(bodyC), hInt = hexInt(hairC);
+  A.bodyG.clear();
+  A.bodyG.lineStyle(1.6, 0x000000, 0.22); A.bodyG.beginFill(shadeInt(bodyC, 1.02)); A.bodyG.drawRoundedRect(-15, -4, 30, 26, 11); A.bodyG.endFill();
+  A.bodyG.lineStyle(0); A.bodyG.beginFill(bInt, 0.55); A.bodyG.drawRoundedRect(-15, -4, 30, 13, 11); A.bodyG.endFill();
+  A.bodyG.beginFill(0xffffff, 0.28); A.bodyG.drawRoundedRect(-15, 8, 30, 4.5, 2); A.bodyG.endFill();
+  A.hairG.clear();
+  A.hairG.beginFill(hInt);
+  const style = AV.hairStyles[a.style || 0] || 'normal';
+  if (style === 'cap') {
+    A.hairG.moveTo(0, -20); A.hairG.arc(0, -20, 15.5, Math.PI, 0); A.hairG.lineTo(0, -20); A.hairG.closePath();
+    A.hairG.drawRoundedRect(-1, -37, 27, 7, 3);
+  } else if (style === 'twin') {
+    A.hairG.moveTo(0, -22); A.hairG.arc(0, -22, 15, Math.PI * 0.95, Math.PI * 2.05); A.hairG.lineTo(0, -22); A.hairG.closePath();
+    A.hairG.drawCircle(-16.5, -12, 6.2); A.hairG.drawCircle(16.5, -12, 6.2);
+  } else if (style === 'mohawk') {
+    A.hairG.drawRoundedRect(-3.5, -37, 7, 16, 3);
+  } else {
+    A.hairG.moveTo(0, -21); A.hairG.arc(0, -21, 15, Math.PI * 0.9, Math.PI * 2.1); A.hairG.lineTo(0, -21); A.hairG.closePath();
+  }
+  A.hairG.endFill();
+  A.hairG.lineStyle(2, 0xffffff, 0.35); A.hairG.arc(0, -21, 12.5, Math.PI * 1.15, Math.PI * 1.55);
+}
+function updateLabelP(A, p) {
+  const stIcon = p.state === 'sit' || p.machineId ? '🎮' : p.state === 'afk' ? '💤' : '';
+  const key = (p.name || '') + '|' + (p.npc ? 1 : 0) + '|' + (p.me ? 1 : 0) + '|' + stIcon;
+  if (A.labelKey !== key) {
+    A.labelKey = key;
+    const label = (p.npc ? 'NPC ' : '') + (p.name || '');
+    A.lTxt.text = label;
+    const w = A.lTxt.width + 13;
+    A.lBg.clear();
+    A.lBg.lineStyle(1.2, p.me ? 0xfde68a : 0xffffff, p.me ? 1 : 0.35);
+    A.lBg.beginFill(p.me ? 0x925e0a : p.npc ? 0x343a48 : 0x0a0e1e, p.me ? 0.92 : 0.9);
+    A.lBg.drawRoundedRect(-w / 2, -63.5, w, 21.5, 10.75); A.lBg.endFill();
+    A.lIcon.text = stIcon;
+    A.lIcon.position.x = w / 2 + 9;
+    A.lMark.visible = !!p.me;
+  }
+  A.lMark.position.y = -67.5 + Math.sin(Date.now() / 280) * 2.4;
+  /* スタンプ吹き出し */
+  const fx = stampFx[p.id];
+  const on = !!(fx && fx.until > Date.now());
+  A.bubble.visible = on;
+  if (on && A.stampKey !== fx.stamp) { A.stampKey = fx.stamp; A.bTxt.text = fx.stamp; }
+}
+function syncAvatarsP(folks) {
+  const seen = new Set();
+  const sc = 1 / viewScale();
+  folks.forEach(p => {
+    seen.add(p.id);
+    let A = pixiAvatars.get(p.id);
+    if (!A) {
+      A = buildAvatarP(p);
+      pixiAvatars.set(p.id, A);
+      avatarsLayer.addChild(A.root);
+      labelsLayer.addChild(A.label);
+    }
+    paintAvatarP(A, p);
+    const walking = p.state === 'walk';
+    const bob = walking ? Math.abs(Math.sin(p.walkPh || 0)) * 4.5 : Math.sin(Date.now() / 620 + (p.x % 7)) * 1.3;
+    A.root.position.set(p.x, p.y - bob);
+    A.root.zIndex = p.y;
+    A.shadowG.position.y = bob;
+    A.ringG.position.y = bob * 0.4;
+    const stepA = walking ? Math.sin(p.walkPh || 0) * 7 : 0;
+    A.footL.position.x = -7 + stepA;
+    A.footR.position.x = 7 - stepA;
+    A.eyesC.position.x = (p.face || 1) * 1.8;
+    A.label.position.set(p.x, p.y);
+    A.label.scale.set(sc);
+    updateLabelP(A, p);
+  });
+  for (const [id, A] of Array.from(pixiAvatars)) {
+    if (!seen.has(id)) {
+      avatarsLayer.removeChild(A.root);
+      labelsLayer.removeChild(A.label);
+      A.root.destroy({ children: true });
+      A.label.destroy({ children: true });
+      pixiAvatars.delete(id);
+    }
+  }
+}
+
+/* ── パーティクル ── */
+function spawnP(x, y, tint, opt) {
+  let s = particlePool.pop();
+  if (!s) {
+    if (particles.length >= 110) return;
+    s = new PXI.Sprite(glowTex);
+    s.anchor.set(0.5); s.blendMode = PXI.BLEND_MODES.ADD;
+    fxLayer.addChild(s);
+  }
+  s.visible = true;
+  s.position.set(x, y);
+  s.tint = tint;
+  particles.push({ s, vx: opt.vx || 0, vy: opt.vy || 0, life: 0, ttl: opt.ttl || 0.9, size: opt.size || 10, grav: opt.grav || 0, alpha: opt.alpha || 0.8 });
+}
+function burstP(x, y, tint, n, power) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = 30 + Math.random() * (power || 140);
+    spawnP(x, y, tint, { vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30, ttl: 0.5 + Math.random() * 0.55, size: 6 + Math.random() * 9, grav: 90, alpha: 0.85 });
+  }
+}
+function updateParticlesP() {
+  const dt = frameDt;
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const q = particles[i];
+    q.life += dt;
+    if (q.life >= q.ttl) {
+      q.s.visible = false;
+      particles.splice(i, 1);
+      particlePool.push(q.s);
+      continue;
+    }
+    q.vy += q.grav * dt;
+    q.s.position.x += q.vx * dt;
+    q.s.position.y += q.vy * dt;
+    const r = q.life / q.ttl;
+    q.s.alpha = q.alpha * (1 - r);
+    const sz = q.size * (0.6 + 0.4 * (1 - r));
+    q.s.width = sz * 2; q.s.height = sz * 2;
+  }
+}
+
+/* ── Pixi 描画メイン ── */
+function drawPixi() {
+  const s = viewScale();
+  camScaleC.position.set(VW / 2, VH / 2);
+  camScaleC.scale.set(s, s);
+  camPanC.position.set(-cam.x, -cam.y);
+  const now = Date.now();
+  for (const cab of pixiCabs) {
+    const seat = net.seats()[cab.m.id] || { status: 'empty', occupants: [] };
+    const occupied = seat.occupants.length > 0;
+    cab.chair.visible = !occupied;
+    const col = seat.status === 'recruiting' ? (Math.floor(now / 400) % 2 ? 0xf59e0b : 0x92600a)
+              : seat.status === 'playing' ? 0xf472b6 : 0x4ade80;
+    drawLampP(cab, col);
+    cab.pool.alpha = (occupied ? 0.24 : 0.15) + 0.03 * Math.sin(now / 900 + cab.m.x);
+    cab.scrGlow.alpha = 0.4 + 0.14 * Math.sin(now / 620 + cab.m.x * 0.7);
+    cab.outline.visible = panelMachine === cab.m;
+  }
+  neonPulse.forEach((sp, i) => { sp.alpha = 0.26 + 0.12 * Math.sin(now / 700 + i * 1.7); });
+  /* 新台まわりのキラキラ */
+  sparkleT += frameDt;
+  if (sparkleT > 0.18) {
+    sparkleT = 0;
+    const news = MACHINES.filter(m => m.isNew);
+    if (news.length) {
+      const m = news[Math.floor(Math.random() * news.length)];
+      spawnP(m.x + (Math.random() * 130 - 65), m.y + (Math.random() * 70 - 40), 0xfde68a,
+             { vx: (Math.random() - 0.5) * 8, vy: -14 - Math.random() * 10, ttl: 1.1 + Math.random() * 0.5, size: 4 + Math.random() * 5, alpha: 0.7 });
+    }
+  }
+  const folks = Object.values(others).concat([{ id: 'me', name: myName(), avatar: savedAvatar, x: me.x, y: me.y, state: me.moving ? 'walk' : (me.afk ? 'afk' : 'idle'), walkPh: me.walkPh, face: me.face, me: true }]);
+  syncAvatarsP(folks);
+  updateParticlesP();
+  pixiApp.renderer.render(pixiApp.stage);
+}
+function layoutScreenP() {
+  if (vignetteSprite) { vignetteSprite.width = VW; vignetteSprite.height = VH; }
+  const f = fs(14.5);
+  if (lastSignFs && Math.abs(f - lastSignFs) > 0.6) buildFloorP();
+}
+function initPixi(PIXI) {
+  PXI = PIXI;
+  const gl = document.createElement('canvas');
+  gl.id = 'cvGL';
+  gl.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;';
+  document.body.appendChild(gl);
+  const app = new PIXI.Application({ view: gl, width: VW, height: VH, resolution: DPR, autoDensity: true, backgroundColor: 0x070a16, antialias: true });
+  app.stop();
+  APP = app;
+  glowTex = makeGlowTexture();
+  camScaleC = new PIXI.Container();
+  camPanC = new PIXI.Container();
+  camScaleC.addChild(camPanC);
+  app.stage.addChild(camScaleC);
+  cabinetsLayer = new PIXI.Container();
+  avatarsLayer = new PIXI.Container(); avatarsLayer.sortableChildren = true;
+  labelsLayer = new PIXI.Container();
+  fxLayer = new PIXI.Container();
+  camPanC.addChild(cabinetsLayer, avatarsLayer, labelsLayer, fxLayer);
+  buildFloorP();
+  buildCabinetsP();
+  /* ビネットは DOM のグラデーションで重ねる（GL のオーバードローを避ける） */
+  document.getElementById('vignette').style.display = 'block';
+  layoutScreenP();
+  window.PWPixiFx = {
+    seatBurst(mid) { const m = byId[mid]; if (m) burstP(m.x, m.y + 34, hexInt(gradColors(m.grad)[0]), 16, 150); },
+  };
+  window.PWPixiOnResize = layoutScreenP;
+  pixiApp = app; // 全レイヤーが揃ってから有効化（draw() が drawPixi に切替わる）
+  burstP(1275, 1300, 0x22d3ee, 22, 170);
+  burstP(1275, 1300, 0xfde68a, 14, 120);
+}
+if (window.PWLoadPixi) {
+  window.PWLoadPixi().then(PIXI => {
+    if (!PIXI || !PIXI.utils || !PIXI.utils.isWebGLSupported()) return; // Canvas2D のまま
+    try { initPixi(PIXI); } catch (e) { pixiApp = null; }
+  }).catch(() => { /* 読込失敗時は Canvas2D フォールバック */ });
+}
+
 window.PW_ARCADE_DEBUG = {
-  me, net, openPanel, byId, others, stick, keys,
-  setStick(x, y, mag) { stick.active = true; stick.x = x; stick.y = y; stick.mag = (mag === undefined ? 1 : mag); applyStickVisual(); },
-  releaseStick() { stick.active = false; stick.x = stick.y = stick.mag = 0; knobEl.style.transform = ''; },
+  me, net, openPanel, byId, others, joy, keys,
+  setStick(x, y, mag) { const m = (mag === undefined ? 1 : mag); joy.active = true; joy.ox = VW / 2; joy.oy = VH / 2; joy.dx = x * m; joy.dy = y * m; joyShow(joy.ox, joy.oy); knobEl.style.left = (joy.ox + joy.dx * JOY_MAX) + 'px'; knobEl.style.top = (joy.oy + joy.dy * JOY_MAX) + 'px'; },
+  releaseStick() { joy.active = false; joy.dx = joy.dy = 0; joyHide(); },
+  rendererMode() { return pixiApp ? 'pixi' : 'canvas2d'; },
+  pixiStage() { return pixiApp ? pixiApp.stage : null; },
+  pixiAvatarCount() { return pixiAvatars.size; },
   focusMember, refreshMembers,
   camState() { return { x: cam.x, y: cam.y, focus: focus ? { x: focus.x, y: focus.y } : null }; },
   screenOf(x, y) { const s = viewScale(); return { x: VW / 2 + (x - cam.x) * s, y: VH / 2 + (y - cam.y) * s }; },

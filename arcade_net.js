@@ -3,8 +3,9 @@
    ------------------------------------------------------------
    フロアの「人がいる感覚」を供給する抽象層。2モード切替式:
 
-   - local モード（デフォルト）: NPC客だけのローカルシミュレーション。
-     サーバー無しでフロアが完全に動作する。
+   - local モード（デフォルト）: サーバー無しのローカル動作。
+     フロアにいるのは自分だけ（NPC客は置かない仕様。ユーザー指示で全廃）。
+     フェーズ2で ws 接続されると実プレイヤーが同じ形で現れる。
    - ws モード: Cloudflare Workers + Durable Objects（FloorDO）に
      WebSocket 接続する。window.PW_ARCADE_WORKER_URL に
      wss://... の URL を設定すると自動でこちらになる。
@@ -27,6 +28,8 @@
   'use strict';
   var WORKER_URL = (typeof window !== 'undefined' && window.PW_ARCADE_WORKER_URL) || '';
   var STATS_KEY = 'pw_arcade_stats_v1';
+  /* 台戦績の初期データ（ヌシ・今日のランキング）用の名前プール。
+     フロアに現れる NPC ではなく「台の記録データ」の名前として使う。 */
   var NPC_NAMES = ['常連のタロウ', 'ねこ好き', 'メダル職人', 'ゆったり派', '対戦待ち', '見習い店員', 'ご近所さん', 'スコアラー', 'のんびり客', '連コイン派'];
 
   function todayStr() { var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
@@ -73,83 +76,10 @@
     function on(evt, cb) { (listeners[evt] = listeners[evt] || []).push(cb); }
     function emit(evt, data) { (listeners[evt] || []).slice().forEach(function (cb) { try { cb(data); } catch (e) {} }); }
 
-    /* ---------- ローカルシミュレーション（NPC） ---------- */
-    var npcs = [];
-    function spawnNPCs() {
-      var A = window.PW_ARCADE_AVATAR;
-      var n = 5 + Math.floor(Math.random() * 4); // 5〜8人
-      for (var i = 0; i < n; i++) {
-        var p = {
-          id: 'npc' + i, npc: true,
-          name: NPC_NAMES[i % NPC_NAMES.length],
-          avatar: { hair: i % 4, body: i % A.npcBodyColors.length, style: i % A.hairStyles.length, npc: true },
-          x: 300 + Math.random() * 1900, y: 300 + Math.random() * 900,
-          tx: 0, ty: 0, state: 'walk', machineId: null, waitUntil: 0, nextAct: Date.now() + 1000 + Math.random() * 3000,
-        };
-        p.tx = p.x; p.ty = p.y;
-        npcs.push(p); players[p.id] = p;
-      }
-    }
-    function pickTarget(p) {
-      // 6割はどこかの台へ、4割はフロア内をうろうろ
-      if (Math.random() < 0.6) {
-        var m = machines[Math.floor(Math.random() * machines.length)];
-        p.tx = m.x + (Math.random() * 60 - 30); p.ty = m.y + 78;
-        p.targetMachine = m.id;
-      } else {
-        p.tx = 120 + Math.random() * 2300; p.ty = 140 + Math.random() * 1180;
-        p.targetMachine = null;
-      }
-      p.state = 'walk';
-    }
-    function npcTick() {
-      var now = Date.now();
-      npcs.forEach(function (p) {
-        if (p.state === 'sit') {
-          if (now > p.waitUntil) {
-            // 離席
-            if (p.machineId) updateSeat(p.machineId, p.id, false);
-            p.machineId = null; p.state = 'idle'; p.nextAct = now + 600 + Math.random() * 1600;
-            emit('pos', p);
-          } else if (spectating === p.machineId || true) {
-            // 着席中はプレイ状態イベントを流す（観戦の試験実装）
-            if (Math.random() < 0.06) emitSpectate(p);
-          }
-          return;
-        }
-        if (p.state === 'idle') { if (now > p.nextAct) pickTarget(p); return; }
-        // walk
-        var dx = p.tx - p.x, dy = p.ty - p.y, d = Math.hypot(dx, dy);
-        if (d < 8) {
-          if (p.targetMachine && seats[p.targetMachine] && seats[p.targetMachine].occupants.length === 0) {
-            p.machineId = p.targetMachine; p.state = 'sit';
-            p.x = machines.find(function (m) { return m.id === p.machineId; }).x; p.y = p.y;
-            p.waitUntil = now + 9000 + Math.random() * 16000;
-            updateSeat(p.machineId, p.id, true);
-          } else { p.state = 'idle'; p.nextAct = now + 1200 + Math.random() * 2600; }
-          emit('pos', p); return;
-        }
-        var sp = 150 * 0.12; // 100ms ティック換算
-        p.x += dx / d * Math.min(sp, d); p.y += dy / d * Math.min(sp, d);
-        emit('pos', p);
-        if (Math.random() < 0.004) emit('stamp', { id: p.id, stamp: window.PW_ARCADE_STAMPS[Math.floor(Math.random() * 6)] });
-      });
-    }
-    function emitSpectate(p) {
-      var m = machines.find(function (x) { return x.id === p.machineId; });
-      if (!m || !m.spectate) return;
-      var payload;
-      if (m.id === 'slot') {
-        var syms = ['🍒', '🔔', '🍋', '⭐', '7️⃣', '🍇'];
-        payload = { kind: 'slot', reels: [0, 0, 0].map(function () { return syms[Math.floor(Math.random() * syms.length)]; }),
-                    credit: Math.floor(Math.random() * 900) + 50, note: Math.random() < 0.12 ? 'ボーナス確定！' : '回転中…' };
-      } else if (m.corner === 'board' || m.corner === 'card') {
-        payload = { kind: 'turn', note: p.name + ' が一手打ちました', turn: Math.floor(Math.random() * 60) + 1 };
-      } else {
-        payload = { kind: 'score', score: Math.floor(Math.random() * 90000) + 1000, note: 'プレイ中…' };
-      }
-      emit('spectate', { machineId: m.id, from: p.id, payload: payload });
-    }
+    /* ---------- ローカルモード ----------
+       NPC客は置かない（ユーザー指示で全廃）。ローカルでは players は
+       自分のみ。台戦績の初期データ（ヌシ等の名前）は「台の記録データ」
+       であってフロアの NPC ではないため、seedStats 側に残している。 */
     function updateSeat(machineId, pid, sit) {
       var s = seats[machineId]; if (!s) return;
       if (sit) { if (s.occupants.indexOf(pid) < 0) s.occupants.push(pid); }
@@ -185,7 +115,7 @@
         ws.onerror = function () { try { ws.close(); } catch (e) {} };
       });
     }
-    function startLocal() { spawnNPCs(); simTimer = setInterval(npcTick, 100); }
+    function startLocal() { /* NPCなし: 自分のみでフロアが動作する */ }
 
     function snapshot() {
       return { mode: mode, floor: wsFloor, me: me, players: Object.keys(players).map(function (k) { return players[k]; }), seats: seats };
@@ -207,7 +137,7 @@
       snapshot: snapshot,
       players: function () { return players; },
       /* フロアメンバー一覧（メンバーパネル用データ境界）。
-         ローカルモードでは自分＋NPC、ws モードでは実プレイヤーが同じ形で返る。
+         ローカルモードでは自分のみ、ws モードでは実プレイヤーが同じ形で返る。
          state: 'playing'|'walking'|'idle'（着席は seats から解決する） */
       members: function () {
         return Object.keys(players).map(function (k) {
@@ -239,18 +169,8 @@
       spectate: function (machineId) {
         spectating = machineId;
         if (mode === 'ws') { wsSend({ t: 'spectate', machineId: machineId }); return; }
-        /* ローカルモード: 誰も座っていない台を観戦したら、NPC客が
-           デモプレイに座る（観戦フィードが必ず流れるようにする試験実装） */
-        if (machineId && seats[machineId] && seats[machineId].occupants.length === 0) {
-          var m = machines.find(function (x) { return x.id === machineId; });
-          var p = npcs.find(function (n) { return n.state !== 'sit'; });
-          if (m && p) {
-            p.x = m.x; p.y = m.y + 78; p.machineId = machineId; p.state = 'sit';
-            p.waitUntil = Date.now() + 25000;
-            updateSeat(machineId, p.id, true);
-            emit('pos', p);
-          }
-        }
+        /* ローカルモード: 実プレイヤーがいないため観戦フィードは流れない
+           （NPCのデモプレイは廃止）。観戦UIの開閉のみ動作する。 */
       },
       /* ── 台戦績（同期アダプタ越し） ── */
       getStats: function (machineId) { return normStats(stats, machineId); },
