@@ -20,6 +20,14 @@
   #lvBadge{position:absolute;top:16px;left:10px;background:linear-gradient(135deg,#7c6cff,#b04dff);border:2px solid #d9ccff;border-radius:999px;padding:2px 12px;font-weight:900;font-size:14px;box-shadow:0 3px 10px rgba(0,0,0,.45)}
   #hpWrap{position:absolute;top:46px;left:10px;width:min(210px,42vw);height:16px;background:rgba(8,8,25,.72);border:1.5px solid rgba(255,255,255,.35);border-radius:999px;overflow:hidden}
   #hpFill{height:100%;width:100%;background:linear-gradient(90deg,#ff5d7a,#ff9d5c);transition:width .15s}
+  /* ── 演出（ジュース）追加CSS ── */
+  #hpFill{position:relative}
+  #hpGhost{position:absolute;top:0;left:0;height:100%;width:100%;background:rgba(255,235,235,.55);border-radius:999px}
+  #lvBadge{transition:transform .13s ease}
+  #lvBadge.bump{transform:scale(1.28)}
+  #hudFly{position:absolute;inset:0;overflow:hidden}
+  .hudFlyDot{position:absolute;width:10px;height:10px;border-radius:50%;background:#7df9ff;box-shadow:0 0 8px #7df9ff,0 0 3px #fff;will-change:transform,opacity}
+  #comboText{position:absolute;top:78px;left:50%;transform:translateX(-50%);font-size:clamp(20px,5vw,30px);font-weight:900;color:#ffd94d;text-shadow:0 2px 6px #000,0 0 16px rgba(255,160,60,.8);display:none;letter-spacing:1px;white-space:nowrap}
   /* HP数値: バー(hpWrap: top46/left10・高さ16・pill型で左端は半径約9pxの半円)に対し、
      旧指定(top44/left14)では先頭の数字が半円キャップとバーの上端に被り、特にHP1桁
      （フィルが短く数字がキャップ上に乗る）とき先頭文字が欠けて見えた。
@@ -549,7 +557,7 @@ html,body{overscroll-behavior:none;}
 <div id="hud">
   <div id="xpWrap"><div id="xpFill"></div></div>
   <div id="lvBadge">Lv 1</div>
-  <div id="hpWrap"><div id="hpFill"></div></div>
+  <div id="hpWrap"><div id="hpGhost"></div><div id="hpFill"></div></div>
   <div id="hpText">100 / 100</div>
   <div id="timerText">00:00</div>
   <div id="killText">💀 0</div>
@@ -564,6 +572,8 @@ html,body{overscroll-behavior:none;}
   <div id="netStatus"></div>
   <div id="spectateMsg"></div>
   <div id="banner"></div>
+  <div id="hudFly"></div>
+  <div id="comboText"></div>
 </div>
 
 <div id="stickBase"></div><div id="stickKnob"></div>
@@ -2068,6 +2078,7 @@ function resetGame(){
   ensureDaily();
   S.time = 0; S.kills = 0; S.cleared = false; S.endless = false;
   S.spawnT = 0; S.bossIdx = 0; S.nextBossAt = 180; S.bossRef = null; S.shake = 0; S.hurtFlash = 0;
+  if (typeof JUICE !== 'undefined') JUICE.reset();
   S.gemsCollected = 0; S.shardsPaid = 0; S.clearBonusPaid = false; S.startGemPaid = false; S.lastShardGain = 0; S.statsCounted = false; S.timeCountedAt = 0;
   S.shardFrozen = false; S.runShardGain = 0;
   S.eidSeq = 0; S.pidSeq = 0; S.snapT = 0; S.chestPicker = null; lvPhase = null;
@@ -2438,13 +2449,69 @@ function buyMerchant(idx){
 }
 document.getElementById('merchantCloseBtn').onclick = () => { closeMerchant(); };
 
+/* ── 演出（ジュース）レイヤー: ルール・数値・セーブ・通信には触らず、手応えだけを足す ──
+   01 ヒットストップ / 05 数字ポップ / 06 キルコンボ / 09 ジェムのHUD吸い込み＋バッジ弾み /
+   11 被弾点滅 / 12 遅れて減るHPゴーストバー / 14 ボス撃破スローモーション / 15 レベルアップ文字 */
+const JUICE = {
+  hitstopT: 0, slowT: 0, combo: 0, comboT: 0, comboPop: 0, flyN: 0, ghostHp: null, ghostDelay: 0,
+  hitstop(s){ this.hitstopT = Math.max(this.hitstopT, Math.min(s, .14)); },
+  slowmo(s){ this.slowT = Math.max(this.slowT, Math.min(s, .8)); },
+  reset(){ this.hitstopT = 0; this.slowT = 0; this.combo = 0; this.comboT = 0; this.comboPop = 0; this.ghostHp = null; this.ghostDelay = 0; const c = document.getElementById('comboText'); if (c) c.style.display = 'none'; },
+  onKill(e){
+    this.combo++; this.comboT = 2.4; this.comboPop = 1;
+    if (e.type === 'boss') { this.hitstop(.12); this.slowmo(.7); }
+    else if (e.type === 'miniboss') { this.hitstop(.08); this.slowmo(.4); }
+    else if (e.elite) this.hitstop(.05);
+    if (this.combo > 0 && this.combo % 25 === 0) { const lp = localPlayer(); if (lp) addText(lp.x, lp.y - 56, this.combo + ' COMBO!', '#ffd94d', 24); }
+  },
+  tick(dt){ /* 実時間で進める（ヒットストップ/スロー中も表示は止めない） */
+    if (this.comboT > 0) { this.comboT -= dt; if (this.comboT <= 0) this.combo = 0; }
+    this.comboPop = Math.max(0, this.comboPop - dt * 5);
+    const c = document.getElementById('comboText');
+    if (c) {
+      if (this.combo >= 3 && this.comboT > 0) {
+        c.style.display = 'block';
+        const s = (1 + this.comboPop * .45).toFixed(3);
+        c.style.transform = `translateX(-50%) scale(${s})`;
+        const txt = this.combo + ' COMBO!';
+        if (c.textContent !== txt) c.textContent = txt;
+      } else c.style.display = 'none';
+    }
+  },
+  bumpBadge(){
+    const b = document.getElementById('lvBadge'); if (!b) return;
+    b.classList.add('bump'); setTimeout(() => b.classList.remove('bump'), 140);
+  },
+  flyGem(wx, wy){ /* 09: 拾ったジェムがXPバー/Lvバッジへ飛び、届くとバッジが弾む（ワールド内マグネットとは別のHUD演出） */
+    if (this.flyN >= 6) return;
+    if (typeof QLEVEL !== 'undefined' && QLEVEL === 2 && Math.random() < .5) return;
+    const layer = document.getElementById('hudFly'), badge = document.getElementById('lvBadge');
+    if (!layer || !badge || typeof cam === 'undefined') return;
+    const lr = layer.getBoundingClientRect(), br = badge.getBoundingClientRect();
+    if (!lr.width) return;
+    const sx = wx - cam.x, sy = wy - cam.y + 46; /* hud はヘッダー分(46px)下から始まる */
+    const tx = br.left - lr.left + br.width / 2 - 5, ty = br.top - lr.top + br.height / 2 - 5;
+    const d = document.createElement('div'); d.className = 'hudFlyDot';
+    d.style.left = '0px'; d.style.top = '0px'; d.style.transform = `translate(${sx}px,${sy}px)`;
+    layer.appendChild(d); this.flyN++;
+    const anim = d.animate([
+      { transform: `translate(${sx}px,${sy}px) scale(1)`, opacity: 1 },
+      { transform: `translate(${(sx + tx) / 2}px,${Math.min(sy, ty) - 42}px) scale(.9)`, opacity: 1, offset: .55 },
+      { transform: `translate(${tx}px,${ty}px) scale(.45)`, opacity: .9 }
+    ], { duration: 380, easing: 'cubic-bezier(.3,.6,.4,1)' });
+    const done = () => { d.remove(); this.flyN = Math.max(0, this.flyN - 1); this.bumpBadge(); };
+    if (anim && anim.finished) anim.finished.then(done).catch(done); else setTimeout(done, 400);
+  }
+};
+window.__JUICE = JUICE;
+
 /* ── ダメージ ── */
 function addText(x, y, txt, color, size){
   /* 軽量化: 最軽量時は通常ダメージ数字（数値のみ）を間引く。
      クリティカル等の文字列表示は残す */
   if (QLEVEL === 2 && typeof txt === 'number' && Math.random() < .6) return;
   if (texts.length > 46) texts.shift();
-  texts.push({ x: x + rand(-6, 6), y, txt, color: color || '#fff', size: size || 14, ttl: .8, max: .8 });
+  texts.push({ x: x + rand(-6, 6), y, txt, color: color || '#fff', size: size || 14, ttl: .8, max: .8, pop: 1 });
 }
 function addParts(x, y, n, color, spd, size){
   n = Math.max(1, Math.round(n * Q_PART_STEPS[QLEVEL])); /* 軽量化: 自動品質で発生数を絞る */
@@ -2552,7 +2619,7 @@ function damageEnemy(e, dmg, kx, ky, src){
   let crit = false;
   if (src && Math.random() < critRate(src)) { crit = true; dmg *= critDmgMul(src); }
   if (e.type === 'armor') dmg *= .55; // よろいカブトの甲羅は全ダメージを軽減
-  e.hp -= dmg; e.flash = .09;
+  e.hp -= dmg; e.flash = crit ? .15 : .09; /* 07: クリティカルはフラッシュを強く・長く */
   if (kx) { const km = src ? (1 + .35 * (src.passives.knock || 0)) * (CHARS[src.char] ? (CHARS[src.char].knock || 1) : 1) : 1; e.vx += kx * km; e.vy += ky * km; }
   if (crit) addText(e.x, e.y - e.r - 6, Math.round(dmg) + '!', '#ff9d3c', 19);
   else addText(e.x, e.y - e.r - 4, Math.round(dmg), dmg >= 40 ? '#ffd94d' : '#ffffff', dmg >= 40 ? 17 : 13.5);
@@ -2561,6 +2628,7 @@ function damageEnemy(e, dmg, kx, ky, src){
 function killEnemy(e){
   if (e.dead) return;
   e.dead = true; S.kills++;
+  JUICE.onKill(e); /* 01/06/14: ヒットストップ・コンボ・ボス撃破スロー（演出のみ） */
   meta.stats.kills++; metaDirty = true; addDailyProg('kills', 1); dexKill(e.type);
   if (e.type === 'boss' || e.type === 'miniboss') { meta.stats.bossKills++; addDailyProg('boss', 1); }
   if (e.rich) dropGems(e.x, e.y, 12); // 「大発生」イベントの敵はジェム多め
@@ -2571,7 +2639,10 @@ function killEnemy(e){
     bee: '#ffd94d', ameba: '#7be495', amebaS: '#7be495', frog: '#5cd65c', armor: '#8a94a6' };
   addParts(e.x, e.y, e.type === 'boss' ? 42 : e.elite ? 22 : 9, colors[e.type] || '#aaa', e.type === 'boss' ? 260 : 150, 4.5);
   if (e.type === 'boss') {
-    S.shake = Math.max(S.shake, 10); sfx.boom();
+    S.shake = Math.max(S.shake, 13); sfx.boom();
+    /* 04: 明（白）＋暗（濃紫）のかけらを混ぜて大きく弾けさせる */
+    addParts(e.x, e.y, 16, '#ffffff', 300, 5); addParts(e.x, e.y, 10, '#2a2140', 200, 6);
+    fx.push({ type: 'ring', x: e.x, y: e.y, r: 130, ttl: .35, max: .35, color: '#ffd94d' });
     dropGems(e.x, e.y, 130);
     dropChest(e.x, e.y, 60); // ボスは確定（場の上限時はジェムに変換）
     showBanner(`👑 ${stageDef().bossName} を たおした！`);
@@ -3553,7 +3624,7 @@ function updateGems(dt){
       const d = Math.sqrt(bd2) || 1, sp = g.vac ? 1500 : 460 * (1 - d / (bmr + 60)) + 130;
       g.x += (bp.x - g.x) / d * sp * dt; g.y += (bp.y - g.y) / d * sp * dt;
       if (bd2 < (bp.r + 13) * (bp.r + 13)) {
-        g.dead = true; sfx.pickup();
+        g.dead = true; sfx.pickup(); JUICE.flyGem(g.x, g.y); /* 09: HUDへの吸い込み演出 */
         const rushMul = S.gemRushT > 0 ? 2 : 1; // 第10弾: 星屑ラッシュ中はジェムの価値2倍（経験値・かけら換算の両方）
         S.gemsCollected += g.val * rushMul;
         meta.stats.gems++; metaDirty = true; addDailyProg('gems', 1);
@@ -3790,6 +3861,7 @@ function levelUpSequence(opts){
   }
   if (!free) { P.xp -= P.xpNext; if (P.xp < 0) P.xp = 0; }
   P.level++; P.xpNext = xpForLevel(P.level);
+  addText(P.x, P.y - 54, 'LEVEL UP!', '#8be9ff', 27); JUICE.bumpBadge(); /* 15: 光の柱（既存fx）に大きな文字を重ねる */
   lvFreePick = free;
   if (coopMode && NET.role === 'host') {
     const hostPicks = rollPicks(P);
@@ -4395,6 +4467,15 @@ function hudStyle(key, el, prop, val){ if (hudCache[key] !== val) { hudCache[key
 function updateHud(){
   const me = localPlayer();
   hudWidth('hpW', $('hpFill'), clamp(me.hp / maxHp(me) * 100, 0, 100).toFixed(1) + '%');
+  { /* 12: 遅れて減るHPゴーストバー（回復時は即追随、減少時は0.45秒待ってからゆっくり追う） */
+    const mh = maxHp(me), nowMs = performance.now(), dts = Math.min(.05, (nowMs - (updateHud._gT || nowMs)) / 1000); updateHud._gT = nowMs;
+    if (JUICE.ghostHp === null || me.hp >= JUICE.ghostHp) { JUICE.ghostHp = me.hp; JUICE.ghostDelay = 0; }
+    else {
+      JUICE.ghostDelay += dts;
+      if (JUICE.ghostDelay > .45) JUICE.ghostHp = Math.max(me.hp, JUICE.ghostHp - mh * .3 * dts);
+    }
+    hudWidth('hpG', $('hpGhost'), clamp(JUICE.ghostHp / mh * 100, 0, 100).toFixed(1) + '%');
+  }
   hudText('hpT', $('hpText'), `${Math.ceil(me.hp)} / ${maxHp(me)}`);
   hudWidth('xpW', $('xpFill'), clamp(P.xp / P.xpNext * 100, 0, 100).toFixed(1) + '%');
   hudText('lv', $('lvBadge'), 'Lv ' + P.level);
@@ -4503,7 +4584,7 @@ function update(dt){
     S.snapT -= dt;
     if (S.snapT <= 0) { S.snapT = .1; sendNet(buildSnapshot()); }
   }
-  for (const t of texts) { t.y -= 44 * dt; t.ttl -= dt; }
+  for (const t of texts) { t.y -= 44 * dt; t.ttl -= dt; t.pop = Math.max(0, (t.pop || 0) - dt * 5); }
   texts = texts.filter(t => t.ttl > 0);
   for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= .92; p.vy = p.vy * .92 + 130 * dt; p.ttl -= dt; }
   parts = parts.filter(p => p.ttl > 0);
@@ -5381,6 +5462,7 @@ function drawPlayer(p, now){
   const bobY = p.moving ? Math.abs(Math.sin(p.bob)) * -2.4 : Math.sin(now / 600) * 1.1;
   ctx.save(); ctx.translate(p.x, p.y + bobY);
   ctx.fillStyle = 'rgba(0,0,0,.3)'; ctx.beginPath(); ctx.ellipse(0, 15 - bobY, 15, 5, 0, 0, TAU); ctx.fill();
+  if (p.hurtT > 0 && Math.floor(now / 70) % 2 === 0) ctx.globalAlpha = .32; /* 11: 被弾後の無敵時間は本体を点滅させる */
   if (isAwakened(p.char)) { // 第10弾: 覚醒の金のオーラリング（本体の後ろ）
     ctx.save();
     const pulse = 1 + Math.sin(now / 380) * .05;
@@ -5996,7 +6078,7 @@ function draw(){
   for (const t of texts) {
     if (!inView(t.x, t.y, 70)) continue;
     ctx.globalAlpha = clamp(t.ttl / t.max, 0, 1);
-    ctx.font = `900 ${t.size}px sans-serif`;
+    ctx.font = `900 ${Math.round(t.size * (1 + .55 * (t.pop || 0)))}px sans-serif`; /* 05: 出現直後に膨らんで収まるポップ */
     ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.lineWidth = 3.4; ctx.strokeText(t.txt, t.x, t.y);
     ctx.fillStyle = t.color; ctx.fillText(t.txt, t.x, t.y);
   }
@@ -6182,8 +6264,13 @@ function frame(now){
      再生成を試す（疑わしいコンテキストの作り直しはジェスチャ側の ensureAudio(true) が担当）。
      第18弾: 従来は AC が null だとウォッチドッグが何もせず、復旧トリガーが消える経路があった */
   if (now - (frame._aw || 0) > 1000) { frame._aw = now; if (!muted && (!AC || AC.state !== 'running')) ensureAudio(false); }
-  if (NET.role === 'guest' && NET.inGame) guestFrame(dt);
-  else if (S.state === 'play') update(dt);
+  /* 01/14: ヒットストップ（dt=0）とスローモーション（dt×0.35）。実時間dtでタイマーを進める */
+  let jdt = dt;
+  if (JUICE.hitstopT > 0) { JUICE.hitstopT -= dt; jdt = 0; }
+  else if (JUICE.slowT > 0) { JUICE.slowT -= dt; jdt = dt * .35; }
+  JUICE.tick(dt);
+  if (NET.role === 'guest' && NET.inGame) guestFrame(jdt);
+  else if (S.state === 'play') update(jdt);
   else { for (const f of fx) f.ttl -= dt; fx = fx.filter(f => f.ttl > 0); }
   draw();
 }

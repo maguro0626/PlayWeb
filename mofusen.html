@@ -71,8 +71,11 @@
   #castleBar { flex:0 0 auto; display:flex; align-items:center; gap:8px; padding:6px 10px; background:rgba(10,6,24,.85); }
   .castleHp { flex:1; min-width:0; }
   .castleHp .clabel { font-size:11px; font-weight:900; letter-spacing:.04em; display:flex; justify-content:space-between; margin-bottom:3px; }
-  .hpTrack { height:11px; border-radius:99px; background:rgba(255,255,255,.14); overflow:hidden; border:1px solid rgba(255,255,255,.25); }
-  .hpFill { height:100%; width:100%; border-radius:99px; transition:width .18s; }
+  .hpTrack { position:relative; height:11px; border-radius:99px; background:rgba(255,255,255,.14); overflow:hidden; border:1px solid rgba(255,255,255,.25); }
+  .hpFill { position:relative; z-index:2; height:100%; width:100%; border-radius:99px; transition:width .18s; }
+  /* 12 ゴーストバー：減った分が遅れて縮む影 */
+  .hpGhost { position:absolute; left:0; top:0; z-index:1; height:100%; width:100%; border-radius:99px;
+             background:linear-gradient(90deg, rgba(255,70,70,.85), rgba(255,150,120,.85)); transition:width .85s ease .45s; }
   #myCastleFill { background:linear-gradient(90deg,#57d977,#a5ec8a); }
   #foeCastleFill { background:linear-gradient(90deg,#ff7a59,#ffb340); }
   #battleTimer { flex:0 0 auto; font-size:14px; font-weight:900; color:#ffe9b0; background:rgba(0,0,0,.4);
@@ -121,6 +124,19 @@
   .gachaCard.rSR { border-color:#c792ff; } .gachaCard.rSR .gr { color:#c792ff; }
   .gachaCard.rSSR { border-color:#ffb340; box-shadow:0 0 12px rgba(255,179,64,.5); } .gachaCard.rSSR .gr { color:#ffb340; }
   .gachaCard.rUR { border-color:#ff5d8f; box-shadow:0 0 16px rgba(255,93,143,.75); } .gachaCard.rUR .gr { color:#ff5d8f; }
+  /* 15 レベルアップ級演出：カードのポップイン＋URの鼓動グロー＋強化行フラッシュ */
+  .gachaCard { animation:cardPop .38s cubic-bezier(.2,1.6,.4,1) both; }
+  @keyframes cardPop { from { transform:scale(.35) rotate(-4deg); opacity:0; } to { transform:scale(1) rotate(0); opacity:1; } }
+  .gachaCard.rUR { animation:cardPop .38s cubic-bezier(.2,1.6,.4,1) both, urGlow .8s ease-in-out .4s infinite alternate; }
+  @keyframes urGlow { from { box-shadow:0 0 10px rgba(255,93,143,.5); } to { box-shadow:0 0 28px rgba(255,93,143,.95), 0 0 44px rgba(255,210,90,.65); } }
+  .gachaCard.rSSR { animation:cardPop .38s cubic-bezier(.2,1.6,.4,1) both, ssrGlow 1s ease-in-out .4s infinite alternate; }
+  @keyframes ssrGlow { from { box-shadow:0 0 8px rgba(255,179,64,.4); } to { box-shadow:0 0 20px rgba(255,179,64,.8); } }
+  .upRow.lvup { animation:lvFlash .7s ease; }
+  @keyframes lvFlash { 0% { background:rgba(255,215,110,.55); transform:scale(1.02); } 100% { background:rgba(255,255,255,.06); transform:scale(1); } }
+  /* 09 所持数ポップ：コイン到着で数字が弾む */
+  #moneyDisp.moneyPop { animation:moneyPop .3s ease; }
+  @keyframes moneyPop { 0% { transform:scale(1); } 40% { transform:scale(1.22); } 100% { transform:scale(1); } }
+  .fishBar.fishPop { animation:moneyPop .35s ease; }
   /* ── 結果・ポーズ ── */
   .ovl { position:fixed; inset:0; z-index:60; display:none; align-items:center; justify-content:center; padding:18px;
          background:rgba(5,3,14,.72); }
@@ -225,12 +241,12 @@
   <div id="castleBar">
     <div class="castleHp">
       <div class="clabel"><span id="foeCastleName">敵城 🏯</span><span id="foeCastleHpTx"></span></div>
-      <div class="hpTrack"><div class="hpFill" id="foeCastleFill"></div></div>
+      <div class="hpTrack"><div class="hpGhost" id="foeCastleGhost"></div><div class="hpFill" id="foeCastleFill"></div></div>
     </div>
     <div id="battleTimer">0:00</div>
     <div class="castleHp">
       <div class="clabel"><span id="myCastleHpTx"></span><span id="myCastleName">🏯 自城</span></div>
-      <div class="hpTrack"><div class="hpFill" id="myCastleFill"></div></div>
+      <div class="hpTrack"><div class="hpGhost" id="myCastleGhost"></div><div class="hpFill" id="myCastleFill"></div></div>
     </div>
   </div>
   <div id="cvWrap"><canvas id="cv"></canvas><div id="battleMsg"></div></div>
@@ -399,7 +415,7 @@ function tryCannon(st, side) {
     damageUnit(st, v, pow, side);
     if (v.hp > 0) { v.dmgKb = 0; v.kbT = Math.max(v.kbT, 0.35); }  /* 確定ノックバック */
   }
-  st.effects.push({ k: 'cannon', x: side === 0 ? FIELD_W - CASTLE_W - CANNON_RANGE / 2 : CASTLE_W + CANNON_RANGE / 2, side: side, t: 0.45, max: 0.45 });
+  pushFx(st, { k: 'cannon', x: side === 0 ? FIELD_W - CASTLE_W - CANNON_RANGE / 2 : CASTLE_W + CANNON_RANGE / 2, side: side, t: 0.45, max: 0.45, seed: side + 7 });
   st.events.push({ k: 'cannon', side: side });
   return true;
 }
@@ -439,7 +455,7 @@ function makeUnit(side, typeId, lv, isEnemy, scale) {
     hp: hp, maxHp: hp, atk: Math.round(base.atk * mult),
     range: base.range, speed: base.speed, atkInt: base.atkInt,
     kbMax: base.kb, kbLeft: base.kb, dmgKb: 0,
-    atkCd: 0.4, kbT: 0, lungeT: 0, hitT: 0, bornT: 0,
+    atkCd: 0.4, kbT: 0, lungeT: 0, hitT: 0, bornT: 0, hpGhost: hp,
     /* 停止位置の個体オフセット（±10px・決定的）：同種が同座標に完全吸着しないように */
     off: ((uid * 53) % 21) - 10,
     area: !!base.area, bounty: isEnemy ? (base.bounty || 0) : 0, boss: !!base.boss
@@ -459,6 +475,7 @@ function createBattle(opts) {
     repro: [ {}, {} ],        /* side -> {unitId: 残り秒} */
     lvMap: [opts.lvMap0 || null, opts.lvMap1 || null],
     effects: [],              /* 描画用エフェクト（hit/death/money） */
+    popCd: [0, 0],            /* 演出用：城ダメージポップの間引きタイマ（side別） */
     events: [],               /* 通知イベント（boss出現など） */
     kills: [0, 0],
     /* ソロ用スポーン管理 */
@@ -480,6 +497,18 @@ function unitLvOf(st, side, unitId) {
   if (m && typeof m[unitId] === 'number') return m[unitId];
   return save.unitLv[unitId] || 1;
 }
+/* 演出エフェクトの上限管理（多数ユニット時でも 60fps を守る：古いダメポップから捨てる） */
+var MAX_FX = 110;
+function pushFx(st, e) {
+  var arr = st.effects;
+  arr.push(e);
+  if (arr.length > MAX_FX) {
+    var idx = -1;
+    for (var i = 0; i < arr.length; i++) { if (arr[i].k === 'dmg') { idx = i; break; } }
+    arr.splice(idx < 0 ? 0 : idx, 1);
+  }
+  return e;
+}
 function trySpawn(st, side, unitId) {
   var u = UNIT_BY_ID[unitId]; if (!u) return false;
   if (st.over) return false;
@@ -487,7 +516,9 @@ function trySpawn(st, side, unitId) {
   if ((st.repro[side][unitId] || 0) > 0) return false;
   st.money[side] -= u.cost;
   st.repro[side][unitId] = u.repro;
-  st.units.push(makeUnit(side, unitId, unitLvOf(st, side, unitId), false, 1));
+  var nu = makeUnit(side, unitId, unitLvOf(st, side, unitId), false, 1);
+  st.units.push(nu);
+  pushFx(st, { k: 'dust', x: nu.x, side: side, t: 0.3, max: 0.3, seed: nu.uid });  /* 03/13 出撃ポップ＋土煙 */
   return true;
 }
 function tryWallet(st, side) {
@@ -502,18 +533,27 @@ function tryWallet(st, side) {
 function spawnEnemy(st, enemyId) {
   var u = makeUnit(1, enemyId, 1, true, st.scale);
   st.units.push(u);
+  pushFx(st, { k: 'dust', x: u.x, side: 1, t: 0.3, max: 0.3, seed: u.uid });
   return u;
 }
 function damageUnit(st, target, dmg, fromSide) {
-  target.hp -= dmg; target.dmgKb += dmg; target.hitT = 0.12;
-  st.effects.push({ k:'hit', x: target.x, side: target.side, t: 0.18, max: 0.18 });
+  target.hp -= dmg; target.dmgKb += dmg; target.hitT = 0.14;
+  pushFx(st, { k:'hit', x: target.x, side: target.side, t: 0.18, max: 0.18, seed: target.uid });
+  /* 05 ダメージポップ：接触点の頭上に数字。大ダメージは大きく金色 */
+  pushFx(st, { k:'dmg', x: target.x, side: target.side, dmg: dmg, big: dmg >= 350, t: 0.65, max: 0.65, seed: target.uid });
   if (target.hp > 0 && target.kbLeft > 0 && target.dmgKb >= target.maxHp / target.kbMax) {
     target.dmgKb = 0; target.kbLeft--; target.kbT = 0.30;
   }
 }
 function damageCastle(st, side, dmg) {
   st.castle[side] -= dmg;
-  st.effects.push({ k:'chit', x: side === 0 ? FIELD_W - CASTLE_W : CASTLE_W, side: side, t: 0.2, max: 0.2 });
+  pushFx(st, { k:'chit', x: side === 0 ? FIELD_W - CASTLE_W : CASTLE_W, side: side, t: 0.2, max: 0.2 });
+  /* 城へのダメポップは間引き（多対一で画面が数字まみれにならないように） */
+  if (!st.popCd) st.popCd = [0, 0];
+  if (st.popCd[side] <= 0) {
+    st.popCd[side] = 0.4;
+    pushFx(st, { k:'dmg', x: side === 0 ? FIELD_W - CASTLE_W : CASTLE_W, side: side, dmg: dmg, castle: true, big: dmg >= 300, t: 0.7, max: 0.7, seed: side });
+  }
   if (st.castle[side] <= 0 && !st.over) {
     st.castle[side] = 0;
     st.over = side === 0 ? 2 : 1;
@@ -576,6 +616,9 @@ function stepBattle(st, dt) {
   for (i = 0; i < st.units.length; i++) {
     u = st.units[i];
     if (u.bornT < 0.25) u.bornT += dt;
+    /* 12 ユニットHPのゴースト：減った分を遅れて追う（演出専用フィールド） */
+    if (u.hpGhost === undefined) u.hpGhost = u.maxHp;
+    if (u.hpGhost > u.hp) u.hpGhost = Math.max(u.hp, u.hpGhost - u.maxHp * 0.22 * dt);
     if (u.hitT > 0) u.hitT -= dt;
     if (u.lungeT > 0) u.lungeT -= dt;
     if (u.atkCd > 0) u.atkCd -= dt;
@@ -626,16 +669,19 @@ function stepBattle(st, dt) {
   for (i = 0; i < st.units.length; i++) {
     u = st.units[i];
     if (u.hp <= 0) {
-      st.effects.push({ k:'die', x: u.x, side: u.side, t: 0.35, max: 0.35, boss: u.boss });
+      pushFx(st, { k:'die', x: u.x, side: u.side, t: 0.4, max: 0.4, boss: u.boss, seed: u.uid });
       st.kills[u.side === 0 ? 1 : 0]++;
+      var amt = 0;
       if (st.mode === 'solo') {
-        if (u.enemy) st.money[0] = Math.min(walletCap(st.walletLv[0]), st.money[0] + u.bounty);
+        if (u.enemy) { st.money[0] = Math.min(walletCap(st.walletLv[0]), st.money[0] + u.bounty); amt = u.bounty; }
       } else {
         /* 対戦：倒した側が相手ユニットコストの30%を得る */
         var gain = Math.round((UNIT_BY_ID[u.type] ? UNIT_BY_ID[u.type].cost : 0) * 0.3);
         var ks = 1 - u.side;
-        if (gain > 0) st.money[ks] = Math.min(walletCap(st.walletLv[ks]), st.money[ks] + gain);
+        if (gain > 0) { st.money[ks] = Math.min(walletCap(st.walletLv[ks]), st.money[ks] + gain); amt = gain; }
       }
+      /* 09 コインの吸い込み：獲得分が所持金表示へ飛ぶ（描画側で補間） */
+      if (amt > 0) pushFx(st, { k:'coin', x: u.x, side: u.side, amt: amt, t: 0.6, max: 0.6, seed: u.uid });
     } else alive.push(u);
   }
   st.units = alive;
@@ -647,6 +693,7 @@ function stepEffects(st, dt) {
     st.effects[i].t -= dt;
     if (st.effects[i].t <= 0) st.effects.splice(i, 1);
   }
+  if (st.popCd) { if (st.popCd[0] > 0) st.popCd[0] -= dt; if (st.popCd[1] > 0) st.popCd[1] -= dt; }
 }
 
 /* ═══════════════ 描画 ═══════════════ */
@@ -681,14 +728,32 @@ var CAT_STYLE = {
   king:    { body:'#f7d774', sub:'#fff3c4', ear:'#e8a812', size:1.35 },
   tenshi:  { body:'#ffffff', sub:'#eaf6ff', ear:'#ffffff', size:1.15 }
 };
+/* 03 つぶれと伸び：出現時は潰れてから伸びて戻る（体積保存っぽく sx=1/√sy） */
+function easeOutBack(p) { var c = 1.70158, q = p - 1; return 1 + (c + 1) * q * q * q + c * q * q; }
+function popScale(u) {
+  var sx = 1, sy = 1;
+  if (u.bornT !== undefined && u.bornT < 0.25) {
+    sy = 0.55 + 0.45 * easeOutBack(Math.max(0, Math.min(1, u.bornT / 0.25)));
+    sx = 1 / Math.sqrt(Math.max(0.3, sy));
+  }
+  if (u.hitT > 0) { sy *= 0.93; sx *= 1.06; }  /* 被弾の潰れ */
+  return [sx, sy];
+}
 function drawCat(u, sx, gy, sc, flip, foe) {
   var st = CAT_STYLE[u.type] || CAT_STYLE.mofu;
   var S = sc * st.size;
   var bob = Math.sin(u.walkPh || 0) * 2.2 * S;
   var lunge = (u.lungeT > 0 ? Math.sin((0.18 - u.lungeT) / 0.18 * Math.PI) * 10 : 0) * (flip ? -1 : 1);
   var x = sx + lunge, y = gy + bob * 0.3;
+  /* 10 残像：俊足ユニットだけ、進行方向の逆に薄い影を2つ */
+  if ((u.speed || 0) >= 95) {
+    var mvDir = (u.side === 0 ? -1 : 1) * (flip ? -1 : 1);
+    ctx.globalAlpha = 0.10; ell(sx - mvDir * 13, gy - 16 * S, 23 * S, 17 * S, st.body); ctx.globalAlpha = 0.06;
+    ell(sx - mvDir * 26, gy - 16 * S, 23 * S, 17 * S, st.body); ctx.globalAlpha = 1;
+  }
+  var ps = popScale(u);
   ctx.save();
-  ctx.translate(x, y); ctx.scale(flip ? -1 : 1, 1);
+  ctx.translate(x, y); ctx.scale((flip ? -1 : 1) * ps[0], ps[1]);
   /* 尾 */
   ctx.strokeStyle = u.type === 'sui' ? '#6b4a3a' : st.body; ctx.lineWidth = 6 * S; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(-20 * S, -14 * S);
@@ -786,12 +851,13 @@ function drawCat(u, sx, gy, sc, flip, foe) {
   ctx.beginPath(); ctx.moveTo(hx + 8 * S, hy + 3.5 * S); ctx.quadraticCurveTo(hx + 10.5 * S, hy + 5.5 * S, hx + 13 * S, hy + 3.5 * S); ctx.stroke();
   ctx.strokeStyle = 'rgba(60,50,40,.55)'; ctx.lineWidth = 0.9 * S;
   [-4, 0, 4].forEach(function (o) { ctx.beginPath(); ctx.moveTo(hx + 10 * S, hy + o * 0.8 * S); ctx.lineTo(hx + 19 * S, hy + o * S); ctx.stroke(); });
-  if (u.hitT > 0) { ctx.globalAlpha = Math.min(0.65, u.hitT * 5); ell(2 * S, -22 * S, 26 * S, 24 * S, '#ffffff'); ctx.globalAlpha = 1; }
+  if (u.hitT > 0) { ctx.globalAlpha = Math.min(0.85, u.hitT * 6.5); ell(2 * S, -22 * S, 26 * S, 24 * S, '#ffffff'); ctx.globalAlpha = 1; }
   ctx.restore();
-  /* HPバー */
+  /* HPバー（12：ゴーストが遅れて追う） */
   if (u.hp < u.maxHp) {
     var w = 44 * sc * st.size;
     rect(sx - w / 2, gy - 62 * sc * st.size, w, 5, 'rgba(0,0,0,.5)');
+    if (u.hpGhost !== undefined && u.hpGhost > u.hp) rect(sx - w / 2, gy - 62 * sc * st.size, w * Math.max(0, u.hpGhost / u.maxHp), 5, 'rgba(255,110,110,.9)');
     rect(sx - w / 2, gy - 62 * sc * st.size, w * Math.max(0, u.hp / u.maxHp), 5, u.side === 0 ? '#6fe36f' : '#ff7a59');
   }
 }
@@ -803,7 +869,12 @@ function drawAnimal(u, sx, gy, sc, flip) {
   var lunge = (u.lungeT > 0 ? Math.sin((0.18 - u.lungeT) / 0.18 * Math.PI) * 9 : 0) * (flip ? -1 : 1);
   var flyY = (t === 'crow' || t === 'bossCrow') ? -34 * S + Math.sin((u.walkPh || 0) * 1.7) * 4 * S : 0;
   var x = sx + lunge, y = gy + bob * 0.3 + flyY;
-  ctx.save(); ctx.translate(x, y); ctx.scale(flip ? -1 : 1, 1);
+  if ((u.speed || 0) >= 95) {  /* 10 残像（からす） */
+    var mvDirA = (u.side === 0 ? -1 : 1) * (flip ? -1 : 1);
+    ctx.globalAlpha = 0.12; ell(sx - mvDirA * 12, gy + flyY - 14 * S, 17 * S, 10 * S, '#2b2b33'); ctx.globalAlpha = 1;
+  }
+  var psA = popScale(u);
+  ctx.save(); ctx.translate(x, y); ctx.scale((flip ? -1 : 1) * psA[0], psA[1]);
   if (t === 'tanuki' || t === 'bossTanuki') {
     ctx.strokeStyle = '#8a5a30'; ctx.lineWidth = 7 * S; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(-18 * S, -12 * S); ctx.quadraticCurveTo(-32 * S, -26 * S, -26 * S, -40 * S); ctx.stroke();
@@ -860,11 +931,12 @@ function drawAnimal(u, sx, gy, sc, flip) {
     circ(26 * S, -12 * S, 1.5 * S, '#22330f');
     ell(-14 * S, -2 * S, 6 * S, 3 * S, '#8fae5e'); ell(12 * S, -2 * S, 6 * S, 3 * S, '#8fae5e');
   }
-  if (u.hitT > 0) { ctx.globalAlpha = Math.min(0.6, u.hitT * 5); ell(0, -18 * S, 26 * S, 22 * S, '#ffffff'); ctx.globalAlpha = 1; }
+  if (u.hitT > 0) { ctx.globalAlpha = Math.min(0.85, u.hitT * 6.5); ell(0, -18 * S, 26 * S, 22 * S, '#ffffff'); ctx.globalAlpha = 1; }
   ctx.restore();
   if (u.hp < u.maxHp) {
     var w = 46 * S;
     rect(sx - w / 2, gy - 66 * S + flyY, w, 5, 'rgba(0,0,0,.5)');
+    if (u.hpGhost !== undefined && u.hpGhost > u.hp) rect(sx - w / 2, gy - 66 * S + flyY, w * Math.max(0, u.hpGhost / u.maxHp), 5, 'rgba(255,110,110,.9)');
     rect(sx - w / 2, gy - 66 * S + flyY, w * Math.max(0, u.hp / u.maxHp), 5, u.boss ? '#ff4d6d' : '#ff7a59');
   }
 }
@@ -900,9 +972,26 @@ function drawCastle(sx, gy, sc, side, foeStyle, hpFrac, shake) {
     ctx.beginPath(); ctx.moveTo(x + w - 18 * sc, base + 66 * sc); ctx.lineTo(x + w - 30 * sc, base + 88 * sc); ctx.stroke();
   }
 }
+/* 決定的な疑似乱数（エフェクトの破片配置用：seed=uid で毎フレーム同じ形になる） */
+function prand(seed, k) { var v = Math.sin((seed || 1) * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); }
+function popTxt(s, x, y, size, color, alpha) {
+  ctx.save(); ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.font = '900 ' + size + 'px "Hiragino Kaku Gothic ProN",sans-serif'; ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(40,26,10,.85)'; ctx.fillText(s, x + 1.5, y + 1.5);
+  ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
+}
 function drawBattle(st, flip) {
   if (!ctx) return;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  /* 02 スクリーンシェイク：最初強く収束。大小で揺れ方を変える（小=縦のみ／中=縦横／大=縦横＋跳ね） */
+  if (JUICE.shakeT > 0) {
+    var sf = Math.max(0, JUICE.shakeT / Math.max(0.001, JUICE.shakeDur));
+    var samp = JUICE.shakeAmp * sf * sf;
+    var sox = 0, soy = (Math.random() * 2 - 1) * samp;
+    if (JUICE.shakeMode !== 's') { sox = (Math.random() * 2 - 1) * samp; soy *= 0.7; }
+    if (JUICE.shakeMode === 'l' && Math.random() < 0.3) sox += (Math.random() < 0.5 ? -1 : 1) * samp * 0.7;
+    ctx.translate(sox, soy);
+  }
   var W = viewW, H = viewH;
   /* 空 */
   var g = ctx.createLinearGradient(0, 0, 0, H);
@@ -940,28 +1029,91 @@ function drawBattle(st, flip) {
     if (u.enemy) drawAnimal(u, sx, gy, unitSc, !facingRight);
     else drawCat(u, sx, gy, unitSc, !facingRight, u.side !== mySide);
   });
+  /* 08 チャージ完了の見せ方：フルチャージ中は自城の上にキラキラ */
+  if (st.cannon) {
+    var cpos = [X(flip ? 55 : FIELD_W - 55), X(flip ? FIELD_W - 55 : 55)];
+    for (var cs = 0; cs < 2; cs++) {
+      var cside = flip ? (cs === 0 ? 1 : 0) : cs;
+      if ((st.cannon[cside] || 0) >= CANNON_CHARGE) {
+        for (var sp = 0; sp < 3; sp++) {
+          var spx = cpos[cs] + Math.sin(st.t * 3.1 + sp * 2.1 + cside) * 34;
+          var spy = gy - 138 + Math.cos(st.t * 2.3 + sp * 1.7) * 9;
+          popTxt('✨', spx, spy, 13, '#ffe9a0', 0.75 + 0.25 * Math.sin(st.t * 5 + sp));
+        }
+      }
+    }
+  }
+  /* コインの吸い込み先（所持金表示の実位置をキャンバス座標へ） */
+  var coinTx = W * 0.18, coinTy = H + 18;
+  try {
+    var cvr = cv.getBoundingClientRect(), mel = document.getElementById('moneyDisp');
+    if (cvr && mel) { var mr = mel.getBoundingClientRect(); if (mr.width) { coinTx = mr.left + mr.width / 2 - cvr.left; coinTy = mr.top + mr.height / 2 - cvr.top; } }
+  } catch (e2) {}
   /* エフェクト */
   st.effects.forEach(function (e) {
-    var sx = X(e.x), a = Math.max(0, e.t / e.max);
+    var sx = X(e.x), a = Math.max(0, e.t / e.max), p = 1 - a;
     if (e.k === 'hit') {
-      ctx.strokeStyle = 'rgba(255,240,170,' + a + ')'; ctx.lineWidth = 2.4;
-      for (var k = 0; k < 5; k++) {
-        var an = k / 5 * Math.PI * 2 + e.x;
+      /* 07 ヒットマーク：接触点から・明暗混ぜ・複数要素・早く消す */
+      for (var k = 0; k < 6; k++) {
+        var an = k / 6 * Math.PI * 2 + e.x;
+        ctx.strokeStyle = k % 2 ? 'rgba(96,62,28,' + a + ')' : 'rgba(255,240,170,' + a + ')';
+        ctx.lineWidth = 2.4;
         ctx.beginPath(); ctx.moveTo(sx + Math.cos(an) * 4, gy - 34 + Math.sin(an) * 4);
-        ctx.lineTo(sx + Math.cos(an) * (12 + (1 - a) * 8), gy - 34 + Math.sin(an) * (12 + (1 - a) * 8)); ctx.stroke();
+        ctx.lineTo(sx + Math.cos(an) * (12 + p * 9), gy - 34 + Math.sin(an) * (12 + p * 9)); ctx.stroke();
       }
+      if (a > 0.55) { ctx.strokeStyle = 'rgba(255,255,255,' + (a - 0.55) * 1.6 + ')'; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(sx, gy - 34, (1 - a) * 26 + 4, 0, Math.PI * 2); ctx.stroke(); }
     } else if (e.k === 'die') {
-      ctx.fillStyle = 'rgba(255,255,255,' + a * 0.8 + ')';
-      circ(sx, gy - 20 - (1 - a) * 12, 12 * a + 4, 'rgba(255,255,255,' + a * 0.8 + ')');
-      if (e.boss) txt('💥', sx, gy - 52 - (1 - a) * 16, 26, '#fff');
+      /* 04 撃破パーティクル：破片を四方へ（明＋暗を混ぜ、寿命短く・数は seed で決定的に） */
+      var nSh = e.boss ? 14 : 8;
+      for (var sk = 0; sk < nSh; sk++) {
+        var sa = prand(e.seed, sk) * Math.PI * 2, sd = (24 + prand(e.seed, sk + 40) * 34) * p;
+        var shx = sx + Math.cos(sa) * sd, shy = gy - 24 + Math.sin(sa) * sd * 0.7 + p * p * 16;
+        var shs = (e.boss ? 5 : 3.6) * (1 - p * 0.5);
+        circ(shx, shy, Math.max(0.8, shs), sk % 3 === 0 ? 'rgba(107,84,58,' + a + ')' : (sk % 3 === 1 ? 'rgba(255,243,176,' + a + ')' : 'rgba(255,179,64,' + a + ')'));
+      }
+      ctx.strokeStyle = 'rgba(255,255,255,' + a * 0.8 + ')'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(sx, gy - 24, p * (e.boss ? 40 : 22) + 3, 0, Math.PI * 2); ctx.stroke();
+      circ(sx, gy - 20 - p * 12, 10 * a + 3, 'rgba(255,255,255,' + a * 0.55 + ')');
+      if (e.boss) txt('💥', sx, gy - 52 - p * 16, 26, '#fff');
+    } else if (e.k === 'dust') {
+      /* 13 出撃の土煙：足元から横に広がる土ぼこり（明暗2色） */
+      for (var dk = 0; dk < 5; dk++) {
+        var dxx = sx + (prand(e.seed, dk + 90) - 0.5) * 44 * (0.4 + p), dyy = gy - 3 - prand(e.seed, dk + 70) * 7 * p;
+        ell(dxx, dyy, 5 + p * 8, 3 + p * 4, dk % 2 ? 'rgba(214,192,150,' + a * 0.75 + ')' : 'rgba(140,116,80,' + a * 0.7 + ')');
+      }
+    } else if (e.k === 'dmg') {
+      /* 05 ダメージポップ（同位置で重ならないよう seed で少し散らす） */
+      var dy = e.castle ? gy - 148 - p * 26 : gy - 76 - p * 30 - prand(e.seed, 6) * 10;
+      popTxt(String(e.dmg), sx + (prand(e.seed, 5) - 0.5) * 20, dy, e.big ? 22 : 14, e.castle ? '#ffb340' : (e.big ? '#ffd76e' : (e.side === mySide ? '#ff9a86' : '#fff3c4')), e.t < 0.22 ? e.t / 0.22 : 1);
+    } else if (e.k === 'coin') {
+      /* 09 コインの吸い込み：放物線で所持金表示へ加速しながら飛ぶ */
+      var ce = p * p;
+      var qx = (1 - ce) * (1 - ce) * sx + 2 * (1 - ce) * ce * ((sx + coinTx) / 2) + ce * ce * coinTx;
+      var qy = (1 - ce) * (1 - ce) * (gy - 36) + 2 * (1 - ce) * ce * (Math.min(gy - 36, coinTy) - 78) + ce * ce * coinTy;
+      popTxt('💰', qx, qy, 16, '#fff', 1);
     } else if (e.k === 'chit') {
       txt('💥', sx, gy - 120, 20, '#fff');
     } else if (e.k === 'cannon') {
       ctx.strokeStyle = 'rgba(255,170,60,' + a + ')'; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.arc(sx, gy - 46, (1 - a) * 130 + 18, 0, Math.PI * 2); ctx.stroke();
-      txt('🐾', sx, gy - 58 - (1 - a) * 22, 40, '#fff');
+      ctx.beginPath(); ctx.arc(sx, gy - 46, p * 130 + 18, 0, Math.PI * 2); ctx.stroke();
+      for (var ck = 0; ck < 6; ck++) {  /* 爆煙：灰色の煙が上がって収束 */
+        circ(sx + (prand(e.seed, ck + 20) - 0.5) * 90, gy - 52 - p * 34 - prand(e.seed, ck + 30) * 16, 8 + p * 10, 'rgba(90,84,96,' + a * 0.5 + ')');
+      }
+      txt('🐾', sx, gy - 58 - p * 22, 40, '#fff');
     }
   });
+  /* 画面フラッシュ（決着時）とコンボ表示は揺れの影響を受けない層で */
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (JUICE.flashT > 0) {
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.55 * Math.max(0, JUICE.flashT / Math.max(0.001, JUICE.flashMax))) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+  /* 06 コンボ表示：連続撃破で大きく出す（ポップは最後の撃破から少しだけ） */
+  if (viewCombo.n >= 3 && fxNow < viewCombo.exp) {
+    var cscale = 1 + 0.35 * Math.max(0, 1 - (fxNow - viewCombo.popT) / 0.18);
+    popTxt(viewCombo.n + ' コンボ！', W / 2, 52, Math.round(25 * cscale), '#ffd76e', Math.min(1, (viewCombo.exp - fxNow) / 0.4 + 0.3));
+  }
 }
 
 /* ═══════════════ SFX（WebAudio 簡易シンセ） ═══════════════ */
@@ -1018,7 +1170,7 @@ function renderStageList() {
     wrap.appendChild(btn);
   });
 }
-function renderUpList() {
+function renderUpList(hlId) {
   updateFish();
   var wrap = $('upList'); wrap.innerHTML = '';
   var list = UNITS.concat(GACHA_UNITS.filter(function (u) { return !!save.gacha[u.id]; }));
@@ -1026,7 +1178,7 @@ function renderUpList() {
     var lv = save.unitLv[u.id];
     var maxed = lv >= UNIT_MAX_LV;
     var cost = maxed ? 0 : upCost(lv);
-    var row = document.createElement('div'); row.className = 'upRow';
+    var row = document.createElement('div'); row.className = 'upRow' + (hlId === u.id ? ' lvup' : '');
     row.innerHTML = '<span class="uemoji">' + u.emoji + '</span><span><span class="uname">' + u.name + '</span> <span class="ulv">Lv.' + lv + '</span>' +
       (u.rarity ? ' <span class="ulv" style="color:#c792ff">ガチャ限定 ' + u.rarity + '</span>' : '') +
       '<div class="ustat">HP ' + Math.round(u.hp * lvMult(lv)) + '／攻撃 ' + Math.round(u.atk * lvMult(lv)) + '／生産 ' + u.cost + '<br>' + u.desc + '</div></span>';
@@ -1038,7 +1190,7 @@ function renderUpList() {
       b.onclick = function () {
         if (save.fish < upCost(save.unitLv[u.id])) return;
         save.fish -= upCost(save.unitLv[u.id]); save.unitLv[u.id]++;
-        storeSave(); initAudio(); sfx('wallet'); renderUpList();
+        storeSave(); initAudio(); sfx('wallet'); renderUpList(u.id);  /* 15 強化した行が光って弾む */
       };
     }
     row.appendChild(b); wrap.appendChild(row);
@@ -1062,15 +1214,73 @@ function onGacha(n) {
   if (!res) { return; }
   initAudio(); sfx('wallet');
   var wrap = $('gachaResult'); wrap.innerHTML = '';
-  res.forEach(function (r) {
+  res.forEach(function (r, i) {
     var d = document.createElement('div');
     d.className = 'gachaCard r' + r.unit.rarity;
+    d.style.animationDelay = (i * 0.07) + 's, ' + (i * 0.07 + 0.4) + 's';  /* 15 1体ずつポップイン */
     d.innerHTML = '<span class="ge">' + r.unit.emoji + '</span><span class="gn">' + r.unit.name + '</span>' +
       '<span class="gr">' + r.unit.rarity + '</span>' +
       '<span class="gx">' + (r.isNew ? '✨ NEW!' : r.lvUp ? '⬆️ 被りで Lv.' + r.lv + ' に強化' : '🐟 ' + r.refund + ' 還元（LvMAX）') + '</span>';
     wrap.appendChild(d);
   });
   renderGacha();
+}
+
+/* ═══════════════ 演出（ジュース）制御：描画側のみ・sim/通信には触れない ═══════════════ */
+var JUICE = {
+  stopT: 0, shakeT: 0, shakeDur: 0.001, shakeAmp: 0, shakeMode: 's',
+  slowT: 0, flashT: 0, flashMax: 0.001, lastChitStop: -9,
+  reset: function () { this.stopT = 0; this.shakeT = 0; this.shakeAmp = 0; this.slowT = 0; this.flashT = 0; },
+  shake: function (amp, dur, mode) {
+    if (this.shakeT <= 0 || amp >= this.shakeAmp) { this.shakeAmp = amp; this.shakeDur = dur; this.shakeMode = mode; }
+    this.shakeT = Math.max(this.shakeT, dur);
+  },
+  fire: function (kind, now) {
+    if (kind === 'bossDie') { this.stopT = Math.max(this.stopT, 0.09); this.shake(7, 0.32, 'm'); }
+    else if (kind === 'cannon') { this.stopT = Math.max(this.stopT, 0.05); this.shake(9, 0.4, 'l'); }
+    else if (kind === 'castleHit') {
+      this.shake(3, 0.18, 's');
+      if (now - this.lastChitStop > 0.3) { this.stopT = Math.max(this.stopT, 0.03); this.lastChitStop = now; }
+    }
+    else if (kind === 'castleDown') { this.slowT = 1.0; this.flashT = 0.22; this.flashMax = 0.22; this.shake(12, 0.6, 'l'); }
+  }
+};
+var fxNow = 0;                                   /* rAF タイムスタンプ秒（演出時計） */
+var seenFx = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
+var coinArrivals = [];                           /* コイン到着予定時刻（所持金ポップ用） */
+var lastMoneyPop = -9;
+var viewCombo = { n: 0, exp: 0, popT: 0 };       /* 06 コンボ（表示側で数える） */
+function resetJuiceFx() {
+  JUICE.reset(); seenFx = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
+  coinArrivals = []; viewCombo = { n: 0, exp: 0, popT: 0 };
+}
+function popMoney(now) {
+  if (now - lastMoneyPop < 0.09) return; lastMoneyPop = now;
+  var el = $('moneyDisp'); if (!el || !el.classList) return;
+  el.classList.remove('moneyPop'); void el.offsetWidth; el.classList.add('moneyPop');
+}
+/* 新規エフェクトを検出してヒットストップ／シェイク／コンボ／コイン到着を発火 */
+function scanFx(now) {
+  if (!battle || !seenFx) return;
+  var list = battle.effects;
+  for (var i = 0; i < list.length; i++) {
+    var e = list[i];
+    if (seenFx.has(e)) continue;
+    seenFx.add(e);
+    if (e.k === 'die') {
+      if (e.boss) JUICE.fire('bossDie', now);
+      if (e.side !== mySide()) {
+        if (now < viewCombo.exp) viewCombo.n++; else viewCombo.n = 1;
+        viewCombo.exp = now + 2.6; viewCombo.popT = now;
+      }
+    }
+    else if (e.k === 'chit') JUICE.fire('castleHit', now);
+    else if (e.k === 'cannon') JUICE.fire('cannon', now);
+    else if (e.k === 'coin') coinArrivals.push(now + e.t);
+  }
+  for (var j = coinArrivals.length - 1; j >= 0; j--) {
+    if (now >= coinArrivals[j]) { coinArrivals.splice(j, 1); popMoney(now); }
+  }
 }
 
 /* ═══════════════ バトル進行 ═══════════════ */
@@ -1122,19 +1332,32 @@ function startSolo(stageId) {
   showBattle(); startLoop();
   showMsg('⚔️ ' + curStage.name + ' スタート！', 1600);
 }
+var prevOver = 0;
 function startLoop() {
-  cancelAnimationFrame(rafId); lastTs = 0;
+  cancelAnimationFrame(rafId); lastTs = 0; prevOver = 0; resetJuiceFx();
   var loop = function (ts) {
     rafId = requestAnimationFrame(loop);
     if (!lastTs) lastTs = ts;
-    var dt = Math.min(0.05, (ts - lastTs) / 1000); lastTs = ts;
+    var rdt = Math.min(0.05, (ts - lastTs) / 1000); lastTs = ts;
     if (!battle) return;
-    if (!paused && !battleDone && uiMode !== 'vs-guest') {
-      stepBattle(battle, dt);
-      drainEvents();
+    fxNow = ts / 1000;
+    /* 01 ヒットストップ：sim を止めてもエフェクトだけは動かし続ける／14 決着スロー */
+    var sdt = rdt;
+    if (JUICE.slowT > 0) { JUICE.slowT -= rdt; sdt = rdt * 0.3; }
+    var stopped = false;
+    if (JUICE.stopT > 0) { JUICE.stopT -= rdt; stopped = true; }
+    if (JUICE.shakeT > 0) JUICE.shakeT -= rdt;
+    if (JUICE.flashT > 0) JUICE.flashT -= rdt;
+    if (!paused) {
+      if (stopped && !battleDone && uiMode !== 'vs-guest') stepEffects(battle, rdt);
+      else if (!battleDone && uiMode !== 'vs-guest') { stepBattle(battle, sdt); drainEvents(); }
+      else if (battleDone) stepEffects(battle, rdt * 0.4);  /* 決着後も破片がゆっくり漂う */
     }
     if (battle) {
-      battle.units.forEach(function (u) { u.walkPh = (u.walkPh || 0) + dt * (u.kbT > 0 ? 2 : 9); });
+      scanFx(fxNow);
+      if (prevOver === 0 && battle.over !== 0) JUICE.fire('castleDown', fxNow);
+      prevOver = battle.over;
+      if (!stopped) battle.units.forEach(function (u) { u.walkPh = (u.walkPh || 0) + sdt * (u.kbT > 0 ? 2 : 9); });
       drawBattle(battle, uiMode === 'vs-guest');
       updateHUD();
     }
@@ -1161,6 +1384,9 @@ function updateHUD() {
   var mHp = Math.max(0, Math.ceil(battle.castle[ms])), fHp = Math.max(0, Math.ceil(battle.castle[fs]));
   $('myCastleFill').style.width = (mHp / battle.castleMax[ms] * 100) + '%';
   $('foeCastleFill').style.width = (fHp / battle.castleMax[fs] * 100) + '%';
+  var mg = $('myCastleGhost'), fg = $('foeCastleGhost');
+  if (mg) mg.style.width = (mHp / battle.castleMax[ms] * 100) + '%';
+  if (fg) fg.style.width = (fHp / battle.castleMax[fs] * 100) + '%';
   $('myCastleHpTx').textContent = mHp.toLocaleString();
   $('foeCastleHpTx').textContent = fHp.toLocaleString();
   $('battleTimer').textContent = fmtTime(battle.t);
@@ -1375,13 +1601,13 @@ function applySnapshot(msg) {
     var prev = match >= 0 ? guestPrev[match] : null;
     if (prev) {
       used[match] = 1;
-      if (a[3] < prev.hp) battle.effects.push({ k: 'hit', x: a[2], side: a[1], t: 0.18, max: 0.18 });
+      if (a[3] < prev.hp) pushFx(battle, { k: 'hit', x: a[2], side: a[1], t: 0.18, max: 0.18, seed: idx + 3 });
     }
     return { type: a[0], side: a[1], x: a[2], hp: a[3], maxHp: a[4], kbT: a[5] ? 0.2 : 0, lungeT: a[6] ? 0.1 : 0,
              enemy: !!a[7], boss: !!a[8], walkPh: prev ? prev.walkPh : idx * 1.3, atkCd: 0, hitT: prev && a[3] < prev.hp ? 0.12 : 0, dmgKb: 0, kbLeft: 1, kbMax: 1 };
   });
   guestPrev.forEach(function (p, pi) {
-    if (!used[pi]) battle.effects.push({ k: 'die', x: p.x, side: p.side, t: 0.35, max: 0.35, boss: p.boss });
+    if (!used[pi]) pushFx(battle, { k: 'die', x: p.x, side: p.side, t: 0.4, max: 0.4, boss: p.boss, seed: pi + 11 });
   });
   guestPrev = news.map(function (u) { return { type: u.type, side: u.side, x: u.x, hp: u.hp, walkPh: u.walkPh, boss: u.boss }; });
   battle.units = news;
@@ -1504,6 +1730,8 @@ window.__mofu = {
   GACHA_UNITS: GACHA_UNITS, GACHA_BY_ID: GACHA_BY_ID, ALL_UNITS: ALL_UNITS,
   doGacha: doGacha, rollGachaOne: rollGachaOne, GACHA_COST: GACHA_COST, deployableUnits: deployableUnits,
   tryCannon: tryCannon, CANNON_CHARGE: CANNON_CHARGE, CANNON_RANGE: CANNON_RANGE,
+  damageUnit: damageUnit, damageCastle: damageCastle, stepEffects: stepEffects,
+  pushFx: pushFx, MAX_FX: MAX_FX, JUICE: JUICE, popScale: popScale,
   createBattle: createBattle, stepBattle: stepBattle, trySpawn: trySpawn, tryWallet: tryWallet,
   spawnEnemy: spawnEnemy, walletCap: walletCap, walletRate: walletRate, walletCost: walletCost,
   lvMult: lvMult, upCost: upCost, FIELD_W: FIELD_W, SAVE_KEY: SAVE_KEY,

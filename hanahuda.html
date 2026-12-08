@@ -253,6 +253,32 @@
   .victory-flash{position:fixed; inset:0; pointer-events:none; z-index:190; animation:vflash .65s ease-out forwards}
   @keyframes vflash{0%{background:rgba(255,246,200,.38)}100%{background:rgba(255,246,200,0)}}
 
+  /* ── Juice (capture feel) ── */
+  /* 03/13相当: 場に置いた札の着地（小さく沈んで戻る） */
+  @keyframes card-land-kf{0%{transform:translateY(-9px) scale(1.05,.94)}55%{transform:translateY(0) scale(.97,1.045)}100%{transform:translateY(0) scale(1,1)}}
+  .card-land-anim{animation:card-land-kf .34s cubic-bezier(.34,1.4,.64,1) both}
+  /* 07: 合わせた場札のフラッシュ（覆い型・元の札の絵柄は一瞬だけ光に包む） */
+  .matchflash{position:fixed; pointer-events:none; z-index:144; border-radius:7px;
+    background:radial-gradient(ellipse at 50% 45%, rgba(255,252,230,.98) 0%, rgba(240,201,79,.75) 45%, rgba(240,201,79,0) 78%)}
+  /* 04: 花びらパーティクル（取り札の接触点から舞う） */
+  .petal{position:fixed; pointer-events:none; z-index:146; border-radius:78% 4px 78% 4px; box-shadow:inset 0 0 2px rgba(255,255,255,.5)}
+  /* 09/10: 取り札ゴースト（取り札エリアへ吸い込み＋残像） */
+  .flycap{position:fixed; pointer-events:none; z-index:145; border-radius:7px; overflow:hidden; box-shadow:0 8px 20px rgba(0,0,0,.55)}
+  .flycap .hana-card{width:100%}
+  /* 05: +N枚フロート */
+  .cap-float{position:fixed; pointer-events:none; z-index:147; transform:translate(-50%,-50%);
+    font-weight:900; font-size:17px; letter-spacing:.04em; color:var(--gold-hi);
+    text-shadow:0 2px 8px rgba(0,0,0,.85), 0 0 14px rgba(240,201,79,.35); font-family:var(--serif)}
+  .cap-float.cpu{color:#cfe0ef; text-shadow:0 2px 8px rgba(0,0,0,.85), 0 0 14px rgba(160,190,220,.35)}
+  /* 06: 連続取りコンボ */
+  .combo-float{position:fixed; pointer-events:none; z-index:147; transform:translate(-50%,-50%);
+    font-weight:900; font-size:19px; letter-spacing:.1em; color:#ffdf6b; font-family:var(--serif);
+    text-shadow:0 2px 10px rgba(0,0,0,.9), 0 0 18px rgba(224,82,68,.55)}
+  .combo-float.cpu{color:#dcebfb; text-shadow:0 2px 10px rgba(0,0,0,.9), 0 0 18px rgba(120,160,210,.55)}
+  /* 09: 到着で取り札エリアが弾む */
+  @keyframes caps-bump-kf{0%{transform:scale(1)}40%{transform:scale(1.045)}100%{transform:scale(1)}}
+  .caps-bump{animation:caps-bump-kf .32s cubic-bezier(.34,1.56,.64,1)}
+
   /* ── Overlays (start / help / result) ── */
   .overlay{
     position:fixed; inset:0; z-index:300; overflow-y:auto; padding:22px 16px 30px;
@@ -1181,6 +1207,7 @@ async function startRound(){
   playerCap=[];cpuCap=[];
   selCard=null;fieldOpts=null;drawPend=null;
   koiP=0;koiCPU=0;
+  juiceStreak={player:0,cpu:0};juiceFiredKey='';lastPlacedId=null;
   prevYakuP=[];prevYakuCPU=[];
   lastCapIds=[];
   dealAnim=true;
@@ -1258,11 +1285,12 @@ function renderCpuHand(){
 function renderField(){
   const el=document.getElementById('field-cards');
   el.innerHTML='';
+  const landId=lastPlacedId; lastPlacedId=null;
   field.forEach((card,idx)=>{
     const slot=document.createElement('div');
     slot.className='field-slot';
     const wrap=document.createElement('div');
-    wrap.innerHTML=svgCard(card, dealAnim?'card-deal-anim':'');
+    wrap.innerHTML=svgCard(card, dealAnim?'card-deal-anim':(card.id===landId?'card-land-anim':''));
     const cd=wrap.firstElementChild;
     if(dealAnim) cd.style.animationDelay=(idx*40)+'ms';
     if((phase==='p-field'||phase==='draw-field')&&fieldOpts&&fieldOpts.some(f=>f.id===card.id)){
@@ -1332,6 +1360,7 @@ function capsHTML(cap){
 function renderCaps(){
   document.getElementById('player-caps').innerHTML=capsHTML(playerCap);
   document.getElementById('cpu-caps').innerHTML=capsHTML(cpuCap);
+  juiceSyncCaptureFx();
 }
 
 function renderYakuChips(){
@@ -1435,6 +1464,9 @@ function guestSelectHand(card){
 async function execPlayToField(handCard,fieldMatch){
   busy=true;
   sfx.play();
+  if(fieldMatch==='all')juiceCaptureFx('player',handCard,field.filter(f=>f.m===handCard.m),true);
+  else if(fieldMatch)juiceCaptureFx('player',handCard,[fieldMatch],false);
+  else{juiceStreak.player=0;lastPlacedId=handCard.id;}
   playerHand=playerHand.filter(c=>c.id!==handCard.id);
   lastCapIds=[];
   if(fieldMatch==='all'){
@@ -1476,14 +1508,16 @@ async function drawPhase(who){
   setStat(who==='player'?`めくり: ${drawn.name}`:oppName()+' めくり...');
   await sleep(680);
   const m=field.filter(f=>f.m===drawn.m);
-  if(m.length===0){field.push(drawn);hideDrawn();render();await sleep(420);}
+  if(m.length===0){juiceStreak[who]=0;lastPlacedId=drawn.id;field.push(drawn);hideDrawn();render();await sleep(420);}
   else if(m.length===1){
+    juiceCaptureFx(who,drawn,[m[0]],false);
     const cap=who==='player'?playerCap:cpuCap;
     cap.push(drawn,m[0]);field=field.filter(c=>c.id!==m[0].id);
     lastCapIds=[drawn.id,m[0].id];
     sfx.capture();
     spawnSparks(who);hideDrawn();render();await sleep(420);
   }else if(m.length>=3){
+    juiceCaptureFx(who,drawn,m,true);
     const all=[drawn,...m];const cap=who==='player'?playerCap:cpuCap;
     cap.push(...all);field=field.filter(f=>f.m!==drawn.m);
     lastCapIds=all.map(c=>c.id);
@@ -1497,6 +1531,7 @@ async function drawPhase(who){
       render();setStat('相手がめくり札の合わせ先を選んでいます…');busy=false;netBroadcastState();return;
     }else{
       const best=cpuPickField(m,drawn);
+      juiceCaptureFx('cpu',drawn,[best],false);
       cpuCap.push(drawn,best);field=field.filter(c=>c.id!==best.id);
       lastCapIds=[drawn.id,best.id];
       sfx.capture();spawnSparks('cpu');hideDrawn();render();await sleep(420);
@@ -1516,6 +1551,7 @@ async function pSelectDrawField(fc){
   if(phase!=='draw-field'||busy)return;
   busy=true;
   const drawn=drawPend;drawPend=null;fieldOpts=null;phase='p-hand';
+  juiceCaptureFx('player',drawn,[fc],false);
   playerCap.push(drawn,fc);field=field.filter(c=>c.id!==fc.id);
   lastCapIds=[drawn.id,fc.id];
   sfx.capture();spawnSparks('player');hideDrawn();render();await sleep(350);
@@ -1526,6 +1562,7 @@ async function pSelectDrawField(fc){
 async function guestSelectDrawField(fc){
   busy=true;
   const drawn=guestDrawPend.drawn;guestDrawPend=null;phase='g-hand';
+  juiceCaptureFx('cpu',drawn,[fc],false);
   cpuCap.push(drawn,fc);field=field.filter(c=>c.id!==fc.id);
   lastCapIds=[drawn.id,fc.id];
   sfx.capture();spawnSparks('cpu');hideDrawn();render();await sleep(350);
@@ -1667,6 +1704,9 @@ async function execCpuPlay(card,fm){
   setStat(`${oppName()}: ${card.name}${fm?' → 取る！':' → 場に置く'}`);
   renderCpuHand();await sleep(650);
   sfx.play();
+  if(fm==='all')juiceCaptureFx('cpu',card,field.filter(f=>f.m===card.m),true);
+  else if(fm)juiceCaptureFx('cpu',card,[fm],false);
+  else{juiceStreak.cpu=0;lastPlacedId=card.id;}
   lastCapIds=[];
   if(fm==='all'){const all=[card,...field.filter(f=>f.m===card.m)];field=field.filter(f=>f.m!==card.m);cpuCap.push(...all);lastCapIds=all.map(c=>c.id);sfx.captureBig();spawnSparks('cpu');}
   else if(fm){cpuCap.push(card,fm);lastCapIds=[card.id,fm.id];field=field.filter(c=>c.id!==fm.id);sfx.capture();spawnSparks('cpu');}
@@ -1798,6 +1838,187 @@ function showMatchResult(){
 // ══════════════════════════════════════════════════════════════
 //  EFFECTS
 // ══════════════════════════════════════════════════════════════
+/* ── Juice: 取りの手応え（演出層のみ。ルール・進行タイミングは変えない） ──
+   juiceCaptureFx は「場の札がまだ DOM にある瞬間（状態変更の直前）」に呼ぶ。
+   合わせた札の位置から 07 フラッシュ／04 花びら／05 +N枚フロート／06 連続取りを出し、
+   09 取り札ゴーストが取り札エリアへ吸い込まれて弾む（10 残像つき）。
+   オンラインのゲスト側は状態同期でしか取りが届かないため、renderCaps の
+   lastCapIds 変化検知で軽量版（花びら＋フロート＋バンプ）を出す。 */
+let lastPlacedId=null;            // 直前に場へ置いた札（着地アニメ用・renderField が消費）
+let juiceStreak={player:0,cpu:0}; // 連続取りカウンタ（自分の取りが続く間だけ増える）
+let juiceFiredKey='';             // 同期経由の二重発火防止（lastCapIds のキー）
+
+function juiceFieldEl(card){
+  const idx=field.findIndex(f=>f.id===card.id); if(idx<0)return null;
+  const slots=document.querySelectorAll('#field-cards .field-slot');
+  return slots[idx]?slots[idx].firstElementChild:null;
+}
+function juicePlayedEl(who,card){
+  if(who==='player'){
+    const idx=playerHand.findIndex(c=>c.id===card.id);
+    const kids=document.getElementById('player-hand').children;
+    if(idx>=0&&kids[idx])return kids[idx];
+  }
+  const d=document.querySelector('#drawn-area .hana-card'); if(d)return d;
+  return null;
+}
+function juiceFallbackRect(who){
+  const id=who==='player'?'player-hand':'cpu-hand';
+  const el=document.getElementById(id);
+  if(el){const r=el.getBoundingClientRect(); return {left:r.left+r.width/2-20, top:r.top, width:40, height:56};}
+  return {left:innerWidth/2-20, top:innerHeight/2-28, width:40, height:56};
+}
+function juicePetals(cx,cy,who,big){
+  const cols=who==='player'
+    ?['#f7b7d3','#f9d3e3','#f0c94f','#fff3f8']
+    :['#f2c9dc','#c7d8ea','#e8eef5','#f9d3e3'];
+  const n=big?13:8;
+  for(let i=0;i<n;i++){
+    const el=document.createElement('div'); el.className='petal';
+    const w=5+Math.random()*6; el.style.width=w+'px'; el.style.height=(w*0.72)+'px';
+    el.style.left=cx+'px'; el.style.top=cy+'px';
+    el.style.background=cols[Math.floor(Math.random()*cols.length)];
+    document.body.appendChild(el);
+    const a=Math.random()*Math.PI*2, dist=26+Math.random()*(big?66:44);
+    const dx=Math.cos(a)*dist, dy=Math.sin(a)*dist-14-Math.random()*16;
+    const rot=(Math.random()*260-130);
+    el.animate([
+      {transform:'translate(-50%,-50%) rotate(0deg) scale(1.15)', opacity:1},
+      {transform:`translate(calc(-50% + ${dx*0.7}px), calc(-50% + ${dy*0.7}px)) rotate(${rot*0.6}deg) scale(1)`, opacity:.95, offset:.55},
+      {transform:`translate(calc(-50% + ${dx}px), calc(-50% + ${dy+22}px)) rotate(${rot}deg) scale(.55)`, opacity:0}
+    ],{duration:680+Math.random()*280, easing:'cubic-bezier(.22,.8,.36,1)'}).onfinish=()=>el.remove();
+    setTimeout(()=>el.remove(),1200);
+  }
+}
+function juiceFloat(cx,cy,who,count,streak){
+  const el=document.createElement('div');
+  el.className='cap-float'+(who==='cpu'?' cpu':'');
+  el.textContent='+'+count+'枚';
+  el.style.left=cx+'px'; el.style.top=cy+'px';
+  document.body.appendChild(el);
+  el.animate([
+    {transform:'translate(-50%,-50%) scale(.5)', opacity:0},
+    {transform:'translate(-50%,-62%) scale(1.18)', opacity:1, offset:.28},
+    {transform:'translate(-50%,-88%) scale(1)', opacity:1, offset:.62},
+    {transform:'translate(-50%,-118%) scale(.96)', opacity:0}
+  ],{duration:820, easing:'cubic-bezier(.22,.8,.36,1)'}).onfinish=()=>el.remove();
+  setTimeout(()=>el.remove(),1000);
+  if(streak>=2){
+    const c=document.createElement('div');
+    c.className='combo-float'+(who==='cpu'?' cpu':'');
+    c.textContent=streak+'連続取り！';
+    c.style.left=cx+'px'; c.style.top=(cy-30)+'px';
+    document.body.appendChild(c);
+    c.animate([
+      {transform:'translate(-50%,-50%) scale(.45) rotate(-3deg)', opacity:0},
+      {transform:'translate(-50%,-50%) scale(1.14) rotate(1deg)', opacity:1, offset:.3},
+      {transform:'translate(-50%,-50%) scale(1)', opacity:1, offset:.6},
+      {transform:'translate(-50%,-72%) scale(.95)', opacity:0}
+    ],{duration:980, easing:'cubic-bezier(.22,.8,.36,1)'}).onfinish=()=>c.remove();
+    setTimeout(()=>c.remove(),1150);
+  }
+}
+function juiceFlyGhost(card,fromRect,toRect,delay,squash){
+  const mk=(op)=>{
+    const g=document.createElement('div'); g.className='flycap';
+    g.style.left=fromRect.left+'px'; g.style.top=fromRect.top+'px';
+    g.style.width=fromRect.width+'px'; g.style.height=fromRect.height+'px';
+    if(op<1)g.style.opacity=op;
+    g.innerHTML=svgCard(card);
+    document.body.appendChild(g);
+    return g;
+  };
+  const dx=(toRect.left+toRect.width/2)-(fromRect.left+fromRect.width/2);
+  const dy=(toRect.top+toRect.height/2)-(fromRect.top+fromRect.height/2);
+  const endScale=Math.max(.18, 24/Math.max(24,fromRect.width));
+  const main=mk(1);
+  const kf=squash?[
+    {transform:'translate(0,0) scale(1.16,.84)', opacity:1},
+    {transform:`translate(${dx*0.25}px,${dy*0.25-14}px) scale(.93,1.08)`, opacity:1, offset:.3},
+    {transform:`translate(${dx}px,${dy}px) scale(${endScale})`, opacity:.92}
+  ]:[
+    {transform:'translate(0,0) scale(1)', opacity:1},
+    {transform:`translate(${dx}px,${dy}px) scale(${endScale})`, opacity:.92}
+  ];
+  main.animate(kf,{duration:450, delay, easing:'cubic-bezier(.3,.7,.4,1)', fill:'forwards'}).onfinish=()=>main.remove();
+  setTimeout(()=>main.remove(), delay+700);
+  /* 10 残像: 本体の後を薄い影が追う */
+  [0.32,0.16].forEach((op,i)=>{
+    const t=mk(op);
+    t.animate([
+      {transform:'translate(0,0) scale(1)', opacity:op},
+      {transform:`translate(${dx}px,${dy}px) scale(${endScale})`, opacity:0}
+    ],{duration:450, delay:delay+45*(i+1), easing:'cubic-bezier(.3,.7,.4,1)', fill:'forwards'}).onfinish=()=>t.remove();
+    setTimeout(()=>t.remove(), delay+800);
+  });
+}
+/* 取りの瞬間の演出一式。状態変更（場・取り札の配列操作）の直前に呼ぶこと */
+function juiceCaptureFx(who,playedCard,matchedCards,big){
+  try{
+    const matched=(matchedCards||[]).filter(Boolean);
+    const all=[playedCard,...matched].filter(Boolean);
+    if(!all.length)return;
+    juiceFiredKey=all.map(c=>c.id).join(',');
+    juiceStreak[who]=(juiceStreak[who]||0)+1;
+    /* 07 合わせた場札のフラッシュ＋接触点の算出 */
+    let cx=0, cy=0, nPt=0;
+    const fromRects=new Map();
+    for(const mc of matched){
+      const el=juiceFieldEl(mc); if(!el)continue;
+      const r=el.getBoundingClientRect(); fromRects.set(mc.id,r);
+      cx+=r.left+r.width/2; cy+=r.top+r.height/2; nPt++;
+      const fl=document.createElement('div'); fl.className='matchflash';
+      fl.style.left=(r.left-3)+'px'; fl.style.top=(r.top-3)+'px';
+      fl.style.width=(r.width+6)+'px'; fl.style.height=(r.height+6)+'px';
+      document.body.appendChild(fl);
+      fl.animate([
+        {transform:'scale(.72)', opacity:0},
+        {transform:'scale(1.06)', opacity:1, offset:.32},
+        {transform:'scale(1.22)', opacity:0}
+      ],{duration:big?460:380, easing:'ease-out', fill:'forwards'}).onfinish=()=>fl.remove();
+      setTimeout(()=>fl.remove(),600);
+    }
+    const pEl=juicePlayedEl(who,playedCard);
+    const pRect=pEl?pEl.getBoundingClientRect():juiceFallbackRect(who);
+    if(pRect)fromRects.set(playedCard.id,pRect);
+    if(nPt===0){ cx=pRect.left+pRect.width/2; cy=pRect.top+pRect.height/2; }
+    else{ cx/=nPt; cy/=nPt; }
+    /* 04 花びら／05 +N枚／06 連続取り */
+    juicePetals(cx,cy,who,!!big);
+    juiceFloat(cx,cy-6,who,all.length,juiceStreak[who]);
+    /* 09 取り札ゴーストの吸い込み→到着で取り札エリアが弾む */
+    const capsEl=document.getElementById(who==='player'?'player-caps':'cpu-caps');
+    if(capsEl){
+      const tr=capsEl.getBoundingClientRect();
+      all.forEach((card,i)=>{
+        const fr=fromRects.get(card.id)||pRect;
+        if(fr)juiceFlyGhost(card,fr,tr,i*45,card.id===playedCard.id);
+      });
+      setTimeout(()=>{
+        capsEl.classList.remove('caps-bump'); void capsEl.offsetWidth; capsEl.classList.add('caps-bump');
+      }, 430+all.length*45);
+    }
+  }catch(e){/* 演出の失敗で進行を止めない */}
+}
+/* 同期経由（オンラインのゲスト側）: renderCaps から lastCapIds の新規分を検知して軽量演出 */
+function juiceSyncCaptureFx(){
+  try{
+    if(!lastCapIds||!lastCapIds.length)return;
+    const key=lastCapIds.join(',');
+    if(key===juiceFiredKey)return;
+    juiceFiredKey=key;
+    const who=(playerCap.some(c=>lastCapIds.includes(c.id)))?'player':'cpu';
+    const capsEl=document.getElementById(who==='player'?'player-caps':'cpu-caps');
+    if(!capsEl)return;
+    const minis=capsEl.querySelectorAll('.hana-card.newcap');
+    if(!minis.length)return;
+    const r=minis[0].getBoundingClientRect();
+    juicePetals(r.left+r.width/2, r.top+r.height/2, who, lastCapIds.length>=4);
+    juiceFloat(r.left+r.width/2, r.top-8, who, lastCapIds.length, 0);
+    capsEl.classList.remove('caps-bump'); void capsEl.offsetWidth; capsEl.classList.add('caps-bump');
+  }catch(e){/* 演出の失敗で進行を止めない */}
+}
+
 function spawnSparks(who){
   const colors=who==='player'
     ?['#f0c94f','#fcd34d','#fb923c','#fde68a']

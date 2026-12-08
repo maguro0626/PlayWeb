@@ -28,12 +28,35 @@
   #board{display:grid;gap:3px;justify-content:center}
   .cell{border:none;border-radius:7px;background:linear-gradient(145deg,#2b3f66,#1d2a47);color:#fff;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 0 rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.22);transition:transform .06s;position:relative;font-family:inherit}
   .cell:hover{filter:brightness(1.25)}
-  .cell.open{background:rgba(255,255,255,.055);box-shadow:inset 0 1px 4px rgba(0,0,0,.5);cursor:default;animation:pop .16s ease-out}
-  @keyframes pop{0%{transform:scale(.6)}100%{transform:scale(1)}}
+  .cell.open{background:rgba(255,255,255,.055);box-shadow:inset 0 1px 4px rgba(0,0,0,.5);cursor:default;animation:popJuice .18s ease-out both}
+  /* 03 つぶれと伸び応用: 開いた瞬間に一度つぶれてから overshoot して収まる（transformのみ・レイアウト/実寸は不変） */
+  @keyframes popJuice{0%{transform:scale(.45);filter:brightness(1.9)}55%{transform:scale(1.14,.86);filter:brightness(1.25)}100%{transform:scale(1);filter:brightness(1)}}
   .cell.mine{background:linear-gradient(145deg,#7f1d1d,#450a0a)}
   .cell.boom{background:radial-gradient(circle,#ef4444,#7f1d1d);animation:shake .4s}
   @keyframes shake{0%,100%{transform:translate(0)}25%{transform:translate(-3px,2px)}50%{transform:translate(3px,-2px)}75%{transform:translate(-2px,-2px)}}
   .cell.flag{background:linear-gradient(145deg,#3f6212,#274209)}
+  /* 07 旗フラッシュ＋03応用ポップ（設置した瞬間だけ光って弾む） */
+  .cell.flagpop{animation:flagPop .22s ease-out}
+  @keyframes flagPop{0%{transform:scale(.6);filter:brightness(2.2)}55%{transform:scale(1.18);filter:brightness(1.5)}100%{transform:scale(1);filter:brightness(1)}}
+  /* 05 数字ポップ（残り地雷数LCD） */
+  .lcd.pop{animation:lcdPop .22s ease-out}
+  @keyframes lcdPop{0%{transform:scale(1)}40%{transform:scale(1.22)}100%{transform:scale(1)}}
+  /* 02 小シェイク（盤面ラッパー側を揺らすので盤面パン transform と競合しない） */
+  #boardWrap.jshake{animation:boardShake .26s ease-out}
+  @keyframes boardShake{0%,100%{transform:translate(0)}20%{transform:translate(-4px,2px)}45%{transform:translate(4px,-2px)}70%{transform:translate(-2px,-1px)}}
+  /* 01 ヒットストップ: 決着の一瞬だけセルのアニメを止めて重みを出す */
+  body.jhitstop .cell{animation-play-state:paused}
+  /* 15 クリア時の上品な光 */
+  #boardWrap.winGlow{box-shadow:inset 0 0 0 2px rgba(74,222,128,.55), 0 0 34px rgba(74,222,128,.28);border-radius:12px;transition:box-shadow .3s}
+  #face.facePop{animation:facePop .5s ease-out}
+  @keyframes facePop{0%{transform:scale(1)}35%{transform:scale(1.35) rotate(-6deg)}70%{transform:scale(1.12)}100%{transform:scale(1)}}
+  .msg.msgPop{animation:msgPop .45s ease-out}
+  @keyframes msgPop{0%{transform:scale(.8);opacity:.4}55%{transform:scale(1.12)}100%{transform:scale(1);opacity:1}}
+  /* 演出パーティクル層（操作を妨げない・盤面を隠し続けない） */
+  #fxLayer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:6}
+  .jparticle{position:absolute;border-radius:50%;pointer-events:none;will-change:transform,opacity}
+  .jconfetti{position:absolute;pointer-events:none;will-change:transform,opacity;border-radius:2px}
+  .jflash{position:absolute;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(255,240,200,.95) 0%,rgba(239,68,68,.55) 45%,transparent 70%)}
   .n1{color:#60a5fa}.n2{color:#4ade80}.n3{color:#f87171}.n4{color:#a78bfa}.n5{color:#fbbf24}.n6{color:#22d3ee}.n7{color:#f472b6}.n8{color:#e2e8f0}
   .msg{text-align:center;min-height:26px;font-weight:800;font-size:16px;margin-top:12px;letter-spacing:.05em}
   .best{text-align:center;color:var(--sub);font-size:12px;margin-top:4px}
@@ -126,7 +149,7 @@ html,body{overscroll-behavior:none;}
     <button id="face" title="リスタート">😊</button>
     <div class="lcd blue" id="timer">000</div>
   </div>
-  <div id="boardWrap"><div id="board"></div></div>
+  <div id="boardWrap"><div id="board"></div><div id="fxLayer"></div></div>
   <div class="msg" id="msg"></div>
   <div class="best" id="best"></div>
   <div class="modeRow"><button class="hbtn" id="flagMode">🚩 フラグモード: OFF</button></div>
@@ -185,6 +208,89 @@ function beep(f,d=0.06,type='square',v=0.045){
     g.gain.exponentialRampToValueAtTime(0.0001,audioCtx.currentTime+d);
     o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+d);
   }catch(e){}
+}
+
+/* ===== 演出（ジュース）層: ルール・盤面・セーブには一切触れない =====
+   方針: 静かなボードゲームなので派手さより「開けた/置いた」の手応え。
+   パーティクルは寿命短く数を絞る（同時60個上限）。セル実寸・パンは変えない。 */
+const juiceReduced = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+const JUICE = { boomParticles:0, winParticles:0, dust:0, flagPops:0, lcdPops:0, shakes:0, hitstops:0, cascades:0, lastCascadeMaxDelay:0,
+  activeParticles(){ const l=$('fxLayer'); return l ? l.childElementCount : 0; } };
+window.__msJuice = JUICE;
+function juiceCellPos(c){
+  const wrap=$('boardWrap'), layer=$('fxLayer'); if(!wrap||!layer||!c||!c.el) return null;
+  const wr=wrap.getBoundingClientRect(), r=c.el.getBoundingClientRect();
+  return { x:r.left-wr.left+r.width/2, y:r.top-wr.top+r.height/2, size:r.width };
+}
+function juiceSpawn(x,y,dx,dy,size,color,life,shape){
+  const layer=$('fxLayer'); if(!layer || juiceReduced) return null;
+  if(layer.childElementCount>=60) return null; // 上限キャップ（重なった分は無駄なので出さない）
+  const el=document.createElement('span');
+  el.className = shape==='confetti' ? 'jconfetti' : 'jparticle';
+  el.style.left=(x-size/2)+'px'; el.style.top=(y-size/2)+'px';
+  el.style.width=size+'px'; el.style.height=(shape==='confetti'?size*0.55:size)+'px';
+  el.style.background=color;
+  layer.appendChild(el);
+  const anim=el.animate([
+    { transform:'translate(0,0) rotate(0deg)', opacity:1 },
+    { transform:'translate('+dx+'px,'+dy+'px) rotate('+(shape==='confetti'?(Math.random()*260-130):0)+'deg)', opacity:0 }
+  ], { duration:life, easing:'cubic-bezier(.17,.67,.35,1)' });
+  anim.onfinish=()=>el.remove();
+  setTimeout(()=>{ try{el.remove();}catch(e){} }, life+120); // 取りこぼし保険
+  return el;
+}
+/* 04 爆発パーティクル: 閃光→かけら（明色＋暗色を混ぜて明背景でも見える） */
+function juiceBoom(c){
+  const p=juiceCellPos(c); if(!p) return;
+  const layer=$('fxLayer');
+  if(layer && !juiceReduced){
+    const f=document.createElement('span'); f.className='jflash';
+    const fs=p.size*3.4; f.style.left=(p.x-fs/2)+'px'; f.style.top=(p.y-fs/2)+'px'; f.style.width=fs+'px'; f.style.height=fs+'px';
+    layer.appendChild(f);
+    f.animate([{transform:'scale(.35)',opacity:1},{transform:'scale(1.15)',opacity:0}],{duration:240,easing:'ease-out'}).onfinish=()=>f.remove();
+    setTimeout(()=>{ try{f.remove();}catch(e){} },400);
+  }
+  const colors=['#fbbf24','#ef4444','#f97316','#292524','#e7e5e4'];
+  for(let i=0;i<16;i++){
+    const a=Math.random()*Math.PI*2, d=18+Math.random()*44;
+    if(juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-8,3+Math.random()*4,colors[i%colors.length],420+Math.random()*260)) JUICE.boomParticles++;
+  }
+}
+/* 13応用: 連鎖オープン時の小さな土煙状ダスト（控えめ・短寿命） */
+function juiceDust(c){
+  const p=juiceCellPos(c); if(!p) return;
+  for(let i=0;i<2;i++){
+    const dx=(Math.random()*16-8), dy=-(4+Math.random()*8);
+    if(juiceSpawn(p.x+(Math.random()*10-5),p.y+p.size*0.3,dx,dy,3+Math.random()*3,'rgba(203,213,225,.75)',300+Math.random()*140)) JUICE.dust++;
+  }
+}
+/* 15応用: クリア時の上品な紙吹雪（緑〜金、36個まで、約1秒で消える） */
+function juiceWinConfetti(){
+  const wrap=$('boardWrap'); if(!wrap) return;
+  const w=wrap.clientWidth, colors=['#4ade80','#fbbf24','#38bdf8','#e7e5e4'];
+  for(let i=0;i<36;i++){
+    const x=20+Math.random()*Math.max(40,w-40);
+    if(juiceSpawn(x,-6,(Math.random()*36-18),90+Math.random()*130,5+Math.random()*4,colors[i%colors.length],750+Math.random()*400,'confetti')) JUICE.winParticles++;
+  }
+  wrap.classList.remove('winGlow'); void wrap.offsetWidth; wrap.classList.add('winGlow');
+  setTimeout(()=>wrap.classList.remove('winGlow'),1400);
+}
+/* 05 数字ポップ */
+function juicePopLcd(el){
+  if(!el || juiceReduced) return;
+  el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); JUICE.lcdPops++;
+}
+/* 02 小シェイク（ラッパー側） */
+function juiceShake(){
+  const wrap=$('boardWrap'); if(!wrap || juiceReduced) return;
+  wrap.classList.remove('jshake'); void wrap.offsetWidth; wrap.classList.add('jshake'); JUICE.shakes++;
+  setTimeout(()=>wrap.classList.remove('jshake'),300);
+}
+/* 01 ヒットストップ（決着の一瞬だけ止める） */
+function juiceHitstop(ms){
+  if(juiceReduced) return;
+  document.body.classList.add('jhitstop'); JUICE.hitstops++;
+  setTimeout(()=>document.body.classList.remove('jhitstop'), ms);
 }
 
 function init(){
@@ -401,14 +507,27 @@ function openCell(c){
   if(!firstClickDone){ if(raceActive) raceT0=performance.now(); placeMines(c); firstClickDone=true; }
   startTimer();
   if(c.mine){ lose(c); return; }
-  const stack=[c];
-  while(stack.length){
-    const cur=stack.pop();
+  /* 連鎖オープンは BFS で集め、距離に応じた波状ディレイ（演出のみ・開く結果は即確定）で
+     「広がっていく」気持ちよさにする。最終的に開くマスの集合は従来のスタック版と同一。 */
+  const queue=[c], dist=new Map([[c,0]]), openedNow=[];
+  while(queue.length){
+    const cur=queue.shift();
     if(cur.open||cur.flag) continue;
-    cur.open=true; opened++;
-    cur.el.classList.add('open');
+    cur.open=true; opened++; openedNow.push(cur);
     if(cur.n>0){ cur.el.textContent=cur.n; cur.el.classList.add('n'+cur.n); }
-    else neighbors(cur).forEach(n=>{ if(!n.open&&!n.mine) stack.push(n); });
+    else neighbors(cur).forEach(n=>{ if(!n.open&&!n.mine&&!dist.has(n)){ dist.set(n,(dist.get(cur)||0)+1); queue.push(n); } });
+  }
+  let maxDelay=0;
+  openedNow.forEach(cur=>{
+    const dl = juiceReduced ? 0 : Math.min((dist.get(cur)||0)*30, 210);
+    if(dl>maxDelay) maxDelay=dl;
+    cur.el.style.animationDelay = dl+'ms';
+    cur.el.classList.add('open');
+  });
+  JUICE.lastCascadeMaxDelay=maxDelay;
+  if(openedNow.length>=6){ // 連鎖が広がった時だけ、所々に小さなダスト
+    JUICE.cascades++;
+    openedNow.forEach((cur,i)=>{ if(i%5===2) juiceDust(cur); });
   }
   beep(660,0.04,'triangle',0.03);
   checkWin();
@@ -428,7 +547,12 @@ function toggleFlag(c){
   c.flag=!c.flag; flags+=c.flag?1:-1;
   c.el.textContent=c.flag?'🚩':'';
   c.el.classList.toggle('flag',c.flag);
+  if(c.flag && !juiceReduced){ // 07 フラッシュ＋旗ポップは「置いた」瞬間だけ
+    c.el.classList.remove('flagpop'); void c.el.offsetWidth; c.el.classList.add('flagpop'); JUICE.flagPops++;
+    setTimeout(()=>c.el.classList.remove('flagpop'),260);
+  }
   $('mineCount').textContent=String(Math.max(-99,M-flags)).padStart(3,'0');
+  juicePopLcd($('mineCount')); // 05 残り地雷数の数字ポップ
   beep(c.flag?880:440,0.04,'square',0.03);
   sendProg(false);
   saveGame();
@@ -439,6 +563,12 @@ function checkWin(){
     cells.forEach(c=>{ if(c.mine&&!c.flag){ c.flag=true; c.el.textContent='🚩'; c.el.classList.add('flag'); } });
     $('mineCount').textContent='000';
     $('face').textContent='😎';
+    /* 15応用: クリアの決着感（上品な紙吹雪＋光＋顔/メッセージのポップ＋数字ポップ） */
+    juiceHitstop(60);
+    juiceWinConfetti();
+    juicePopLcd($('timer'));
+    const fc=$('face'); fc.classList.remove('facePop'); void fc.offsetWidth; fc.classList.add('facePop');
+    const ms=$('msg'); ms.classList.remove('msgPop'); void ms.offsetWidth; ms.classList.add('msgPop');
     $('msg').textContent='🎉 クリア！ '+seconds+'秒';
     [523,659,784,1046].forEach((f,i)=>setTimeout(()=>beep(f,0.12,'triangle',0.06),i*90));
     if(raceActive){
@@ -462,6 +592,10 @@ function lose(hit){
     else if(c.flag){ c.el.textContent='❌'; }
   });
   hit.el.classList.add('boom'); hit.el.textContent='💥';
+  /* 01 ヒットストップ＋02 小シェイク＋04 爆発パーティクル/閃光で決着の重みを出す */
+  juiceHitstop(95);
+  juiceShake();
+  juiceBoom(hit);
   $('face').textContent='😵';
   $('msg').textContent='💥 ゲームオーバー… もう一度挑戦！';
   beep(120,0.4,'sawtooth',0.08);

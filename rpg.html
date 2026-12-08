@@ -117,6 +117,26 @@ body{display:flex;flex-direction:column}
 .fx-ring{position:absolute;border:3px solid rgba(255,255,255,.85);border-radius:50%;pointer-events:none;z-index:24;animation:fx-ring-a .45s ease-out forwards}
 @keyframes fx-ring-a{from{opacity:.95;transform:translate(-50%,-50%) scale(.25)}to{opacity:0;transform:translate(-50%,-50%) scale(1.5)}}
 .hpghost{position:absolute;left:0;top:0;height:100%;background:rgba(255,140,140,.65);border-radius:4px;transition:width 1.15s ease .5s;z-index:0}
+/* ===== JUICE（演出16選・rpg） ===== */
+#btl-stage.hitstop #e-anim,#btl-stage.hitstop #p-anim,#btl-stage.hitstop #e-wrap,#btl-stage.hitstop #p-wrap{animation-play-state:paused}
+@keyframes shake-s{0%,100%{transform:translateY(0)}25%{transform:translateY(-3px)}55%{transform:translateY(3px)}80%{transform:translateY(-1px)}}.screen-shake-s{animation:shake-s .28s ease}
+@keyframes shake-l{0%,100%{transform:translate(0,0)}12%{transform:translate(-13px,5px)}28%{transform:translate(11px,-4px)}45%{transform:translate(-8px,3px)}62%{transform:translate(6px,-2px)}80%{transform:translate(-3px,1px)}}.screen-shake-l{animation:shake-l .5s ease}
+@keyframes hit-squash{0%{transform:scale(1,1)}30%{transform:scale(1.16,.8)}55%{transform:scale(.94,1.08)}100%{transform:scale(1,1)}}.hit-squash{animation:hit-squash .38s ease}
+.fx-shard{position:absolute;border-radius:2px;pointer-events:none;z-index:25;animation:fx-fly .5s ease-out forwards}
+#btl-stage.slowmo .faint-out{animation-duration:1.5s}
+.slowmo-veil{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 40%,rgba(2,6,20,.55) 100%);pointer-events:none;z-index:20;animation:veil-a .95s ease forwards}
+@keyframes veil-a{0%{opacity:0}18%{opacity:1}75%{opacity:1}100%{opacity:0}}
+.fly-dot{position:absolute;width:11px;height:11px;border-radius:50%;pointer-events:none;z-index:28}
+.flee-ghost{position:absolute;pointer-events:none;z-index:22;animation:flee-ghost-a .55s ease-out both}
+@keyframes flee-ghost-a{from{opacity:.5;transform:translateX(0)}to{opacity:0;transform:translateX(-46px)}}
+@keyframes xp-pulse{0%{filter:brightness(1)}40%{filter:brightness(2.2)}100%{filter:brightness(1)}}.xp-pulse{animation:xp-pulse .45s ease}
+.fld-dust{position:absolute;left:50%;bottom:2px;width:16px;height:8px;margin-left:-8px;border-radius:50%;background:radial-gradient(ellipse at center,rgba(235,225,200,.75),rgba(235,225,200,0) 70%);pointer-events:none;animation:fld-dust-a .38s ease-out forwards;z-index:2}
+@keyframes fld-dust-a{from{opacity:.9;transform:scale(.5) translateY(0)}to{opacity:0;transform:scale(1.5) translateY(-4px)}}
+.lv-pillar{position:absolute;left:50%;top:-46px;width:74px;height:190px;transform:translateX(-50%);background:linear-gradient(to top,rgba(255,215,64,0),rgba(255,215,64,.5) 45%,rgba(255,246,190,.95) 78%,rgba(255,255,255,0));filter:blur(1px);pointer-events:none;animation:lv-pillar-a 1.5s ease-out forwards;z-index:0}
+@keyframes lv-pillar-a{0%{opacity:0;transform:translateX(-50%) scaleY(.2)}25%{opacity:1}70%{opacity:.95;transform:translateX(-50%) scaleY(1)}100%{opacity:0;transform:translateX(-50%) scaleY(1.06)}}
+@keyframes lv-title-pop{0%{transform:scale(.4);opacity:0}55%{transform:scale(1.22);opacity:1}100%{transform:scale(1)}}.lv-title-pop{animation:lv-title-pop .55s cubic-bezier(.2,.9,.3,1.4)}
+.lv-star{position:absolute;width:7px;height:7px;border-radius:50%;background:#ffd83d;box-shadow:0 0 8px #ffd83d;pointer-events:none;animation:lv-star-a 1.15s ease-out forwards;z-index:1}
+@keyframes lv-star-a{from{opacity:1;transform:translateY(0) scale(1)}to{opacity:0;transform:translateY(-92px) scale(.35)}}
 .hpbar{position:relative;z-index:1}
 @keyframes hurt-vignette{0%{box-shadow:inset 0 0 0 999px rgba(255,30,40,.34)}100%{box-shadow:inset 0 0 0 999px rgba(255,30,40,0)}}
 .dmg-vignette{position:fixed;inset:0;pointer-events:none;z-index:90;animation:hurt-vignette .55s ease-out forwards}
@@ -1526,9 +1546,11 @@ function fieldMove(dx,dy){
     if(ex){fieldExitTo(ex.to,ex.dir==='north'?'fromSouth':'fromNorth');return}
     return;
   }
+  const ox=FLD.px,oy=FLD.py;
   FLD.px=nx;FLD.py=ny;FLD.steps++;
   sfx('select');
   renderField();
+  fldDust(ox,oy);
   const encT=t==='grass'?'grass':t==='water'?'water':t==='floor'?'floor':null;
   if(encT&&Math.random()<.13){
     const table=encT==='water'?(FLD.loc.wildWater||FLD.loc.wild):FLD.loc.wild;
@@ -1767,16 +1789,105 @@ function updateHpBar(m,side){
   document.getElementById(side+'-hptxt').textContent=`${m.hp} / ${m.maxHp}`;
   if(side==='p'){const xb=document.getElementById('p-xpbar');if(xb)xb.style.width=xpPct(m)+'%'}
 }
+/* ===== JUICE（演出16選・rpg）: 演出層のみ。ルール・計算・通信には触れない ===== */
+const __JUICE={hitstopT:0,slowmoT:0,lastShake:'',flyN:0,
+  hitstop(ms){juiceHitstop(ms)},shake(kind){juiceShake(kind)},slowmo(){return juiceSlowmo()},
+  rewardFly(kind){juiceRewardFly(kind)},levelUpFx(){juiceLevelUpFx()},fleeGhost(){juiceFleeGhost()}};
+window.__JUICE=__JUICE;
+/* 01 ヒットストップ: モンとラップのCSSアニメだけを一瞬止める（粒子・数字は止めない＝桜井原則） */
+function juiceHitstop(ms){
+  const stage=document.getElementById('btl-stage');if(!stage)return;
+  __JUICE.hitstopT=ms;stage.classList.add('hitstop');
+  clearTimeout(juiceHitstop._t);
+  juiceHitstop._t=setTimeout(()=>{stage.classList.remove('hitstop');__JUICE.hitstopT=0},ms);
+}
+/* 02 スクリーンシェイク: 大中小で揺れのパターン自体を変える（小=縦のみ／中=横／大=斜め混じりで最初強く収束） */
+function juiceShake(kind){
+  const stage=document.getElementById('btl-stage');if(!stage)return;
+  const cls=kind==='l'?'screen-shake-l':kind==='s'?'screen-shake-s':'screen-shake';
+  __JUICE.lastShake=kind;
+  stage.classList.remove('screen-shake','screen-shake-s','screen-shake-l');void stage.offsetWidth;stage.classList.add(cls);
+  setTimeout(()=>stage.classList.remove(cls),560);
+}
+/* 14 スローモーション: 決め手の瞬間に暗幕＋長いヒットストップ＋ひんしアニメを遅くする */
+function juiceSlowmo(){
+  const stage=document.getElementById('btl-stage');if(!stage)return 0;
+  __JUICE.slowmoT=1;stage.classList.add('slowmo');
+  const veil=document.createElement('div');veil.className='slowmo-veil';stage.appendChild(veil);setTimeout(()=>veil.remove(),1000);
+  juiceHitstop(240);
+  setTimeout(()=>{stage.classList.remove('slowmo');__JUICE.slowmoT=0},1650);
+  return 260;
+}
+/* 09 報酬の吸い込み: 経験値=水色オーブ→自軍XPバー／お金=金オーブ→画面右上へ。到達でXPバーが弾む */
+function juiceRewardFly(kind){
+  const stage=document.getElementById('btl-stage');const ovl=document.getElementById('arena-ovl');
+  const ew=document.getElementById('e-wrap'),pw=document.getElementById('p-wrap');
+  if(!stage||!ovl||!ew||!pw)return;
+  const sr=stage.getBoundingClientRect(),er=ew.getBoundingClientRect(),pr=pw.getBoundingClientRect();
+  const sx=er.left-sr.left+er.width/2,sy=er.top-sr.top+er.height/2;
+  const tx=kind==='money'?sr.width-26:pr.left-sr.left+pr.width/2,ty=kind==='money'?14:pr.top-sr.top+pr.height-6;
+  const col=kind==='money'?'#ffd23d':'#54e0ff';
+  const n=kind==='money'?5:6;
+  for(let i=0;i<n;i++){
+    const d=document.createElement('div');d.className='fly-dot';
+    d.style.cssText=`left:${sx}px;top:${sy}px;background:${col};box-shadow:0 0 9px ${col},0 0 0 1.5px rgba(20,16,0,.45)`;
+    ovl.appendChild(d);__JUICE.flyN++;
+    const dx=tx-sx+(Math.random()*20-10),dy=ty-sy+(Math.random()*14-7);
+    const anim=d.animate([{transform:'translate(0,0) scale(1)',opacity:1},{transform:`translate(${dx*.55}px,${dy*.55-26}px) scale(.9)`,opacity:1,offset:.55},{transform:`translate(${dx}px,${dy}px) scale(.45)`,opacity:.9}],{duration:520+i*45,easing:'cubic-bezier(.3,.6,.4,1)'});
+    anim.onfinish=()=>{d.remove();__JUICE.flyN--;if(kind!=='money'){const xb=document.getElementById('p-xpbar');if(xb){xb.classList.remove('xp-pulse');void xb.offsetWidth;xb.classList.add('xp-pulse')}}};
+  }
+}
+/* 10 残像: 逃走成功時に自軍モンの残像を3枚流す */
+function juiceFleeGhost(){
+  const stage=document.getElementById('btl-stage');const ovl=document.getElementById('arena-ovl');const pw=document.getElementById('p-wrap');const svg=document.getElementById('p-svg');
+  if(!stage||!ovl||!pw||!svg)return;
+  const sr=stage.getBoundingClientRect(),wr=pw.getBoundingClientRect();
+  for(let i=0;i<3;i++){
+    const g=document.createElement('div');g.className='flee-ghost';
+    g.style.cssText=`left:${wr.left-sr.left}px;top:${wr.top-sr.top}px;width:${wr.width}px;height:${wr.height}px;animation-delay:${i*70}ms`;
+    g.innerHTML=`<svg width="100%" height="100%" viewBox="0 0 200 200">${svg.innerHTML}</svg>`;
+    ovl.appendChild(g);setTimeout(()=>g.remove(),850);
+  }
+}
+/* 15 レベルアップ演出: レベルアップ画面に光の柱＋星＋タイトルポップ。戦闘中は頭上にも LEVEL UP! */
+function juiceLevelUpFx(){
+  const ov=document.getElementById('ov-lv');if(!ov)return;
+  const card=ov.querySelector('.card-white');if(!card)return;
+  card.style.position='relative';
+  const old=card.querySelector('.lv-pillar');if(old)old.remove();
+  const pil=document.createElement('div');pil.className='lv-pillar';card.appendChild(pil);setTimeout(()=>pil.remove(),1600);
+  const title=card.querySelector('.font-black.text-xl');
+  if(title){title.classList.remove('lv-title-pop');void title.offsetWidth;title.classList.add('lv-title-pop')}
+  for(let i=0;i<10;i++){
+    const s=document.createElement('div');s.className='lv-star';
+    s.style.left=(12+Math.random()*76)+'%';s.style.bottom=(18+Math.random()*30)+'%';s.style.animationDelay=(Math.random()*.35)+'s';
+    card.appendChild(s);setTimeout(()=>s.remove(),1700);
+  }
+  if(typeof BT!=='undefined'&&BT&&curScreen==='sc-battle')spawnDmg('p','LEVEL UP!','crit');
+}
+/* 13 土煙: フィールド歩行で離れたタイルの足元に小さな土煙 */
+function fldDust(x,y){
+  const tt=tileAt(x,y);if(!['grass','path','floor','flower'].includes(tt))return;
+  const g=document.getElementById('field-grid');if(!g)return;
+  const cell=g.children[y*FIELD_W+x];if(!cell)return;
+  const d=document.createElement('span');d.className='fld-dust';cell.appendChild(d);setTimeout(()=>d.remove(),420);
+}
 function hitAnim(side){
   const el=document.getElementById(side+'-anim');el.classList.remove('mon-hit');void el.offsetWidth;el.classList.add('mon-hit');
   setTimeout(()=>el.classList.remove('mon-hit'),500);
+  /* 03 つぶれと伸び: 被弾側ラップを横につぶしてから伸ばして戻す */
+  const wrap=document.getElementById(side+'-wrap');
+  if(wrap){wrap.classList.remove('hit-squash');void wrap.offsetWidth;wrap.classList.add('hit-squash');setTimeout(()=>wrap.classList.remove('hit-squash'),400)}
+  /* 01 ヒットストップ（通常ヒット） */
+  juiceHitstop(90);
 }
 function screenFx(type){
   if(type==='hurt'){const v=document.createElement('div');v.className='dmg-vignette';document.body.appendChild(v);setTimeout(()=>v.remove(),600)}
   const el=document.createElement('div');el.className=type==='crit'?'crit-flash':'supereff-flash';document.body.appendChild(el);
   setTimeout(()=>el.remove(),600);
-  const stage=document.getElementById('btl-stage');
-  if(stage){stage.classList.add('screen-shake');setTimeout(()=>stage.classList.remove('screen-shake'),400)}
+  /* 02 強さでシェイクのパターンを変える＋強い一撃ほどヒットストップを長く */
+  juiceShake(type==='crit'?'l':type==='supereff'?'m':'s');
+  if(type==='crit')juiceHitstop(150);else if(type==='supereff')juiceHitstop(120);
 }
 /* ===== 戦闘演出：ダメージ数字・粒子・斬撃 ===== */
 const TYPE_FX_COLORS={fire:['#ff6a00','#ffb347','#ff2d00','#ffd23d'],water:['#38b6ff','#a8e4ff','#1a6aff','#d8f6ff'],electric:['#ffe93d','#fff7a8','#ffb800','#ffffff'],grass:['#4ade80','#bbf7a0','#16a34a','#e6ffb0'],fairy:['#ff9fd8','#ffd7f0','#c084fc','#ffffff'],ghost:['#a78bfa','#6d28d9','#ddd6fe','#7c3aed'],dragon:['#fb923c','#f43f5e','#facc15','#ffedd5'],normal:['#ffffff','#d6deeb','#ffb04a','#f8fafc'],poison:['#d946ef','#a21caf','#f0abfc','#e879f9']};
@@ -1812,6 +1923,15 @@ function attackFx(fromSide,moveType){
   const ring=document.createElement('div');ring.className='fx-ring';
   ring.style.cssText=`left:${cx}px;top:${cy}px;width:56px;height:56px;border-color:${cols[0]}`;
   ovl.appendChild(ring);setTimeout(()=>ring.remove(),500);
+  /* 04 パーティクルに暗い破片を混ぜる（明るい背景でも見えるように＝桜井原則） */
+  for(let i=0;i<4;i++){
+    const s=document.createElement('div');s.className='fx-shard';
+    const sz=3+Math.random()*4;
+    s.style.cssText=`left:${cx}px;top:${cy}px;width:${sz+3}px;height:${sz}px;background:${i%2?'#141c2e':'#3a2c18'};box-shadow:0 0 3px rgba(0,0,0,.5)`;
+    const ang=Math.random()*Math.PI*2,dist=20+Math.random()*40;
+    s.style.setProperty('--dx',Math.cos(ang)*dist+'px');s.style.setProperty('--dy',(Math.sin(ang)*dist+6)+'px');
+    ovl.appendChild(s);setTimeout(()=>s.remove(),520);
+  }
   if(moveType==='normal'||moveType==='dragon'||moveType==='ghost'){
     const sl=document.createElement('div');sl.className='fx-slash';
     sl.style.left=(cx-37)+'px';sl.style.top=(cy-6)+'px';
@@ -1992,7 +2112,7 @@ const CATCH_MUL={AA:.65,BB:.65,CC:.65,GR2:.65,WA2:.65,EL2:.65,AAA:.35,BBB:.35,CC
 function onRun(){
   if(BT.type==='trainer'||BT.type==='e4'){setMsg('トレーナー戦では\nにげられない！');return}
   const rate=Math.min(.9,(BT.player.spd/(BT.enemy.spd||1))*.8+.2);
-  if(Math.random()<rate){setMsg('うまくにげられた！');setTimeout(()=>{backToWorld()},1200)}
+  if(Math.random()<rate){setMsg('うまくにげられた！');juiceFleeGhost();setTimeout(()=>{backToWorld()},1200)}
   else{setMsg('にげられなかった！');disableMenu(true);setTimeout(()=>{enemyTurnCb(()=>{disableMenu(false);showMain()})},1200)}
 }
 // BATTLE LOGIC
@@ -2108,9 +2228,12 @@ function enemyTurnCb(cb){
 }
 async function enemyFaint(){
   const e=BT.enemy,p=BT.player;
+  /* 14 スローモーション: 伝説・四傑/チャンピオン・ジムリーダーの決め手だけ見せ場にする */
+  const decisive=!!BT.legend||BT.type==='e4'||(BT.type==='trainer'&&!!(BT.tr&&BT.tr.badge));
   setMsg(`${mname(e)}は たおれた！`);
+  if(decisive){juiceSlowmo();await wait(280)}
   sfx('faint');faintFx('e');
-  await wait(500);document.getElementById('e-anim').className='';await wait(400);
+  await wait(decisive?950:500);document.getElementById('e-anim').className='';await wait(400);
   if(BT.type==='trainer'||BT.type==='e4'){
     BT.enemyIdx++;
     if(BT.enemyIdx<BT.enemies.length){
@@ -2126,6 +2249,7 @@ async function enemyFaint(){
       G.defeatedTrainers.push(tr.id);G.money=(G.money||0)+(tr.rewardMoney||0);
       if(tr.rewardOrbs)G.orbs=(G.orbs||0)+tr.rewardOrbs;
       G.party.filter(alive).forEach(pm=>giveExp(pm,tr.rewardExp||100));
+      juiceRewardFly('exp');juiceRewardFly('money');
       G.flags['clear_'+BT.loc.id]=true;
       setMsg(`${tr.name}に勝利した！\n¥${tr.rewardMoney||0}もらった！`);
       // badge check
@@ -2143,6 +2267,7 @@ async function enemyFaint(){
       const e4=BT.e4;G.money=(G.money||0)+(e4.rewardMoney||0);
       if(e4.rewardOrbs)G.orbs=(G.orbs||0)+e4.rewardOrbs;
       G.party.filter(alive).forEach(pm=>giveExp(pm,e4.rewardExp||1000));
+      juiceRewardFly('exp');juiceRewardFly('money');
       G.e4Progress=(G.e4Progress||0)+1;save();
       setMsg(`${e4.name}を 倒した！`);await wait(1500);
       await processQueues();
@@ -2160,7 +2285,7 @@ async function enemyFaint(){
     // wild
     const expGain=Math.floor(e.lv*12+e.lv*Math.random()*4);
     setMsg(`${mname(p)} が 経験値\n${expGain} もらった！`);
-    giveExp(p,expGain);save();await wait(1400);
+    giveExp(p,expGain);juiceRewardFly('exp');save();await wait(1400);
     await processQueues();
     if(BT.legend){G.flags.story_legend_done=true;save();showToast('伝説のモンスターとの戦いが終わった…')}
     if(!lvUpQueue.length&&!evoQueue.length){backToWorld()}
@@ -2227,7 +2352,7 @@ async function processQueues(){
       `<div class="flex justify-between"><span>すばやさ</span><span>${old.spd} → ${m.spd} <span style="color:#22c55e">+${diff.spd}</span></span></div>`+
       ((learned&&learned.length)?`<div class="pt-1" style="color:#7c3aed;font-weight:800">✨ あたらしい技「${learned.map(id=>MV[id].name).join('」「')}」を覚えた！</div>`:'');
     document.getElementById('ov-lv').classList.remove('hidden');document.getElementById('ov-lv').classList.add('flex');
-    sfx('lvup');
+    sfx('lvup');juiceLevelUpFx();
     await new Promise(r=>{lvResolveFn=r});
   }
   while(learnQueue.length){

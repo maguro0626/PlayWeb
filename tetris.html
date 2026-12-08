@@ -334,6 +334,17 @@ let state = 'ready'; // ready | playing | paused | over | clearing
 let dropTimer = 0, lockTimer = 0, lastTime = 0, clearAnim = null;
 let overlayHold = false; // アカウントドロワー/モーダル表示中は進行を止める（手動ポーズとは独立）
 let particles = [], shake = 0, flashRows = [];
+/* ============ 演出（ジュース）層 ============
+   ルール・落下・スコア計算には一切触れない見た目専用の状態。
+   ヒットストップは「消去アニメの冒頭に白フラッシュで静止する時間」として
+   実装する（操作中のピースは存在しない局面なのでキー応答は鈍らない）。 */
+let pops = [];        /* 05 スコアポップ / 06 コンボポップ（canvas内テキスト） */
+let flies = [];       /* 09 スコア吸い込み（得点の粒→SCORE表示へ） */
+let trails = [];      /* 10 ハードドロップ残像 */
+let landFlash = null; /* 07 ハードドロップ着地フラッシュ {cells:[{x,y}], t} */
+let lockedCells = [], squashT = 0; /* 03 設置時のつぶれ対象セルと残り時間 */
+let scoreBump = 0, levelBump = 0;  /* 09/15 HUDの弾み（0..1） */
+const SQUASH_DUR = 0.13;
 best = +(localStorage.getItem('tetris_best')||0);
 $('best').textContent = best.toLocaleString();
 
@@ -383,10 +394,39 @@ function ghostY(){
 function hardDrop(){
   if(!cur) return;
   const gy = ghostY();
-  score += (gy - cur.y) * 2;
-  cur.y = gy; shake = Math.min(7, 3 + (gy-cur.y));
+  const dist = gy - cur.y;
+  score += dist * 2;
+  /* 10 残像：落下軌跡に薄いセル影を残す（寿命0.16秒・落下距離がある時だけ） */
+  if(dist >= 3){
+    const s = cur.shape;
+    for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++){
+      if(!s[r][c]) continue;
+      trails.push({ x: cur.x+c, y0: cur.y+r, y1: gy+r, type: cur.type, t: 0, life: 0.16 });
+    }
+    if(trails.length > 40) trails.splice(0, trails.length - 40);
+  }
+  /* 07/13 着地フラッシュ＋土煙かけら（固定されるセル位置を先に控える） */
+  const landCells = [];
+  { const s = cur.shape;
+    for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++)
+      if(s[r][c] && gy+r>=0) landCells.push({x: cur.x+c, y: gy+r});
+  }
+  cur.y = gy; shake = Math.min(7, 3 + dist * 0.18);
   sfx.drop(); lockPiece();
+  if(state !== 'over' && landCells.length){
+    landFlash = { cells: landCells, t: 0.14 };
+    /* 列ごとに一番下のセルだけを「足元」として土煙を出す */
+    const footByCol = {};
+    landCells.forEach(cell=>{ if(!footByCol[cell.x] || cell.y > footByCol[cell.x].y) footByCol[cell.x] = cell; });
+    Object.values(footByCol).forEach(cell=>{
+      for(let i=0;i<2;i++){
+        particles.push({ x: cell.x*CELL+15, y: (cell.y+1)*CELL-3, vx: (i? 1:-1)*(50+Math.random()*70), vy: -Math.random()*36-8, g: 130, life: 0.3, t: 0, col: 'rgba(203,213,235,0.9)', size: 2+Math.random()*2.2, dust: true });
+      }
+    });
+    trimParticles();
+  }
 }
+function trimParticles(){ if(particles.length > 150) particles.splice(0, particles.length - 150); }
 function holdSwap(){
   if(!cur || !canHold) return;
   const t = cur.type;
@@ -396,12 +436,15 @@ function holdSwap(){
 }
 function lockPiece(){
   const s = cur.shape;
+  lockedCells = [];
   for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++){
     if(!s[r][c]) continue;
     const y = cur.y+r, x = cur.x+c;
     if(y<0){ gameOver(); return; }
     grid[y][x] = cur.type;
+    if(y>=0) lockedCells.push({x, y});
   }
+  squashT = SQUASH_DUR; /* 03 着地のつぶれ（このピースのセルだけ・0.13秒） */
   sfx.lock();
   cur = null;
   if(vsActive) sendBoard();
@@ -409,7 +452,9 @@ function lockPiece(){
   for(let r=0;r<ROWS;r++) if(grid[r].every(v=>v)) full.push(r);
   if(full.length){
     state = 'clearing'; flashRows = full;
-    clearAnim = { rows: full, t: 0 };
+    /* 01 ヒットストップ：テトリス=70ms / トリプル=40ms だけ白フラッシュで静止。
+       t が負の間は消去アニメを進めない。操作ピースが無い局面なので入力応答に影響しない */
+    clearAnim = { rows: full, t: full.length===4 ? -0.07 : full.length===3 ? -0.04 : 0 };
     spawnParticles(full);
   } else {
     combo = -1;
@@ -424,6 +469,7 @@ function lockPiece(){
 }
 function finishClear(){
   const full = clearAnim.rows;
+  const midRow = full.reduce((a,b)=>a+b,0) / full.length; /* ポップ表示位置（消去前） */
   full.sort((a,b)=>a-b).forEach(r=>{ grid.splice(r,1); grid.unshift(Array(COLS).fill(null)); });
   const n = full.length;
   combo++;
@@ -432,8 +478,23 @@ function finishClear(){
   if(combo>0) pts += combo * 50;
   score += pts;
   lines += n;
+  /* 05 スコアポップ：消えたラインの真ん中から得点が跳ねる */
+  pops.push({ x: COLS*CELL/2, y: midRow*CELL, text: '+'+pts.toLocaleString(), t: 0, life: 0.85, size: n===4 ? 30 : 21, col: n===4 ? '#fde68a' : '#e0f2fe' });
+  /* 06 コンボポップ：連続消去はスコアポップの少し上に大きく */
+  if(combo>=1) pops.push({ x: COLS*CELL/2, y: midRow*CELL - 34, text: (combo+1)+' COMBO!', t: 0, life: 0.9, size: 19 + Math.min(8, combo*2), col: '#f0abfc' });
+  if(pops.length > 6) pops.splice(0, pops.length - 6);
+  /* 09 スコア吸い込み：得点の粒が SCORE 表示へ飛ぶ（到達で表示が弾む） */
+  spawnScoreFlies(pts, midRow);
+  /* 02 テトリス消去は小シェイクで重さを足す */
+  if(n===4) shake = Math.max(shake, 6);
   const newLevel = Math.floor(lines/10)+1;
-  if(newLevel>level){ level = newLevel; sfx.level(); showMsg('LEVEL '+level); }
+  if(newLevel>level){
+    level = newLevel; sfx.level(); showMsg('LEVEL '+level);
+    /* 15 レベルアップ：金色バースト＋LEVEL表示の弾み */
+    levelBump = 1;
+    for(let i=0;i<16;i++) particles.push({ x: COLS*CELL/2 + (Math.random()-0.5)*120, y: ROWS*CELL*0.42, vx: (Math.random()-0.5)*160, vy: -Math.random()*240-60, g: 520, life: 0.5+Math.random()*0.25, t: 0, col: '#fbbf24', size: 2.5+Math.random()*3 });
+    trimParticles();
+  }
   else if(n===4){ sfx.tetris(); showMsg(b2b && pts>SCORE_TABLE[4]*level ? 'B2B TETRIS!' : 'TETRIS!'); }
   else { sfx.clear(n); if(n===3) showMsg('TRIPLE'); else if(n===2) showMsg('DOUBLE'); }
   if(combo>=2) showMsg(combo+' COMBO');
@@ -457,6 +518,25 @@ function spawnParticles(rows){
       }
     }
   });
+  trimParticles();
+}
+/* 09 SCORE表示の位置を canvas 論理座標へ換算（盤外なら画面外座標のまま飛ばす） */
+function scoreTargetXY(){
+  try{
+    const br = board.getBoundingClientRect(), sr = $('score').getBoundingClientRect();
+    if(!br.width || !sr.width) return { x: -30, y: -30 };
+    return { x: (sr.left + sr.width/2 - br.left) * (COLS*CELL / br.width),
+             y: (sr.top + sr.height/2 - br.top) * (ROWS*CELL / br.height) };
+  }catch(e){ return { x: -30, y: -30 }; }
+}
+function spawnScoreFlies(pts, midRow){
+  const tgt = scoreTargetXY();
+  const n = Math.min(5, 2 + Math.floor(pts/300));
+  for(let i=0;i<n;i++){
+    flies.push({ x0: COLS*CELL/2 + (Math.random()-0.5)*70, y0: midRow*CELL + (Math.random()-0.5)*16,
+                 x1: tgt.x, y1: tgt.y, t: -i*0.05, dur: 0.5, col: '#fde68a' });
+  }
+  if(flies.length > 14) flies.splice(0, flies.length - 14);
 }
 function showMsg(t){
   const m = $('msg'); m.textContent = t;
@@ -478,6 +558,8 @@ function startGame(){
   grid = emptyGrid(); queue = []; holdPiece = null; canHold = true;
   score = 0; lines = 0; level = 1; combo = -1; b2b = false;
   particles = []; flashRows = []; clearAnim = null;
+  pops = []; flies = []; trails = []; landFlash = null; lockedCells = []; squashT = 0; scoreBump = 0; levelBump = 0;
+  $('score').style.transform = ''; $('level').style.transform = '';
   refill(); spawn();
   state = 'playing';
   $('startOv').classList.add('hidden');
@@ -517,13 +599,41 @@ function draw(){
   for(let x=1;x<COLS;x++){ bctx.beginPath(); bctx.moveTo(x*CELL+.5,0); bctx.lineTo(x*CELL+.5,ROWS*CELL); bctx.stroke(); }
   for(let y=1;y<ROWS;y++){ bctx.beginPath(); bctx.moveTo(0,y*CELL+.5); bctx.lineTo(COLS*CELL,y*CELL+.5); bctx.stroke(); }
   // 固定ブロック
+  const sqSet = squashT > 0 ? new Set(lockedCells.map(o=>o.x+','+o.y)) : null;
+  const sqK = squashT > 0 ? squashT / SQUASH_DUR : 0; /* 1→0 で減衰 */
   for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++){
     const v = grid && grid[r][c];
     if(!v) continue;
     let alpha = 1;
-    if(clearAnim && clearAnim.rows.includes(r)) alpha = 0.35 + 0.65*Math.abs(Math.sin(clearAnim.t*22));
-    drawBlock(bctx, c*CELL, r*CELL, CELL, COLORS[v], alpha);
+    if(clearAnim && clearAnim.rows.includes(r)){
+      /* 01 ヒットストップ中（t<0）は点滅させず真っ白に静止させる */
+      alpha = clearAnim.t < 0 ? 1 : 0.35 + 0.65*Math.abs(Math.sin(clearAnim.t*22));
+    }
+    if(sqSet && sqSet.has(c+','+r)){
+      /* 03 つぶれ：セルの底辺を支点に縦へ潰し横へ広げる */
+      bctx.save();
+      bctx.translate(c*CELL + CELL/2, (r+1)*CELL);
+      bctx.scale(1 + 0.14*sqK, 1 - 0.20*sqK);
+      bctx.translate(-(c*CELL + CELL/2), -((r+1)*CELL));
+      drawBlock(bctx, c*CELL, r*CELL, CELL, COLORS[v], alpha);
+      bctx.restore();
+    } else {
+      drawBlock(bctx, c*CELL, r*CELL, CELL, COLORS[v], alpha);
+    }
+    if(clearAnim && clearAnim.t < 0 && clearAnim.rows.includes(r)){
+      bctx.save(); bctx.globalAlpha = 0.85; bctx.fillStyle = '#ffffff';
+      bctx.fillRect(c*CELL+1, r*CELL+1, CELL-2, CELL-2); bctx.restore();
+    }
   }
+  // 10 ハードドロップ残像（薄い軌跡）
+  trails.forEach(tr=>{
+    const a = 0.16 * Math.max(0, 1 - tr.t/tr.life);
+    if(a <= 0) return;
+    bctx.save(); bctx.globalAlpha = a; bctx.fillStyle = COLORS[tr.type];
+    const yTop = Math.min(tr.y0, tr.y1), yBot = Math.max(tr.y0, tr.y1);
+    roundRectFill(bctx, tr.x*CELL+3, yTop*CELL+3, CELL-6, (yBot-yTop+1)*CELL-6, 5);
+    bctx.restore();
+  });
   if(cur && state!=='over'){
     // ゴースト
     const gy = ghostY();
@@ -539,8 +649,41 @@ function draw(){
     if(collides(cur, cur.x, cur.y+1) && lockTimer > 320) alpha = 0.72 + 0.28*Math.sin(performance.now()/40);
     for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++) if(s[r][c] && cur.y+r>=0) drawBlock(bctx,(cur.x+c)*CELL,(cur.y+r)*CELL,CELL,COLORS[cur.type],alpha);
   }
+  // 07 ハードドロップ着地フラッシュ（固定セルの上に白く一瞬光る）
+  if(landFlash){
+    const a = 0.5 * Math.max(0, landFlash.t / 0.14);
+    bctx.save(); bctx.globalAlpha = a; bctx.fillStyle = '#ffffff';
+    landFlash.cells.forEach(cell=>{ bctx.fillRect(cell.x*CELL+2, cell.y*CELL+2, CELL-4, CELL-4); });
+    bctx.restore();
+  }
   // パーティクル
   particles.forEach(p=>{ bctx.save(); bctx.globalAlpha = Math.max(0, 1 - p.t/p.life); bctx.fillStyle = p.col; bctx.beginPath(); bctx.arc(p.x, p.y, p.size, 0, Math.PI*2); bctx.fill(); bctx.restore(); });
+  // 09 スコア吸い込みの粒（二次ベジェで SCORE 表示へ吸い込まれる）
+  flies.forEach(f=>{
+    if(f.t < 0) return;
+    const k = Math.min(1, f.t / f.dur), e = k*k*(3-2*k);
+    const cx = (f.x0 + f.x1)/2, cy = Math.min(f.y0, f.y1) - 60; /* 制御点：上へ膨らむ弧 */
+    const x = (1-e)*(1-e)*f.x0 + 2*(1-e)*e*cx + e*e*f.x1;
+    const y = (1-e)*(1-e)*f.y0 + 2*(1-e)*e*cy + e*e*f.y1;
+    bctx.save(); bctx.globalAlpha = 0.95; bctx.fillStyle = f.col;
+    bctx.shadowColor = f.col; bctx.shadowBlur = 6;
+    bctx.beginPath(); bctx.arc(x, y, 3.4 - 1.4*k, 0, Math.PI*2); bctx.fill(); bctx.restore();
+  });
+  // 05/06 スコアポップ・コンボポップ（跳ねて上がりながら消える）
+  pops.forEach(p=>{
+    const k = p.t / p.life;
+    const scale = p.t < 0.14 ? 0.6 + (p.t/0.14)*0.55 : 1.15 - 0.15*Math.min(1,(p.t-0.14)/0.2);
+    bctx.save();
+    bctx.globalAlpha = k < 0.7 ? 1 : 1 - (k-0.7)/0.3;
+    bctx.translate(p.x, p.y - 26*k);
+    bctx.scale(scale, scale);
+    bctx.font = '900 ' + p.size + 'px "Hiragino Kaku Gothic ProN",sans-serif';
+    bctx.textAlign = 'center'; bctx.textBaseline = 'middle';
+    bctx.lineWidth = 4; bctx.strokeStyle = 'rgba(5,6,18,.75)';
+    bctx.strokeText(p.text, 0, 0);
+    bctx.fillStyle = p.col; bctx.fillText(p.text, 0, 0);
+    bctx.restore();
+  });
   bctx.restore();
 }
 function roundRectFill(ctx,x,y,w,h,r){ roundRect(ctx,x,y,w,h,r); ctx.fill(); }
@@ -586,6 +729,21 @@ function loop(ts){
     if(clearAnim.t >= 0.28) finishClear();
   }
   particles = particles.filter(p=>{ p.t += dt/1000; p.x += p.vx*dt/1000; p.y += p.vy*dt/1000; p.vy += p.g*dt/1000; return p.t < p.life; });
+  /* 演出層の時計（ルール側のタイマーとは独立。ポーズ/切断中も見た目だけ進む） */
+  const jdt = dt/1000;
+  if(squashT > 0) squashT = Math.max(0, squashT - jdt);
+  if(landFlash){ landFlash.t -= jdt; if(landFlash.t <= 0) landFlash = null; }
+  trails = trails.filter(tr=>{ tr.t += jdt; return tr.t < tr.life; });
+  pops = pops.filter(p=>{ p.t += jdt; return p.t < p.life; });
+  flies = flies.filter(f=>{
+    f.t += jdt;
+    if(f.t >= f.dur){ scoreBump = 1; return false; } /* 09 到達で SCORE 表示が弾む */
+    return true;
+  });
+  if(scoreBump > 0){ scoreBump = Math.max(0, scoreBump - jdt*3.2); $('score').style.transform = 'scale(' + (1 + 0.28*scoreBump) + ')'; }
+  else if($('score').style.transform) $('score').style.transform = '';
+  if(levelBump > 0){ levelBump = Math.max(0, levelBump - jdt*2.6); $('level').style.transform = 'scale(' + (1 + 0.4*levelBump) + ')'; }
+  else if($('level').style.transform) $('level').style.transform = '';
   if(grid) draw();
 }
 

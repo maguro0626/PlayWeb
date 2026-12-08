@@ -1767,6 +1767,16 @@ function sendState(){
 }
 function applyState(st){
   if(!st||!st.board)return;
+  /* juice: 相手の新しい手が届いたら、着手マスで同じ演出を出すための情報を
+     上書き前に拾う（取った駒は着手先に残っている旧盤面から分かる）。
+     初期同期・再戦など棋譜が増えていない受信では演出を出さない */
+  let remoteCap=null,remoteDest=null;
+  const remoteMover=st.lastMover||null;
+  if(Array.isArray(st.kifu)&&st.kifu.length>kifuList.length&&st.lastMove&&st.lastMove.fr>=0&&remoteMover&&board&&board.length===9){
+    const tgt=board[st.lastMove.tr]&&board[st.lastMove.tr][st.lastMove.tc];
+    if(tgt&&tgt.owner!==remoteMover)remoteCap={type:tgt.type,owner:tgt.owner,promoted:tgt.promoted};
+    remoteDest=[st.lastMove.tr,st.lastMove.tc];
+  }
   board=cloneBoard(st.board);
   captured={player:[...st.captured.player],npc:[...st.captured.npc]};
   turn=st.turn;
@@ -1787,6 +1797,14 @@ function applyState(st){
   playKnock(false);
   updateLabels();
   render();updateUI();
+  if(remoteDest){
+    const cell=document.querySelector(`[data-r="${remoteDest[0]}"][data-c="${remoteDest[1]}"]`);
+    if(cell){
+      const r=cell.getBoundingClientRect();
+      spawnImpactFX(r,!!remoteCap);
+      if(remoteCap)juiceCaptureFly(remoteCap.type,remoteCap.owner,remoteCap.promoted,r,remoteMover);
+    }
+  }
   if(!gameActive){
     /* 終局結果が同期されていればそれを使い、無ければ従来通り最終手の勝者で表示する */
     if(gameResult)endGame(gameResult.winner,gameResult.reason);
@@ -1904,23 +1922,57 @@ function shakeBoard(){
   ],{duration:310,easing:'linear'});
 }
 
-async function ejectPiece(type,owner,promoted,rect){
-  const ej=makeFlyEl(type,owner,promoted,rect);
-  ej.style.zIndex='1001';
-  document.body.appendChild(ej);
-  const angle=(Math.random()-.5)*Math.PI*1.3-Math.PI/2;
-  const dist=130+Math.random()*100;
-  const dx=Math.cos(angle)*dist,dy=Math.sin(angle)*dist;
-  const spin=(Math.random()>.5?1:-1)*(480+Math.random()*600);
-  /* 回転は translate の後ろに置く: rotate(180deg) を前に置くと translate が
-     回転後の座標系で効き、移動量が画面上で反転してしまうため */
-  const rot=pieceFacesViewer(owner)?' rotate(180deg)':'';
-  await ej.animate([
-    {transform:`translate(0,0)${rot} scale(1)`,opacity:1},
-    {transform:`translate(${dx*.25}px,${dy*.25-22}px)${rot} scale(1.25) rotate(${spin*.15}deg)`,opacity:1,offset:.15},
-    {transform:`translate(${dx}px,${dy}px)${rot} scale(0.2) rotate(${spin}deg)`,opacity:0}
-  ],{duration:560,easing:'cubic-bezier(0.15,0,0.85,1)',fill:'forwards'}).finished;
-  ej.remove();
+/* ── juice: 取った駒は盤外へ弾き飛ばさず、取る側の駒台へ吸い込ませる ──
+   07 ヒットフラッシュ（取られる駒が一瞬白く光る）→ 09 駒台への吸い込み
+   → 到着で駒台が弾む。05 の価値表現は数字でなく、大駒の時だけ名前ラベルを
+   控えめに出す（将棋の上品さ優先）。相手の手（オンライン受信）でも共用する */
+const JUICE_FULL_NAME={pawn:'歩兵',lance:'香車',knight:'桂馬',silver:'銀将',gold:'金将',bishop:'角行',rook:'飛車',king:'王将'};
+function juiceIsMajorCapture(type,promoted){ return !!promoted || (PIECE_VAL[type]||0)>=900; }
+function juiceBounceKomadai(owner){
+  const handEl=document.getElementById(`${owner}-hand-mini`);if(!handEl)return;
+  handEl.animate([
+    {transform:'scale(1)'},{transform:'scale(1.16)',offset:.35},{transform:'scale(0.97)',offset:.65},{transform:'scale(1)'}
+  ],{duration:320,easing:'ease-out'});
+}
+function juiceCaptureLabel(type,promoted,rect){
+  const lab=document.createElement('div');
+  lab.className='juice-cap-label';
+  lab.textContent=(JUICE_FULL_NAME[type]||'')+'ゲット';
+  lab.style.cssText=`position:fixed;left:${rect.left+rect.width/2}px;top:${rect.top-6}px;transform:translate(-50%,-100%);background:rgba(58,32,2,0.88);color:#ffd94d;font-weight:900;font-size:13px;letter-spacing:.06em;padding:3px 10px;border-radius:999px;z-index:1002;pointer-events:none;white-space:nowrap;`;
+  document.body.appendChild(lab);
+  lab.animate([
+    {transform:'translate(-50%,-100%) scale(0.6)',opacity:0},
+    {transform:'translate(-50%,-130%) scale(1.08)',opacity:1,offset:.25},
+    {transform:'translate(-50%,-165%) scale(1)',opacity:1,offset:.7},
+    {transform:'translate(-50%,-185%) scale(0.96)',opacity:0}
+  ],{duration:750,easing:'ease-out',fill:'forwards'}).finished.then(()=>lab.remove()).catch(()=>lab.remove());
+}
+async function juiceCaptureFly(type,owner,promoted,fromRect,mover){
+  const handEl=document.getElementById(`${mover}-hand-mini`);
+  if(!handEl)return;
+  const hRect=handEl.getBoundingClientRect();
+  const fly=makeFlyEl(type,owner,promoted,fromRect);
+  fly.style.zIndex='1001';
+  document.body.appendChild(fly);
+  const dx=(hRect.left+hRect.width/2)-(fromRect.left+fromRect.width/2);
+  const dy=(hRect.top+hRect.height/2)-(fromRect.top+fromRect.height/2);
+  const arc=Math.min(70,Math.abs(dy)*.35+16);
+  /* 回転は translate の後ろに置く（animatePieceMove と同じ理由）。
+     取った駒は mover 側の向きへ回りながら駒台へ向かう */
+  const rotFrom=pieceFacesViewer(owner)?' rotate(180deg)':'';
+  const rotTo=pieceFacesViewer(mover)?' rotate(180deg)':'';
+  try{
+    await fly.animate([
+      {transform:`translate(0,0)${rotFrom} scale(1)`,filter:'brightness(2.6) drop-shadow(0 3px 5px rgba(0,0,0,0.45))',offset:0},
+      {transform:`translate(0,0)${rotFrom} scale(1.04)`,filter:'brightness(1) drop-shadow(0 3px 5px rgba(0,0,0,0.45))',offset:.18},
+      {transform:`translate(${dx*.45}px,${dy*.45-arc}px)${rotTo} scale(0.92)`,filter:'drop-shadow(0 10px 14px rgba(0,0,0,0.5))',offset:.55},
+      {transform:`translate(${dx}px,${dy}px)${rotTo} scale(0.55)`,filter:'drop-shadow(0 2px 3px rgba(0,0,0,0.4))',opacity:1,offset:.88},
+      {transform:`translate(${dx}px,${dy}px)${rotTo} scale(0.4)`,opacity:0,offset:1}
+    ],{duration:430,easing:'cubic-bezier(0.3,0.6,0.4,1)',fill:'forwards'}).finished;
+  }catch(e){}
+  fly.remove();
+  juiceBounceKomadai(mover);
+  if(juiceIsMajorCapture(type,promoted))juiceCaptureLabel(type,promoted,fromRect);
 }
 
 // THE BIG ANIMATION: lift → soar → SLAM
@@ -1933,7 +1985,7 @@ async function animatePieceMove(fr,fc,tr,tc,type,owner,promoted,hasCap,capType,c
   const tgtRect=tgtCell.getBoundingClientRect();
 
   if(hasCap){
-    ejectPiece(capType,capOwner,capPromo,tgtRect);
+    juiceCaptureFly(capType,capOwner,capPromo,tgtRect,owner);
     await sleep(55);
   }
 
@@ -1967,6 +2019,9 @@ async function animatePieceMove(fr,fc,tr,tc,type,owner,promoted,hasCap,capType,c
     {transform:`translate(${dx}px,${dy}px)${rot} scale(1)`,           filter:'drop-shadow(0 3px 5px rgba(0,0,0,0.42))',offset:1},
   ],{duration:530,easing:'linear',fill:'forwards'}).finished;
 
+  /* 01 ヒットストップ: 大駒（角・飛・成駒）を取った時だけ、着地した駒を
+     90ms だけ止めて重さを出す。通常手・小駒取りでは止めずテンポを守る */
+  if(hasCap&&juiceIsMajorCapture(capType,capPromo))await sleep(90);
   spawnImpactFX(tgtRect,hasCap);
   playKnock(hasCap);
   shakeBoard();

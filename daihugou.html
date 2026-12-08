@@ -220,8 +220,43 @@
   #table-cards .pcard:first-child{margin-left:0}
   .anim-from-bottom{animation:fromBottom .38s cubic-bezier(.2,1.4,.4,1) both}
   .anim-from-top{animation:fromTop .38s cubic-bezier(.2,1.4,.4,1) both}
-  @keyframes fromBottom{from{transform:translateY(90px) scale(1.25) rotate(var(--rot,0deg)); opacity:0}to{transform:translateY(0) scale(1) rotate(var(--rot,0deg)); opacity:1}}
-  @keyframes fromTop{from{transform:translateY(-90px) scale(1.25) rotate(var(--rot,0deg)); opacity:0}to{transform:translateY(0) scale(1) rotate(var(--rot,0deg)); opacity:1}}
+  /* 03 つぶれと伸び: 着地の瞬間に横へつぶれ→縦に伸びて戻る（体積感のあるポップ） */
+  @keyframes fromBottom{0%{transform:translateY(90px) scale(1.25) rotate(var(--rot,0deg)); opacity:0}62%{transform:translateY(0) scale(1.14,.84) rotate(var(--rot,0deg)); opacity:1}80%{transform:translateY(-3px) scale(.95,1.07) rotate(var(--rot,0deg))}100%{transform:translateY(0) scale(1) rotate(var(--rot,0deg)); opacity:1}}
+  @keyframes fromTop{0%{transform:translateY(-90px) scale(1.25) rotate(var(--rot,0deg)); opacity:0}62%{transform:translateY(0) scale(1.14,.84) rotate(var(--rot,0deg)); opacity:1}80%{transform:translateY(3px) scale(.95,1.07) rotate(var(--rot,0deg))}100%{transform:translateY(0) scale(1) rotate(var(--rot,0deg)); opacity:1}}
+  /* 07 ヒットフラッシュ: 出したカードが一瞬だけ白く光る（早く消す） */
+  .pcard.juice-flash::after{
+    content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+    background:linear-gradient(160deg,rgba(255,255,255,.95),rgba(255,244,190,.55));
+    animation:juiceFlash .26s ease-out both;
+  }
+  @keyframes juiceFlash{0%{opacity:.95}100%{opacity:0}}
+  /* 01 ヒットストップ: 革命/8切りの瞬間だけ場のカードの動きを止める */
+  body.juice-stop #table-cards .pcard{animation-play-state:paused !important}
+  /* 02 スクリーンシェイク: playEffect が付ける anim-shake の実体（従来はCSS未定義で無効だった）。
+     小さく・短く・減衰。揺れるのは main のみでヘッダー/操作系は揺らさない */
+  body.anim-shake main{animation:juiceShake .28s ease-out}
+  @keyframes juiceShake{0%{transform:translate(0,0)}25%{transform:translate(-4px,2px)}55%{transform:translate(3px,-1px)}80%{transform:translate(-1px,0)}100%{transform:translate(0,0)}}
+  /* 04/13 パーティクル・着地の粉: fx-layer 上の小片（寿命短く・数は少なめ） */
+  .juice-spark{position:absolute; border-radius:2px; pointer-events:none}
+  .juice-puff{position:absolute; border-radius:50%; pointer-events:none; background:radial-gradient(circle,rgba(238,230,205,.85),rgba(238,230,205,0) 70%)}
+  .juice-orb{position:absolute; width:11px; height:11px; border-radius:50%; pointer-events:none;
+    background:radial-gradient(circle at 35% 35%,#fff3b0,#f5c451 60%,#b8860b); border:1px solid rgba(90,60,0,.55)}
+  /* 06 流れ表示: 連続で場がつながった時の小さなフロート文字（早く消す） */
+  .juice-float{
+    position:absolute; font-weight:900; font-size:19px; color:#ffe9a8; letter-spacing:.08em;
+    text-shadow:0 2px 6px rgba(0,0,0,.65), 0 0 12px rgba(245,196,81,.55); pointer-events:none;
+    animation:juiceFloat .62s ease-out both;
+  }
+  @keyframes juiceFloat{0%{opacity:0; transform:translate(-50%,6px) scale(.7)}22%{opacity:1; transform:translate(-50%,0) scale(1.08)}100%{opacity:0; transform:translate(-50%,-26px) scale(1)}}
+  /* 06 流れ: 場が流れる瞬間にフェルトが金色に一瞬脈動する */
+  #felt.juice-flow{animation:feltFlow .5s ease-out}
+  @keyframes feltFlow{0%{box-shadow:0 0 0 0 rgba(245,196,81,.55)}100%{box-shadow:0 0 0 26px rgba(245,196,81,0)}}
+  /* 05/09 順位・数字ポップ: 結果の順位行が順に弾んで入り、自分の順位バッジも弾む */
+  .rank-row{animation:rankPop .38s cubic-bezier(.2,1.6,.4,1) both}
+  @keyframes rankPop{0%{opacity:0; transform:translateY(10px) scale(.82)}100%{opacity:1; transform:none}}
+  .juice-pop-badge{animation:badgePop .34s cubic-bezier(.2,1.7,.4,1)}
+  @keyframes badgePop{0%{transform:scale(1)}40%{transform:scale(1.45)}100%{transform:scale(1)}}
+  .banner.gold{font-size:min(13vw,64px); color:var(--gold); -webkit-text-stroke:1.5px #7a5200; text-shadow:0 0 28px rgba(245,196,81,.9), 0 5px 0 rgba(0,0,0,.3)}
 
   /* Controls */
   #controls{flex:none; display:flex; justify-content:space-between; align-items:flex-end; padding:2px 4px 4px; gap:8px}
@@ -1169,6 +1204,9 @@ async function clearTableAnimated() {
   game.table.lastPlayerId = null;
   game.passCount = 0;
   game.lockSuits = null;
+  game.juiceChain = 0; /* 06: 流れたら連続カウントをリセット */
+  const feltEl = document.getElementById('felt');
+  if (feltEl) { feltEl.classList.remove('juice-flow'); void feltEl.offsetWidth; feltEl.classList.add('juice-flow'); }
   if (game.is11Back) {
     game.is11Back = false;
     updateBodyClass();
@@ -1226,6 +1264,10 @@ async function handlePlayCards(player, cards) {
   renderPlayers();
   if (!player.isCPU) renderHand();
   SoundFX.play();
+  /* 演出のみ（テンポ不変）: 着地の粉＋連続で場がつながったら小さく見せる */
+  spawnLandingPuff();
+  game.juiceChain = prevTableCards.length > 0 ? (game.juiceChain || 0) + 1 : 1;
+  if (game.juiceChain >= 3) spawnFloatText(`${game.juiceChain}連続！`);
   await sleep(430);
 
   const info = evaluatePlay(cards);
@@ -1278,7 +1320,7 @@ async function handlePlayCards(player, cards) {
     player.rankPos = game.finishedCount;
     player.rankThisRound = rankNameFor(game.finishedCount, game.players.length);
     game.finishedCount++;
-    await playEffect('finish');
+    await playEffect('finish', player);
     showToast(`${player.name} が ${player.rankThisRound} で上がり！`, 1900);
     await sleep(800);
 
@@ -1577,6 +1619,9 @@ function renderHand(dealAnim) {
 }
 
 function renderTable(from) {
+  /* オンラインゲスト側: state再構築経由（renderAll）でも他家の手に
+     出しアニメ＋フラッシュが付くよう、予約された方向を取り込む */
+  if (!from && window.__juiceTableFrom) { from = window.__juiceTableFrom; window.__juiceTableFrom = null; }
   const container = document.getElementById('table-cards');
   container.innerHTML = '';
   const lp = document.getElementById('last-player');
@@ -1594,6 +1639,7 @@ function renderTable(from) {
     el.style.zIndex = i + 1;
     if (from === 'bottom') el.classList.add('anim-from-bottom');
     if (from === 'top') el.classList.add('anim-from-top');
+    if (from) el.classList.add('juice-flash'); /* 07: 出した瞬間のフラッシュ */
     container.appendChild(el);
   });
   const last = game.players.find(p => p.id === game.table.lastPlayerId);
@@ -1691,17 +1737,123 @@ function spawnConfetti(n) {
     setTimeout(() => p.remove(), 1250);
   }
 }
-async function playEffect(type) {
+/* ================= 演出（ジュース）ヘルパー =================
+   すべて見た目だけの層。ゲーム進行の sleep 量・CPU思考時間は変えない
+   （ヒットストップ等は既存の演出 sleep の内側で完結させる） */
+function juiceHitstop(ms) {
+  /* 01: 一瞬だけ場カードの動きを止める。進行は止めない */
+  document.body.classList.add('juice-stop');
+  setTimeout(() => document.body.classList.remove('juice-stop'), ms || 90);
+}
+function juiceTableCenter() {
+  const tc = document.getElementById('table-cards');
+  if (!tc) return { x: window.innerWidth / 2, y: window.innerHeight * 0.42 };
+  const r = tc.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+}
+function spawnCardSparks(n, colors) {
+  /* 04: カードの破片状の小片。数を絞り寿命は約0.5秒で早く消す */
+  const layer = document.getElementById('fx-layer');
+  if (!layer) return;
+  const c = juiceTableCenter();
+  for (let i = 0; i < (n || 8); i++) {
+    const p = document.createElement('div');
+    p.className = 'juice-spark';
+    const size = 4 + Math.random() * 5;
+    p.style.width = size + 'px';
+    p.style.height = size * 0.6 + 'px';
+    p.style.backgroundColor = colors[Math.floor(Math.random() * colors.length)];
+    p.style.left = c.x + 'px';
+    p.style.top = c.y + 'px';
+    layer.appendChild(p);
+    const ang = Math.random() * Math.PI * 2, dist = 34 + Math.random() * 58;
+    requestAnimationFrame(() => {
+      p.style.transition = 'all .5s cubic-bezier(.1,.7,.3,1)';
+      p.style.transform = `translate(${Math.cos(ang) * dist}px, ${Math.sin(ang) * dist + 14}px) rotate(${(Math.random() - .5) * 260}deg)`;
+      p.style.opacity = '0';
+    });
+    setTimeout(() => p.remove(), 560);
+  }
+}
+function spawnLandingPuff() {
+  /* 13: カードが場に着地した足元の柔らかい粉（土煙の置き換え） */
+  const layer = document.getElementById('fx-layer');
+  const tc = document.getElementById('table-cards');
+  if (!layer || !tc) return;
+  const r = tc.getBoundingClientRect();
+  for (let i = 0; i < 4; i++) {
+    const p = document.createElement('div');
+    p.className = 'juice-puff';
+    const size = 16 + Math.random() * 16;
+    p.style.width = size + 'px'; p.style.height = size + 'px';
+    p.style.left = (r.left + r.width * (0.25 + Math.random() * 0.5)) + 'px';
+    p.style.top = (r.bottom - 8) + 'px';
+    layer.appendChild(p);
+    requestAnimationFrame(() => {
+      p.style.transition = 'all .34s ease-out';
+      p.style.transform = `translate(${(Math.random() - .5) * 26}px, 5px) scale(1.5)`;
+      p.style.opacity = '0';
+    });
+    setTimeout(() => p.remove(), 380);
+  }
+}
+function spawnFloatText(text) {
+  /* 06: 場の上に小さく跳ねてすぐ消えるフロート文字 */
+  const layer = document.getElementById('fx-layer');
+  if (!layer) return;
+  const c = juiceTableCenter();
+  const el = document.createElement('div');
+  el.className = 'juice-float';
+  el.textContent = text;
+  el.style.left = c.x + 'px';
+  el.style.top = (c.y - 54) + 'px';
+  layer.appendChild(el);
+  setTimeout(() => el.remove(), 660);
+}
+function spawnSuckOrbs(targetEl) {
+  /* 09 の代替: 上がりの金オーブが順位表示（自分のバッジ／CPUアバター）へ
+     吸い込まれ、届いたら表示が弾む（05の数字ポップとセット） */
+  const layer = document.getElementById('fx-layer');
+  if (!layer || !targetEl) return;
+  const c = juiceTableCenter();
+  const tr = targetEl.getBoundingClientRect();
+  const tx = tr.left + tr.width / 2, ty = tr.top + tr.height / 2;
+  for (let i = 0; i < 5; i++) {
+    const o = document.createElement('div');
+    o.className = 'juice-orb';
+    o.style.left = (c.x + (Math.random() - .5) * 44) + 'px';
+    o.style.top = (c.y + (Math.random() - .5) * 20) + 'px';
+    layer.appendChild(o);
+    setTimeout(() => {
+      o.style.transition = 'all .42s cubic-bezier(.5,-0.1,.7,.3)';
+      o.style.transform = `translate(${tx - c.x}px, ${ty - c.y}px) scale(.35)`;
+      o.style.opacity = '.25';
+    }, 30 + i * 45);
+    setTimeout(() => o.remove(), 560 + i * 45);
+  }
+  setTimeout(() => {
+    targetEl.classList.remove('juice-pop-badge');
+    void targetEl.offsetWidth;
+    targetEl.classList.add('juice-pop-badge');
+  }, 430);
+}
+
+async function playEffect(type, finisher) {
   if (type === 'revolution' || type === 'counterRevolution') {
+    juiceHitstop(90); /* 01: 既存の1250ms演出の内側で完結（テンポ不変） */
     showBanner(type === 'revolution' ? '革命' : '反革命', 'rev');
     SoundFX.rev();
+    spawnCardSparks(9, ['#ff6b5e', '#ffd968', '#7a1f1f']);
     document.body.classList.add('anim-shake');
+    setTimeout(() => document.body.classList.remove('anim-shake'), 320);
     await sleep(1250);
     return;
   }
   if (type === 'eightCut') {
+    juiceHitstop(70);
     showBanner('8切り', 'cut');
     SoundFX.cut();
+    spawnCardSparks(7, ['#ffffff', '#dbeafe', '#64748b']);
     showToast('8切り！ 場が流れて続けて出せます', 1400);
     await sleep(620);
     return;
@@ -1709,6 +1861,18 @@ async function playEffect(type) {
   if (type === 'finish') {
     spawnConfetti(45);
     SoundFX.finish();
+    /* 15: 1位確定は「大富豪決定！」の決着バナーで見せる（追加の待ち時間なし） */
+    if (finisher && finisher.rankPos === 0) showBanner('大富豪決定！', 'gold');
+    /* 09代替/05: 上がった人の順位表示へオーブ吸い込み→ポップ */
+    let target = null;
+    if (finisher) {
+      if (finisher === game.players[0]) target = document.getElementById('my-rank-badge');
+      else {
+        const cpuEl = document.getElementById('cpu-' + finisher.id);
+        target = cpuEl ? cpuEl.querySelector('.avatar') : null;
+      }
+    }
+    spawnSuckOrbs(target);
     await sleep(420);
   }
 }
@@ -2392,8 +2556,16 @@ function netGuestApplyState(st) {
   });
   const tIdx = game.players.findIndex(p => p.netSeat === st.turnSeat);
   game.turnIndex = tIdx >= 0 ? tIdx : 0;
+  const prevTableIds = game.table.cards.map(c => c.id).join(',');
   game.table.cards = (st.table.cards || []).map(cardFromId);
   game.table.lastPlayerId = st.table.lastSeat != null ? 'p' + st.table.lastSeat : null;
+  /* 演出: 場のカードが新しくなったら、出した人（自分=下／他家=上）方向の
+     アニメを予約する。同じ場の再送では再アニメしない */
+  const newTableIds = game.table.cards.map(c => c.id).join(',');
+  if (game.table.cards.length > 0 && newTableIds !== prevTableIds) {
+    window.__juiceTableFrom = st.table.lastSeat === NET.mySeat ? 'bottom' : 'top';
+    if (st.table.lastSeat !== NET.mySeat) spawnLandingPuff();
+  }
   game.passCount = st.passCount || 0;
   game.isRevolution = !!st.revolution;
   game.is11Back = !!st.back11;

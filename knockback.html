@@ -26,6 +26,10 @@ background:radial-gradient(ellipse at 50% -10%, #3d1420 0%, #1d0a12 55%, #12050a
 .pCard .nm { font-size:12px; font-weight:800; letter-spacing:.06em; color:#ffd9bd; white-space:nowrap; }
 .pCard .pct { font-size:40px; font-weight:900; line-height:1.02; color:#fff; text-shadow:0 2px 0 rgba(0,0,0,.45); }
 .pCard .pct small { font-size:19px; font-weight:900; }
+.pCard .pct.pop { animation:pctPop .28s ease-out; }
+@keyframes pctPop { 0%{transform:scale(1.22)} 100%{transform:scale(1)} }
+.pctGhost { height:5px; margin:2px 0 1px; border-radius:3px; background:rgba(255,255,255,.14); overflow:hidden; }
+.pctGhost i { display:block; height:100%; width:0%; border-radius:3px; background:rgba(255,90,80,.85); transition:none; }
 .pCard .stk { font-size:14px; letter-spacing:3px; line-height:1.1; }
 #hudMid { flex:1; text-align:center; padding-top:4px; }
 #hudMid .mode { display:inline-block; font-size:11.5px; font-weight:900; letter-spacing:.14em; color:#ffe1c9;
@@ -152,12 +156,14 @@ padding:8px 5px 7px; cursor:pointer; min-height:44px; }
   <div class="pCard" id="p1Card">
     <div class="nm"><span class="ptag" id="p1Tag">P1</span><span id="p1Name">P1</span></div>
     <div class="pct" id="p1Pct">0<small>%</small></div>
+    <div class="pctGhost"><i id="p1Ghost"></i></div>
     <div class="stk" id="p1Stk"></div>
   </div>
   <div id="hudMid"><span class="mode" id="hudMode">VS</span><div id="hudMsg"></div></div>
   <div class="pCard" id="p2Card">
     <div class="nm"><span class="ptag" id="p2Tag">P2</span><span id="p2Name">P2</span></div>
     <div class="pct" id="p2Pct">0<small>%</small></div>
+    <div class="pctGhost"><i id="p2Ghost"></i></div>
     <div class="stk" id="p2Stk"></div>
   </div>
 </div>
@@ -1740,8 +1746,19 @@ let curStage = 0;
 let resultShown = false, resultTimer = 0;
 let lastCount = -1;
 const FX = [];
-let shakeAmp = 0, shakeT = 0;
+let shakeAmp = 0, shakeT = 0, shakeDur = 0.32, shakeKind = 'hit';
 const hitFlash = [0, 0];
+/* 演出層（ジュース）の状態。シミュレーション・通信・セーブには一切触れない */
+const Juice = {
+  trails: [],            /* 10 残像: {x,y,w,h,color,face,t,life} */
+  trailCd: [0, 0],
+  combo: [0, 0], comboT: [0, 0],   /* 06 コンボ（攻撃側ごと・表示専用） */
+  ghost: [0, 0],         /* 12 %ゴースト（遅れて追いつく表示値） */
+  slowmoT: 0,            /* 14 最終ストック撃破時のスロー（実時間で減る） */
+  prevGrounded: [true, true], jumpSq: [0, 0],  /* 03 ジャンプ時の伸び（描画専用） */
+  shakeKind: 'hit', hits: 0, landDust: 0
+};
+window.Juice = Juice;
 let save = (function () {
   try { return JSON.parse(localStorage.getItem('knockback_save_v1') || '{}'); } catch (e) { return {}; }
 })();
@@ -1782,8 +1799,14 @@ function spawnHitSpark(x, y, power, dir) {
   if (FX.length > 240) FX.splice(0, FX.length - 240);
 }
 function spawnDust(x, y, hard) {
-  const n = hard ? 7 : 4;
-  for (let i = 0; i < n; i++) FX.push({ kind: 'smoke', x: x + (Math.random() - 0.5) * 30, y: y - 2, vx: (Math.random() - 0.5) * 90, vy: -20 - Math.random() * 40, t: 0, life: 0.34, size: 6 + Math.random() * 7, color: 'rgba(216,196,170,0.5)' });
+  /* 13 着地の土煙: 硬い着地ほど両側へ広く・濃く＋小さな拡散リング */
+  const n = hard ? 10 : 4;
+  for (let i = 0; i < n; i++) {
+    const side = i % 2 ? 1 : -1;
+    FX.push({ kind: 'smoke', x: x + (Math.random() - 0.5) * 30, y: y - 2, vx: side * (30 + Math.random() * (hard ? 110 : 60)), vy: -16 - Math.random() * 38, t: 0, life: hard ? 0.44 : 0.3, size: 6 + Math.random() * (hard ? 10 : 7), color: hard ? 'rgba(216,196,170,0.65)' : 'rgba(216,196,170,0.45)' });
+  }
+  if (hard) FX.push({ kind: 'ring', x, y: y - 2, t: 0, life: 0.22, size: 26, color: 'rgba(230,210,180,0.7)' });
+  Juice.landDust++;
 }
 function spawnRingFx(x, y, color) { FX.push({ kind: 'ring', x, y, t: 0, life: 0.26, size: 8, color: color || 'rgba(255,255,255,0.85)' }); }
 function spawnKO(x, y) {
@@ -1803,7 +1826,13 @@ function spawnKBArrow(x, y, dir, angleDeg, power) {
   const rad = angleDeg * Math.PI / 180;
   FX.push({ kind: 'arrow', x, y, dx: Math.cos(rad) * dir, dy: -Math.sin(rad), t: 0, life: 0.22, size: 22 + power * 26 });
 }
-function addShake(amp) { shakeAmp = Math.max(shakeAmp, amp); shakeT = 0.32; }
+/* 02 シェイクは大中小でパターン自体を変える（小=細かく短く／中=標準／大=最初強く収束） */
+function addShake(amp, kind) {
+  const k = kind || (amp >= 10 ? 'ko' : amp >= 5 ? 'smash' : 'hit');
+  const dur = k === 'ko' ? 0.5 : k === 'smash' ? 0.34 : 0.16;
+  if (amp >= shakeAmp || shakeT <= 0) { shakeKind = k; Juice.shakeKind = k; shakeDur = dur; shakeT = dur; }
+  shakeAmp = Math.max(shakeAmp, amp);
+}
 
 /* ---------- イベント消費（音と演出はここで。優先度の低い音は sfx 側で間引く） ---------- */
 function mySide() { return mode === 'guest' ? 1 : 0; }
@@ -1814,7 +1843,15 @@ function consumeEvents() {
       sfx.hit(ev.power, ev.kind, ev.ci);
       spawnHitSpark(ev.x, ev.y, ev.power, ev.dir);
       hitFlash[ev.vic] = 0.10;
-      addShake(ev.kind === 'smash' ? 7 + ev.power * 6 : 2 + ev.power * 4);
+      Juice.hits++;
+      addShake(ev.kind === 'smash' ? 7 + ev.power * 6 : 2 + ev.power * 4, ev.kind === 'smash' ? 'smash' : 'hit');
+      /* 06 コンボ表示: 同じ攻撃側が間を空けず当て続けたら数える（表示専用） */
+      if (typeof ev.vic === 'number') {
+        const atk = 1 - ev.vic;
+        Juice.combo[atk] = Juice.comboT[atk] > 0 ? Juice.combo[atk] + 1 : 1;
+        Juice.comboT[atk] = 1.6;
+        if (Juice.combo[atk] >= 2) FX.push({ kind: 'text', x: ev.x, y: ev.y - 58, t: 0, life: 0.6, text: Juice.combo[atk] + ' HIT!', size: 15 + Math.min(10, Juice.combo[atk] * 1.5), color: '#7df0ff' });
+      }
       /* ダメージ量と飛ぶ方向をその場で見せる（#130 ヒットマークは情報を運ぶ） */
       if (ev.dmg) FX.push({ kind: 'text', x: ev.x, y: ev.y - 26, t: 0, life: 0.55, text: '+' + Math.round(ev.dmg) + '%', size: 17 + ev.power * 8, color: '#ffe9a8' });
       if (ev.angle !== undefined) spawnKBArrow(ev.x, ev.y, ev.dir, ev.angle, ev.power);
@@ -1822,7 +1859,9 @@ function consumeEvents() {
     else if (ev.k === 'skid') { sfx.skid(); if (ev.x !== undefined) spawnDust(ev.x, ev.y, false); }
     else if (ev.k === 'step') { if (ev.side === mySide()) sfx.step(ev.run); }
     else if (ev.k === 'ko') {
-      sfx.ko(); spawnKO(ev.x, ev.y); addShake(13);
+      sfx.ko(); spawnKO(ev.x, ev.y); addShake(13, 'ko');
+      /* 14 最終ストックの撃破だけスローモーションで見せる */
+      if (typeof ev.side === 'number' && G.f[ev.side] && G.f[ev.side].stocks <= 0) Juice.slowmoT = 0.85;
       const fl = $('koFlash'); fl.style.transition = 'none'; fl.style.opacity = '0.55';
       requestAnimationFrame(() => { fl.style.transition = 'opacity .38s'; fl.style.opacity = '0'; });
       showBanner('撃墜！', '', 620);
@@ -1950,12 +1989,13 @@ function drawFighter(f, now) {
     shY = (Math.random() - 0.5) * 2 * a * 0.6;
   }
   ctx.translate(f.x + shX, f.y + shY);
-  /* 復帰直後の無敵は点滅で伝える（#221 状態の色分け） */
-  if (f.invulnT > 0 && f.state === 'respawn') ctx.globalAlpha = 0.5 + 0.32 * Math.sin(now / 46);
+  /* 11 無敵時間の点滅: 復活台を降りた後も無敵が続く間ずっと点滅で伝える（#221） */
+  if (f.invulnT > 0) ctx.globalAlpha = (Math.floor(now / 90) % 2 === 0) ? 0.38 : 0.92;
   else if (f.state === 'dodge') ctx.globalAlpha = 0.62;
   /* スクワッシュ＆ストレッチ（体積を保つ #120） */
   let sqX = 1, sqY = 1;
-  if (f.landT > 0) { const p = f.landT / 0.10; sqY = 0.78 + 0.22 * (1 - p); sqX = 1.2 - 0.2 * (1 - p); }
+  if (Juice.jumpSq[f.side] > 0) { const p = Juice.jumpSq[f.side] / 0.14; sqY = 1 + 0.16 * p; sqX = 1 - 0.11 * p; }  /* 03 跳ぶ瞬間は縦に伸びる */
+  else if (f.landT > 0) { const p = f.landT / 0.10; sqY = 0.78 + 0.22 * (1 - p); sqX = 1.2 - 0.2 * (1 - p); }
   else if (f.state === 'charge') { sqY = 0.86; sqX = 1.13; }
   else if (!f.grounded && f.vy < -240) { sqY = 1.09; sqX = 0.93; }
   else if (!f.grounded && f.vy > 620) { sqY = 1.06; sqX = 0.95; }
@@ -2139,10 +2179,10 @@ function drawFighter(f, now) {
     ctx.fillStyle = ch.dark;
     ctx.beginPath(); ctx.arc(6 + Math.cos(wa) * (f.atkDef ? f.atkDef.range : 46) * 0.62, -38 + Math.sin(wa) * (f.atkDef ? f.atkDef.range : 46) * 0.62, 5.5, 0, Math.PI * 2); ctx.fill();
   }
-  /* 被弾フラッシュ: 白と暗色を交互に（#221） */
+  /* 07 ヒットフラッシュ: 白（明）と濃色（暗）を高速で交互に（#221） */
   if (hitFlash[f.side] > 0) {
-    ctx.globalAlpha = 0.55;
-    ctx.fillStyle = '#fff';
+    ctx.globalAlpha = 0.62;
+    ctx.fillStyle = (Math.floor(now / 42) % 2 === 0) ? '#ffffff' : '#2a1420';
     ctx.beginPath(); ctx.arc(0, -ch.h / 2, ch.h * 0.62, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1;
   }
@@ -2391,9 +2431,19 @@ function draw() {
   ctx.translate(viewOX, viewOY);
   ctx.scale(viewS, viewS);
   if (shakeT > 0) {
-    const a = shakeAmp * (shakeT / 0.32);
-    const dx = a >= 3 ? (Math.random() - 0.5) * 2 * a : 0;
-    const dy = (Math.random() - 0.5) * 2 * a * (a >= 3 ? 1 : 0.7);
+    const p = Math.max(0, shakeT / shakeDur);   /* 1→0 */
+    let dx = 0, dy = 0;
+    if (shakeKind === 'ko') {          /* 大: 最初に強く一発→減衰振動で収束 */
+      const a = shakeAmp * p * p;
+      const s = Math.sin((1 - p) * 26) * a;
+      dx = s; dy = Math.cos((1 - p) * 21) * a * 0.7;
+    } else if (shakeKind === 'smash') { /* 中: ランダムだが振幅は ease-out */
+      const a = shakeAmp * p;
+      dx = (Math.random() - 0.5) * 2 * a; dy = (Math.random() - 0.5) * 2 * a * 0.8;
+    } else {                            /* 小: 細かく短く、縦はほぼ揺らさない */
+      const a = shakeAmp * p;
+      dx = (Math.random() - 0.5) * 2 * a; dy = (Math.random() - 0.5) * a * 0.5;
+    }
     ctx.translate(dx, dy);
   }
   drawBG();
@@ -2409,6 +2459,14 @@ function draw() {
         ctx.beginPath(); ctx.ellipse(f.x, f.y + 2, f.ch.w * 0.62, 6.5, 0, 0, Math.PI * 2); ctx.stroke();
         ctx.globalAlpha = 1;
       }
+    }
+    /* 10 残像: 本体より先に薄く描く（シルエットのゴースト） */
+    for (const tr of Juice.trails) {
+      const a = 0.30 * (tr.t / tr.life);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = tr.color;
+      ctx.beginPath(); ctx.ellipse(tr.x, tr.y - tr.h / 2, tr.w * 0.52, tr.h * 0.52, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
     }
     for (const f of G.f) drawFighter(f, performance.now());
     drawProjectiles();
@@ -2430,8 +2488,27 @@ function stepFX(dt) {
     if (p.t < p.life) keep.push(p);
   }
   FX.length = 0; FX.push(...keep);
-  if (shakeT > 0) { shakeT -= dt; if (shakeT <= 0) shakeAmp = 0; }
+  if (shakeT > 0) { shakeT -= dt; if (shakeT <= 0) { shakeAmp = 0; shakeDur = 0.32; } }
   for (let i = 0; i < 2; i++) if (hitFlash[i] > 0) hitFlash[i] -= dt;
+  /* 10 残像の生成・更新／06 コンボ窓／03 ジャンプ伸びタイマ（すべて描画層） */
+  for (let i = Juice.trails.length - 1; i >= 0; i--) { Juice.trails[i].t -= dt; if (Juice.trails[i].t <= 0) Juice.trails.splice(i, 1); }
+  for (let i = 0; i < 2; i++) {
+    if (Juice.comboT[i] > 0) { Juice.comboT[i] -= dt; if (Juice.comboT[i] <= 0) Juice.combo[i] = 0; }
+    if (Juice.jumpSq[i] > 0) Juice.jumpSq[i] -= dt;
+    Juice.trailCd[i] -= dt;
+  }
+  if (G) for (const f of G.f) {
+    /* 地面を蹴った瞬間を検出して伸びタイマを立てる */
+    if (Juice.prevGrounded[f.side] && !f.grounded && f.vy < -200 && f.state !== 'dead') Juice.jumpSq[f.side] = 0.14;
+    Juice.prevGrounded[f.side] = !!f.grounded;
+    /* 高速移動（ダッシュ／吹っ飛び／急降下）で残像を残す。間引き＋上限で60fpsを守る */
+    const fast = Math.abs(f.vx) > 520 || Math.abs(f.vy) > 640 || (f.dashT > 0 && Math.abs(f.vx) > 260);
+    if (fast && f.state !== 'dead' && f.state !== 'respawn' && Juice.trailCd[f.side] <= 0) {
+      Juice.trailCd[f.side] = 0.035;
+      Juice.trails.push({ x: f.x, y: f.y, w: f.ch.w, h: f.ch.h, color: f.ch.color, t: 0.20, life: 0.20 });
+      if (Juice.trails.length > 26) Juice.trails.splice(0, Juice.trails.length - 26);
+    }
+  }
   /* 溜め中の火花 */
   if (G) for (const f of G.f) {
     if (f.state === 'charge' && Math.random() < 0.35) {
@@ -2459,11 +2536,19 @@ function updateHUD() {
     const f = G.f[i];
     const pv = Math.floor(f.pct);
     if (hudCache.p[i] !== pv) {
+      const increased = pv > hudCache.p[i];
       hudCache.p[i] = pv;
       const el = $(i ? 'p2Pct' : 'p1Pct');
       el.innerHTML = pv + '<small>%</small>';
       el.style.color = pctColor(pv);
+      if (increased && pv > 0) { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }  /* 05 増えた瞬間に数字を弾ませる */
+      if (pv === 0) Juice.ghost[i] = 0;
     }
+    /* 12 %ゴースト: 増えた分が遅れて追いつく赤バー（実%は即時表示、影だけゆっくり） */
+    if (Juice.ghost[i] < pv) Juice.ghost[i] = Math.min(pv, Juice.ghost[i] + 0.55);
+    else if (Juice.ghost[i] > pv) Juice.ghost[i] = pv;
+    const gh = $(i ? 'p2Ghost' : 'p1Ghost');
+    if (gh) gh.style.width = Math.min(100, Juice.ghost[i] / 2) + '%';
     if (hudCache.s[i] !== f.stocks) {
       hudCache.s[i] = f.stocks;
       let s = '';
@@ -2932,8 +3017,11 @@ function stepOnce() {
 function frame(ts) {
   requestAnimationFrame(frame);
   if (!lastTs) lastTs = ts;
-  const dt = Math.min(0.1, (ts - lastTs) / 1000);
+  const rawDt = Math.min(0.1, (ts - lastTs) / 1000);
   lastTs = ts;
+  /* 14 スローモーション: 最終KO直後だけ時間の流れを落とす（固定ステップ自体は不変） */
+  let dt = rawDt;
+  if (Juice.slowmoT > 0) { Juice.slowmoT -= rawDt; dt = rawDt * 0.28; }
   if (G && !document.hidden) {
     if (mode === 'guest') {
       guestSendT -= dt;

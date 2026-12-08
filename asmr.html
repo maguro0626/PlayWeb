@@ -34,8 +34,16 @@
   .hudBox .vl{font-size:21px;font-weight:900;font-variant-numeric:tabular-nums;line-height:1.2}
   #meterBox{flex:1.35;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:5px 10px;text-align:center}
   #meterBox .lb{font-size:9.5px;letter-spacing:.18em;color:var(--sub);font-weight:800}
-  #meterBarWrap{height:12px;background:rgba(255,255,255,.09);border-radius:99px;margin-top:4px;overflow:hidden}
-  #meterBar{height:100%;width:0%;border-radius:99px;background:linear-gradient(90deg,#a8d8a8,#f2c98a,#e8a2c0);transition:width .18s ease}
+  #meterBarWrap{height:12px;background:rgba(255,255,255,.09);border-radius:99px;margin-top:4px;overflow:hidden;position:relative}
+  #meterGhost{position:absolute;left:0;top:0;height:100%;width:0%;border-radius:99px;background:rgba(255,255,255,.30)}
+  #meterBar{position:relative;height:100%;width:0%;border-radius:99px;background:linear-gradient(90deg,#a8d8a8,#f2c98a,#e8a2c0)}
+  /* 演出（ジュース）: 静かなポップ。ここちPT到達で数字が柔らかく弾み、れんぞくで小さく脈打つ */
+  @keyframes kpPop{0%{transform:scale(1)}38%{transform:scale(1.17)}100%{transform:scale(1)}}
+  #kpVal.pop{animation:kpPop .38s ease}
+  @keyframes comboPulse{0%{transform:scale(1)}40%{transform:scale(1.13)}100%{transform:scale(1)}}
+  #comboVal.pulse{animation:comboPulse .30s ease}
+  @keyframes tabGlow{0%{box-shadow:0 0 0 0 rgba(242,201,138,0)}30%{box-shadow:0 0 14px 3px rgba(242,201,138,.55)}100%{box-shadow:0 0 0 0 rgba(242,201,138,0)}}
+  .matTab.newGlow{animation:tabGlow 1.5s ease}
   #meterBox.full{border-color:rgba(242,201,138,.7)}
   main{width:100%;display:flex;flex-direction:column;align-items:center;padding:6px 10px 2px}
   #stage{position:relative;width:min(94vw,520px)}
@@ -80,7 +88,7 @@
 <div id="hudRow">
   <div class="hudBox"><div class="lb">ここちPT</div><div class="vl" id="kpVal">0</div></div>
   <div class="hudBox"><div class="lb">れんぞく</div><div class="vl" id="comboVal">0</div></div>
-  <div id="meterBox"><div class="lb">ととのいメーター</div><div id="meterBarWrap"><div id="meterBar"></div></div></div>
+  <div id="meterBox"><div class="lb">ととのいメーター</div><div id="meterBarWrap"><div id="meterGhost"></div><div id="meterBar"></div></div></div>
 </div>
 
 <main>
@@ -227,6 +235,10 @@ var cv, ctx, stageEl;
 var particles = [];
 var floaters = [];              /* 得点などの浮き文字 */
 var AUDIO_DEBUG = { plays:0, lastInputAt:0, lastSoundAt:0, byKind:{} };
+/* ---------- 演出（ジュース）状態：静かな気持ちよさ専用。シェイク／フラッシュ／停止は入れない ---------- */
+var JUICE = { orbs:[], meterDisp:0, meterGhost:0, lastRipple:0, comboShown:0 };
+var JUICE_DEBUG = { suckSpawned:0, suckArrived:0, kpPops:0, comboPulses:0, motes:0, ripples:0, unlockGlows:0, squashPokes:0 };
+var JUICE_MAT_COLOR = { wood:'#f2d5a0', bubble:'#cfeaff', sand:'#f7d194', soapcut:'#eee7ff', foam:'#8fce94', soap:'#ffe3ee', snow:'#ffffff', slime:'#b9f4cd', chalk:'#ffffff', orbeez:'#d8c8ff', velcro:'#e8e2d4', bathbomb:'#ffd9ec', brush:'#fff3c4', ice:'#bfe2ff' };
 
 function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
 function rnd(a, b){ return a + Math.random() * (b - a); }
@@ -240,16 +252,115 @@ function registerAct(){ /* 気持ちいい行為1回の共通処理（連続判�
   combo = (t - lastActAt <= P.comboWindow) ? combo + 1 : 1;
   lastActAt = t;
   if(combo > state.bestCombo){ state.bestCombo = combo; }
+  juiceComboPulse();
 }
 function addKP(base, x, y){
   var gain = Math.max(1, Math.round(base * comboMult()));
   state.kp += gain;
-  floaters.push({ x:x, y:y, vy:-34, life:0.9, max:0.9, text:'+' + gain, size:15 });
+  floaters.push({ x:x, y:y, vy:-34, life:0.9, max:0.9, text:'+' + gain, size:15, age:0 });
+  juiceGain(x, y, gain);
   meter += base;
   if(meter >= P.meterMax){ totonoiCelebration(); }
   checkUnlocks();
   updateHUD();
   return gain;
+}
+/* ================================================================
+   演出（ジュース）— 16選のうち ASMR の静けさに合うものだけを柔らかく
+   09 吸い込み: 獲得した粒が「ここちPT」カウンタへ静かに飛び、届くと数字が弾む
+   04 モート: 素材色の柔らかい粉・泡・きらめきがゆっくり漂う
+   13 余韻: 触った跡に薄い波紋がゆっくり広がって消える
+   06 コンボ: 数字の小さな脈打ち＋節目の静かな浮き文字
+   15 解放: 穏やかな光の広がり＋タブの柔らかいグロー
+   12 遅れて追随: ととのいメーターは本体が滑らかに、影が少し遅れて追う
+   ================================================================ */
+function kpTargetXY(){
+  try{
+    var kr = document.getElementById('kpVal').getBoundingClientRect();
+    var cr = cv.getBoundingClientRect();
+    if(cr.width > 0) return { x:(kr.left + kr.width / 2 - cr.left) / cr.width * W, y:(kr.top + kr.height / 2 - cr.top) / cr.height * H };
+  }catch(e){}
+  return { x:110, y:-24 };
+}
+function popKpVal(){
+  try{
+    var el = document.getElementById('kpVal');
+    el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+  }catch(e){}
+  JUICE_DEBUG.kpPops++;
+}
+function juiceGain(x, y, gain){
+  if(!started) return;
+  var col = JUICE_MAT_COLOR[cur] || '#fff3c4';
+  for(var i = 0; i < 3; i++){
+    JUICE.orbs.push({ sx:x + rnd(-7, 7), sy:y + rnd(-5, 5), t:-i * 0.07, dur:rnd(0.5, 0.68), color:col, size:rnd(2.2, 3.6) });
+    JUICE_DEBUG.suckSpawned++;
+  }
+  for(var m = 0; m < 2; m++){
+    particles.push({ type:'mote', x:x + rnd(-14, 14), y:y + rnd(-8, 8), vx:rnd(-9, 9), vy:rnd(-24, -10),
+      life:rnd(0.7, 1.15), max:1.15, size:rnd(2, 4.2), color:col });
+    JUICE_DEBUG.motes++;
+  }
+  var t = nowMs();
+  if(t - JUICE.lastRipple > 150){
+    JUICE.lastRipple = t;
+    particles.push({ type:'ripple', x:x, y:y, r:5, maxR:34, life:0.7, max:0.7, color:col });
+    JUICE_DEBUG.ripples++;
+  }
+}
+function juiceComboPulse(){
+  if(combo < 2) return;
+  try{
+    var el = document.getElementById('comboVal');
+    el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse');
+  }catch(e){}
+  JUICE_DEBUG.comboPulses++;
+  if(combo % 10 === 0 && JUICE.comboShown !== combo){
+    JUICE.comboShown = combo;
+    floaters.push({ x:W / 2, y:118, vy:-13, life:1.15, max:1.15, text:combo + ' れんぞく', size:19, age:0 });
+  }
+}
+function juiceUnlockGlow(matId){
+  JUICE_DEBUG.unlockGlows++;
+  particles.push({ type:'ripple', x:W / 2, y:250, r:10, maxR:170, life:1.15, max:1.15, color:'#f2c98a' });
+  for(var i = 0; i < 16; i++){
+    particles.push({ type:'mote', x:rnd(90, W - 90), y:rnd(90, H - 110), vx:rnd(-7, 7), vy:rnd(-20, -6),
+      life:rnd(0.9, 1.5), max:1.5, size:rnd(2, 4.6), color:['#a8d8a8', '#f2c98a', '#fff3c4'][i % 3] });
+  }
+  try{
+    var tab = document.querySelector('.matTab[data-mat="' + matId + '"]');
+    if(tab) tab.classList.add('newGlow');
+  }catch(e){}
+}
+function updateJuiceOrbs(dt){
+  if(!JUICE.orbs.length) return;
+  var tg = kpTargetXY();
+  JUICE.orbs = JUICE.orbs.filter(function(o){ return o.t < 1; });
+  JUICE.orbs.forEach(function(o){
+    o.t += dt / o.dur;
+    if(o.t >= 1){ JUICE_DEBUG.suckArrived++; popKpVal(); return; }
+    if(o.t < 0) return;
+    var e = o.t * o.t * (3 - 2 * o.t);
+    var cxp = (o.sx + tg.x) / 2, cyp = Math.min(o.sy, tg.y) - 64;
+    var ix = (1 - e) * (1 - e) * o.sx + 2 * (1 - e) * e * cxp + e * e * tg.x;
+    var iy = (1 - e) * (1 - e) * o.sy + 2 * (1 - e) * e * cyp + e * e * tg.y;
+    ctx.save();
+    ctx.globalAlpha = 0.35 + 0.55 * e;
+    ctx.fillStyle = o.color;
+    ctx.beginPath(); ctx.arc(ix, iy, o.size * (1 - e * 0.35), 0, 6.29); ctx.fill();
+    ctx.globalAlpha = 0.16 + 0.2 * e;
+    ctx.beginPath(); ctx.arc(ix, iy, o.size * 2.1, 0, 6.29); ctx.fill();
+    ctx.restore();
+  });
+}
+function updateMeterSmooth(dt){
+  JUICE.meterDisp += (meter - JUICE.meterDisp) * Math.min(1, dt * 9);
+  if(Math.abs(meter - JUICE.meterDisp) < 0.06) JUICE.meterDisp = meter;
+  JUICE.meterGhost += (JUICE.meterDisp - JUICE.meterGhost) * Math.min(1, dt * 2.4);
+  if(Math.abs(JUICE.meterDisp - JUICE.meterGhost) < 0.06) JUICE.meterGhost = JUICE.meterDisp;
+  var bar = document.getElementById('meterBar'), gh = document.getElementById('meterGhost');
+  if(bar) bar.style.width = clamp(JUICE.meterDisp / P.meterMax * 100, 0, 100) + '%';
+  if(gh) gh.style.width = clamp(JUICE.meterGhost / P.meterMax * 100, 0, 100) + '%';
 }
 function totonoiCelebration(){
   meter = 0; state.totonoi++;
@@ -269,6 +380,7 @@ function checkUnlocks(){
       showToast(m.icon + ' 『' + m.name + '』が解放された！');
       sndUnlock();
       renderTabs(); saveGame();
+      juiceUnlockGlow(m.id);
     }
   });
 }
@@ -773,7 +885,8 @@ var SLIME = { cx:280, cy:296, r:104, squash:0, jiggle:0, drag:null, bubbles:[] }
 })();
 function slimePoke(x, y, vel){
   registerAct(); state.counts.slime++;
-  SLIME.squash = 1; SLIME.jiggle = Math.min(1, SLIME.jiggle + 0.5);
+  SLIME.squash = 1.25; SLIME.jiggle = Math.min(1, SLIME.jiggle + 0.6);
+  JUICE_DEBUG.squashPokes++;
   sndSlimePoke(vel, x / W);
   spawnRing(x, y, 'rgba(200,255,215,.7)', 36);
   addKP(1, x, y - 18);
@@ -872,6 +985,7 @@ function foamCrumbleAt(x, y, big){
 }
 function foamPress(x, y){
   registerAct(); state.counts.foam++;
+  JUICE_DEBUG.squashPokes++;
   foamCrumbleAt(x, y, true);
   addKP(2, x, y - 14);
   vibrate(6);
@@ -1281,7 +1395,7 @@ function drawSoap(t, dt){
 }
 
 function drawSlime(t, dt){
-  SLIME.squash = Math.max(0, SLIME.squash - dt * 5);
+  SLIME.squash = Math.max(0, SLIME.squash - dt * 3.4); /* 戻りはゆっくり（柔らかい素材感） */
   SLIME.jiggle = Math.max(0, SLIME.jiggle - dt * 2.4);
   var cx = SLIME.cx, cy = SLIME.cy, r = SLIME.r;
   floorShadow(cx, cy + r * 0.92, r * 0.95, 0.3);
@@ -1308,9 +1422,9 @@ function drawSlime(t, dt){
     ctx.beginPath(); ctx.arc(len * 0.92, 0, r * 0.34 * (1 - len * 0.0008), 0, 6.29); ctx.fill();
     ctx.rotate(-ang);
   } else {
-    ctx.scale(1 + sq * 0.15 + wob * 0.004, 1 - sq * 0.18 - wob * 0.004);
+    ctx.scale(1 + sq * 0.20 + wob * 0.004, 1 - sq * 0.24 - wob * 0.004);
     ctx.beginPath(); ctx.arc(0, 0, r, 0, 6.29); ctx.fill();
-    ctx.scale(1 / (1 + sq * 0.15 + wob * 0.004), 1 / (1 - sq * 0.18 - wob * 0.004));
+    ctx.scale(1 / (1 + sq * 0.20 + wob * 0.004), 1 / (1 - sq * 0.24 - wob * 0.004));
   }
   /* 内側の泡 */
   ctx.fillStyle = 'rgba(255,255,255,.34)';
@@ -1768,6 +1882,18 @@ function drawParticles(dt){
       ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.29); ctx.stroke();
       ctx.globalAlpha = 1; return;
     }
+    if(p.type === 'ripple'){
+      p.r += (p.maxR - p.r) * dt * 4.2;
+      ctx.strokeStyle = p.color; ctx.globalAlpha = a * 0.34; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.29); ctx.stroke();
+      ctx.globalAlpha = 1; return;
+    }
+    if(p.type === 'mote'){
+      p.x += p.vx * dt; p.y += p.vy * dt; p.vy -= 5 * dt; p.vx *= (1 - dt * 0.8);
+      ctx.globalAlpha = a * 0.38; ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (1 + (1 - a) * 0.5), 0, 6.29); ctx.fill();
+      ctx.globalAlpha = 1; return;
+    }
     if(p.type === 'dust'){
       p.x += p.vx * dt; p.y += p.vy * dt; p.vy -= 10 * dt; p.vx *= (1 - dt * 1.4);
       p.size += dt * 8;
@@ -1799,9 +1925,14 @@ function drawParticles(dt){
 function drawFloaters(dt){
   floaters = floaters.filter(function(f){ return f.life > 0; });
   floaters.forEach(function(f){
-    f.life -= dt; f.y += f.vy * dt;
+    f.life -= dt; f.y += f.vy * dt; f.age = (f.age || 0) + dt;
     var a = clamp(f.life / f.max, 0, 1);
+    /* 出現直後だけ小さく弾むポップ（easeOutBack・音ゲー的な派手さにはしない） */
+    var pt = clamp(f.age / 0.22, 0, 1);
+    var eb = 1 + 2.2 * Math.pow(pt - 1, 3) + 1.2 * Math.pow(pt - 1, 2); /* easeOutBack */
+    var pop = 0.55 + 0.45 * eb;
     ctx.save();
+    ctx.translate(f.x, f.y); ctx.scale(pop, pop); ctx.translate(-f.x, -f.y);
     ctx.globalAlpha = a;
     ctx.font = '900 ' + f.size + 'px sans-serif'; ctx.textAlign = 'center';
     ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(20,14,6,.65)';
@@ -2067,7 +2198,7 @@ function showToast(msg){
 function updateHUD(){
   document.getElementById('kpVal').textContent = state.kp;
   document.getElementById('comboVal').textContent = combo;
-  document.getElementById('meterBar').style.width = clamp(meter / P.meterMax * 100, 0, 100) + '%';
+  /* メーター幅は frame 側の updateMeterSmooth が滑らかに追随させる（直接書くと跳ねる） */
   document.getElementById('meterBox').classList.toggle('full', meter >= P.meterMax * 0.8);
 }
 function renderTabs(){
@@ -2149,6 +2280,8 @@ function frame(ts){
   else if(cur === 'ice') drawIce(ts, dte);
   drawParticles(dte);
   drawFloaters(dt);
+  updateJuiceOrbs(dt);
+  updateMeterSmooth(dt);
 }
 function resize(){
   var w = stageEl.clientWidth;

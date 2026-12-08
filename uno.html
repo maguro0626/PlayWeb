@@ -264,6 +264,26 @@
   @keyframes scpop{0%{transform:scale(1);}50%{transform:scale(1.5);color:#ffd83d;}100%{transform:scale(1);}}
   .fly-card{position:fixed;z-index:200;pointer-events:none;transition:left .3s cubic-bezier(.4,0,.2,1), top .3s cubic-bezier(.4,0,.2,1), width .3s, height .3s, transform .3s;}
 
+  /* ============ JUICE (演出16選 2026-12-08) ============ */
+  .juice-p{position:fixed;z-index:210;pointer-events:none;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,.35);}
+  .juice-ghost{opacity:.22;filter:saturate(1.2);}
+  .juice-flash-el{position:fixed;z-index:205;pointer-events:none;border-radius:13px;
+    background:radial-gradient(circle at 50% 50%, rgba(255,255,255,.95) 0%, rgba(255,255,255,.35) 45%, rgba(255,255,255,0) 72%);
+    outline:2px solid rgba(0,0,0,.28);animation:juice-flash-anim .24s ease-out forwards;}
+  @keyframes juice-flash-anim{0%{opacity:1;transform:scale(.82);}100%{opacity:0;transform:scale(1.28);}}
+  .juice-hitstop .fly-card{transition:none !important;}
+  .juice-hitstop #discard-wrap .uno-card{animation-play-state:paused !important;}
+  .juice-shake{animation:juice-shake-anim .28s ease-out;}
+  @keyframes juice-shake-anim{0%{transform:translate(0,0);}25%{transform:translate(2.5px,-2px);}55%{transform:translate(-2px,1.5px);}80%{transform:translate(1px,-.5px);}100%{transform:translate(0,0);}}
+  .juice-combo{position:fixed;z-index:206;pointer-events:none;font-family:'Arial Black',Arial,sans-serif;font-style:italic;
+    font-weight:900;font-size:21px;color:#ffd83d;-webkit-text-stroke:1.5px rgba(0,0,0,.45);text-shadow:0 3px 12px rgba(0,0,0,.55);
+    transform:translate(-50%,-50%);animation:juice-combo-anim .85s cubic-bezier(.34,1.56,.64,1) forwards;white-space:nowrap;}
+  @keyframes juice-combo-anim{0%{opacity:0;transform:translate(-50%,-50%) scale(.4) rotate(-8deg);}
+    30%{opacity:1;transform:translate(-50%,-50%) scale(1.18) rotate(2deg);}60%{opacity:1;transform:translate(-50%,-50%) scale(1);}
+    100%{opacity:0;transform:translate(-50%,-72%) scale(.92);}}
+  .juice-score-fly{position:fixed;z-index:220;pointer-events:none;font-family:'Arial Black',Arial,sans-serif;font-style:italic;
+    font-weight:900;font-size:24px;color:#ffd83d;-webkit-text-stroke:1.5px rgba(0,0,0,.4);text-shadow:0 3px 14px rgba(0,0,0,.6);white-space:nowrap;}
+
   /* ============ SETUP ============ */
   #screen-setup{overflow-y:auto;}
   .setup-inner{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:26px 20px 30px;width:100%;max-width:430px;margin:0 auto;box-sizing:border-box;}
@@ -1011,6 +1031,7 @@ async function doNPCTurn(idx){
     const drawn=drawCard();
     if(!drawn){G.busy=false;nextTurn(idx);return;}
     p.hand.push(drawn);
+    juiceOnDraw();
     const pileEl=document.getElementById('draw-pile-card');
     const slot=document.querySelector(`.npc-slot[data-idx="${idx}"]`);
     if(pileEl&&slot)flyBack(pileEl.getBoundingClientRect(),slot.getBoundingClientRect(),320);
@@ -1063,6 +1084,7 @@ async function npcPlayCard(idx,card){
   G.activeColor=(card.color==='wild')?npcBestColor(p):card.color;
   G.discard.push(card);
   animNPCCardFly(idx,card);
+  juiceOnPlay(card);
   Snd.play();
   renderNPC();renderCenter();updateDiscardGlow();
   await sleep(480);
@@ -1129,6 +1151,7 @@ function playerPlayCard(ci,el){
     G.discard.push(card);
     renderCenter();
     if(fromRect)flyCard(card,fromRect,document.getElementById('discard-wrap').getBoundingClientRect());
+    juiceOnPlay(card);
     Snd.play();
     G.phase='colorpick';
     showColorPicker().then(color=>{
@@ -1144,6 +1167,7 @@ function playerPlayCard(ci,el){
     G.discard.push(card);
     renderCenter();updateDiscardGlow();
     if(fromRect)flyCard(card,fromRect,document.getElementById('discard-wrap').getBoundingClientRect());
+    juiceOnPlay(card);
     Snd.play();
     renderHand();updatePCount();
     afterPlayerPlay(card);
@@ -1207,6 +1231,7 @@ function playerDraw(){
   const drawn=drawCard();
   if(!drawn){G.busy=false;return;}
   G.players[0].hand.push(drawn);
+  juiceOnDraw();
   Snd.draw();
 
   const dpEl=document.getElementById('draw-pile-card');
@@ -1405,6 +1430,8 @@ function endRound(winnerIdx){
   }
 
   const fl=document.createElement('div');fl.className='victory-flash';document.body.appendChild(fl);setTimeout(()=>fl.remove(),800);
+  renderNPC();updatePCount();
+  juiceScoreFly(winnerIdx,roundPts);
   spawnConfetti(isPlayer);
   if(isPlayer){Snd.roundWin();showEffect('ROUND WIN!','blue');}
   else{Snd.lose();showEffect('ROUND UP…','red');}
@@ -1691,9 +1718,21 @@ function flyElement(html,fromRect,toRect,dur=300){
   document.body.appendChild(el);
   const destLeft=toRect.left+toRect.width/2-w/2;
   const destTop=toRect.top+toRect.height/2-h/2;
+  /* 10 残像: 本体の後ろに薄いゴースト2枚を少し遅れて追随させる */
+  const ghosts=[];
+  for(let gi=1;gi<=2;gi++){
+    const g=el.cloneNode(true);
+    g.classList.add('juice-ghost');
+    g.style.opacity=(0.26-gi*0.08)+'';
+    g.style.transitionDelay=(gi*45)+'ms';
+    document.body.appendChild(g);
+    ghosts.push(g);
+    setTimeout(()=>g.remove(),dur+90+gi*45+40);
+  }
   requestAnimationFrame(()=>requestAnimationFrame(()=>{
     el.style.left=destLeft+'px';
     el.style.top=destTop+'px';
+    ghosts.forEach(g=>{g.style.left=destLeft+'px';g.style.top=destTop+'px';});
   }));
   setTimeout(()=>el.remove(),dur+90);
 }
@@ -1711,6 +1750,117 @@ function animNPCCardFly(idx,card){
   const tr=discardEl.getBoundingClientRect();
   const from={left:fr.left+fr.width/2-28,top:fr.top+fr.height/2-40,width:56,height:80};
   flyCard(card,from,tr);
+}
+
+/* ============================================================
+   JUICE (演出16選) — ルールには触れず、カードを出した瞬間の
+   手応えだけを足す層。状態は JUICE のみ（G やセーブには入れない）
+============================================================ */
+const JUICE={streak:0};
+const JUICE_COLORS={red:'#ec1c24',yellow:'#ffcb05',green:'#00a651',blue:'#1b7fd4'};
+function juiceDiscardRect(){
+  const dc=document.getElementById('discard-wrap');
+  return dc?dc.getBoundingClientRect():null;
+}
+/* 04 パーティクル: 出したカードの色のかけらを短命で弾けさせる（数を絞る） */
+function juiceBurst(card){
+  const r=juiceDiscardRect();if(!r)return;
+  const cols=card&&(card.color==='wild'||card.value==='wild'||card.value==='wild4')
+    ?['#ec1c24','#ffcb05','#00a651','#1b7fd4','#ffffff']
+    :[JUICE_COLORS[card&&card.color]||'#ffffff','#ffffff','#ffd83d'];
+  const n=(card&&(card.value==='wild4'||card.value==='draw2'))?15:10;
+  const cx=r.left+r.width/2, cy=r.top+r.height/2;
+  for(let i=0;i<n;i++){
+    const el=document.createElement('div');
+    el.className='juice-p';
+    const sz=4+Math.random()*6;
+    el.style.cssText=`left:${cx}px;top:${cy}px;width:${sz}px;height:${sz}px;background:${cols[i%cols.length]};`;
+    document.body.appendChild(el);
+    const ang=Math.random()*Math.PI*2, dist=34+Math.random()*58;
+    if(el.animate){
+      el.animate([
+        {transform:'translate(-50%,-50%) rotate(0deg)',opacity:1},
+        {transform:`translate(${Math.cos(ang)*dist-sz/2}px,${Math.sin(ang)*dist+18}px) rotate(${Math.random()*260-130}deg)`,opacity:0}
+      ],{duration:380+Math.random()*220,easing:'cubic-bezier(.17,.67,.35,1)'});
+    }
+    setTimeout(()=>el.remove(),680);
+  }
+}
+/* 07 ヒットフラッシュ: 場のカードを一瞬だけ白く光らせ、早く消す */
+function juiceFlash(){
+  const r=juiceDiscardRect();if(!r)return;
+  const el=document.createElement('div');
+  el.className='juice-flash-el';
+  el.style.cssText=`left:${r.left-4}px;top:${r.top-4}px;width:${r.width+8}px;height:${r.height+8}px;`;
+  document.body.appendChild(el);
+  setTimeout(()=>el.remove(),260);
+}
+/* 01 ヒットストップ: ワイルドドロー4の時だけ約90ms、飛びカードと着地を止める */
+function juiceHitstop(){
+  document.body.classList.add('juice-hitstop');
+  setTimeout(()=>document.body.classList.remove('juice-hitstop'),90);
+}
+/* 02 スクリーンシェイク: 上品な小シェイク（縦横3px以内・0.28秒） */
+function juiceShake(){
+  const scr=document.getElementById('screen-game');if(!scr)return;
+  scr.classList.remove('juice-shake');void scr.offsetWidth;scr.classList.add('juice-shake');
+  setTimeout(()=>scr.classList.remove('juice-shake'),300);
+}
+/* 06 コンボ表示: ドローを挟まずカードが出続けた数を見せる */
+function juiceComboShow(streak){
+  const r=juiceDiscardRect();if(!r)return;
+  document.querySelectorAll('.juice-combo').forEach(e=>e.remove());
+  const el=document.createElement('div');
+  el.className='juice-combo';
+  el.textContent=streak+'連続プレイ！';
+  el.style.left=(r.left+r.width/2)+'px';
+  el.style.top=(r.top-16)+'px';
+  document.body.appendChild(el);
+  setTimeout(()=>el.remove(),880);
+}
+/* カードが1枚出た時の共通ジュース（自分・NPC・オンライン他家すべて） */
+function juiceOnPlay(card){
+  if(!card)return;
+  juiceBurst(card);
+  juiceFlash();
+  JUICE.streak++;
+  if(JUICE.streak>=3)juiceComboShow(JUICE.streak);
+  if(card.value==='wild4'){juiceHitstop();juiceShake();}
+  else if(card.value==='draw2'){juiceShake();}
+}
+function juiceOnDraw(){JUICE.streak=0;}
+/* 09 スコアの吸い込み + 05 スコアポップ: 獲得点を場から勝者のスコア表示へ飛ばす */
+function juiceScoreFly(viewIdx,pts){
+  if(!pts||pts<=0)return;
+  const r=juiceDiscardRect();if(!r)return;
+  let target=null;
+  if(viewIdx===0)target=document.getElementById('p-score');
+  else{
+    const slot=document.querySelector(`.npc-slot[data-idx="${viewIdx}"]`);
+    if(slot)target=slot.querySelector('.npc-score');
+  }
+  if(!target)return;
+  const tr=target.getBoundingClientRect();
+  const el=document.createElement('div');
+  el.className='juice-score-fly';
+  el.textContent='+'+pts+'点';
+  el.style.left=(r.left+r.width/2-30)+'px';
+  el.style.top=(r.top+r.height/2-14)+'px';
+  document.body.appendChild(el);
+  const dx=(tr.left+tr.width/2)-(r.left+r.width/2);
+  const dy=(tr.top+tr.height/2)-(r.top+r.height/2);
+  const pop=()=>{
+    el.remove();
+    target.classList.remove('score-pop');void target.offsetWidth;target.classList.add('score-pop');
+  };
+  if(el.animate){
+    const a=el.animate([
+      {transform:'translate(0,0) scale(1.25)',opacity:1},
+      {transform:`translate(${dx}px,${dy}px) scale(.72)`,opacity:.95}
+    ],{duration:650,easing:'cubic-bezier(.3,.7,.3,1)'});
+    if(a&&a.finished)a.finished.then(pop).catch(pop);
+    setTimeout(()=>{if(el.parentNode)pop();},900);
+  } else setTimeout(pop,650);
 }
 
 /* ============================================================
@@ -2279,6 +2429,7 @@ function netDoDraw(seat){
   const drawn=drawCard();
   if(!drawn)return;
   p.hand.push(drawn);
+  juiceOnDraw();
   Snd.draw();
   renderAll();
   if(canPlay(drawn,topCard(),G.activeColor)){
@@ -2329,6 +2480,7 @@ async function netRemotePlay(seat,card,colorChoice){
   G.discard.push(card);
   Snd.play();
   renderAll();
+  juiceOnPlay(card);
   netBroadcastAll();
 
   if(p.hand.length===1){
@@ -2590,6 +2742,9 @@ function netGuestOnData(msg){
 /* ---------- ゲスト: 状態をシャドウGに反映（自分が index 0 になるよう回転） ---------- */
 function netApplyState(st){
   if(!st||!Array.isArray(st.players)||st.players.length!==4)return;
+  /* ゲスト側ジュース用: 適用前の場カード署名を覚え、変わったら他家の手にも演出を付ける */
+  const prevTopSig=(G&&G.discard&&G.discard.length)?(G.discard[G.discard.length-1].color+'/'+G.discard[G.discard.length-1].value):'';
+  const prevPhase=G?G.phase:'';
   NET.mySeat=st.you;
   const n=4,you=st.you;
   const players=[];
@@ -2640,6 +2795,13 @@ function netApplyState(st){
   if(st.drawnId){
     G.drawnCard=players[0].hand.find(c=>c.id===st.drawnId)||null;
   }
+  /* 場カードが新しくなった時だけ（再送・枚数変化では鳴らさない） */
+  {
+    const newTopSig=st.top?(st.top.color+'/'+st.top.value):'';
+    if(prevTopSig&&newTopSig&&newTopSig!==prevTopSig&&st.phase==='playing'&&prevPhase==='playing'){
+      juiceOnPlay({color:st.top.color,value:st.top.value});
+    }
+  }
   /* ゲストのドロー送信ガード解除: 引いた札が届いた（drawnId）か、手番が
      自分から移ったら、そのターンのドローは完了している */
   if(st.drawnId||st.current!==you)NET.drawActSent=false;
@@ -2668,6 +2830,7 @@ function netApplyState(st){
 /* ---------- ゲスト: ラウンド結果表示 ---------- */
 function netShowRoundEnd(msg){
   NET.shownRound=msg.round;
+  juiceScoreFly((msg.winner-NET.mySeat+4)%4,msg.roundPts);
   const you=NET.mySeat;
   const order=msg.players.map((p,i)=>i).sort((a,b)=>msg.scores[b]-msg.scores[a]);
   const rows=order.map(i=>{

@@ -153,8 +153,22 @@ header{flex-shrink:0;height:50px;display:flex;align-items:center;justify-content
 @keyframes tdeal{from{transform:scale(0) rotate(-160deg);opacity:0;}to{transform:none;opacity:1;}}
 .tile-draw{animation:tdraw .3s cubic-bezier(.175,.885,.32,1.35) both;}
 @keyframes tdraw{from{transform:translateY(-22px) scale(.7);opacity:0;}to{transform:none;opacity:1;}}
-.tile-disc{animation:tdisc .22s ease-out both;}
-@keyframes tdisc{from{transform:translate(-50%,-50%) scale(1.35);opacity:.4;}to{transform:translate(-50%,-50%) scale(1);opacity:1;}}
+.tile-disc{animation:tdisc .3s ease-out both;}
+@keyframes tdisc{0%{transform:translate(-50%,-50%) rotate(var(--drot,0deg)) scale(1.28,.8);opacity:.55;filter:brightness(1.7);}
+  55%{transform:translate(-50%,-50%) rotate(var(--drot,0deg)) scale(.94,1.07);opacity:1;filter:brightness(1.15);}
+  100%{transform:translate(-50%,-50%) rotate(var(--drot,0deg)) scale(1);opacity:1;filter:brightness(1);}}
+
+/* ── JUICE（演出層のみ：ロン/ツモの決着感・点棒の吸い込み） ── */
+#game-area.juice-shake{animation:jshake .32s ease-out;}
+@keyframes jshake{0%,100%{transform:translate(0,0);}20%{transform:translate(3px,-2px);}45%{transform:translate(-3px,2px);}70%{transform:translate(2px,1px);}85%{transform:translate(-1px,0);}}
+#game-area.juice-hitstop .tile-deal,#game-area.juice-hitstop .tile-draw,
+#game-area.juice-hitstop .tile-disc,#game-area.juice-hitstop .confetti{animation-play-state:paused !important;}
+.point-chip{position:fixed;z-index:240;pointer-events:none;white-space:nowrap;
+  background:linear-gradient(180deg,#fff8d6,#ffd94d);color:#5a3d00;
+  font-size:11px;font-weight:900;padding:3px 9px;border-radius:99px;border:1px solid #c99612;
+  box-shadow:0 4px 12px rgba(0,0,0,0.45);}
+#win-pts.juice-pts{animation:ptspop .55s cubic-bezier(.175,.885,.32,1.5) .15s both;}
+@keyframes ptspop{0%{transform:scale(.6);opacity:0;}60%{transform:scale(1.18);opacity:1;}100%{transform:scale(1);opacity:1;}}
 
 /* DISCARD AREAS */
 .dgrid{display:flex;flex-wrap:wrap;gap:2px;align-content:flex-start;}
@@ -1181,6 +1195,7 @@ function newRound(){
   G.current = G.dealer;
   renderAll();
   showToast(roundLabel() + (G.honba ? ' ' + G.honba + '本場' : '') + '\n親は' + (G.dealer === HUMAN ? 'あなた' : 'CPU'));
+  if (_renchanFlash){ _renchanFlash = false; setTimeout(() => showCallBanner('連荘！', '#ffd700'), 400); }
   setTimeout(() => drawPhase(), 1100);
 }
 
@@ -1387,11 +1402,13 @@ function doKan(p, opt, dp = -1){
 }
 
 /* ── ROUND END ── */
+let _renchanFlash = false;
 function endHand(dealerKept, isDraw){
   if (G.scores.some(s => s < 0)){ finalGameOver(); return; }
   if (!dealerKept && G.roundNum >= matchGameLength()){ finalGameOver(); return; }
   if (!isDraw && !dealerKept) G.honba = 0; else G.honba++;
   if (!dealerKept){ G.dealer = (G.dealer + 1) % 4; G.roundNum++; }
+  _renchanFlash = !!dealerKept;
   newRound();
 }
 function exhaustiveDraw(){
@@ -1607,6 +1624,54 @@ function showChiSel(acts, dp){
 function closeChiSel(){ document.getElementById('chi-selector').classList.remove('show'); }
 
 /* ── WIN ── */
+/* ── JUICE: ロン/ツモの決着感（短いヒットストップ＋小シェイク）と点棒チップの吸い込み ── */
+function juicePanelEl(p){
+  if (p === HUMAN) return document.getElementById('panel-s');
+  for (const pos of ['n', 'e', 'w']) if (screenToPlayer(pos) === p) return document.getElementById('panel-' + pos);
+  return null;
+}
+function juiceFlyPoints(winner, changes){
+  try {
+    const dst = juicePanelEl(winner);
+    if (!dst || !dst.getBoundingClientRect) return;
+    const dr = dst.getBoundingClientRect(); if (!dr.width) return;
+    const dx = dr.left + dr.width / 2, dy = dr.top + dr.height / 2;
+    [0, 1, 2, 3].filter(p => p !== winner && changes[p] < 0).forEach((p, i) => {
+      const src = juicePanelEl(p); if (!src || !src.getBoundingClientRect) return;
+      const r = src.getBoundingClientRect(); if (!r.width) return;
+      const sx = r.left + r.width / 2, sy = r.top + r.height / 2;
+      const chip = document.createElement('div');
+      chip.className = 'point-chip';
+      chip.textContent = (-changes[p]).toLocaleString() + '点';
+      chip.style.left = sx + 'px'; chip.style.top = sy + 'px';
+      chip.style.transform = 'translate(-50%,-50%)';
+      document.body.appendChild(chip);
+      if (typeof chip.animate !== 'function'){ chip.remove(); return; }
+      const anim = chip.animate([
+        { transform: 'translate(-50%,-50%) scale(.7)', opacity: 0 },
+        { transform: 'translate(-50%,-50%) scale(1)', opacity: 1, offset: .22 },
+        { transform: `translate(calc(-50% + ${(dx - sx) / 2}px), calc(-50% + ${(dy - sy) / 2 - 26}px)) scale(.95)`, opacity: 1, offset: .62 },
+        { transform: `translate(calc(-50% + ${dx - sx}px), calc(-50% + ${dy - sy}px)) scale(.8)`, opacity: 1 },
+      ], { duration: 560, delay: 120 + i * 90, easing: 'cubic-bezier(.5,0,.75,.4)', fill: 'backwards' });
+      anim.onfinish = () => {
+        chip.remove();
+        const sc = dst.querySelector('.sc');
+        if (sc){ sc.classList.remove('score-pop'); void sc.offsetWidth; sc.classList.add('score-pop'); }
+      };
+    });
+  } catch(e) { /* 演出は失敗しても対局を止めない */ }
+}
+function juiceWinImpact(winner, changes){
+  try {
+    const ga = document.getElementById('game-area'); if (!ga) return;
+    ga.classList.remove('juice-shake'); void ga.offsetWidth;
+    ga.classList.add('juice-shake', 'juice-hitstop');
+    setTimeout(() => ga.classList.remove('juice-hitstop'), 140);
+    setTimeout(() => ga.classList.remove('juice-shake'), 380);
+    if (changes) juiceFlyPoints(winner, changes);
+  } catch(e) { /* 演出は失敗しても対局を止めない */ }
+}
+
 function handleWin(winner, loser, winRes, isTsumo, yaku){
   clearTimeout(G.actionTimeout);
   G.gameOver = true; G.phase = 'end';
@@ -1627,6 +1692,7 @@ function handleWin(winner, loser, winRes, isTsumo, yaku){
   else { snd.win(); say('ロン', winner === HUMAN ? 1.05 : 0.85); showCallBanner('ロン！', '#ff5f4d'); }
   if (winner !== HUMAN) snd.lose();
   renderAll();
+  juiceWinImpact(winner, changes);
   setTimeout(() => showWinOverlay(winner, loser, winRes, isTsumo, yaku, info, changes), 650);
   spawnConfetti(winner === HUMAN);
   if (NET.mode === 'host') netBroadcastResultWin(winner, loser, isTsumo, yaku, info, changes);
@@ -1698,6 +1764,8 @@ function showWinOverlay(winner, loser, winRes, isTsumo, yaku, info, changes){
     ptsTxt = `${hanfu}${info.label ? ' ' + info.label : ''} — ${Math.abs(changes[winner]).toLocaleString()} 点`;
   }
   document.getElementById('win-pts').textContent = ptsTxt;
+  const wpEl = document.getElementById('win-pts');
+  wpEl.classList.remove('juice-pts'); void wpEl.offsetWidth; wpEl.classList.add('juice-pts');
   document.getElementById('win-scores').innerHTML = scoreRowsHTML(changes, winner);
   const btn = document.getElementById('win-continue');
   btn.textContent = '次の局へ';
@@ -1979,8 +2047,8 @@ function renderDiscards(){
       const isRiichi = i === G._riichiDiscardIdx[p];
       const isLast = G.lastDiscard && t.id === G.lastDiscard.id && p === G.lastDiscardBy;
       const dora = isDoraT(t, G.doraIndicators) ? 'is-dora' : '';
-      cell.innerHTML = `<div class="dtile tile3d t-${t.suit} ${t.aka ? 'aka' : ''} ${dora} ${isRiichi ? 'riichi-turn' : ''} ${isLast ? 'last-discard' : ''} ${pos === 's' && isLast ? 'tile-disc' : ''}"
-        style="width:${c.tw}px;height:${c.th}px;transform:translate(-50%,-50%) rotate(${c.rot + (isRiichi ? 90 : 0)}deg);">${svgFace(t)}</div>`;
+      cell.innerHTML = `<div class="dtile tile3d t-${t.suit} ${t.aka ? 'aka' : ''} ${dora} ${isRiichi ? 'riichi-turn' : ''} ${isLast ? 'last-discard tile-disc' : ''}"
+        style="width:${c.tw}px;height:${c.th}px;--drot:${c.rot + (isRiichi ? 90 : 0)}deg;transform:translate(-50%,-50%) rotate(${c.rot + (isRiichi ? 90 : 0)}deg);">${svgFace(t)}</div>`;
       el.appendChild(cell);
     });
   }
@@ -3157,7 +3225,9 @@ function netGuestOnResult(msg){
     G._winTile = msg.winTile ? desT(msg.winTile) : null;
     G.uraDoraIndicators = (msg.ura || []).map(desT);
     G.scores = rotArr(msg.scores);
-    showWinOverlay(wv, msg.loser < 0 ? -1 : rotSeat(msg.loser), null, msg.isTsumo, msg.yaku, msg.info, rotArr(msg.changes));
+    const chgV = rotArr(msg.changes);
+    juiceWinImpact(wv, chgV);
+    showWinOverlay(wv, msg.loser < 0 ? -1 : rotSeat(msg.loser), null, msg.isTsumo, msg.yaku, msg.info, chgV);
     const sub = document.getElementById('win-subtitle');
     const wName = NET.absPlayers && NET.absPlayers[msg.winner] ? NET.absPlayers[msg.winner].name : '';
     if (wv !== HUMAN && wName) sub.textContent = sub.textContent.replace('（CPU）', '（' + wName + '）');

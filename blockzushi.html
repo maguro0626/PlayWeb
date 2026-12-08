@@ -35,6 +35,10 @@
   .hudBox{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px 8px;text-align:center;backdrop-filter:blur(6px)}
   .hudBox .lb{font-size:9px;letter-spacing:.22em;color:var(--sub);font-weight:800}
   .hudBox .vl{font-size:20px;font-weight:900;font-variant-numeric:tabular-nums;line-height:1.2}
+  /* 演出(J09): スコア吸い込み到達時に SCORE 数字を弾ませる */
+  #uiScore{display:inline-block}
+  #uiScore.scorePop{animation:scorePopA .3s ease-out}
+  @keyframes scorePopA{30%{transform:scale(1.32);color:#fde68a}}
   #comboBox{flex:0 0 92px;background:linear-gradient(160deg,rgba(251,146,60,.22),rgba(219,39,119,.16));
     border:1px solid rgba(251,146,60,.4);border-radius:14px;padding:6px 6px;text-align:center;opacity:.35;transition:opacity .2s}
   #comboBox.hot{opacity:1}
@@ -375,6 +379,20 @@ let blocksDestroyed = 0, stagesCleared = 0;
 let combo = 0, maxCombo = 0;              // パドルに当たるまでの連続破壊数
 let paddle = {}, balls = [], blocks = [], items = [], particles = [], lasers = [], floaters = [];
 let stars = [], shakeF = 0, shakeAmp = 0, timeScale = 1, slowmoT = 0;
+/* ══ 演出層（ジュース）: 物理・ルールには触れず見た目だけを止める/揺らす ══
+   J01 ヒットストップ: hitstopUntil まで update を止め draw のみ（実効速度は不変）
+   J03 パドル/ボールのつぶれ, J11 復帰点滅, J14 最終ブロックの溜め, J15 衝撃波リング */
+let hitstopUntil = 0, paddleSquashUntil = 0, paddleBlinkUntil = 0;
+let comboPop = null, clearPendingAt = 0, rings = [];
+function addHitstop(ms){ hitstopUntil = Math.max(hitstopUntil, performance.now() + ms); }
+function spawnRing(x, y, col, maxR){
+  rings.push({ x, y, col, maxR: maxR || VW * 0.55, t0: performance.now() });
+  if(rings.length > 4) rings.shift();
+}
+function pulseHudScore(){
+  const el = $('uiScore'); if(!el) return;
+  el.classList.remove('scorePop'); void el.offsetWidth; el.classList.add('scorePop');
+}
 let activePU = {}, carriedPU = new Set();
 let lastLaser = 0, lifeGuardUntil = 0, bannerT = 0, bannerText = '';
 let keys = {}, rafId = null, lastTs = 0;
@@ -521,11 +539,13 @@ function startGame(){
   livesLeft = DIFF[diff].lives;
   activePU = {}; carriedPU.clear();
   items = []; particles = []; lasers = []; floaters = []; shakeF = 0; timeScale = 1;
+  hitstopUntil = 0; comboPop = null; clearPendingAt = 0; rings = [];
   initPaddle();
   balls = [makeBall(true)];
   initBlocks();
   gameState = 'playing';
   bannerText = 'STAGE 1'; bannerT = performance.now();
+  spawnRing(VW/2, VH * 0.4, '#fde68a');   /* J15: ステージ突入の衝撃波 */
   updateUI(); updatePUBar(); updateComboUI();
   startLoop();
 }
@@ -535,6 +555,7 @@ function nextStage(){
   activePU = {};
   for(const t of carriedPU) activePU[t] = { expiresAt: now + 999999999 };
   items = []; particles = []; lasers = []; floaters = []; shakeF = 0;
+  hitstopUntil = 0; comboPop = null; clearPendingAt = 0; rings = [];
   combo = 0;
   initPaddle();
   if(activePU['wide']) paddle.w = paddle.baseW * 1.85;
@@ -542,6 +563,7 @@ function nextStage(){
   initBlocks();
   gameState = 'playing';
   bannerText = 'STAGE ' + stage; bannerT = performance.now();
+  spawnRing(VW/2, VH * 0.4, '#fde68a');   /* J15: 次ステージ突入の衝撃波 */
   updateUI(); updatePUBar(); updateComboUI();
   startLoop();
 }
@@ -574,6 +596,8 @@ function loseLife(){
   updateUI();
   if(livesLeft <= 0){ gameOver(); return; }
   slowmoT = performance.now() + 500;
+  clearPendingAt = 0;
+  paddleBlinkUntil = performance.now() + 1100;   /* J11: 復帰直後の点滅（無敵時間の可視化） */
   balls = [makeBall(true)];
   lasers = [];
   delete activePU['shield'];
@@ -690,6 +714,7 @@ function doBomb(){
       r: 3 + Math.random()*5, life: 1, dec: 1.1 + Math.random(), grav: 0,
       col: ['#ef4444','#f97316','#fbbf24','#fff7ed','#ffffff'][i % 5] });
   }
+  spawnRing(cx, cy, '#fdba74', br);
   shakeF = 20; shakeAmp = 11;
 }
 function tickPU(){
@@ -712,6 +737,16 @@ function expirePU(t){
 }
 
 /* ══════════════ ブロック破壊 ══════════════ */
+/* ヒットマーク: 接触点から火花（明）＋破片（暗）を複数要素で出し、早く消す（桜井原則） */
+function spawnHitSparks(x, y, cs){
+  if(particles.length > 260) return;
+  for(let i = 0; i < 6; i++){
+    const a = Math.random()*Math.PI*2, sp = 70 + Math.random()*190;
+    particles.push({ x, y, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp,
+      r: 1 + Math.random()*1.8, life: 0.55, dec: 3 + Math.random()*1.6, grav: 140,
+      col: i % 3 === 2 ? '#111827' : (i % 2 ? '#ffffff' : cs[i % 3]) });
+  }
+}
 function addFloater(text, x, y, color = '#fde68a', size = 15){
   floaters.push({ text, x, y, color, size, t0: performance.now() });
 }
@@ -724,15 +759,50 @@ function destroyBlock(block, silent = false){
   const pts = 10 * stage * comboMult();
   score += pts;
   const cx = block.x + block.w/2, cy = block.y + block.h/2;
-  for(let i = 0; i < 13; i++){
-    const a = Math.random()*Math.PI*2, sp = 50 + Math.random()*200;
+  /* J04: 破壊パーティクル = ブロック色のかけら（四角・回転）＋明るい火花＋暗い破片。
+     明暗を混ぜて明るい背景でも見えるようにし、寿命は短く数を絞る（桜井原則） */
+  for(let i = 0; i < 9; i++){
+    const a = Math.random()*Math.PI*2, sp = 50 + Math.random()*210;
     particles.push({ x: cx, y: cy, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp,
-      r: 1.5 + Math.random()*3.2, life: 1, dec: 1.5 + Math.random()*1.2, grav: 260,
-      col: block.cs[i % 3] });
+      r: 2 + Math.random()*3.4, life: 1, dec: 1.6 + Math.random()*1.2, grav: 300,
+      col: i % 3 === 2 ? block.cs[2] : block.cs[i % 2], shape: 'shard',
+      rot: Math.random()*6.28, vr: (Math.random()-0.5)*14 });
+  }
+  for(let i = 0; i < 4; i++){
+    const a = Math.random()*Math.PI*2, sp = 90 + Math.random()*220;
+    particles.push({ x: cx, y: cy, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp,
+      r: 1.2 + Math.random()*1.6, life: 0.7, dec: 2.6 + Math.random()*1.4, grav: 60,
+      col: i % 2 ? '#ffffff' : '#1e1b4b' });
+  }
+  /* J09: スコア吸い込み — 金の粒が HUD の SCORE へ吸い込まれ、届くと数字が弾む */
+  if(particles.length < 240){
+    for(let i = 0; i < 3; i++){
+      particles.push({ x: cx + (Math.random()-0.5)*14, y: cy + (Math.random()-0.5)*8,
+        vx: (Math.random()-0.5)*60, vy: -30 - Math.random()*50,
+        r: 2.2, life: 1, dec: 0, grav: 0, col: '#fde68a', home: true });
+    }
   }
   addFloater('+' + pts, cx, cy - 4, comboMult() >= 3 ? '#f472b6' : '#fde68a', comboMult() >= 3 ? 18 : 14);
   sfx.break(combo);
-  if(combo > 0 && combo % 8 === 0) updateComboUI();
+  if(!silent){
+    /* J01: ヒットストップ（ごく短く、流れを止めすぎない）。堅いブロック破壊は長め */
+    const isFinal = blocks.every(b => b.dead);
+    if(isFinal){
+      /* J14: 最後の1個は長めのストップ＋スローで見せ、クリア遷移を少し溜める */
+      addHitstop(110);
+      slowmoT = performance.now() + 650;
+      spawnRing(cx, cy, '#ffffff', VW * 0.7);
+      shakeF = Math.max(shakeF, 10); shakeAmp = Math.max(shakeAmp, 5);
+    } else {
+      addHitstop(block.maxHp >= 2 ? 55 : 28);
+      /* J02: 堅いブロック/連続破壊のときだけ小シェイク（小は控えめな別パターン） */
+      if(block.maxHp >= 2 || combo >= 8){ shakeF = Math.max(shakeF, 6); shakeAmp = Math.max(shakeAmp, 3); }
+    }
+  }
+  if(combo > 0 && combo % 8 === 0){
+    updateComboUI();
+    comboPop = { n: combo, t0: performance.now() };   /* J06: コンボ節目の大表示 */
+  }
   if(block.pu && !silent){
     const def = PU.find(p => p.type === block.pu);
     items.push({ x: cx, y: cy, w: 44, h: 20, vy: 130, type: block.pu,
@@ -776,7 +846,7 @@ function ballVsBlocks(ball){
     }
     bl.flash = 9; bl.shakeX = 3;
     bl.hp -= ball.fire ? bl.hp : 1;
-    if(bl.hp <= 0) destroyBlock(bl); else sfx.hit();
+    if(bl.hp <= 0) destroyBlock(bl); else { sfx.hit(); spawnHitSparks(ball.x, ball.y, bl.cs); }
     if(!ball.ghost && !ball.fire) break;
   }
 }
@@ -805,6 +875,9 @@ function ballVsPaddle(ball){
       ball.y = py - ball.r - 0.5;
       combo = 0; updateComboUI();
       sfx.paddle();
+      /* J03: 反射の瞬間、パドルは横に潰れボールは進行方向に伸びる（見た目のみ） */
+      paddleSquashUntil = performance.now() + 120;
+      ball.squashUntil = performance.now() + 110;
       if(activePU['magnet']) ball.stuck = true;
       for(let i = 0; i < 7; i++){
         const a = -Math.PI/2 + (Math.random()-0.5)*1.4, s = 60 + Math.random()*120;
@@ -832,7 +905,7 @@ function updateLasers(dt){
       if(bl.dead || l.dead) continue;
       if(l.x >= bl.x && l.x <= bl.x + bl.w && l.y <= bl.y + bl.h && l.y + l.h >= bl.y){
         bl.flash = 6; bl.hp--;
-        if(bl.hp <= 0) destroyBlock(bl); else sfx.hit();
+        if(bl.hp <= 0) destroyBlock(bl); else { sfx.hit(); spawnHitSparks(l.x, bl.y + bl.h, bl.cs); }
         l.dead = true; break;
       }
     }
@@ -849,6 +922,8 @@ function startLoop(){
     rafId = requestAnimationFrame(step);
     let dt = Math.min(0.033, (ts - lastTs) / 1000);
     lastTs = ts;
+    /* J01: ヒットストップ中は物理を進めず描画だけ（lastTs は進めるので実効速度は不変） */
+    if(ts < hitstopUntil){ draw(ts); return; }
     if(slowmoT > ts){ timeScale += (0.35 - timeScale) * 0.2; } else { timeScale += (1 - timeScale) * 0.12; }
     update(dt * timeScale, ts);
     draw(ts);
@@ -888,7 +963,24 @@ function update(dt, now){
   items = items.filter(i => !i.done && i.y < VH + 30);
 
   /* パーティクル */
-  for(const p of particles){ p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.grav || 0) * dt; p.life -= p.dec * dt; }
+  for(const p of particles){
+    if(p.home){
+      /* J09: HUD の SCORE 表示位置（キャンバス座標へ換算）へ吸い込まれる */
+      const sr = $('uiScore').getBoundingClientRect(), cr = canvas.getBoundingClientRect();
+      const tx = (sr.left + sr.width/2 - cr.left) * (VW / Math.max(1, cr.width));
+      const ty = (sr.top + sr.height/2 - cr.top) * (VH / Math.max(1, cr.height));
+      const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy) || 1;
+      const pull = 1500 * dt;
+      p.vx += dx / d * pull; p.vy += dy / d * pull;
+      p.vx *= 0.90; p.vy *= 0.90;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.life -= dt * 0.55;                       /* 保険: 届かなくても必ず消える */
+      if(d < 16 || p.y < -14){ p.life = 0; pulseHudScore(); }
+      continue;
+    }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.grav || 0) * dt; p.life -= p.dec * dt;
+    if(p.vr) p.rot += p.vr * dt;
+  }
   particles = particles.filter(p => p.life > 0);
 
   updateLasers(dt);
@@ -909,7 +1001,10 @@ function update(dt, now){
       continue;
     }
     b.trail.push({ x: b.x, y: b.y });
-    if(b.trail.length > 14) b.trail.shift();
+    /* J10: 残像は速い時ほど長く（低速では短くして視認性を保つ） */
+    const spdNow = Math.hypot(b.vx, b.vy);
+    const trailMax = spdNow > 700 ? 14 : spdNow > 450 ? 9 : 5;
+    while(b.trail.length > trailMax) b.trail.shift();
 
     const dist = Math.hypot(b.vx, b.vy) * dt;
     const steps = Math.max(1, Math.min(8, Math.ceil(dist / (b.r * 0.7))));
@@ -941,7 +1036,11 @@ function update(dt, now){
 
   if(shakeF > 0) shakeF--;
 
-  if(gameState === 'playing' && blocks.every(b => b.dead)) stageClear();
+  /* J14: 最後の1個のスローを見せてからクリアへ（約0.6秒の溜め。通常遷移は即時だった） */
+  if(gameState === 'playing' && blocks.length && blocks.every(b => b.dead)){
+    if(!clearPendingAt) clearPendingAt = now + 620;
+    else if(now >= clearPendingAt){ clearPendingAt = 0; stageClear(); }
+  }
 }
 /* ══════════════ 描画 ══════════════ */
 function rr(x, y, w, h, r){
@@ -963,17 +1062,23 @@ function lighten(hex, a){
 function draw(now){
   ctx.clearRect(0, 0, VW, VH);
   ctx.save();
-  if(shakeF > 0) ctx.translate((Math.random()-0.5) * shakeAmp, (Math.random()-0.5) * shakeAmp);
+  if(shakeF > 0){
+    /* J02: 小シェイクは縦主体の別パターン、大は全方向（桜井: 大中小で揺れ方を変える） */
+    if(shakeAmp <= 4) ctx.translate((Math.random()-0.5) * shakeAmp * 0.3, (Math.random()-0.5) * shakeAmp);
+    else ctx.translate((Math.random()-0.5) * shakeAmp, (Math.random()-0.5) * shakeAmp);
+  }
   drawBg(now);
+  drawRings(now);
   drawBlocks(now);
   drawParticles();
   drawItems();
   drawLasers();
   balls.forEach(b => drawBall(b));
   drawAimGuide(now);
-  drawPaddle();
+  drawPaddle(now);
   drawShieldBar();
   drawFloaters(now);
+  drawComboPop(now);
   drawBanner(now);
   ctx.restore();
 
@@ -1022,6 +1127,13 @@ function drawBlocks(now){
     ctx.fillStyle = g;
     rr(cx - w/2, cy - h/2, w, h, 4); ctx.fill();
     ctx.shadowBlur = 0;
+    /* J07: ヒットフラッシュ — 白のベタを重ねて明暗どちらの背景でも光らせる */
+    if(bl.flash > 0){
+      ctx.globalAlpha = born * (bl.flash / 9) * 0.85;
+      ctx.fillStyle = '#ffffff';
+      rr(cx - w/2, cy - h/2, w, h, 4); ctx.fill();
+      ctx.globalAlpha = born;
+    }
     ctx.fillStyle = 'rgba(255,255,255,0.24)';
     rr(cx - w/2 + 2, cy - h/2 + 1.5, w - 4, h * 0.42, 3); ctx.fill();
     /* ダメージのヒビ */
@@ -1061,6 +1173,14 @@ function drawBall(b){
     ctx.fill();
   }
   ctx.save();
+  /* J11: 復帰直後はボールも点滅させる */
+  if(b.stuck && performance.now() < paddleBlinkUntil && Math.sin(performance.now() * 0.028) < -0.2) ctx.globalAlpha = 0.3;
+  /* J03: 反射直後は進行方向へ伸び、垂直方向に潰れる（110msで収束） */
+  const sq = b.squashUntil ? Math.max(0, (b.squashUntil - performance.now()) / 110) : 0;
+  if(sq > 0){
+    const ang = Math.atan2(b.vy, b.vx);
+    ctx.translate(b.x, b.y); ctx.rotate(ang); ctx.scale(1 + 0.3 * sq, 1 - 0.26 * sq); ctx.translate(-b.x, -b.y);
+  }
   ctx.shadowBlur = 18;
   ctx.shadowColor = b.fire ? '#f97316' : b.ghost ? '#a78bfa' : 'rgba(170,195,255,0.95)';
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.29);
@@ -1086,26 +1206,31 @@ function drawAimGuide(now){
   ctx.fillText('タップで発射', b.x, b.y - 96);
   ctx.restore();
 }
-function drawPaddle(){
+function drawPaddle(now){
   ctx.save();
+  /* J11: ミス復帰直後は点滅（lifeGuard の無敵時間を目に見える形に） */
+  if(now < paddleBlinkUntil && Math.sin(now * 0.028) < -0.2) ctx.globalAlpha = 0.3;
+  /* J03: 反射直後120msは体積を保って横に潰れる */
+  const sq = paddleSquashUntil ? Math.max(0, (paddleSquashUntil - (now || performance.now())) / 120) : 0;
+  const pw = paddle.w * (1 + 0.13 * sq), ph = paddle.h * (1 - 0.3 * sq);
   ctx.shadowColor = '#6366f1'; ctx.shadowBlur = 22;
-  const px = paddle.x - paddle.w/2, py = paddle.y - paddle.h/2;
-  const g = ctx.createLinearGradient(px, py, px, py + paddle.h);
+  const px = paddle.x - pw/2, py = paddle.y - ph/2;
+  const g = ctx.createLinearGradient(px, py, px, py + ph);
   g.addColorStop(0, '#e0e7ff'); g.addColorStop(0.4, '#6366f1'); g.addColorStop(1, '#312e81');
   ctx.fillStyle = g;
-  rr(px, py, paddle.w, paddle.h, paddle.h/2); ctx.fill();
+  rr(px, py, pw, ph, ph/2); ctx.fill();
   ctx.shadowBlur = 0;
   ctx.fillStyle = 'rgba(255,255,255,0.32)';
-  rr(px + 4, py + 1.5, paddle.w - 8, paddle.h * 0.42, paddle.h/4); ctx.fill();
+  rr(px + 4, py + 1.5, pw - 8, ph * 0.42, ph/4); ctx.fill();
   if(activePU['laser']){
     ctx.shadowColor = '#ef4444'; ctx.shadowBlur = 12; ctx.fillStyle = '#ef4444';
-    ctx.beginPath(); ctx.arc(px + 8, py + paddle.h/2, 3.5, 0, 6.29); ctx.fill();
-    ctx.beginPath(); ctx.arc(px + paddle.w - 8, py + paddle.h/2, 3.5, 0, 6.29); ctx.fill();
+    ctx.beginPath(); ctx.arc(px + 8, py + ph/2, 3.5, 0, 6.29); ctx.fill();
+    ctx.beginPath(); ctx.arc(px + pw - 8, py + ph/2, 3.5, 0, 6.29); ctx.fill();
   }
   if(activePU['magnet']){
     ctx.strokeStyle = 'rgba(6,182,212,0.55)'; ctx.lineWidth = 2;
     ctx.shadowColor = '#06b6d4'; ctx.shadowBlur = 10;
-    rr(px - 3, py - 3, paddle.w + 6, paddle.h + 6, paddle.h/2 + 3); ctx.stroke();
+    rr(px - 3, py - 3, pw + 6, ph + 6, ph/2 + 3); ctx.stroke();
   }
   ctx.restore();
 }
@@ -1114,10 +1239,44 @@ function drawParticles(){
     ctx.save();
     ctx.globalAlpha = Math.max(0, p.life) * 0.92;
     ctx.shadowColor = p.col; ctx.shadowBlur = 5;
-    ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.4, p.r * p.life), 0, 6.29);
-    ctx.fillStyle = p.col; ctx.fill();
+    ctx.fillStyle = p.col;
+    if(p.shape === 'shard'){
+      /* J04: かけらは回転する四角で「形」を持たせる（モヤっとさせない） */
+      ctx.translate(p.x, p.y); ctx.rotate(p.rot || 0);
+      const s = Math.max(0.5, p.r * p.life);
+      ctx.fillRect(-s, -s * 0.62, s * 2, s * 1.24);
+    } else {
+      ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.4, p.r * p.life), 0, 6.29);
+      ctx.fill();
+    }
     ctx.restore();
   }
+}
+function drawRings(now){
+  rings = rings.filter(r => now - r.t0 < 480);
+  for(const r of rings){
+    const t = Math.min(1, Math.max(0, (now - r.t0) / 480));
+    ctx.save();
+    ctx.globalAlpha = (1 - t) * 0.75;
+    ctx.strokeStyle = r.col; ctx.lineWidth = 3 * (1 - t) + 0.6;
+    ctx.beginPath(); ctx.arc(r.x, r.y, Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - t, 2.2))), 0, 6.29); ctx.stroke();
+    ctx.restore();
+  }
+}
+function drawComboPop(now){
+  if(!comboPop) return;
+  const t = (now - comboPop.t0) / 620;
+  if(t >= 1){ comboPop = null; return; }
+  const pop = t < 0.22 ? 0.6 + (t / 0.22) * 0.55 : 1.15 - (t - 0.22) * 0.19;
+  ctx.save();
+  ctx.globalAlpha = t > 0.6 ? 1 - (t - 0.6) / 0.4 : 1;
+  ctx.font = `900 ${Math.round(30 * pop)}px "Hiragino Maru Gothic ProN", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 7; ctx.strokeStyle = 'rgba(10,5,30,0.65)';
+  const label = comboPop.n + ' COMBO!';
+  ctx.strokeText(label, VW/2, VH * 0.34);
+  ctx.fillStyle = '#fbbf24'; ctx.fillText(label, VW/2, VH * 0.34);
+  ctx.restore();
 }
 function drawItems(){
   for(const it of items){
@@ -1158,7 +1317,9 @@ function drawFloaters(now){
     const t = (now - f.t0) / 800;
     ctx.save();
     ctx.globalAlpha = t < 0.65 ? 1 : 1 - (t - 0.65) / 0.35;
-    ctx.font = `900 ${f.size}px "Hiragino Maru Gothic ProN", sans-serif`;
+    /* J05: 出現直後に少し大きく弾んでから通常サイズへ（スコアポップの強調） */
+    const popScale = 1 + 0.5 * Math.exp(-t * 7) * Math.sin(Math.min(1, t * 3.2) * Math.PI * 0.5 + 0.4);
+    ctx.font = `900 ${Math.round(f.size * popScale)}px "Hiragino Maru Gothic ProN", sans-serif`;
     ctx.textAlign = 'center';
     ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.5)';
     const yy = f.y - t * 40;

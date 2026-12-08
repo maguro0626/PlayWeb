@@ -431,6 +431,10 @@ let checkpoints = [], activeCp = -1;
 let hearts = 3, lastSafeScrollX = 0;
 let lastDeathCause = null; // 'pit' | 'spike' | null — ゲームオーバー画面の死因表示用
 let shakeT = 0, shakeMag = 0, camY = 0, camDip = 0;
+/* 演出（ジュース）用: ヒットストップ／ゴール前スロー／コインコンボ／吸い込みコイン／着地FX観測 */
+let hitstopMs = 0, goalSlow = false;
+let coinCombo = 0, coinComboUntil = -1, coinFlies = [];
+let landFx = { count: 0, lastN: 0, lastFall: 0 }, trailFx = 0;
 let countT = 0, countShown = -1, respawnT = 0;
 let prevProg = -1, prevDist = -1;
 let clouds = [], stars = [];
@@ -439,7 +443,7 @@ let acc = 0, lastTs = 0;
 function hash(n){ const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }
 
 /* ---------- パーティクル ---------- */
-function addP(p){ if (particles.length < 700) particles.push(p); }
+function addP(p){ if (particles.length < 420) particles.push(p); } /* モバイル60fpsのため上限420 */
 function burst(x, y, color, n, spd, life, size, grav=0){
   for (let i = 0; i < n; i++){
     const a = Math.random() * Math.PI * 2, v = (0.3 + Math.random() * 0.7) * spd;
@@ -463,6 +467,16 @@ function confetti(x, y){
 }
 function addFloater(x, y, text, color='#fde68a', size=22){
   floaters.push({ x, y, text, color, size, life: 46, maxLife: 46 });
+}
+/* 09 コインの吸い込み: 拾ったコインがHUDのコインカウンタへ弧を描いて飛び、届いた時に数字が弾む */
+function spawnCoinFly(x, y){
+  if (coinFlies.length >= 24) coinFlies.shift();
+  let tx = CW - 60, ty = -30;
+  try {
+    const cr = canvas.getBoundingClientRect(), er = document.getElementById('coin-count').getBoundingClientRect();
+    if (cr.width > 0){ tx = (er.left + er.width / 2 - cr.left) / cr.width * CW; ty = (er.top + er.height / 2 - cr.top) / cr.height * CH; }
+  } catch(e){}
+  coinFlies.push({ sx: x, sy: y, x, y, tx, ty, t: 0, dur: 30 });
 }
 
 /* ---------- コイン / チェックポイント生成 ---------- */
@@ -515,6 +529,7 @@ function startGame(){
   particles = []; floaters = []; coins = []; coinCount = 0;
   hearts = 3; activeCp = -1; lastSafeScrollX = 0; lastDeathCause = null;
   shakeT = 0; camY = 0; camDip = 0; respawnT = 0;
+  hitstopMs = 0; goalSlow = false; coinCombo = 0; coinComboUntil = -1; coinFlies = [];
   prevProg = -1; prevDist = -1;
   if (level.isEndless){
     level.lastObsX = CW + 200;
@@ -535,7 +550,7 @@ function startGame(){
     jumpsLeft: charData.maxJumps, grounded: true,
     coyoteUntil: -1, bufferUntil: -1, canCut: false,
     rotation: 0, spinVel: 0, squashX: 1, squashY: 1,
-    invincibleUntil: -1, blinkT: 0, runPhase: 0, dead: false,
+    invincibleUntil: -1, blinkT: 0, runPhase: 0, dead: false, flashUntil: -1,
     trail: [],
   };
   updateHearts(); updateCoinUI(); updateHudStage();
@@ -554,7 +569,7 @@ function doJump(second){
   player.vy = player.jumpForce;
   player.grounded = false;
   player.canCut = true;
-  player.squashX = 0.72; player.squashY = 1.32;
+  player.squashX = second ? 0.68 : 0.72; player.squashY = second ? 1.38 : 1.32; /* 跳ぶ時は縦に伸ばす */
   if (second) player.spinVel = 0.32;
   dust(player.x + player.size / 2, player.y + player.size, 'rgba(255,255,255,.85)', second ? 8 : 5);
   sfx.jump(second ? 2 : 1);
@@ -590,6 +605,9 @@ function die(cause){
   burst(player.x + player.size / 2, Math.min(player.y + player.size / 2, CH - 30), player.color, 34, 6, 42, 4.5, 0.12);
   sfx.hurt(); applyShake(14, 18);
   hearts--; updateHearts();
+  /* 01 ヒットストップ＋07 ヒットフラッシュ（最後のハートでは長めに止めて見せる） */
+  hitstopMs = Math.max(hitstopMs, hearts <= 0 ? 170 : 95);
+  player.flashUntil = frame + 8;
   if (hearts <= 0){ gameOver(lastDeathCause); return; }
   player.dead = true;
   respawnT = 26;
@@ -925,6 +943,8 @@ function step(){
   }
   runTime += STEP_MS;
   scrollX += level.speed;
+  /* 14 ゴール直前スローモーション（残り約0.5秒分。レース中は公平性のため無効） */
+  goalSlow = !raceActive && !level.isEndless && (level.length - scrollX) > 0 && (level.length - scrollX) < level.speed * 30;
   if (level.isEndless) genEndless();
 
   if (!level.isEndless && scrollX >= level.length){ stageClear(); return; }
@@ -971,11 +991,16 @@ function step(){
       p.grounded = true;
       p.jumpsLeft = p.maxJumps;
       p.rotation = 0; p.spinVel = 0;
-      if (fallSpeed > 4){
-        p.squashX = 1.3; p.squashY = 0.68;
+      if (fallSpeed > 2.2){
+        /* 03 つぶれと伸び（落下速度に比例して横につぶす）＋13 着地の土煙（白＋土色の2層） */
+        const k = Math.min(1, fallSpeed / 13);
+        p.squashX = 1 + 0.34 * k; p.squashY = 1 - 0.36 * k;
         camDip = Math.min(9, fallSpeed * 0.55);
-        dust(p.x + p.size / 2, p.y + p.size, 'rgba(255,255,255,.9)', Math.min(10, 3 + fallSpeed | 0));
-        sfx.land();
+        const dn = Math.max(3, Math.min(14, Math.round(2 + fallSpeed * 0.9)));
+        dust(p.x + p.size / 2, p.y + p.size, 'rgba(255,255,255,.9)', dn);
+        dust(p.x + p.size / 2, p.y + p.size, 'rgba(214,192,158,.8)', Math.ceil(dn / 2));
+        landFx.count++; landFx.lastN = dn; landFx.lastFall = fallSpeed;
+        if (fallSpeed > 4) sfx.land();
       }
       if (frame <= p.bufferUntil){ p.bufferUntil = -1; p.jumpsLeft = p.maxJumps - 1; doJump(false); }
     }
@@ -1000,6 +1025,8 @@ function step(){
       if (p.shield > 0){
         p.shield--; o.broken = true;
         p.invincibleUntil = frame + 60;
+        hitstopMs = Math.max(hitstopMs, 55); /* 01 シールド破砕のヒットストップ */
+        p.flashUntil = frame + 6; /* 07 ヒットフラッシュ */
         burst(p.x + p.size / 2, p.y + p.size / 2, '#e0f2fe', 16, 4.5, 30, 3.4);
         showToast('🛡 シールドで防いだ！');
         sfx.shield(); applyShake(9, 10);
@@ -1019,9 +1046,13 @@ function step(){
     const dx = cx - pcx, dy = c.y - pcy;
     if (dx * dx + dy * dy < Math.pow(p.size / 2 + 17, 2)){
       c.taken = true; coinCount++;
+      /* 06 連続獲得コンボ（約1.7秒以内の連続取得でカウント） */
+      coinCombo = (frame <= coinComboUntil) ? coinCombo + 1 : 1;
+      coinComboUntil = frame + 100;
       sparkle(cx, c.y);
-      addFloater(cx, c.y - 22, '+1', '#fde68a', 17);
-      sfx.coin(); updateCoinUI(true);
+      spawnCoinFly(cx, c.y); /* 09 カウンタへ吸い込み（数字の弾みは到着時） */
+      addFloater(cx, c.y - 22, coinCombo >= 3 ? `+1  ${coinCombo} COMBO!` : '+1', '#fde68a', coinCombo >= 3 ? 21 : 17);
+      sfx.coin(); updateCoinUI(false);
     }
   }
 
@@ -1040,7 +1071,12 @@ function step(){
   if (p.id === 'runner'){
     p.trail.unshift({ x: p.x, y: p.y, rot: p.rotation });
     if (p.trail.length > 5) p.trail.pop();
-  }
+  } else if (!p.grounded && p.vy > 6.5){
+    /* 10 高速落下の残像（全キャラ） */
+    p.trail.unshift({ x: p.x, y: p.y, rot: p.rotation });
+    if (p.trail.length > 5) p.trail.pop();
+    trailFx++;
+  } else if (p.grounded && p.trail.length) p.trail.shift();
   if (p.id === 'ghost' && Math.random() < 0.25)
     addP({ x: p.x + Math.random() * p.size, y: p.y + p.size, vx: -0.6, vy: 0.3, g: 0, life: 20, maxLife: 20, size: 2.4, color:'#d8b4fe', shape:'c', rot:0, vr:0 });
   if (p.grounded && frame % 7 === 0) dust(p.x + 6, p.y + p.size, 'rgba(255,255,255,.55)', 1);
@@ -1077,6 +1113,15 @@ function updateParticles(){
     const f = floaters[i];
     f.y -= 0.9; f.life--;
     if (f.life <= 0) floaters.splice(i, 1);
+  }
+  /* 09 吸い込みコイン: 弧を描いてカウンタへ。届いた瞬間に数字が弾む */
+  for (let i = coinFlies.length - 1; i >= 0; i--){
+    const f = coinFlies[i];
+    f.t++;
+    const k = Math.min(1, f.t / f.dur), e = k * k * (3 - 2 * k);
+    f.x = f.sx + (f.tx - f.sx) * e;
+    f.y = f.sy + (f.ty - f.sy) * e - Math.sin(k * Math.PI) * 90;
+    if (k >= 1){ coinFlies.splice(i, 1); if (gameState === 'PLAYING' || gameState === 'CLEAR') updateCoinUI(true); }
   }
   if (shakeT > 0) shakeT--;
 }
@@ -1332,6 +1377,17 @@ function draw(){
       ctx.restore();
     }
 
+    /* 09 吸い込みコイン */
+    for (const f of coinFlies){
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.fillStyle = '#fbbf24'; ctx.strokeStyle = '#b45309'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, 11, 0, 6.29); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(180,83,9,.85)'; ctx.font = '900 12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('★', 0, 1);
+      ctx.restore();
+    }
+
     /* 相手ゴースト（オンライン対戦） */
     if (raceActive && oppProg.wx > 0 && gameState !== 'OVER') drawGhost();
 
@@ -1374,8 +1430,8 @@ function drawPlayer(){
   const p = player;
   const invincible = frame <= p.invincibleUntil;
   if (invincible && Math.floor(frame / 4) % 2 === 0 && gameState === 'PLAYING') return; // 無敵点滅
-  /* ランナー残像 */
-  if (p.id === 'runner'){
+  /* 残像（ランナー常時＋全キャラ高速落下時） */
+  if (p.trail.length){
     for (let i = p.trail.length - 1; i >= 0; i--){
       const t = p.trail[i];
       ctx.save();
@@ -1444,6 +1500,16 @@ function drawPlayer(){
     ctx.beginPath(); ctx.roundRect(s * 0.08 - ph, s / 2 - 3, s * 0.24, 6, 3); ctx.fill();
   }
   ctx.restore();
+  /* 07 ヒットフラッシュ（被弾直後だけ白く光る） */
+  if (frame <= (p.flashUntil || -1) && gameState === 'PLAYING'){
+    ctx.save();
+    ctx.translate(p.x + p.size / 2, p.y + p.size / 2);
+    ctx.rotate(p.id === 'slime' ? 0 : p.rotation);
+    ctx.scale(p.squashX, p.squashY);
+    ctx.globalAlpha = 0.78; ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.roundRect(-s / 2, -s / 2, s, s, 8); ctx.fill();
+    ctx.restore();
+  }
   /* シールドリング */
   if (p.shield > 0){
     ctx.save();
@@ -1520,8 +1586,11 @@ function loop(ts){
     }
     frame++;
   } else if (gameState === 'PLAYING'){
-    acc += dt;
-    while (acc >= STEP_MS){ step(); acc -= STEP_MS; if (gameState !== 'PLAYING'){ acc = 0; break; } }
+    if (hitstopMs > 0){ hitstopMs -= dt; /* 01 ヒットストップ中は物理を止める（描画は続く） */ }
+    else {
+      acc += dt * (goalSlow ? 0.35 : 1); /* 14 ゴール前スロー */
+      while (acc >= STEP_MS){ step(); acc -= STEP_MS; if (gameState !== 'PLAYING'){ acc = 0; break; } }
+    }
   } else {
     frame++;
     if (gameState === 'MENU' || gameState === 'CLEAR' || gameState === 'OVER') updateParticles();

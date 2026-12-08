@@ -296,6 +296,7 @@ let mode = 'endless';           // 'endless' | 'online'
 let drag = null, returning = null;
 let inputLockUntil = 0;
 let dispScore = 0, lastShownScore = -1, scorePopAt = 0;
+let lastStreakHud = 0, bestBeatShown = false, orbPopAt = 0;   /* juice: コンボ脈動／ベスト更新通知／吸い込み到達ポップ */
 let overFxAt = 0;               /* ゲームオーバーの色落とし開始時刻 */
 let pieceSeq = 0;               /* ピース識別（木目のハッシュ用） */
 
@@ -500,6 +501,7 @@ function vibrate(pat){ try{ if(navigator.vibrate) navigator.vibrate(pat); }catch
    強化（50〜90ms）／ flashFx（画面フラッシュ）／ shakeFx（盤面の微振動）
 ================================================================ */
 let chips = [], floats = [], waves = [], cellFx = {}, bannerFx = null;
+let orbs = [];   /* juice(09): スコア表示へ吸い込まれる得点オーブ（演出のみ・スコア計算は不変） */
 let rings = [], glows = {};   /* v161: 衝撃波リングと消去セルの残光 */
 let flashFx = null, shakeFx = null;   /* v162: 消去時の画面フラッシュと盤面の微振動 */
 let chipBoost = 1;            /* v161: 同時消し数で木片の勢いを底上げする倍率 */
@@ -579,6 +581,11 @@ function drawBlock(x, y, size, colorIdx, o){
   const bx = x + (size - s) / 2, by = y + (size - s) / 2;
   ctx.save();
   ctx.globalAlpha = alpha;
+  /* juice(03): つぶれと伸び。中心基準で横広がり＋縦圧縮（着地の圧縮→復元） */
+  if(o.sx || o.sy){
+    const cxp = x + size / 2, cyp = y + size / 2;
+    ctx.translate(cxp, cyp); ctx.scale(o.sx || 1, o.sy || 1); ctx.translate(-cxp, -cyp);
+  }
   const g = ctx.createLinearGradient(bx, by, bx, by + s);
   g.addColorStop(0, c.light); g.addColorStop(0.5, c.base); g.addColorStop(1, c.dark);
   ctx.fillStyle = g;
@@ -638,6 +645,7 @@ function spawnChips(bx, by, colorIdx, cxPx, cyPx, perCell, delay){
       vx: (dx / dl) * sp + (Math.random()-0.5) * 1.4, vy: (dy / dl) * sp - 1.2 - Math.random() * 1.2,
       rot: Math.random() * 6.28, vr: (Math.random()-0.5) * 9,
       size: 3 + Math.random() * cell * 0.20,
+      spl: Math.random() < 0.45,   /* juice(04): 約半分は細長い木片（ささくれ）にして木片感を強める */
       color: [c.base, c.light, c.dark][i % 3],
       t0: fxNow, life: 520 + Math.random() * 300,
       delay: delay || 0,   /* v162: 消去の波及に合わせて出現を遅らせる */
@@ -647,6 +655,45 @@ function spawnChips(bx, by, colorIdx, cxPx, cyPx, perCell, delay){
 function addFloat(text, x, y, size, color, boost){
   floats.push({ text, x, y, size: size || 26, color: color || '#ffe9a8', t0: fxNow, boost: !!boost });
   if(floats.length > 8) floats.splice(0, floats.length - 8);
+}
+/* juice(13): 配置時の足元の木粉。数は絞り寿命も短く（桜井: パーティクルは寿命短く数を絞る） */
+function spawnDust(bx, by){
+  const { x, y } = cellXY(bx, by);
+  for(let i = 0; i < 2; i++){
+    if(chips.length >= MAX_CHIPS) return;
+    chips.push({
+      x: x + cell * (0.25 + Math.random() * 0.5), y: y + cell * 0.92,
+      vx: (Math.random() - 0.5) * 0.9, vy: -0.15 - Math.random() * 0.35,
+      rot: 0, vr: 0, size: 3.5 + Math.random() * 3.5, spl: false, dust: true,
+      color: '#cbb28a', t0: fxNow, life: 300 + Math.random() * 120, delay: 0,
+    });
+  }
+}
+/* juice(09): スコア吸い込み。得点オーブが SCORE 表示へ飛び、到達で数字が弾む */
+function scoreTargetXY(){
+  try{
+    const r = document.getElementById('scoreVal').getBoundingClientRect();
+    const cr = cv.getBoundingClientRect();
+    if(!cr.width) return { x: boardX + 30, y: -20 };
+    return { x: (r.left + r.width / 2 - cr.left) * (VW / cr.width),
+             y: (r.top + r.height / 2 - cr.top) * (VH / cr.height) };
+  }catch(e){ return { x: boardX + 30, y: -20 }; }
+}
+function spawnOrbs(x, y, n){
+  for(let i = 0; i < n; i++){
+    if(orbs.length >= 8) return;
+    orbs.push({ x: x + (Math.random() - 0.5) * cell * 0.7, y: y + (Math.random() - 0.5) * cell * 0.7,
+                t0: fxNow, dur: 400 + Math.random() * 120, delay: i * 50 });
+  }
+}
+function popScoreEl(){
+  const nowR = performance.now();
+  if(nowR - orbPopAt < 120) return;
+  orbPopAt = nowR;
+  const el = document.getElementById('scoreVal');
+  if(el && el.animate){
+    try{ el.animate([{ transform:'scale(1)' }, { transform:'scale(1.30)' }, { transform:'scale(1)' }], { duration: 220, easing: 'ease-out' }); }catch(e){}
+  }
 }
 
 function render(now){
@@ -753,12 +800,18 @@ function render(now){
     const v = board[y][x]; if(!v) continue;
     const { x: px, y: py } = cellXY(x, y);
     const key = x + ',' + y, fx = cellFx[key];
-    let scale = 1, flash = 0;
+    let scale = 1, flash = 0, sqx = 1, sqy = 1;
     if(fx){
       const t = (now - fx.t0) / fx.dur;
       if(t >= 1) delete cellFx[key];
       else if(t >= 0){
-        if(fx.kind === 'place') scale = 0.35 + 0.65 * easeOutBack(t);
+        if(fx.kind === 'place'){
+          scale = 0.35 + 0.65 * easeOutBack(t);
+          /* juice(03/07): 着地つぶれ（横に広がり縦に圧縮→復元）＋配置直後の一瞬の光 */
+          const sq = Math.sin(Math.PI * Math.min(1, t * 1.2));
+          sqx = 1 + 0.15 * sq; sqy = 1 - 0.18 * sq;
+          flash = Math.max(flash, (1 - t) * 0.40);
+        }
         else if(fx.kind === 'flash') flash = Math.sin(Math.PI * Math.max(0, t));
       } else if(fx.kind === 'place') scale = 0.35;
     }
@@ -766,7 +819,7 @@ function render(now){
     if(overFxAt){
       grey = Math.max(0, Math.min(1, (now - overFxAt - (x + y) * 40) / 320));
     }
-    drawBlock(px, py, cell, v, { scale, flash, grey, seed: x * 13 + y * 7 });
+    drawBlock(px, py, cell, v, { scale, flash, grey, sx: sqx, sy: sqy, seed: x * 13 + y * 7 });
   }
 
   /* 無効ドロップ: 対象セルの赤フラッシュ */
@@ -883,11 +936,26 @@ function render(now){
     const t = ageMs / pt.life;
     const x = pt.x + pt.vx * age * 62, y = pt.y + pt.vy * age * 62 + 300 * age * age;
     ctx.save();
-    ctx.globalAlpha = 1 - t;
     ctx.translate(x, y); ctx.rotate(pt.rot + pt.vr * age);
-    ctx.fillStyle = pt.color;
-    const s = pt.size * (1 - t * 0.35);
-    ctx.fillRect(-s/2, -s/4, s, s/2);
+    if(pt.dust){
+      /* juice(13): 木粉は柔らかい丸で薄く（盤面を隠さない） */
+      ctx.globalAlpha = (1 - t) * 0.45;
+      ctx.fillStyle = pt.color;
+      ctx.beginPath(); ctx.arc(0, 0, pt.size * (0.6 + t * 0.7), 0, 6.2832); ctx.fill();
+    } else if(pt.spl){
+      /* juice(04): 細長い木片は暗い縁＋明るい芯で、明るい盤面でも埋もれないように */
+      ctx.globalAlpha = 1 - t;
+      const s = pt.size * (1 - t * 0.3);
+      ctx.fillStyle = 'rgba(60,32,8,0.85)';
+      ctx.fillRect(-s, -s * 0.16, s * 2, s * 0.32);
+      ctx.fillStyle = pt.color;
+      ctx.fillRect(-s * 0.92, -s * 0.09, s * 1.84, s * 0.18);
+    } else {
+      ctx.globalAlpha = 1 - t;
+      ctx.fillStyle = pt.color;
+      const s = pt.size * (1 - t * 0.35);
+      ctx.fillRect(-s/2, -s/4, s, s/2);
+    }
     ctx.restore();
   }
 
@@ -906,6 +974,27 @@ function render(now){
     ctx.fillStyle = f.color;
     ctx.fillText(f.text, f.x, yy);
     ctx.restore();
+  }
+
+  /* juice(09): スコア吸い込みオーブ（加速しながら SCORE 表示へ。到達で数字が弾む） */
+  if(orbs.length){
+    const tgt = scoreTargetXY();
+    orbs = orbs.filter(o => {
+      const t = (now - o.t0 - o.delay) / o.dur;
+      if(t < 0) return true;
+      if(t >= 1){ popScoreEl(); return false; }
+      const e = t * t * (3 - 2 * t) * 0.35 + t * t * t * 0.65;   /* 後半で加速する吸い込み */
+      const ox = o.x + (tgt.x - o.x) * e, oy = o.y + (tgt.y - o.y) * e - Math.sin(t * Math.PI) * 14;
+      ctx.save();
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = '#ffd66e';
+      ctx.strokeStyle = 'rgba(60,32,8,0.7)'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(ox, oy, 5.2 * (1 - t * 0.35), 0, 6.2832); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath(); ctx.arc(ox - 1.6, oy - 1.6, 1.7, 0, 6.2832); ctx.fill();
+      ctx.restore();
+      return true;
+    });
   }
 
   /* バナー（同時消し・ストリークの見出し） */
@@ -966,7 +1055,15 @@ function saveBest(){
 }
 function addScore(n){
   if(n <= 0) return;
+  const beforeScore = score;
   score += n;
+  /* juice(15): 節目の見せ方。プレイ中にベストを初めて超えた瞬間と500点ごとの節目を小さく祝う（演出のみ） */
+  if(best > 0 && beforeScore <= best && score > best && !bestBeatShown){
+    bestBeatShown = true;
+    addFloat('ベスト更新！', boardX + boardPx / 2, boardY + 30, 24, '#ffd66e', true);
+  } else if(Math.floor(beforeScore / 500) !== Math.floor(score / 500) && score >= 500){
+    addFloat((Math.floor(score / 500) * 500).toLocaleString() + '点突破！', boardX + boardPx / 2, boardY + 30, 20, '#ffe9a8');
+  }
   const now = performance.now();
   if(now - scorePopAt > 140){
     scorePopAt = now;
@@ -981,6 +1078,11 @@ function updateHUD(){
   const cb = $('comboBox');
   if(streak >= 2){ cb.classList.add('hot'); $('comboVal').textContent = '×' + streak; }
   else{ cb.classList.remove('hot'); $('comboVal').textContent = '×' + Math.max(1, streak); }
+  /* juice(06): ストリークが伸びた瞬間だけ STREAK 表示を脈動させて連続消しを際立たせる */
+  if(streak >= 2 && streak !== lastStreakHud && cb.animate){
+    try{ cb.animate([{ transform:'scale(1)' }, { transform:'scale(1.13)' }, { transform:'scale(1)' }], { duration: 240, easing: 'ease-out' }); }catch(e){}
+  }
+  lastStreakHud = streak;
 }
 
 let lastStateJson = null;   /* 最後に保存／復元した盤面JSON（後着マージとの差分検知用） */
@@ -1001,7 +1103,7 @@ function newGame(deferSave){
   board = emptyBoard();
   score = 0; dispScore = 0; streak = 0; maxStreak = 0; linesTotal = 0; piecesPlaced = 0;
   gameOver = false; drag = null; returning = null; bannerFx = null;
-  chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null;
+  chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null; orbs = []; bestBeatShown = false;
   overFxAt = 0; heat = 0;
   tray = genTray();
   $('scoreVal').textContent = '0';
@@ -1034,7 +1136,7 @@ function restoreState(){
     score = st.score || 0; dispScore = score; streak = st.streak || 0;
     maxStreak = st.maxStreak || 0; linesTotal = st.linesTotal || 0; piecesPlaced = st.piecesPlaced || 0;
     gameOver = false; drag = null; returning = null; bannerFx = null;
-    chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null;
+    chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null; orbs = []; bestBeatShown = false;
     overFxAt = 0;
     $('scoreVal').textContent = score.toLocaleString();
     $('overOv').classList.add('hidden');
@@ -1064,11 +1166,13 @@ function doPlace(slot, bx, by){
   lateRestoreArmed = false;   /* 自分のプレイが始まったら後着マージで盤面を差し替えない */
   const now = performance.now();   /* 入力ロック専用（ロジック時刻） */
   const ccx = bx + (p.shape.w - 1) / 2, ccy = by + (p.shape.h - 1) / 2;
+  let dustCells = 0;
   for(const [cx,cy] of p.shape.cells){
     board[by+cy][bx+cx] = p.color;
     /* 置いたセルはピース中心から波及して弾む（吸着ポップ）。t0 は表示時計 fxNow（v162） */
     const d = Math.hypot(bx+cx-ccx, by+cy-ccy);
     cellFx[(bx+cx) + ',' + (by+cy)] = { kind:'place', t0: fxNow + d * 30, dur: 240 };
+    if(dustCells < 4){ spawnDust(bx+cx, by+cy); dustCells++; }   /* juice(13): 着地の木粉（最大4セル分に絞る） */
   }
   p.used = true;
   piecesPlaced++;
@@ -1080,6 +1184,9 @@ function doPlace(slot, bx, by){
     inputLockUntil = now + 260;
     resolveClears(cl);
   } else {
+    /* juice(09): 消去なし配置でも配置点のオーブが1つ SCORE へ吸い込まれる */
+    const pc = cellXY(bx + (p.shape.w - 1) / 2, by + (p.shape.h - 1) / 2);
+    spawnOrbs(pc.x + cell / 2, pc.y + cell / 2, 1);
     if(streak > 0){ streak = 0; updateHUD(); }
     afterMove();
   }
@@ -1131,6 +1238,7 @@ function resolveClears(cl){
     });
     chipBoost = 1;
     addScore(pts);
+    spawnOrbs(cp.x + cell/2, cp.y + cell/2, Math.min(3 + units, 6));   /* juice(09): 消去点のオーブ吸い込み */
     linesTotal += units;
     if(mode === 'online') netSendScore();
     addFloat('+' + pts, cp.x + cell/2, cp.y, units >= 4 ? 42 : (units === 3 ? 36 : (units === 2 ? 31 : 26)), streak >= 3 ? '#ff9d5c' : '#ffe9a8', units >= 2);
@@ -1387,7 +1495,7 @@ function startBattle(seed, sendStart){
   board = emptyBoard();
   score = 0; dispScore = 0; streak = 0; maxStreak = 0; linesTotal = 0; piecesPlaced = 0;
   gameOver = false; drag = null; returning = null; bannerFx = null;
-  chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null;
+  chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null; orbs = []; bestBeatShown = false;
   overFxAt = 0; heat = 0;
   tray = genTray();
   $('scoreVal').textContent = '0';
