@@ -206,6 +206,22 @@
       disconnect: function () { if (simTimer) clearInterval(simTimer); if (ws) try { ws.close(); } catch (e) {} },
       snapshot: snapshot,
       players: function () { return players; },
+      /* フロアメンバー一覧（メンバーパネル用データ境界）。
+         ローカルモードでは自分＋NPC、ws モードでは実プレイヤーが同じ形で返る。
+         state: 'playing'|'walking'|'idle'（着席は seats から解決する） */
+      members: function () {
+        return Object.keys(players).map(function (k) {
+          var p = players[k];
+          var mid = null;
+          Object.keys(seats).forEach(function (mk) { if (seats[mk].occupants.indexOf(p.id) >= 0) mid = mk; });
+          var st = 'idle';
+          if (mid) st = 'playing';
+          else if (p.state === 'sit') { st = 'playing'; mid = p.machineId || null; }
+          else if (p.state === 'walk') st = 'walking';
+          return { id: p.id, name: p.name, avatar: p.avatar, npc: !!p.npc, state: st,
+                   machineId: mid || p.machineId || null, x: p.x, y: p.y };
+        });
+      },
       seats: function () { return seats; },
       sendMove: function (x, y, state) {
         if (me) { me.x = x; me.y = y; if (state) me.state = state; }
