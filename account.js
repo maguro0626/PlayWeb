@@ -2194,7 +2194,7 @@
     janken: 'じゃんけんバトル', calc: 'けいさんダッシュ', memory: 'しんけいすいじゃく',
     mole: 'もぐらパニック', simon: 'いろメモリ', timing: 'タイミングストップ',
     dice: 'ダイスレース', taiko: '太鼓の超人', snake: 'スネークアリーナ',
-    starrhythm: 'スターリズム', mofusen: 'にゃんこ小戦争', knockback: 'ふっとばしアリーナ', asmr: 'ASMR工房', bandstudio: 'みんなのバンドスタジオ'
+    starrhythm: 'スターリズム', mofusen: 'にゃんこ小戦争', knockback: 'ふっとばしアリーナ', asmr: 'ASMR工房', bandstudio: 'みんなのバンドスタジオ', slot: 'スロットホール'
   };
   function pageTitle() {
     if (typeof window.PW_PAGE_TITLE === 'string' && window.PW_PAGE_TITLE) return window.PW_PAGE_TITLE;
