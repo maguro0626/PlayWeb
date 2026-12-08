@@ -6,6 +6,8 @@
 <title>ブロック崩し | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
+<script src="lib/pixi_loader.js"></script>
+<script src="lib/pw_pixi.js"></script>
 <style>
   :root{
     --bg:#070714; --panel:rgba(255,255,255,.06); --line:rgba(255,255,255,.1);
@@ -66,6 +68,8 @@
   #stage{position:relative}
   canvas{display:block;touch-action:none;border-radius:16px;
     box-shadow:0 24px 70px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.07),inset 0 0 40px rgba(0,0,0,.5)}
+  /* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
+  #pixiCanvas{position:absolute;left:0;top:0;box-shadow:none;pointer-events:none;display:none}
 
   .overlay{position:absolute;inset:0;border-radius:16px;background:rgba(6,5,18,.78);backdrop-filter:blur(6px);
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:11px;text-align:center;padding:22px;z-index:5}
@@ -185,6 +189,7 @@ html,body{overscroll-behavior:none;}
 <main>
   <div id="stage">
     <canvas id="gameCanvas"></canvas>
+    <canvas id="pixiCanvas"></canvas>
 
     <div class="overlay" id="titleOv">
       <div class="icon">🧱</div>
@@ -281,6 +286,8 @@ html,body{overscroll-behavior:none;}
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 const $ = id => document.getElementById(id);
+/* PixiJS 描画ハンドル（読込成功後に代入。それまでは null で Canvas2D 描画） */
+var bzPixi = null;
 
 /* ── 難易度 ── */
 const DIFF = {
@@ -416,6 +423,7 @@ function resize(){
   canvas.width = VW * dpr; canvas.height = VH * dpr;
   canvas.style.width = VW + 'px'; canvas.style.height = VH + 'px';
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if(bzPixi) bzPixi.onResize();
   buildStars();
   if(paddle.baseW){
     const d = DIFF[diff];
@@ -1059,7 +1067,15 @@ function lighten(hex, a){
   const b = Math.min(255, parseInt(hex.slice(5,7),16) + a);
   return `rgb(${r},${g},${b})`;
 }
+function drawScoreDom(){
+  if(dispScore !== score){
+    const d = score - dispScore;
+    dispScore += Math.abs(d) < 3 ? d : Math.sign(d) * Math.max(1, Math.round(Math.abs(d) * 0.25));
+    $('uiScore').textContent = dispScore.toLocaleString();
+  }
+}
 function draw(now){
+  if(bzPixi){ bzPixi.draw(now); drawScoreDom(); return; }
   ctx.clearRect(0, 0, VW, VH);
   ctx.save();
   if(shakeF > 0){
@@ -1082,11 +1098,7 @@ function draw(now){
   drawBanner(now);
   ctx.restore();
 
-  if(dispScore !== score){
-    const d = score - dispScore;
-    dispScore += Math.abs(d) < 3 ? d : Math.sign(d) * Math.max(1, Math.round(Math.abs(d) * 0.25));
-    $('uiScore').textContent = dispScore.toLocaleString();
-  }
+  drawScoreDom();
 }
 function drawBg(now){
   const g = ctx.createLinearGradient(0, 0, 0, VH);
@@ -1344,9 +1356,380 @@ function drawBanner(now){
   ctx.restore();
 }
 function drawIdle(now){
+  if(bzPixi){ bzPixi.drawBg(now); bzPixi.render(); return; }
   ctx.clearRect(0, 0, VW, VH);
   drawBg(now);
 }
+
+/* ══════════════ PixiJS 描画層（フェーズ1 パイロット移行） ══════════════
+   状態・物理・セーブ・マルチ通信は従来どおりで、draw() の中身だけを
+   PixiJS (WebGL) で描く。lib/pixi_loader.js の読込に失敗した環境では
+   bzPixi が null のままとなり、従来の Canvas2D 描画にフォールバックする。
+   2D版 draw* 群とは見た目・タイミングを一致させること（スクショ比較で検証）。 */
+function BzPixi(stage, view){
+  const P = window.PIXI, PW = window.PWPixi;
+  this.stage = stage; this.view = view;
+  const root = stage.root;
+  const layer = () => { const c = new P.Container(); root.addChild(c); return c; };
+  const gfx = parent => { const g = new P.Graphics(); parent.addChild(g); return g; };
+
+  /* 背景（グラデ＋グリッド＋星＋危険ゾーン） */
+  this.bgSprite = new P.Sprite(PW.vGradTexture(2, 256, [[0, '#080818'], [1, '#10102c']]));
+  root.addChild(this.bgSprite);
+  this.gridG = gfx(root);
+  this.dangerSprite = new P.Sprite(PW.vGradTexture(2, 26, [[0, 'rgba(239,68,68,0)'], [1, 'rgba(239,68,68,0.13)']]));
+  root.addChild(this.dangerSprite);
+  this.ringsG = gfx(root);
+  this.blocksGlowG = gfx(root);
+  this.blocksLayer = layer();
+  this.blocksG = gfx(root);
+  this.starPool = [];
+  this.blockSprites = [];
+  this.particlesG = gfx(root);
+  this.itemsG = gfx(root);
+  this.itemsLayer = layer();
+  this.itemTexts = [];
+  this.lasersG = gfx(root);
+  this.trailG = gfx(root);
+  this.ballsLayer = layer();
+  this.ballSprites = [];
+  this.aimG = gfx(root);
+  this.aimText = PW.text('タップで発射', { size: 11, weight: '700', fill: 0xffffff, stroke: null, strokeThickness: 0 });
+  this.aimText.alpha = 0.75; this.aimText.visible = false; root.addChild(this.aimText);
+  this.paddleSprite = new P.Sprite(this._paddleTexture());
+  this.paddleSprite.anchor.set(0.5, 0.5); root.addChild(this.paddleSprite);
+  this.paddleG = gfx(root);
+  this.shieldG = gfx(root);
+  this.floatLayer = layer();
+  this.floatPool = [];
+  this.comboText = PW.text('', { size: 30, fill: 0xfbbf24, stroke: 'rgba(10,5,30,0.65)', strokeThickness: 7 });
+  this.comboText.visible = false; root.addChild(this.comboText);
+  this.bannerTextObj = PW.text('', { size: 34, fill: ['#fde68a', '#f472b6'], stroke: 'rgba(10,5,30,0.7)', strokeThickness: 8 });
+  this.bannerTextObj.visible = false; root.addChild(this.bannerTextObj);
+}
+BzPixi.prototype._blockTexture = function(base, dark){
+  const PW = window.PWPixi;
+  return PW.canvasTex('bzblk|' + base + '|' + dark, 128, 48, (g) => {
+    g.beginPath();
+    const r = 8, w = 128, h = 48;
+    g.moveTo(r, 0); g.arcTo(w, 0, w, h, r); g.arcTo(w, h, 0, h, r); g.arcTo(0, h, 0, 0, r); g.arcTo(0, 0, w, 0, r); g.closePath();
+    g.clip();
+    const gr = g.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, lighten(base, 46)); gr.addColorStop(0.5, base); gr.addColorStop(1, dark);
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  });
+};
+BzPixi.prototype._ballTexture = function(kind){
+  const PW = window.PWPixi;
+  return PW.canvasTex('bzball|' + kind, 64, 64, (g) => {
+    const gr = g.createRadialGradient(32 - 10, 32 - 10, 0, 32, 32, 32);
+    if(kind === 'fire'){ gr.addColorStop(0, '#fffbeb'); gr.addColorStop(0.5, '#f97316'); gr.addColorStop(1, '#7c2d12'); }
+    else if(kind === 'ghost'){ gr.addColorStop(0, '#ede9fe'); gr.addColorStop(1, 'rgba(139,92,246,0.45)'); }
+    else { gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.5, '#c7d2fe'); gr.addColorStop(1, '#4f46e5'); }
+    g.fillStyle = gr; g.beginPath(); g.arc(32, 32, 32, 0, 6.29); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.8)';
+    g.beginPath(); g.arc(32 - 9, 32 - 9, 9.6, 0, 6.29); g.fill();
+  });
+};
+BzPixi.prototype._paddleTexture = function(){
+  const PW = window.PWPixi;
+  return PW.canvasTex('bzpaddle', 256, 32, (g) => {
+    const w = 256, h = 32, r = 16;
+    g.beginPath();
+    g.moveTo(r, 0); g.arcTo(w, 0, w, h, r); g.arcTo(w, h, 0, h, r); g.arcTo(0, h, 0, 0, r); g.arcTo(0, 0, w, 0, r); g.closePath();
+    g.clip();
+    const gr = g.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, '#e0e7ff'); gr.addColorStop(0.4, '#6366f1'); gr.addColorStop(1, '#312e81');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.32)';
+    g.beginPath();
+    const r2 = 8;
+    g.moveTo(4 + r2, 1.5); g.arcTo(w - 4, 1.5, w - 4, 1.5 + h * 0.42, r2); g.arcTo(w - 4, 1.5 + h * 0.42, 4, 1.5 + h * 0.42, r2);
+    g.arcTo(4, 1.5 + h * 0.42, 4, 1.5, r2); g.arcTo(4, 1.5, w - 4, 1.5, r2); g.closePath(); g.fill();
+  });
+};
+BzPixi.prototype.onResize = function(){
+  if(!VW || !VH) return;
+  this.stage.resize(VW, VH);
+  this.view.style.width = VW + 'px'; this.view.style.height = VH + 'px';
+  this.bgSprite.position.set(-14, -14);
+  this.bgSprite.width = VW + 28; this.bgSprite.height = VH + 28;
+  this.dangerSprite.position.set(0, VH - 26);
+  this.dangerSprite.width = VW; this.dangerSprite.height = 26;
+};
+BzPixi.prototype.render = function(){ this.stage.render(); };
+BzPixi.prototype.drawBg = function(now){
+  const g = this.gridG;
+  g.clear();
+  g.lineStyle(1, 0xffffff, 0.028);
+  g.moveTo(0, 0);
+  for(let x = 0; x <= VW; x += 28){ g.moveTo(x, 0); g.lineTo(x, VH); }
+  for(let y = 0; y <= VH; y += 28){ g.moveTo(0, y); g.lineTo(VW, y); }
+  g.lineStyle(0);
+  for(const s of stars){
+    const a = 0.25 + 0.55 * Math.abs(Math.sin(now * 0.001 * s.sp + s.ph));
+    g.beginFill(0xffffff, a * 0.6); g.drawCircle(s.x, s.y, s.r); g.endFill();
+  }
+};
+BzPixi.prototype.drawRings = function(now){
+  rings = rings.filter(r => now - r.t0 < 480);
+  const g = this.ringsG; g.clear();
+  for(const r of rings){
+    const t = Math.min(1, Math.max(0, (now - r.t0) / 480));
+    g.lineStyle(3 * (1 - t) + 0.6, window.PWPixi.int(r.col), (1 - t) * 0.75);
+    g.drawCircle(r.x, r.y, Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - t, 2.2))));
+  }
+  g.lineStyle(0);
+};
+BzPixi.prototype.drawBlocks = function(now){
+  const P = window.PIXI, PW = window.PWPixi;
+  const glow = this.blocksGlowG, g = this.blocksG;
+  glow.clear(); g.clear();
+  let bi = 0, si = 0;
+  for(const bl of blocks){
+    if(bl.dead) continue;
+    const born = Math.min(1, (now - bl.bornAt) / 300);
+    if(born <= 0) continue;
+    const pop = 0.6 + 0.4 * (1 - Math.pow(1 - born, 3));
+    const bx = bl.x + (bl.shakeX ? (Math.random() - 0.5) * 2 * bl.shakeX * 0.4 : 0);
+    const cx = bx + bl.w / 2, cy = bl.y + bl.h / 2;
+    const w = bl.w * pop, h = bl.h * pop;
+    const ratio = bl.hp / bl.maxHp;
+    const base = bl.cs[Math.min(2, Math.floor((1 - ratio) * 2.4))];
+    /* グロー（2D版 shadowBlur の近似） */
+    glow.beginFill(PW.int(bl.flash > 0 ? '#ffffff' : bl.cs[1]), (bl.flash > 0 ? 0.55 : 0.45) * born);
+    glow.drawRoundedRect(cx - w / 2 - 4, cy - h / 2 - 4, w + 8, h + 8, 7); glow.endFill();
+    let sp = this.blockSprites[bi];
+    if(!sp){ sp = new P.Sprite(); sp.anchor.set(0.5, 0.5); this.blocksLayer.addChild(sp); this.blockSprites[bi] = sp; }
+    sp.visible = true;
+    sp.texture = this._blockTexture(base, bl.cs[2]);
+    sp.position.set(cx, cy); sp.width = w; sp.height = h; sp.alpha = born;
+    bi++;
+    /* J07: ヒットフラッシュ */
+    if(bl.flash > 0){ g.beginFill(0xffffff, born * (bl.flash / 9) * 0.85); g.drawRoundedRect(cx - w / 2, cy - h / 2, w, h, 4); g.endFill(); }
+    /* ツヤ */
+    g.beginFill(0xffffff, 0.24 * born); g.drawRoundedRect(cx - w / 2 + 2, cy - h / 2 + 1.5, w - 4, h * 0.42, 3); g.endFill();
+    /* ダメージのヒビ */
+    if(bl.hp < bl.maxHp){
+      g.lineStyle(1, 0x000000, 0.4 * born);
+      g.moveTo(cx - w * 0.25, cy - h * 0.3); g.lineTo(cx - w * 0.05, cy + h * 0.05); g.lineTo(cx - w * 0.2, cy + h * 0.32);
+      if(bl.hp / bl.maxHp <= 0.34){ g.moveTo(cx + w * 0.28, cy - h * 0.28); g.lineTo(cx + w * 0.08, cy + h * 0.1); g.lineTo(cx + w * 0.24, cy + h * 0.3); }
+      g.lineStyle(0);
+    }
+    /* HPドット */
+    if(bl.maxHp > 1 && !bl.pu){
+      for(let i = 0; i < bl.maxHp; i++){
+        const on = i < bl.hp;
+        g.beginFill(on ? 0xffffff : 0x000000, (on ? 0.92 : 0.45) * born);
+        g.drawCircle(cx + (i - (bl.maxHp - 1) / 2) * 7, cy, 2.1); g.endFill();
+      }
+    }
+    /* パワーアップ★ */
+    if(bl.pu){
+      const def = PU.find(p => p.type === bl.pu);
+      let tx = this.starPool[si];
+      if(!tx){ tx = PW.text('★', { size: 11, stroke: null, strokeThickness: 0 }); this.blocksLayer.addChild(tx); this.starPool[si] = tx; }
+      tx.visible = true;
+      tx.style.fontSize = Math.min(11, bl.h * 0.62);
+      tx.style.fill = PW.int(def ? def.color : '#ffffff');
+      tx.position.set(cx, cy + 0.5);
+      tx.alpha = born * (0.7 + Math.sin(now * 0.005) * 0.3);
+      si++;
+    }
+  }
+  for(let i = bi; i < this.blockSprites.length; i++) this.blockSprites[i].visible = false;
+  for(let i = si; i < this.starPool.length; i++) this.starPool[i].visible = false;
+};
+BzPixi.prototype.drawParticles = function(){
+  const PW = window.PWPixi;
+  const g = this.particlesG; g.clear();
+  for(const p of particles){
+    const alpha = Math.max(0, p.life) * 0.92;
+    if(alpha <= 0) continue;
+    const col = PW.int(p.col);
+    if(p.shape === 'shard'){
+      const s = Math.max(0.5, p.r * p.life);
+      const hw = s, hh = s * 0.62, rot = p.rot || 0, cs = Math.cos(rot), sn = Math.sin(rot);
+      const pts = [];
+      const corners = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+      for(const c of corners) pts.push(p.x + c[0] * cs - c[1] * sn, p.y + c[0] * sn + c[1] * cs);
+      g.beginFill(col, alpha); g.drawPolygon(pts); g.endFill();
+    } else {
+      g.beginFill(col, alpha); g.drawCircle(p.x, p.y, Math.max(0.4, p.r * p.life)); g.endFill();
+    }
+  }
+};
+BzPixi.prototype.drawItems = function(){
+  const PW = window.PWPixi;
+  const g = this.itemsG; g.clear();
+  let ti = 0;
+  for(const it of items){
+    g.beginFill(PW.int(it.col), 0.25);
+    g.drawRoundedRect(it.x - it.w / 2 - 4, it.y - it.h / 2 - 4, it.w + 8, it.h + 8, it.h / 2 + 4); g.endFill();
+    g.lineStyle(1, 0xffffff, 0.4);
+    g.beginFill(PW.int(it.col), 1);
+    g.drawRoundedRect(it.x - it.w / 2, it.y - it.h / 2, it.w, it.h, it.h / 2); g.endFill();
+    g.lineStyle(0);
+    let tx = this.itemTexts[ti];
+    if(!tx){ tx = PW.text('', { size: 9, stroke: null, strokeThickness: 0 }); this.itemsLayer.addChild(tx); this.itemTexts[ti] = tx; }
+    tx.visible = true; tx.text = it.label;
+    tx.position.set(it.x, it.y + 0.5);
+    ti++;
+  }
+  for(let i = ti; i < this.itemTexts.length; i++) this.itemTexts[i].visible = false;
+};
+BzPixi.prototype.drawLasers = function(){
+  const g = this.lasersG; g.clear();
+  for(const l of lasers){
+    g.beginFill(0xef4444, 0.9); g.drawRoundedRect(l.x - l.w / 2, l.y, l.w, l.h, l.w / 2); g.endFill();
+    g.beginFill(0xfca5a5, 0.9); g.drawRoundedRect(l.x - l.w / 4, l.y, l.w / 2, l.h, l.w / 4); g.endFill();
+  }
+};
+BzPixi.prototype.drawBalls = function(now){
+  const P = window.PIXI;
+  const g = this.trailG; g.clear();
+  for(const b of balls){
+    for(let i = 0; i < b.trail.length; i++){
+      const pt = b.trail[i], f = (i + 1) / b.trail.length;
+      if(b.fire) g.beginFill(0xf97316, f * 0.42);
+      else if(b.ghost) g.beginFill(0xa78bfa, f * 0.38);
+      else g.beginFill(0xbecdff, f * 0.36);
+      g.drawCircle(pt.x, pt.y, b.r * f * 0.72); g.endFill();
+    }
+  }
+  let bi = 0;
+  for(const b of balls){
+    let sp = this.ballSprites[bi];
+    if(!sp){ sp = new P.Sprite(); sp.anchor.set(0.5, 0.5); this.ballsLayer.addChild(sp); this.ballSprites[bi] = sp; }
+    sp.visible = true;
+    sp.texture = this._ballTexture(b.fire ? 'fire' : b.ghost ? 'ghost' : 'normal');
+    /* J11: 復帰直後は点滅 */
+    sp.alpha = (b.stuck && performance.now() < paddleBlinkUntil && Math.sin(performance.now() * 0.028) < -0.2) ? 0.3 : 1;
+    /* J03: 反射直後は進行方向へ伸びる */
+    const sq = b.squashUntil ? Math.max(0, (b.squashUntil - performance.now()) / 110) : 0;
+    if(sq > 0){ sp.rotation = Math.atan2(b.vy, b.vx); sp.width = b.r * 2 * (1 + 0.3 * sq); sp.height = b.r * 2 * (1 - 0.26 * sq); }
+    else { sp.rotation = 0; sp.width = b.r * 2; sp.height = b.r * 2; }
+    sp.position.set(b.x, b.y);
+    bi++;
+  }
+  for(let i = bi; i < this.ballSprites.length; i++) this.ballSprites[i].visible = false;
+};
+BzPixi.prototype.drawAimGuide = function(now){
+  const g = this.aimG; g.clear();
+  const b = balls.find(x => x.stuck);
+  if(!b || gameState !== 'playing'){ this.aimText.visible = false; return; }
+  g.lineStyle(2, 0xffffff, 0.35 + Math.sin(now * 0.006) * 0.15);
+  const y0 = b.y - b.r - 4, y1 = b.y - 86;
+  for(let y = y0; y > y1; y -= 13){ g.moveTo(b.x, y); g.lineTo(b.x, Math.max(y1, y - 5)); }
+  g.lineStyle(0);
+  this.aimText.visible = true;
+  this.aimText.position.set(b.x, b.y - 96);
+};
+BzPixi.prototype.drawPaddle = function(now){
+  const g = this.paddleG; g.clear();
+  const blink = now < paddleBlinkUntil && Math.sin(now * 0.028) < -0.2;
+  const sq = paddleSquashUntil ? Math.max(0, (paddleSquashUntil - (now || performance.now())) / 120) : 0;
+  const pw = paddle.w * (1 + 0.13 * sq), ph = paddle.h * (1 - 0.3 * sq);
+  const px = paddle.x - pw / 2, py = paddle.y - ph / 2;
+  const sp = this.paddleSprite;
+  sp.position.set(paddle.x, paddle.y); sp.width = pw; sp.height = ph;
+  sp.alpha = blink ? 0.3 : 1;
+  if(activePU['laser']){
+    g.beginFill(0xef4444, blink ? 0.3 : 1);
+    g.drawCircle(px + 8, py + ph / 2, 3.5); g.drawCircle(px + pw - 8, py + ph / 2, 3.5); g.endFill();
+  }
+  if(activePU['magnet']){
+    g.lineStyle(2, 0x06b6d4, blink ? 0.2 : 0.55);
+    g.drawRoundedRect(px - 3, py - 3, pw + 6, ph + 6, ph / 2 + 3);
+    g.lineStyle(0);
+  }
+};
+BzPixi.prototype.drawShieldBar = function(){
+  const g = this.shieldG; g.clear();
+  if(!activePU['shield']) return;
+  const rem = Math.max(0, Math.min(1, (activePU['shield'].expiresAt - Date.now()) / 12000));
+  g.lineStyle(3, 0x8b5cf6, 0.5 + rem * 0.4);
+  g.moveTo(2, VH - 4); g.lineTo(VW - 2, VH - 4);
+  g.lineStyle(0);
+};
+BzPixi.prototype.drawFloaters = function(now){
+  const PW = window.PWPixi;
+  floaters = floaters.filter(f => now - f.t0 < 800);
+  let ti = 0;
+  for(const f of floaters){
+    const t = (now - f.t0) / 800;
+    let tx = this.floatPool[ti];
+    if(!tx){ tx = PW.text('', {}); this.floatLayer.addChild(tx); this.floatPool[ti] = tx; }
+    tx.visible = true;
+    tx.text = f.text;
+    if(tx._bzSize !== f.size){ tx.style.fontSize = f.size; tx._bzSize = f.size; }
+    tx.style.fill = PW.int(f.color);
+    const popScale = 1 + 0.5 * Math.exp(-t * 7) * Math.sin(Math.min(1, t * 3.2) * Math.PI * 0.5 + 0.4);
+    tx.scale.set(popScale, popScale);
+    tx.position.set(f.x, f.y - t * 40);
+    tx.alpha = t < 0.65 ? 1 : 1 - (t - 0.65) / 0.35;
+    ti++;
+  }
+  for(let i = ti; i < this.floatPool.length; i++) this.floatPool[i].visible = false;
+};
+BzPixi.prototype.drawComboPop = function(now){
+  const tx = this.comboText;
+  if(!comboPop){ tx.visible = false; return; }
+  const t = (now - comboPop.t0) / 620;
+  if(t >= 1){ comboPop = null; tx.visible = false; return; }
+  const pop = t < 0.22 ? 0.6 + (t / 0.22) * 0.55 : 1.15 - (t - 0.22) * 0.19;
+  tx.visible = true;
+  tx.text = comboPop.n + ' COMBO!';
+  tx.scale.set(pop, pop);
+  tx.position.set(VW / 2, VH * 0.34);
+  tx.alpha = t > 0.6 ? 1 - (t - 0.6) / 0.4 : 1;
+};
+BzPixi.prototype.drawBanner = function(now){
+  const tx = this.bannerTextObj;
+  if(!bannerText){ tx.visible = false; return; }
+  const t = (now - bannerT) / 1400;
+  if(t >= 1){ bannerText = ''; tx.visible = false; return; }
+  tx.visible = true;
+  tx.text = bannerText;
+  tx.position.set(VW / 2, VH * 0.42);
+  tx.alpha = t < 0.15 ? t / 0.15 : t > 0.7 ? 1 - (t - 0.7) / 0.3 : 1;
+};
+BzPixi.prototype.draw = function(now){
+  const root = this.stage.root;
+  root.position.set(0, 0);
+  if(shakeF > 0){
+    if(shakeAmp <= 4) root.position.set((Math.random() - 0.5) * shakeAmp * 0.3, (Math.random() - 0.5) * shakeAmp);
+    else root.position.set((Math.random() - 0.5) * shakeAmp, (Math.random() - 0.5) * shakeAmp);
+  }
+  this.drawBg(now);
+  this.drawRings(now);
+  this.drawBlocks(now);
+  this.drawParticles();
+  this.drawItems();
+  this.drawLasers();
+  this.drawBalls(now);
+  this.drawAimGuide(now);
+  this.drawPaddle(now);
+  this.drawShieldBar();
+  this.drawFloaters(now);
+  this.drawComboPop(now);
+  this.drawBanner(now);
+  this.render();
+};
+/* Pixi 読込（失敗時は bzPixi = null のまま 2D フォールバック） */
+(function bzBootPixi(){
+  if(!window.PWLoadPixi || !window.PWPixi) return;
+  window.PWLoadPixi().then(function(){
+    try{
+      const cv = document.getElementById('pixiCanvas');
+      const st = window.PWPixi.createStage(cv, { background: 0x080818, maxDpr: 2, force: !!window.__bzForcePixi });
+      if(!st) return;
+      bzPixi = new BzPixi(st, cv);
+      bzPixi.onResize();
+      cv.style.display = 'block';
+    }catch(e){ bzPixi = null; }
+  }).catch(function(){ /* Canvas2D のまま */ });
+})();
 
 /* ══════════════ UI ══════════════ */
 /* BEST表示の統一: 出所は localStorage 'blockzushi_best'（{score, stage}）に一本化する。
