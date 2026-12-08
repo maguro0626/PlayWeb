@@ -6,6 +6,8 @@
 <title>にゃんこ小戦争 | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
+<script src="lib/pixi_loader.js"></script>
+<script src="lib/pw_pixi.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { width:100%; height:100%; overflow:hidden; background:#141021; }
@@ -82,6 +84,8 @@
                  border:1px solid rgba(255,205,120,.4); border-radius:9px; padding:4px 9px; min-width:58px; text-align:center; }
   #cvWrap { flex:1 1 auto; position:relative; min-height:0; }
   #cv { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  /* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
+  #pixiCanvas { position:absolute; inset:0; width:100%; height:100%; display:none; pointer-events:none; }
   #battleMsg { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:5; font-size:clamp(17px,4.6vw,26px); font-weight:900;
                color:#ffd76e; text-shadow:0 2px 0 #8a4b12, 0 0 16px rgba(255,150,50,.7); opacity:0; transition:opacity .25s; pointer-events:none;
                white-space:nowrap; }
@@ -249,7 +253,7 @@
       <div class="hpTrack"><div class="hpGhost" id="myCastleGhost"></div><div class="hpFill" id="myCastleFill"></div></div>
     </div>
   </div>
-  <div id="cvWrap"><canvas id="cv"></canvas><div id="battleMsg"></div></div>
+  <div id="cvWrap"><canvas id="cv"></canvas><canvas id="pixiCanvas"></canvas><div id="battleMsg"></div></div>
   <div id="ctrlBar">
     <div id="moneyRow">
       <div id="moneyDisp">💰 0</div>
@@ -698,12 +702,15 @@ function stepEffects(st, dt) {
 
 /* ═══════════════ 描画 ═══════════════ */
 var cv = null, ctx = null, viewW = 0, viewH = 0, DPR = 1;
+/* PixiJS 描画ハンドル（読込成功後に代入。それまでは null で Canvas2D 描画） */
+var mfPixi = null; window.mfPixi = null;
 function fitCanvas() {
   if (!cv) return;
   var r = cv.parentElement.getBoundingClientRect();
   DPR = Math.min(2, window.devicePixelRatio || 1);
   viewW = Math.max(280, r.width); viewH = Math.max(180, r.height);
   cv.width = Math.round(viewW * DPR); cv.height = Math.round(viewH * DPR);
+  if (mfPixi) mfPixi.onResize();
 }
 function ell(x, y, rx, ry, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill(); }
 function circ(x, y, r, color) { ell(x, y, r, r, color); }
@@ -981,6 +988,7 @@ function popTxt(s, x, y, size, color, alpha) {
   ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
 }
 function drawBattle(st, flip) {
+  if (mfPixi) { mfPixi.draw(st, flip); return; }
   if (!ctx) return;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   /* 02 スクリーンシェイク：最初強く収束。大小で揺れ方を変える（小=縦のみ／中=縦横／大=縦横＋跳ね） */
@@ -1115,6 +1123,358 @@ function drawBattle(st, flip) {
     popTxt(viewCombo.n + ' コンボ！', W / 2, 52, Math.round(25 * cscale), '#ffd76e', Math.min(1, (viewCombo.exp - fxNow) / 0.4 + 0.3));
   }
 }
+
+/* ══════════════ PixiJS 描画層（フェーズ2 移行） ══════════════
+   状態・物理・セーブ・マルチ通信は従来どおりで、drawBattle() の中身だけを
+   PixiJS (WebGL) で描く。lib/pixi_loader.js の読込に失敗した環境では
+   mfPixi が null のままとなり、従来の Canvas2D 描画にフォールバックする。
+   ユニット／城は既存の 2D 描画関数（drawCat/drawAnimal/drawCastle）を
+   オフスクリーンへ焼いてテクスチャ化し、スプライトプールで再利用する
+   （毎フレームの生成を避ける）。HPバー・ヒットフラッシュ・残像・
+   エフェクトは Graphics で重ね描きし、ダメージ数字等は Text プール。
+   アニメ（歩行 bob・突進・つぶれ伸び）は既存の状態変数（walkPh /
+   lungeT / popScale / hitT）から導き、描画側に独自タイマーを持たない。
+   2D版 drawBattle 群とは見た目・タイミングを一致させること。 */
+function MfPixi(stage, view) {
+  var P = window.PIXI, PW = window.PWPixi;
+  this.stage = stage; this.view = view;
+  var root = stage.root;
+  function layer() { var c = new P.Container(); root.addChild(c); return c; }
+  function gfx(parent) { var g = new P.Graphics(); (parent || root).addChild(g); return g; }
+  this.skySprite = new P.Sprite(PW.vGradTexture(2, 256, [[0, '#8ec9ee'], [1, '#cfeef7']]));
+  root.addChild(this.skySprite);
+  this.bgG = gfx(root);
+  this.castleLayer = layer();
+  this.castleSprites = [];
+  for (var i = 0; i < 2; i++) {
+    var cs = new P.Sprite(); cs.anchor.set(0.5, 190 / 220); cs.visible = false;
+    this.castleLayer.addChild(cs); this.castleSprites.push(cs);
+  }
+  this.underG = gfx(root);
+  this.unitLayer = layer();
+  this.unitSprites = [];
+  this.overG = gfx(root);
+  this.textLayer = layer();
+  this.textPool = [];
+  this.emojiPool = [];
+  this._ti = 0; this._ei = 0;
+  /* フラッシュ／コンボは 2D 版同様シェイクの影響を受けない層で描く */
+  this.topLayer = new P.Container(); stage.app.stage.addChild(this.topLayer);
+  this.topG = gfx(this.topLayer);
+  this.comboText = PW.text('', { size: 25, fill: 0xffd76e, stroke: 'rgba(40,26,10,0.85)', strokeThickness: 4 });
+  this.comboText.visible = false; this.topLayer.addChild(this.comboText);
+  this._texCache = {};
+}
+/* 既存 2D 描画関数をオフスクリーン ctx へ差し替えてテクスチャに焼く（2倍解像度） */
+MfPixi.prototype._bake = function (key, lw, lh, painter) {
+  if (this._texCache[key]) return this._texCache[key];
+  var P = window.PIXI;
+  var cv2 = document.createElement('canvas'); cv2.width = lw * 2; cv2.height = lh * 2;
+  var g2 = cv2.getContext('2d'); g2.setTransform(2, 0, 0, 2, 0, 0);
+  var oldCtx = ctx; ctx = g2;
+  try { painter(); } catch (e) {}
+  ctx = oldCtx;
+  var t = P.Texture.from(cv2);
+  this._texCache[key] = t;
+  return t;
+};
+MfPixi.prototype._catTexture = function (type, foe) {
+  return this._bake('cat|' + type + '|' + (foe ? 1 : 0), 200, 200, function () {
+    drawCat({ type: type, side: 0, speed: 0, walkPh: 0, lungeT: 0, hitT: 0, bornT: 1, hp: 1, maxHp: 1 }, 100, 150, 1, false, foe);
+  });
+};
+MfPixi.prototype._animalTexture = function (type) {
+  return this._bake('ani|' + type, 200, 200, function () {
+    drawAnimal({ type: type, side: 1, speed: 0, walkPh: 0, lungeT: 0, hitT: 0, bornT: 1, hp: 1, maxHp: 1 }, 100, 150, 1, false);
+  });
+};
+MfPixi.prototype._castleTexture = function (side, cracked) {
+  return this._bake('castle|' + side + '|' + (cracked ? 1 : 0), 180, 220, function () {
+    drawCastle(90, 190, 1, side, side === 1, cracked ? 0.3 : 1, false);
+  });
+};
+MfPixi.prototype.onResize = function () {
+  if (!viewW || !viewH) return;
+  this.stage.resize(viewW, viewH);
+  this.view.style.width = viewW + 'px'; this.view.style.height = viewH + 'px';
+};
+MfPixi.prototype.render = function () { this.stage.render(); };
+MfPixi.prototype._getText = function () {
+  var PW = window.PWPixi;
+  var tx = this.textPool[this._ti];
+  if (!tx) { tx = PW.text('', {}); this.textLayer.addChild(tx); this.textPool[this._ti] = tx; }
+  this._ti++;
+  tx.visible = true;
+  return tx;
+};
+MfPixi.prototype._getEmoji = function () {
+  var PW = window.PWPixi;
+  var tx = this.emojiPool[this._ei];
+  if (!tx) { tx = PW.text('', { stroke: null, strokeThickness: 0 }); this.textLayer.addChild(tx); this.emojiPool[this._ei] = tx; }
+  this._ei++;
+  tx.visible = true;
+  return tx;
+};
+/* 2D版 popTxt 相当：暗色の影付きポップ文字 */
+MfPixi.prototype._popText = function (s, x, y, size, fillCss, alpha) {
+  var PW = window.PWPixi;
+  var tx = this._getText();
+  tx.text = String(s);
+  tx.style.fontSize = size;
+  tx.style.fill = PW.int(fillCss);
+  tx.style.stroke = 'rgba(40,26,10,0.85)';
+  tx.style.strokeThickness = Math.max(2, size * 0.22);
+  tx.position.set(x, y);
+  tx.alpha = Math.max(0, Math.min(1, alpha));
+  tx.scale.set(1, 1);
+};
+MfPixi.prototype._emoji = function (s, x, y, size, alpha) {
+  var tx = this._getEmoji();
+  tx.text = String(s);
+  tx.style.fontSize = size;
+  tx.position.set(x, y);
+  tx.alpha = Math.max(0, Math.min(1, alpha));
+  tx.scale.set(1, 1);
+};
+function mfAnimalBig(t) { return t === 'bossTanuki' ? 2.0 : t === 'bossKame' ? 2.2 : t === 'bossCrow' ? 1.8 : 1.0; }
+MfPixi.prototype.draw = function (st, flip) {
+  var PW = window.PWPixi;
+  var W = viewW, H = viewH;
+  /* レイアウト確定後に #cvWrap の実寸がずれる場合（ヘッダー高さの後追い
+     調整等）に備え、親要素の実寸へ毎フレーム追随する */
+  var pr = this.view.parentElement ? this.view.parentElement.getBoundingClientRect() : null;
+  if (pr && pr.width > 0 && pr.height > 0) {
+    W = Math.max(280, pr.width); H = Math.max(180, pr.height);
+    if (Math.abs(this.stage.w - W) > 1 || Math.abs(this.stage.h - H) > 1) {
+      this.stage.resize(W, H);
+      this.view.style.width = W + 'px'; this.view.style.height = H + 'px';
+    }
+  }
+  if (!W || !H) return;
+  var root = this.stage.root;
+  /* 02 スクリーンシェイク（2D版と同式：最初強く収束） */
+  var sox = 0, soy = 0;
+  if (JUICE.shakeT > 0) {
+    var sf = Math.max(0, JUICE.shakeT / Math.max(0.001, JUICE.shakeDur));
+    var samp = JUICE.shakeAmp * sf * sf;
+    soy = (Math.random() * 2 - 1) * samp;
+    if (JUICE.shakeMode !== 's') { sox = (Math.random() * 2 - 1) * samp; soy *= 0.7; }
+    if (JUICE.shakeMode === 'l' && Math.random() < 0.3) sox += (Math.random() < 0.5 ? -1 : 1) * samp * 0.7;
+  }
+  root.position.set(sox, soy);
+  var gy = H * 0.78;
+  /* 空（グラデーションスプライト） */
+  this.skySprite.position.set(0, 0);
+  this.skySprite.width = W; this.skySprite.height = gy + 2;
+  var g = this.bgG; g.clear();
+  var ci, cx, cy;
+  var ct = (st ? st.t : 0) * 6;
+  g.beginFill(0xffffff, 0.85);
+  for (ci = 0; ci < 4; ci++) {
+    cx = ((ci * 340 + ct * (0.4 + ci * 0.13)) % (W + 160)) - 80; cy = 22 + ci * 17;
+    g.drawEllipse(cx, cy, 30, 10); g.drawEllipse(cx + 18, cy + 3, 22, 8);
+  }
+  g.endFill();
+  g.beginFill(0x93cc74, 1); g.drawEllipse(W * 0.2, gy + 4, W * 0.24, 26); g.endFill();
+  g.beginFill(0x8ec56c, 1); g.drawEllipse(W * 0.82, gy + 4, W * 0.26, 30); g.endFill();
+  g.beginFill(0x79b657, 1); g.drawRect(0, gy, W, H - gy); g.endFill();
+  g.beginFill(0x5d9440, 1); g.drawRect(0, gy, W, 4); g.endFill();
+  g.beginFill(0xffffff, 0.16);
+  for (var gx = 0; gx < W; gx += 46) g.drawRect(gx, gy + 12 + (gx % 3) * 6, 16, 3);
+  g.endFill();
+  var ug = this.underG; ug.clear();
+  var og = this.overG; og.clear();
+  this._ti = 0; this._ei = 0;
+  if (!st) {
+    for (var hi = 0; hi < this.castleSprites.length; hi++) this.castleSprites[hi].visible = false;
+    for (var hj = 0; hj < this.unitSprites.length; hj++) this.unitSprites[hj].visible = false;
+    this._finishDraw(W, H);
+    return;
+  }
+  var sc = W / FIELD_W;
+  var unitSc = Math.max(0.55, Math.min(1.25, W / 900));
+  function X(wx) { return flip ? (FIELD_W - wx) * sc : wx * sc; }
+  /* 城 */
+  var shake0 = st.effects.some(function (e) { return e.k === 'chit' && e.side === 0; });
+  var shake1 = st.effects.some(function (e) { return e.k === 'chit' && e.side === 1; });
+  var castleInfo = [
+    { sx: X(flip ? 55 : FIELD_W - 55), side: 0, frac: st.castle[flip ? 1 : 0] / st.castleMax[flip ? 1 : 0], shake: flip ? shake1 : shake0 },
+    { sx: X(flip ? FIELD_W - 55 : 55), side: 1, frac: st.castle[flip ? 0 : 1] / st.castleMax[flip ? 0 : 1], shake: flip ? shake0 : shake1 }
+  ];
+  for (var cii = 0; cii < 2; cii++) {
+    var cinfo = castleInfo[cii], csp = this.castleSprites[cii];
+    csp.visible = true;
+    csp.texture = this._castleTexture(cinfo.side, cinfo.frac < 0.45);
+    csp.position.set(cinfo.sx + (cinfo.shake ? (Math.random() - 0.5) * 4 : 0), gy);
+    csp.scale.set(unitSc / 2, unitSc / 2);
+  }
+  /* ユニット（ボスを手前に：2D版と同じソート） */
+  var mySide = flip ? 1 : 0;
+  var sorted = st.units.slice().sort(function (a, b) { return (a.boss ? 1 : 0) - (b.boss ? 1 : 0); });
+  var ui = 0;
+  for (var si = 0; si < sorted.length; si++) {
+    var u = sorted[si];
+    var sx = X(u.x);
+    var facingRight = (u.side === 0) === !!flip;
+    var flipP = !facingRight;
+    var isCat = !u.enemy;
+    var sizeF = isCat ? (CAT_STYLE[u.type] || CAT_STYLE.mofu).size : mfAnimalBig(u.type);
+    var S = unitSc * sizeF;
+    var flyY = 0;
+    if (u.type === 'crow' || u.type === 'bossCrow') flyY = -34 * S + Math.sin((u.walkPh || 0) * 1.7) * 4 * S;
+    /* 10 残像（俊足のみ・スプライトの下層に Graphics で） */
+    if ((u.speed || 0) >= 95) {
+      var mvDir = (u.side === 0 ? -1 : 1) * (flipP ? -1 : 1);
+      if (isCat) {
+        var bodyC = PW.int((CAT_STYLE[u.type] || CAT_STYLE.mofu).body);
+        ug.beginFill(bodyC, 0.10); ug.drawEllipse(sx - mvDir * 13, gy - 16 * S, 23 * S, 17 * S); ug.endFill();
+        ug.beginFill(bodyC, 0.06); ug.drawEllipse(sx - mvDir * 26, gy - 16 * S, 23 * S, 17 * S); ug.endFill();
+      } else {
+        ug.beginFill(0x2b2b33, 0.12); ug.drawEllipse(sx - mvDir * 12, gy + flyY - 14 * S, 17 * S, 10 * S); ug.endFill();
+      }
+    }
+    var bob = Math.sin(u.walkPh || 0) * (isCat ? 2.2 : 2) * S;
+    var lunge = (u.lungeT > 0 ? Math.sin((0.18 - u.lungeT) / 0.18 * Math.PI) * (isCat ? 10 : 9) : 0) * (flipP ? -1 : 1);
+    var ps = popScale(u);
+    var sp = this.unitSprites[ui];
+    if (!sp) {
+      sp = new window.PIXI.Sprite(); sp.anchor.set(0.5, 0.75);
+      this.unitLayer.addChild(sp); this.unitSprites[ui] = sp;
+    }
+    ui++;
+    sp.visible = true;
+    sp.texture = isCat ? this._catTexture(u.type, u.side !== mySide) : this._animalTexture(u.type);
+    sp.position.set(sx + lunge, gy + bob * 0.3 + flyY);
+    sp.scale.set(unitSc * ps[0] / 2 * (flipP ? -1 : 1), unitSc * ps[1] / 2);
+    /* ヒットフラッシュ（白い楕円の重ね描き） */
+    if (u.hitT > 0) {
+      og.beginFill(0xffffff, Math.min(0.85, u.hitT * 6.5));
+      if (isCat) og.drawEllipse(sx + lunge + 2 * S, gy + bob * 0.3 - 22 * S, 26 * S, 24 * S);
+      else og.drawEllipse(sx + lunge, gy + bob * 0.3 + flyY - 18 * S, 26 * S, 22 * S);
+      og.endFill();
+    }
+    /* HPバー（12：ゴーストが遅れて追う） */
+    if (u.hp < u.maxHp) {
+      var bw = (isCat ? 44 * S : 46 * S);
+      var by = isCat ? gy - 62 * S : gy - 66 * S + flyY;
+      og.beginFill(0x000000, 0.5); og.drawRect(sx - bw / 2, by, bw, 5); og.endFill();
+      if (u.hpGhost !== undefined && u.hpGhost > u.hp) {
+        og.beginFill(0xff6e6e, 0.9); og.drawRect(sx - bw / 2, by, bw * Math.max(0, u.hpGhost / u.maxHp), 5); og.endFill();
+      }
+      og.beginFill(isCat ? (u.side === 0 ? 0x6fe36f : 0xff7a59) : (u.boss ? 0xff4d6d : 0xff7a59), 1);
+      og.drawRect(sx - bw / 2, by, bw * Math.max(0, u.hp / u.maxHp), 5); og.endFill();
+    }
+  }
+  for (var ui2 = ui; ui2 < this.unitSprites.length; ui2++) this.unitSprites[ui2].visible = false;
+  /* 08 チャージ完了：自城の上にキラキラ */
+  if (st.cannon) {
+    var cpos = [X(flip ? 55 : FIELD_W - 55), X(flip ? FIELD_W - 55 : 55)];
+    for (var cs2 = 0; cs2 < 2; cs2++) {
+      var cside = flip ? (cs2 === 0 ? 1 : 0) : cs2;
+      if ((st.cannon[cside] || 0) >= CANNON_CHARGE) {
+        for (var spk = 0; spk < 3; spk++) {
+          var spx = cpos[cs2] + Math.sin(st.t * 3.1 + spk * 2.1 + cside) * 34;
+          var spy = gy - 138 + Math.cos(st.t * 2.3 + spk * 1.7) * 9;
+          this._popText('✨', spx, spy, 13, '#ffe9a0', 0.75 + 0.25 * Math.sin(st.t * 5 + spk));
+        }
+      }
+    }
+  }
+  /* コインの吸い込み先（2D版と同じ実位置計算） */
+  var coinTx = W * 0.18, coinTy = H + 18;
+  try {
+    var cvr = cv.getBoundingClientRect(), mel = document.getElementById('moneyDisp');
+    if (cvr && mel) { var mr = mel.getBoundingClientRect(); if (mr.width) { coinTx = mr.left + mr.width / 2 - cvr.left; coinTy = mr.top + mr.height / 2 - cvr.top; } }
+  } catch (e2) {}
+  /* エフェクト */
+  for (var ei = 0; ei < st.effects.length; ei++) {
+    var e = st.effects[ei];
+    var esx = X(e.x), a = Math.max(0, e.t / e.max), p = 1 - a;
+    var k, an;
+    if (e.k === 'hit') {
+      for (k = 0; k < 6; k++) {
+        an = k / 6 * Math.PI * 2 + e.x;
+        og.lineStyle(2.4, k % 2 ? 0x603e1c : 0xfff0aa, a);
+        og.moveTo(esx + Math.cos(an) * 4, gy - 34 + Math.sin(an) * 4);
+        og.lineTo(esx + Math.cos(an) * (12 + p * 9), gy - 34 + Math.sin(an) * (12 + p * 9));
+      }
+      og.lineStyle(0);
+      if (a > 0.55) { og.lineStyle(1.6, 0xffffff, (a - 0.55) * 1.6); og.drawCircle(esx, gy - 34, (1 - a) * 26 + 4); og.lineStyle(0); }
+    } else if (e.k === 'die') {
+      var nSh = e.boss ? 14 : 8;
+      for (k = 0; k < nSh; k++) {
+        var sa = prand(e.seed, k) * Math.PI * 2, sd = (24 + prand(e.seed, k + 40) * 34) * p;
+        var shx = esx + Math.cos(sa) * sd, shy = gy - 24 + Math.sin(sa) * sd * 0.7 + p * p * 16;
+        var shs = Math.max(0.8, (e.boss ? 5 : 3.6) * (1 - p * 0.5));
+        og.beginFill(k % 3 === 0 ? 0x6b543a : (k % 3 === 1 ? 0xfff3b0 : 0xffb340), a);
+        og.drawCircle(shx, shy, shs); og.endFill();
+      }
+      og.lineStyle(2, 0xffffff, a * 0.8); og.drawCircle(esx, gy - 24, p * (e.boss ? 40 : 22) + 3); og.lineStyle(0);
+      og.beginFill(0xffffff, a * 0.55); og.drawCircle(esx, gy - 20 - p * 12, 10 * a + 3); og.endFill();
+      if (e.boss) this._emoji('💥', esx, gy - 52 - p * 16, 26, 1);
+    } else if (e.k === 'dust') {
+      for (k = 0; k < 5; k++) {
+        var dxx = esx + (prand(e.seed, k + 90) - 0.5) * 44 * (0.4 + p), dyy = gy - 3 - prand(e.seed, k + 70) * 7 * p;
+        og.beginFill(k % 2 ? 0xd6c096 : 0x8c7450, a * (k % 2 ? 0.75 : 0.7));
+        og.drawEllipse(dxx, dyy, 5 + p * 8, 3 + p * 4); og.endFill();
+      }
+    } else if (e.k === 'dmg') {
+      var dy = e.castle ? gy - 148 - p * 26 : gy - 76 - p * 30 - prand(e.seed, 6) * 10;
+      this._popText(String(e.dmg), esx + (prand(e.seed, 5) - 0.5) * 20, dy, e.big ? 22 : 14,
+        e.castle ? '#ffb340' : (e.big ? '#ffd76e' : (e.side === mySide ? '#ff9a86' : '#fff3c4')), e.t < 0.22 ? e.t / 0.22 : 1);
+    } else if (e.k === 'coin') {
+      var ce = p * p;
+      var qx = (1 - ce) * (1 - ce) * esx + 2 * (1 - ce) * ce * ((esx + coinTx) / 2) + ce * ce * coinTx;
+      var qy = (1 - ce) * (1 - ce) * (gy - 36) + 2 * (1 - ce) * ce * (Math.min(gy - 36, coinTy) - 78) + ce * ce * coinTy;
+      this._emoji('💰', qx, qy, 16, 1);
+    } else if (e.k === 'chit') {
+      this._emoji('💥', esx, gy - 120, 20, 1);
+    } else if (e.k === 'cannon') {
+      og.lineStyle(5, 0xffaa3c, a); og.drawCircle(esx, gy - 46, p * 130 + 18); og.lineStyle(0);
+      for (k = 0; k < 6; k++) {
+        og.beginFill(0x5a5460, a * 0.5);
+        og.drawCircle(esx + (prand(e.seed, k + 20) - 0.5) * 90, gy - 52 - p * 34 - prand(e.seed, k + 30) * 16, 8 + p * 10);
+        og.endFill();
+      }
+      this._emoji('🐾', esx, gy - 58 - p * 22, 40, 1);
+    }
+  }
+  this._finishDraw(W, H);
+};
+MfPixi.prototype._finishDraw = function (W, H) {
+  for (var i = this._ti; i < this.textPool.length; i++) this.textPool[i].visible = false;
+  for (var j = this._ei; j < this.emojiPool.length; j++) this.emojiPool[j].visible = false;
+  var tg = this.topG; tg.clear();
+  if (JUICE.flashT > 0) {
+    tg.beginFill(0xffffff, 0.55 * Math.max(0, JUICE.flashT / Math.max(0.001, JUICE.flashMax)));
+    tg.drawRect(0, 0, W, H); tg.endFill();
+  }
+  var ctx2 = this.comboText;
+  if (typeof viewCombo !== 'undefined' && viewCombo.n >= 3 && fxNow < viewCombo.exp) {
+    var csc = 1 + 0.35 * Math.max(0, 1 - (fxNow - viewCombo.popT) / 0.18);
+    ctx2.visible = true;
+    ctx2.text = viewCombo.n + ' コンボ！';
+    ctx2.style.fontSize = Math.round(25 * csc);
+    ctx2.position.set(W / 2, 52);
+    ctx2.alpha = Math.min(1, (viewCombo.exp - fxNow) / 0.4 + 0.3);
+  } else ctx2.visible = false;
+  this.render();
+};
+/* Pixi 読込（失敗時は mfPixi = null のまま 2D フォールバック） */
+(function mfBootPixi() {
+  if (!window.PWLoadPixi || !window.PWPixi) return;
+  window.PWLoadPixi().then(function () {
+    try {
+      var pcv = document.getElementById('pixiCanvas');
+      var st = window.PWPixi.createStage(pcv, { background: 0x8ec9ee, maxDpr: 2, force: !!window.__mfForcePixi });
+      if (!st) return;
+      mfPixi = new MfPixi(st, pcv);
+      window.mfPixi = mfPixi;
+      mfPixi.onResize();
+      pcv.style.display = 'block';
+    } catch (e) { mfPixi = null; window.mfPixi = null; }
+  }).catch(function () { /* Canvas2D のまま */ });
+})();
 
 /* ═══════════════ SFX（WebAudio 簡易シンセ） ═══════════════ */
 var AC = null;
@@ -1737,6 +2097,7 @@ window.__mofu = {
   lvMult: lvMult, upCost: upCost, FIELD_W: FIELD_W, SAVE_KEY: SAVE_KEY,
   NET: NET, hostCreateRoom: hostCreateRoom, guestJoin: guestJoin, handleNetData: handleNetData,
   makeSnapshot: makeSnapshot, applySnapshot: applySnapshot, drainEvents: drainEvents,
+  getPixi: function () { return mfPixi; },
   isDone: function () { return battleDone; },
   getBattle: function () { return battle; }, getSave: function () { return save; },
   getUiMode: function () { return uiMode; }

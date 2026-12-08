@@ -6,6 +6,8 @@
 <title>TETRIS - PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
+<script src="lib/pixi_loader.js"></script>
+<script src="lib/pw_pixi.js"></script>
 <style>
   :root{
     --bg:#070812; --panel:rgba(255,255,255,.05); --line:rgba(255,255,255,.09);
@@ -30,7 +32,11 @@
   .hbtn:active{transform:scale(.96)}
   main{display:flex;gap:16px;align-items:flex-start;justify-content:center;padding:10px 12px 20px;width:100%;max-width:860px}
   .side{display:flex;flex-direction:column;gap:12px;width:128px}
-  .box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px;backdrop-filter:blur(8px)}
+  .box{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px;backdrop-filter:blur(8px)}
+  /* PixiJS 描画用（各2Dキャンバスの上に重ねる。入力は下の2Dキャンバス側が受ける） */
+  .tt-pixi{position:absolute;pointer-events:none;display:none;box-shadow:none}
+  #ttPixiBoard{border-radius:8px}
+  #ttPixiOpp{border-radius:6px}
   .box h3{font-size:11px;letter-spacing:.25em;color:var(--sub);text-align:center;margin-bottom:6px;font-weight:700}
   .box canvas{display:block;margin:0 auto}
   .stat{text-align:center}
@@ -589,6 +595,7 @@ function lighten(h,amt){ const [r,g,b]=hexRgb(h); return `rgb(${Math.min(255,r+a
 function darken(h,amt){ const [r,g,b]=hexRgb(h); return `rgb(${Math.max(0,r-amt)},${Math.max(0,g-amt)},${Math.max(0,b-amt)})`; }
 
 function draw(){
+  if(window.ttPixi && ttPixi.st.board){ ttPixi.drawBoard(); return; }
   bctx.setTransform(1,0,0,1,0,0);
   bctx.clearRect(0,0,board.width,board.height);
   bctx.setTransform(boardScale,0,0,boardScale,0,0);
@@ -698,6 +705,7 @@ function drawMini(canvas, type, dy=0){
   for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++) if(s[r][c]) drawBlock(ctx, ox+c*size, oy+r*size, size, COLORS[type], canHold||canvas.id==='next' ? 1 : 0.35);
 }
 function drawSide(){
+  if(window.ttPixi && ttPixi.st.hold && ttPixi.st.next){ ttPixi.drawSide(); return; }
   drawMini($('hold'), holdPiece);
   const nctx = $('next').getContext('2d');
   nctx.clearRect(0,0,104,264);
@@ -926,6 +934,12 @@ function sendBoard(){
   sendOnline({t:'board', cells, score, lines});
 }
 function drawOpp(){
+  if(window.ttPixi && ttPixi.st.opp){
+    ttPixi.drawOpp();
+    $('oppScore').textContent = oppScore.toLocaleString();
+    $('oppLines').textContent = oppLines;
+    return;
+  }
   const cv = $('oppBoard'), ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, cv.width, cv.height);
   const s = 10;
@@ -1280,6 +1294,292 @@ function fitBoard(){
 }
 window.addEventListener('resize', fitBoard);
 window.addEventListener('load', fitBoard);
+
+/* ══════════════ PixiJS 描画層（フェーズ2 移行） ══════════════
+   状態・ルール・セーブ・マルチ通信は従来どおりで、draw()/drawSide()/drawOpp()
+   の中身だけを PixiJS (WebGL) で描く。キャンバスは4面（盤面/HOLD/NEXT/相手盤）
+   それぞれにオーバーレイ＋ステージを持ち、ハンドルは ttPixi に集約する。
+   lib/pixi_loader.js の読込に失敗した環境では ttPixi が null のままとなり、
+   従来の Canvas2D 描画にフォールバックする。2D版と見た目・タイミングを
+   一致させること（スクショ比較で検証）。 */
+var ttPixi = null;
+function TtPixi(){
+  const P = window.PIXI, PW = window.PWPixi;
+  this.st = { board: null, hold: null, next: null, opp: null };
+  this.surf = {};
+  const defs = [
+    { key: 'board', id2d: 'board', pixiId: 'ttPixiBoard', lw: 300, lh: 600, bg: 0x0a0c1d },
+    { key: 'hold',  id2d: 'hold',  pixiId: 'ttPixiHold',  lw: 104, lh: 64,  bg: null },
+    { key: 'next',  id2d: 'next',  pixiId: 'ttPixiNext',  lw: 104, lh: 264, bg: null },
+    { key: 'opp',   id2d: 'oppBoard', pixiId: 'ttPixiOpp', lw: 100, lh: 200, bg: 0x0a0c1d }
+  ];
+  for(const d of defs){
+    const cv2d = document.getElementById(d.id2d);
+    if(!cv2d || !cv2d.parentElement) continue;
+    const cv = document.createElement('canvas');
+    cv.id = d.pixiId; cv.className = 'tt-pixi';
+    cv2d.parentElement.appendChild(cv);
+    if(d.bg == null){
+      /* 透明背景が要る面（HOLD/NEXT）は、先に alpha:true で WebGL コンテキストを
+         作っておく。createStage の Application は alpha 指定を持たず、後から
+         renderer.backgroundAlpha=0 にしてもコンテキスト自体が不透明で
+         透明ピクセルが黒く合成されてしまうため（実測で確認済み）。 */
+      try{ cv.getContext('webgl', { alpha: true, antialias: !PW.isSoftwareGL(), stencil: true, depth: true, powerPreference: 'high-performance' }); }catch(e){}
+    }
+    const st = PW.createStage(cv, { background: d.bg != null ? d.bg : 0x000000, maxDpr: 2, force: !!window.__ttForcePixi });
+    if(!st){ cv.remove(); continue; }
+    if(d.bg == null){ try{ st.app.renderer.backgroundAlpha = 0; }catch(e){} }
+    st.resize(d.lw, d.lh);
+    this.st[d.key] = st;
+    this.surf[d.key] = { cv2d, cv, stage: st, lw: d.lw, lh: d.lh, w: 0, h: 0, x: -1, y: -1 };
+    cv.style.display = 'block';
+  }
+  if(!this.st.board) return; /* 盤面が作れなければ全体を 2D フォールバックにする */
+  const root = this.st.board.root;
+  this.boardGridG = this.st.board.graphics(root);
+  this.boardCellLayer = this.st.board.layer();
+  this.boardFxG = this.st.board.graphics(root);
+  this.boardSprites = [];
+  this.curSprites = [];
+  this.popPool = [];
+  this.holdSprites = [];
+  this.nextSprites = [];
+  this.holdLayer = this.st.hold ? this.st.hold.layer() : null;
+  this.nextLayer = this.st.next ? this.st.next.layer() : null;
+  this.oppG = this.st.opp ? this.st.opp.graphics(this.st.opp.root) : null;
+}
+TtPixi.prototype._blockTexture = function(type){
+  const PW = window.PWPixi;
+  const color = COLORS[type] || '#888888';
+  const S = 60; /* CELL=30 の2倍解像度で焼く */
+  return PW.canvasTex('ttblk|' + type, S, S, (g) => {
+    const size = S, x = 0, y = 0, r = size * 0.18;
+    const grad = g.createLinearGradient(x, y, x, y + size);
+    grad.addColorStop(0, lighten(color, 45)); grad.addColorStop(0.45, color); grad.addColorStop(1, darken(color, 38));
+    g.fillStyle = grad;
+    roundRect(g, x + 2, y + 2, size - 4, size - 4, r); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.35)';
+    roundRect(g, x + size * 0.14, y + size * 0.1, size * 0.72, size * 0.26, r * 0.7); g.fill();
+    g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 2;
+    roundRect(g, x + 2, y + 2, size - 4, size - 4, r); g.stroke();
+  });
+};
+TtPixi.prototype._sprite = function(pool, i, layer){
+  const P = window.PIXI;
+  let sp = pool[i];
+  if(!sp){ sp = new P.Sprite(); layer.addChild(sp); pool[i] = sp; }
+  sp.visible = true;
+  return sp;
+};
+TtPixi.prototype._sync = function(key){
+  const s = this.surf[key]; if(!s) return;
+  const r = s.cv2d.getBoundingClientRect();
+  const x = s.cv2d.offsetLeft, y = s.cv2d.offsetTop;
+  if(Math.abs(r.width - s.w) > 0.5 || Math.abs(r.height - s.h) > 0.5 || x !== s.x || y !== s.y){
+    s.w = r.width; s.h = r.height; s.x = x; s.y = y;
+    s.cv.style.left = x + 'px'; s.cv.style.top = y + 'px';
+    s.cv.style.width = r.width + 'px'; s.cv.style.height = r.height + 'px';
+  }
+};
+TtPixi.prototype.syncAll = function(){ for(const k in this.surf) this._sync(k); };
+TtPixi.prototype.drawBoard = function(){
+  const PW = window.PWPixi;
+  this._sync('board');
+  const stage = this.st.board, root = stage.root;
+  const g = this.boardGridG, fx = this.boardFxG;
+  g.clear(); fx.clear();
+  root.position.set(0, 0);
+  if(shake > 0.2){ root.position.set((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake); shake *= 0.86; } else shake = 0;
+  /* グリッド */
+  g.lineStyle(1, 0xffffff, 0.05);
+  for(let x = 1; x < COLS; x++){ g.moveTo(x * CELL + 0.5, 0); g.lineTo(x * CELL + 0.5, ROWS * CELL); }
+  for(let y = 1; y < ROWS; y++){ g.moveTo(0, y * CELL + 0.5); g.lineTo(COLS * CELL, y * CELL + 0.5); }
+  g.lineStyle(0);
+  /* 固定ブロック */
+  const sqSet = squashT > 0 ? new Set(lockedCells.map(o => o.x + ',' + o.y)) : null;
+  const sqK = squashT > 0 ? squashT / SQUASH_DUR : 0;
+  let bi = 0;
+  for(let r = 0; r < ROWS; r++) for(let c = 0; c < COLS; c++){
+    const v = grid && grid[r][c];
+    if(!v) continue;
+    let alpha = 1;
+    if(clearAnim && clearAnim.rows.includes(r)){
+      alpha = clearAnim.t < 0 ? 1 : 0.35 + 0.65 * Math.abs(Math.sin(clearAnim.t * 22));
+    }
+    const sp = this._sprite(this.boardSprites, bi++, this.boardCellLayer);
+    sp.texture = this._blockTexture(v);
+    if(sqSet && sqSet.has(c + ',' + r)){
+      sp.anchor.set(0.5, 1);
+      sp.position.set(c * CELL + CELL / 2, (r + 1) * CELL);
+      sp.width = CELL * (1 + 0.14 * sqK); sp.height = CELL * (1 - 0.20 * sqK);
+    } else {
+      sp.anchor.set(0, 0);
+      sp.position.set(c * CELL, r * CELL);
+      sp.width = CELL; sp.height = CELL;
+    }
+    sp.alpha = alpha;
+    if(clearAnim && clearAnim.t < 0 && clearAnim.rows.includes(r)){
+      fx.beginFill(0xffffff, 0.85); fx.drawRect(c * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2); fx.endFill();
+    }
+  }
+  for(let i = bi; i < this.boardSprites.length; i++) this.boardSprites[i].visible = false;
+  /* 10 ハードドロップ残像 */
+  trails.forEach(tr => {
+    const a = 0.16 * Math.max(0, 1 - tr.t / tr.life);
+    if(a <= 0) return;
+    const yTop = Math.min(tr.y0, tr.y1), yBot = Math.max(tr.y0, tr.y1);
+    fx.beginFill(PW.int(COLORS[tr.type]), a);
+    fx.drawRoundedRect(tr.x * CELL + 3, yTop * CELL + 3, CELL - 6, (yBot - yTop + 1) * CELL - 6, 5);
+    fx.endFill();
+  });
+  let ci = 0;
+  if(cur && state !== 'over'){
+    const gy = ghostY();
+    const s = cur.shape;
+    /* ゴースト */
+    for(let r = 0; r < s.length; r++) for(let c = 0; c < s[r].length; c++){
+      if(!s[r][c] || gy + r < 0) continue;
+      fx.beginFill(PW.int(COLORS[cur.type]), 0.18);
+      fx.drawRoundedRect((cur.x + c) * CELL + 2, (gy + r) * CELL + 2, CELL - 4, CELL - 4, 5);
+      fx.endFill();
+      fx.lineStyle(1.5, PW.int(COLORS[cur.type]), 0.5);
+      fx.drawRect((cur.x + c) * CELL + 2, (gy + r) * CELL + 2, CELL - 4, CELL - 4);
+      fx.lineStyle(0);
+    }
+    /* 本体（ロック進行で点滅） */
+    let alpha = 1;
+    if(collides(cur, cur.x, cur.y + 1) && lockTimer > 320) alpha = 0.72 + 0.28 * Math.sin(performance.now() / 40);
+    for(let r = 0; r < s.length; r++) for(let c = 0; c < s[r].length; c++){
+      if(!s[r][c] || cur.y + r < 0) continue;
+      const sp = this._sprite(this.curSprites, ci++, this.boardCellLayer);
+      sp.texture = this._blockTexture(cur.type);
+      sp.anchor.set(0, 0);
+      sp.position.set((cur.x + c) * CELL, (cur.y + r) * CELL);
+      sp.width = CELL; sp.height = CELL; sp.alpha = alpha;
+    }
+  }
+  for(let i = ci; i < this.curSprites.length; i++) this.curSprites[i].visible = false;
+  /* 07 ハードドロップ着地フラッシュ */
+  if(landFlash){
+    const a = 0.5 * Math.max(0, landFlash.t / 0.14);
+    fx.beginFill(0xffffff, a);
+    landFlash.cells.forEach(cell => { fx.drawRect(cell.x * CELL + 2, cell.y * CELL + 2, CELL - 4, CELL - 4); });
+    fx.endFill();
+  }
+  /* パーティクル */
+  particles.forEach(p => {
+    const cc = PW.color(p.col);
+    fx.beginFill(cc.c, Math.max(0, 1 - p.t / p.life) * cc.a);
+    fx.drawCircle(p.x, p.y, p.size);
+    fx.endFill();
+  });
+  /* 09 スコア吸い込みの粒 */
+  flies.forEach(f => {
+    if(f.t < 0) return;
+    const k = Math.min(1, f.t / f.dur), e = k * k * (3 - 2 * k);
+    const cx = (f.x0 + f.x1) / 2, cy = Math.min(f.y0, f.y1) - 60;
+    const x = (1 - e) * (1 - e) * f.x0 + 2 * (1 - e) * e * cx + e * e * f.x1;
+    const y = (1 - e) * (1 - e) * f.y0 + 2 * (1 - e) * e * cy + e * e * f.y1;
+    fx.beginFill(PW.int(f.col), 0.25); fx.drawCircle(x, y, (3.4 - 1.4 * k) * 2); fx.endFill();
+    fx.beginFill(PW.int(f.col), 0.95); fx.drawCircle(x, y, 3.4 - 1.4 * k); fx.endFill();
+  });
+  /* 05/06 スコアポップ・コンボポップ */
+  let pi = 0;
+  pops.forEach(p => {
+    const PW2 = window.PWPixi;
+    let tx = this.popPool[pi];
+    if(!tx){ tx = PW2.text('', {}); tx.style.stroke = 'rgba(5,6,18,0.75)'; root.addChild(tx); this.popPool[pi] = tx; }
+    pi++;
+    const k = p.t / p.life;
+    const scale = p.t < 0.14 ? 0.6 + (p.t / 0.14) * 0.55 : 1.15 - 0.15 * Math.min(1, (p.t - 0.14) / 0.2);
+    tx.visible = true;
+    tx.text = p.text;
+    if(tx._ttSize !== p.size){ tx.style.fontSize = p.size; tx._ttSize = p.size; }
+    tx.style.fill = PW.int(p.col);
+    tx.position.set(p.x, p.y - 26 * k);
+    tx.scale.set(scale, scale);
+    tx.alpha = k < 0.7 ? 1 : 1 - (k - 0.7) / 0.3;
+  });
+  for(let i = pi; i < this.popPool.length; i++) this.popPool[i].visible = false;
+  stage.render();
+};
+TtPixi.prototype._drawMiniCells = function(pool, layer, type, size, ox, oy, alpha){
+  let i = 0;
+  if(type){
+    const s = SHAPES[type];
+    for(let r = 0; r < s.length; r++) for(let c = 0; c < s[r].length; c++){
+      if(!s[r][c]) continue;
+      const sp = this._sprite(pool, i++, layer);
+      sp.texture = this._blockTexture(type);
+      sp.anchor.set(0, 0);
+      sp.position.set(ox + c * size, oy + r * size);
+      sp.width = size; sp.height = size; sp.alpha = alpha;
+    }
+  }
+  for(let j = i; j < pool.length; j++) pool[j].visible = false;
+};
+TtPixi.prototype.drawSide = function(){
+  this._sync('hold'); this._sync('next');
+  /* HOLD（drawMini と同配置・使用不可時は alpha 0.35） */
+  if(this.st.hold){
+    let ox = 0, oy = 0;
+    if(holdPiece){
+      const s = SHAPES[holdPiece], size = 22;
+      ox = (104 - s[0].length * size) / 2; oy = (64 - s.length * size) / 2;
+    }
+    this._drawMiniCells(this.holdSprites, this.holdLayer, holdPiece, 22, ox, oy, canHold ? 1 : 0.35);
+    this.st.hold.render();
+  }
+  /* NEXT（drawSide の 2D 版と同配置: 5個・52px 間隔・size 20） */
+  if(this.st.next){
+    let idx = 0;
+    for(let i = 0; i < 5; i++){
+      const t = queue[i]; if(!t) continue;
+      const s = SHAPES[t], size = 20, w = s[0].length * size, h = s.length * size;
+      const ox = (104 - w) / 2, oy = i * 52 + (52 - h) / 2;
+      for(let r = 0; r < s.length; r++) for(let c = 0; c < s[r].length; c++){
+        if(!s[r][c]) continue;
+        const sp = this._sprite(this.nextSprites, idx++, this.nextLayer);
+        sp.texture = this._blockTexture(t);
+        sp.anchor.set(0, 0);
+        sp.position.set(ox + c * size, oy + r * size);
+        sp.width = size; sp.height = size; sp.alpha = 1;
+      }
+    }
+    for(let j = idx; j < this.nextSprites.length; j++) this.nextSprites[j].visible = false;
+    this.st.next.render();
+  }
+};
+TtPixi.prototype.drawOpp = function(){
+  if(!this.st.opp) return;
+  this._sync('opp');
+  const PW = window.PWPixi;
+  const g = this.oppG; g.clear();
+  const s = 10;
+  for(let r = 0; r < ROWS; r++) for(let c = 0; c < COLS; c++){
+    const v = oppGrid[r][c];
+    if(!v) continue;
+    g.beginFill(PW.int(COLORS[v] || '#888'));
+    g.drawRect(c * s + 1, r * s + 1, s - 2, s - 2);
+    g.endFill();
+  }
+  this.st.opp.render();
+};
+window.addEventListener('resize', () => { if(ttPixi) ttPixi.syncAll(); });
+/* Pixi 読込（失敗時は ttPixi = null のまま 2D フォールバック） */
+(function ttBootPixi(){
+  if(!window.PWLoadPixi || !window.PWPixi) return;
+  window.PWLoadPixi().then(function(){
+    try{
+      const t = new TtPixi();
+      if(!t.st.board){ ttPixi = null; return; }
+      ttPixi = t;
+      ttPixi.syncAll();
+      drawSide();
+      if(typeof oppGrid !== 'undefined') drawOpp();
+    }catch(e){ ttPixi = null; }
+  }).catch(function(){ /* Canvas2D のまま */ });
+})();
 
 grid = emptyGrid(); queue = []; refill();
 fitBoard();

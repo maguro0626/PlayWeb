@@ -6,6 +6,8 @@
 <title>ジャンプ＆ダッシュ Pro | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
+<script src="lib/pixi_loader.js"></script>
+<script src="lib/pw_pixi.js"></script>
 <style>
   :root{
     --ink:#1c2333; --sub:#6b7390; --line:rgba(20,30,60,.08);
@@ -68,6 +70,8 @@
     aspect-ratio:2/1; width:100%;
   }
   canvas{display:block; width:100%; height:100%}
+  /* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
+  #pixiCanvas{position:absolute;left:0;top:0;box-shadow:none;pointer-events:none;display:none}
   #toast{
     position:absolute; top:12%; left:50%; transform:translate(-50%,-50%) scale(.6); opacity:0; pointer-events:none;
     background:rgba(10,14,26,.88); color:#fff; font-weight:900; padding:10px 22px; border-radius:999px; font-size:17px;
@@ -286,6 +290,7 @@ html,body{overscroll-behavior:none;}
 
   <div id="game-container">
     <canvas id="gameCanvas" width="1200" height="600"></canvas>
+    <canvas id="pixiCanvas"></canvas>
     <div id="big-center" class="hidden"><div class="big" id="big-text">3</div><div class="small" id="big-sub"></div></div>
     <div id="toast"></div>
     <div id="overlay">
@@ -411,6 +416,8 @@ function bgmStop(){ if (bgmTimer) { clearInterval(bgmTimer); bgmTimer = null; } 
 /* ---------------- エンジン ---------------- */
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
+/* PixiJS 描画ハンドル（読込成功後に代入。それまでは null で Canvas2D 描画） */
+var jpPixi = null;
 const CW = 1200, CH = 600, GROUND_Y = CH - 120;
 const PLAYER_X = CW * 0.15;
 const STEP_MS = 1000 / 60;
@@ -1223,6 +1230,7 @@ function drawAmbient(theme){
   ctx.globalAlpha = 1;
 }
 function draw(){
+  if (jpPixi){ jpPixi.draw(); return; }
   const st = level || STAGES.find(s => s.id === selectedStageId);
   const th = THEMES[st.theme];
   const g = ctx.createLinearGradient(0, 0, 0, CH);
@@ -1555,6 +1563,534 @@ function drawGhost(){
   ctx.restore();
 }
 
+/* ══════════════ PixiJS 描画層（フェーズ2 移行） ══════════════
+   状態・物理・セーブ・マルチ通信は従来どおりで、draw() の中身だけを
+   PixiJS (WebGL) で描く。lib/pixi_loader.js の読込に失敗した環境では
+   jpPixi が null のままとなり、従来の Canvas2D 描画にフォールバックする。
+   仮想座標は 2D 版と同じ CW×CH（1200×600）固定で、ステージ root に
+   表示サイズへのスケール変換を載せる。2D版 draw 群とは見た目・
+   タイミングを一致させること（スクショ比較で検証）。 */
+function jpSemiPoints(cx, cy, r, steps){
+  const pts = [];
+  for (let i = 0; i <= steps; i++){
+    const a = Math.PI + (i / steps) * Math.PI;
+    pts.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  }
+  return pts;
+}
+function jpQuadPoints(p0, p1, p2, steps){
+  const pts = [];
+  for (let i = 0; i <= steps; i++){
+    const t = i / steps, u = 1 - t;
+    pts.push(u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0], u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1]);
+  }
+  return pts;
+}
+function JpPixi(stage, view){
+  const P = window.PIXI, PW = window.PWPixi;
+  this.stage = stage; this.view = view;
+  const root = stage.root;
+  const layer = () => { const c = new P.Container(); root.addChild(c); return c; };
+  const gfx = parent => { const g = new P.Graphics(); parent.addChild(g); return g; };
+  this._gfx = gfx;
+
+  /* 背景グラデーション（ステージ色で差し替え） */
+  this.bgSprite = new P.Sprite(PW.vGradTexture(2, 256, [[0, '#1e293b'], [1, '#020617']]));
+  this.bgSprite.width = CW; this.bgSprite.height = CH;
+  root.addChild(this.bgSprite);
+  /* デコのグロー（太陽・火山の放射グラデーション） */
+  this.glowLayer = layer();
+  this.sunGlow = new P.Sprite(PW.radialTexture(180, [[0, 'rgba(253,224,71,.95)'], [0.35, 'rgba(253,224,71,.5)'], [1, 'rgba(253,224,71,0)']]));
+  this.sunGlow.width = 180; this.sunGlow.height = 180; this.sunGlow.visible = false; this.glowLayer.addChild(this.sunGlow);
+  this.volGlow = new P.Sprite(PW.radialTexture(128, [[0, 'rgba(249,115,22,.9)'], [1, 'rgba(249,115,22,0)']]));
+  this.volGlow.width = 120; this.volGlow.height = 120; this.volGlow.visible = false; this.glowLayer.addChild(this.volGlow);
+  this.decoG = gfx(root);
+  this.cloudsG = gfx(root);
+  this.hillsG = gfx(root);
+
+  /* カメラ（シェイク＋camY）を載せるワールド */
+  this.world = layer();
+  const W = this.world;
+  this.groundG = gfx(W);
+  this.pitLayer = layer(); W.addChild(this.pitLayer); this.pitSprites = [];
+  this.pitG = gfx(W);
+  this.spikeLayer = layer(); W.addChild(this.spikeLayer); this.spikeSprites = [];
+  this.obstG = gfx(W);
+  this.flagG = gfx(W);
+  this.coinLayer = layer(); W.addChild(this.coinLayer); this.coinSprites = [];
+  this.partG = gfx(W);
+  this.flyLayer = layer(); W.addChild(this.flyLayer); this.flySprites = [];
+  this.ghostBox = layer(); W.addChild(this.ghostBox); this.ghostBox.alpha = 0.45;
+  this.ghostSet = this._makePlayerSet(this.ghostBox);
+  this.ghostLabel = PW.text('相手', { size: 15, fill: 0xfca5a5, stroke: 'rgba(0,0,0,0.45)', strokeThickness: 4 });
+  this.ghostLabel.alpha = 0.92; this.ghostLabel.visible = false; W.addChild(this.ghostLabel);
+  this.playerSet = this._makePlayerSet(W);
+  this.previewSet = this._makePlayerSet(W);
+  this.nameText = PW.text('', { size: 30, fill: 0xffffff, stroke: 'rgba(0,0,0,0.35)', strokeThickness: 6 });
+  this.nameText.alpha = 0.92; this.nameText.visible = false; W.addChild(this.nameText);
+  this.floatLayer = layer(); W.addChild(this.floatLayer); this.floatPool = [];
+  this.ambientG = gfx(root);
+}
+JpPixi.prototype._makePlayerSet = function(parent){
+  const gfx = this._gfx;
+  /* 2D版の描画順: 残像（古い順）→影→本体→フラッシュ→リング。
+     追加した順に下から重なるため、この順で生成する */
+  const set = { trail: [] };
+  for (let i = 4; i >= 0; i--){ const g = gfx(parent); set.trail[i] = g; }
+  set.shadow = gfx(parent);
+  set.body = gfx(parent);
+  set.flash = gfx(parent);
+  set.ring = gfx(parent);
+  return set;
+};
+JpPixi.prototype._setVisible = function(set, v){
+  set.shadow.visible = v; set.body.visible = v; set.flash.visible = v; set.ring.visible = v;
+  for (const t of set.trail) t.visible = v;
+};
+JpPixi.prototype._coinTexture = function(){
+  return window.PWPixi.canvasTex('jpcoin', 48, 48, (g) => {
+    g.translate(24, 24); g.scale(2, 2);
+    const cg = g.createRadialGradient(-4, -5, 2, 0, 0, 14);
+    cg.addColorStop(0, '#fef08a'); cg.addColorStop(0.6, '#facc15'); cg.addColorStop(1, '#d97706');
+    g.fillStyle = cg;
+    g.beginPath(); g.arc(0, 0, 12, 0, 6.29); g.fill();
+    g.strokeStyle = '#b45309'; g.lineWidth = 2; g.stroke();
+    g.fillStyle = 'rgba(180,83,9,.75)';
+    g.font = '900 13px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('★', 0, 1);
+  });
+};
+JpPixi.prototype._spikeTexture = function(){
+  return window.PWPixi.canvasTex('jspike', 80, 240, (g) => {
+    const grad = g.createLinearGradient(0, 0, 0, 240);
+    grad.addColorStop(0, '#f87171'); grad.addColorStop(1, '#b91c1c');
+    g.fillStyle = grad;
+    g.beginPath(); g.moveTo(40, 0); g.lineTo(80, 240); g.lineTo(0, 240); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.5)';
+    g.beginPath(); g.moveTo(40, 0); g.lineTo(50, 240); g.lineTo(40, 240); g.closePath(); g.fill();
+  });
+};
+JpPixi.prototype.onResize = function(){
+  const r = canvas.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  this.view.style.width = r.width + 'px'; this.view.style.height = r.height + 'px';
+  this.stage.resize(r.width, r.height);
+  this.stage.root.scale.set(r.width / CW, r.height / CH);
+};
+JpPixi.prototype._fill = function(g, col, mul){
+  const c = window.PWPixi.color(col);
+  g.beginFill(c.c, Math.max(0, Math.min(1, c.a * (mul == null ? 1 : mul))));
+};
+/* プレイヤー描画（2D版 drawPlayer の移植。player / ゴースト / メニュープレビュー共用） */
+JpPixi.prototype.drawPlayerSet = function(set, p){
+  const PW = window.PWPixi;
+  const invincible = frame <= p.invincibleUntil;
+  if (invincible && Math.floor(frame / 4) % 2 === 0 && gameState === 'PLAYING'){ this._setVisible(set, false); return; }
+  this._setVisible(set, true);
+  const s = p.size, cx = p.x + s / 2, cy = p.y + s / 2;
+  /* 残像 */
+  for (let i = 0; i < set.trail.length; i++){
+    const tg = set.trail[i]; tg.clear();
+    if (i >= p.trail.length){ tg.visible = false; continue; }
+    const t = p.trail[i];
+    tg.visible = true;
+    tg.position.set(t.x + s / 2, t.y + s / 2); tg.rotation = t.rot;
+    this._fill(tg, p.color, 0.26 - i * 0.045);
+    tg.drawRoundedRect(-s / 2, -s * 0.4, s, s * 0.8, 6); tg.endFill();
+  }
+  /* 影 */
+  const sg = set.shadow; sg.clear();
+  const airH = Math.max(0, GROUND_Y - (p.y + s));
+  sg.beginFill(0x000000, Math.max(0.05, 0.22 - airH * 0.0006));
+  sg.drawEllipse(cx, GROUND_Y + 5, s * (0.44 - Math.min(0.18, airH * 0.0004)), 5); sg.endFill();
+  /* 本体 */
+  const bg = set.body; bg.clear();
+  bg.position.set(cx, cy);
+  bg.rotation = p.id === 'slime' ? 0 : p.rotation;
+  const runSquash = p.grounded ? Math.sin(p.runPhase) * 0.05 : 0;
+  bg.scale.set(p.squashX * (1 - runSquash), p.squashY * (1 + runSquash));
+  const colInt = PW.int(p.color);
+  if (p.id === 'slime'){
+    bg.beginFill(colInt, 1);
+    bg.drawPolygon(jpSemiPoints(0, 0, s / 2, 12).concat([s / 2, s / 2, -s / 2, s / 2])); bg.endFill();
+    bg.beginFill(0xffffff, 0.35);
+    bg.drawEllipse(-s * 0.16, -s * 0.28, s * 0.13, s * 0.07); bg.endFill();
+  } else if (p.id === 'ghost'){
+    bg.beginFill(colInt, 0.92);
+    bg.drawPolygon(jpSemiPoints(0, -s / 4, s / 2, 12).concat([s / 2, s / 2, s / 4, s / 4, 0, s / 2, -s / 4, s / 4, -s / 2, s / 2])); bg.endFill();
+  } else if (p.id === 'runner'){
+    bg.beginFill(colInt, 1); bg.drawRoundedRect(-s / 2, -s * 0.4, s, s * 0.8, 6); bg.endFill();
+  } else if (p.id === 'knight'){
+    bg.beginFill(colInt, 1); bg.drawRoundedRect(-s / 2, -s / 2, s, s, 8); bg.endFill();
+    bg.beginFill(0xffffff, 0.55); bg.drawRect(-s / 2 + 4, -s / 2 + 5, s - 8, 5); bg.endFill();
+    bg.beginFill(0xfbbf24, 1); bg.drawPolygon([0, -s / 2 - 2, 5, -s / 2 + 7, -5, -s / 2 + 7]); bg.endFill();
+  } else {
+    bg.beginFill(colInt, 1); bg.drawRoundedRect(-s / 2, -s / 2, s, s, 8); bg.endFill();
+    bg.beginFill(0xffffff, 0.75); bg.drawRect(-s / 2, -s * 0.32, s, s * 0.16); bg.endFill();
+    bg.beginFill(colInt, 1);
+    bg.drawPolygon([-s / 2, -s * 0.24, -s / 2 - 12, -s * 0.24 + Math.sin(frame * 0.3) * 3, -s / 2, -s * 0.1]); bg.endFill();
+  }
+  /* 目 */
+  const blink = (p.blinkT > 196 && p.blinkT < 204) ? 0.12 : 1;
+  bg.beginFill(0xffffff, 1);
+  bg.drawEllipse(s * 0.15, -s * 0.08, s * 0.155, s * 0.155 * blink); bg.endFill();
+  if (blink > 0.5){ bg.beginFill(0x111827, 1); bg.drawCircle(s * 0.2, -s * 0.08, s * 0.065); bg.endFill(); }
+  /* 足 */
+  if (p.grounded && p.id !== 'slime' && p.id !== 'ghost'){
+    const ph = Math.sin(p.runPhase) * s * 0.16;
+    bg.beginFill(0x000000, 0.35);
+    bg.drawRoundedRect(-s * 0.3 + ph, s / 2 - 3, s * 0.24, 6, 3);
+    bg.drawRoundedRect(s * 0.08 - ph, s / 2 - 3, s * 0.24, 6, 3);
+    bg.endFill();
+  }
+  /* ヒットフラッシュ */
+  const fg = set.flash; fg.clear();
+  if (frame <= (p.flashUntil || -1) && gameState === 'PLAYING'){
+    fg.visible = true;
+    fg.position.set(cx, cy);
+    fg.rotation = p.id === 'slime' ? 0 : p.rotation;
+    fg.scale.set(p.squashX, p.squashY);
+    fg.beginFill(0xffffff, 0.78); fg.drawRoundedRect(-s / 2, -s / 2, s, s, 8); fg.endFill();
+  } else fg.visible = false;
+  /* シールドリング＋無敵オーラ */
+  const rg = set.ring; rg.clear();
+  if (p.shield > 0){
+    const r = s * 0.72, dash = 10 / r, gap = 7 / r, off = (-frame * 0.7) / r;
+    rg.lineStyle(3, 0xbae6fd, 0.9);
+    for (let a = off % (dash + gap) - (dash + gap); a < Math.PI * 2; a += dash + gap)
+      rg.arc(cx, cy, r, a, a + dash);
+    rg.lineStyle(0);
+  }
+  if (invincible && gameState === 'PLAYING'){
+    rg.lineStyle(3, 0x7dd3fc, 0.25 + 0.12 * Math.sin(frame * 0.4));
+    rg.drawCircle(cx, cy, s * 0.78);
+    rg.lineStyle(0);
+  }
+};
+JpPixi.prototype.drawDeco = function(theme, th){
+  const g = this.decoG; g.clear();
+  this.sunGlow.visible = false; this.volGlow.visible = false;
+  const deco = th.deco;
+  if (deco === 'sun'){
+    const sx = CW - 170, sy = 86;
+    this.sunGlow.visible = true; this.sunGlow.position.set(sx - 90, sy - 90);
+    g.beginFill(0xfde047, 1); g.drawCircle(sx, sy, 34); g.endFill();
+  } else if (deco === 'stars' || theme === 'sky'){
+    for (const s of stars){
+      let sx = (s.x - scrollX * 0.06) % 2400; if (sx < 0) sx += 2400;
+      g.beginFill(0xffffff, 0.35 + 0.3 * Math.sin(frame * 0.05 + s.ph));
+      g.drawCircle(sx % CW, s.y, s.r); g.endFill();
+    }
+    g.beginFill(0xffffff, 0.9); g.drawCircle(CW - 140, 74, 25); g.endFill();
+    this._fill(g, 'rgba(30,27,75,.9)'); g.drawCircle(CW - 128, 66, 21); g.endFill();
+  } else if (deco === 'pillars'){
+    this._fill(g, 'rgba(120,53,15,.35)');
+    for (let i = 0; i < 5; i++){
+      let px = (i * 560 + 180 - scrollX * 0.22) % 2800; if (px < -120) px += 2800; px -= 60;
+      const hgt = 130 + hash(i * 3.1) * 90;
+      g.drawRect(px, GROUND_Y - hgt, 26, hgt);
+      g.drawRect(px - 8, GROUND_Y - hgt - 12, 42, 12);
+    }
+    g.endFill();
+  } else if (deco === 'islands'){
+    this._fill(g, 'rgba(76,29,149,.4)');
+    for (let i = 0; i < 4; i++){
+      let ix = (i * 700 + 260 - scrollX * 0.3) % 2800; if (ix < -160) ix += 2800; ix -= 80;
+      const iy = 90 + hash(i * 8.4) * 130 + Math.sin(frame * 0.02 + i) * 5;
+      g.drawEllipse(ix, iy, 74, 17);
+      g.drawPolygon([ix - 44, iy + 8, ix + 44, iy + 8, ix, iy + 44]);
+    }
+    g.endFill();
+  } else if (deco === 'volcano'){
+    let vx = (1500 - scrollX * 0.12) % 3600; if (vx < -400) vx += 3600; vx -= 200;
+    this._fill(g, 'rgba(69,10,10,.65)');
+    g.drawPolygon([vx - 230, GROUND_Y, vx - 42, GROUND_Y - 240, vx + 42, GROUND_Y - 240, vx + 230, GROUND_Y]); g.endFill();
+    this.volGlow.visible = true; this.volGlow.position.set(vx - 60, GROUND_Y - 248 - 60);
+    g.beginFill(0xf97316, 1); g.drawEllipse(vx, GROUND_Y - 246, 40, 8); g.endFill();
+  } else if (deco === 'castle'){
+    let cx0 = (1900 - scrollX * 0.14) % 3800; if (cx0 < -320) cx0 += 3800; cx0 -= 160;
+    this._fill(g, 'rgba(88,28,135,.4)');
+    g.drawRect(cx0, GROUND_Y - 150, 190, 150);
+    g.drawRect(cx0 - 26, GROUND_Y - 190, 44, 190);
+    g.drawRect(cx0 + 172, GROUND_Y - 190, 44, 190);
+    g.drawRect(cx0 + 74, GROUND_Y - 226, 42, 226);
+    g.drawPolygon([cx0 - 30, GROUND_Y - 190, cx0 + 4, GROUND_Y - 224, cx0 + 22, GROUND_Y - 190]);
+    g.drawPolygon([cx0 + 70, GROUND_Y - 226, cx0 + 95, GROUND_Y - 262, cx0 + 120, GROUND_Y - 226]);
+    g.endFill();
+    this._fill(g, 'rgba(253,224,71,.85)');
+    g.drawRect(cx0 + 88, GROUND_Y - 130, 12, 16); g.drawRect(cx0 - 12, GROUND_Y - 140, 10, 13); g.drawRect(cx0 + 184, GROUND_Y - 120, 10, 13);
+    g.endFill();
+  }
+};
+JpPixi.prototype._hillPolygon = function(g, factor, amp, base, seed){
+  const pts = [-4, CH];
+  for (let x = -4; x <= CW + 24; x += 24){
+    const wx = x + scrollX * factor;
+    pts.push(x, base - (Math.sin(wx * 0.0038 + seed) * amp + Math.sin(wx * 0.0013 + seed * 2.7) * amp * 0.7));
+  }
+  pts.push(CW + 4, CH);
+  g.drawPolygon(pts);
+};
+JpPixi.prototype.drawWorld = function(st, th){
+  const P = window.PIXI, PW = window.PWPixi;
+  /* 地面＋穴 */
+  const g = this.groundG; g.clear();
+  this._fill(g, st.ground); g.drawRect(-20, GROUND_Y, CW + 40, CH - GROUND_Y + 40); g.endFill();
+  let pi = 0;
+  const pitTex = PW.vGradTexture(2, 128, [[0, 'rgba(0,0,0,0.55)'], [1, 'rgba(0,0,0,0.92)']]);
+  for (const o of level.obs){
+    if (o.type !== 'pit') continue;
+    const ox = o.x - scrollX;
+    if (ox > CW + 60 || ox + o.w < -60) continue;
+    let sp = this.pitSprites[pi];
+    if (!sp){ sp = new P.Sprite(); this.pitLayer.addChild(sp); this.pitSprites[pi] = sp; }
+    sp.visible = true; sp.texture = pitTex;
+    sp.position.set(ox, GROUND_Y + 7); sp.width = o.w; sp.height = CH - GROUND_Y + 35;
+    pi++;
+  }
+  for (let i = pi; i < this.pitSprites.length; i++) this.pitSprites[i].visible = false;
+  const pg = this.pitG; pg.clear();
+  this._fill(pg, st.groundLine); pg.drawRect(-20, GROUND_Y, CW + 40, 7); pg.endFill();
+  for (const o of level.obs){
+    if (o.type !== 'pit') continue;
+    const ox = o.x - scrollX;
+    if (ox > CW + 60 || ox + o.w < -60) continue;
+    this._fill(pg, st.ground); pg.drawRect(ox, GROUND_Y, o.w, 7); pg.endFill();
+    pg.beginFill(0xffffff, 0.22);
+    pg.drawRect(ox, GROUND_Y + 7, 3, CH - GROUND_Y);
+    pg.drawRect(ox + o.w - 3, GROUND_Y + 7, 3, CH - GROUND_Y);
+    pg.endFill();
+  }
+  /* 地面の質感（草・小石） */
+  const stepPx = 90;
+  const startI = Math.floor((scrollX - 40) / stepPx);
+  for (let i = startI; i < startI + 16; i++){
+    const wx = i * stepPx + hash(i * 1.31) * 50;
+    const sx = wx - scrollX;
+    if (sx < -30 || sx > CW + 30) continue;
+    if (level.obs.some(o => o.type === 'pit' && wx > o.x - 6 && wx < o.x + o.w + 6)) continue;
+    const h = 6 + hash(i * 2.77) * 8;
+    g.lineStyle(2.4, PW.int(st.groundLine), 1);
+    g.moveTo(sx, GROUND_Y + 2); g.lineTo(sx - 3, GROUND_Y + 2 - h);
+    g.moveTo(sx + 5, GROUND_Y + 2); g.lineTo(sx + 7, GROUND_Y + 2 - h * 0.75);
+    g.lineStyle(0);
+    g.beginFill(0x000000, 0.14);
+    g.drawEllipse(sx + 26, GROUND_Y + 34 + hash(i * 3.9) * 52, 9 + hash(i) * 12, 4.5); g.endFill();
+  }
+  /* 障害物 */
+  const og = this.obstG; og.clear();
+  let si = 0;
+  const spikeTex = this._spikeTexture();
+  for (const o of level.obs){
+    if (o.broken) continue;
+    const ox = o.x - scrollX;
+    if (ox < -220 || ox > CW + 220) continue;
+    if (o.type === 'block'){
+      const top = GROUND_Y - (o.y || 0) - o.h;
+      this._fill(og, st.ground); og.drawRoundedRect(ox, top, o.w, o.h, 6); og.endFill();
+      this._fill(og, st.groundLine); og.drawRect(ox, top, o.w, 6); og.endFill();
+      og.beginFill(0xffffff, 0.25); og.drawRect(ox, top + o.h - 4, o.w, 3); og.endFill();
+    } else if (o.type === 'spike'){
+      const base = GROUND_Y - (o.y || 0);
+      let sp = this.spikeSprites[si];
+      if (!sp){ sp = new P.Sprite(); sp.anchor.set(0, 1); this.spikeLayer.addChild(sp); this.spikeSprites[si] = sp; }
+      sp.visible = true; sp.texture = spikeTex;
+      sp.position.set(ox, base); sp.width = o.w; sp.height = o.h;
+      si++;
+    }
+  }
+  for (let i = si; i < this.spikeSprites.length; i++) this.spikeSprites[i].visible = false;
+  /* チェックポイント旗＋ゴール旗 */
+  const fg2 = this.flagG; fg2.clear();
+  for (const cp of checkpoints){
+    const cx = cp.x - scrollX;
+    if (cx < -60 || cx > CW + 60) continue;
+    fg2.lineStyle(4, 0xe2e8f0, 1);
+    fg2.moveTo(cx, GROUND_Y); fg2.lineTo(cx, GROUND_Y - 96);
+    fg2.lineStyle(0);
+    const wave = Math.sin(frame * 0.18) * 3;
+    this._fill(fg2, cp.on ? '#22c55e' : '#94a3b8');
+    fg2.drawPolygon(
+      jpQuadPoints([cx, GROUND_Y - 96], [cx + 18, GROUND_Y - 100 + wave], [cx + 36, GROUND_Y - 92 + wave], 5)
+        .concat(jpQuadPoints([cx + 36, GROUND_Y - 92 + wave], [cx + 18, GROUND_Y - 86 + wave], [cx, GROUND_Y - 80], 5)));
+    fg2.endFill();
+  }
+  if (!level.isEndless){
+    const gx = level.length - scrollX;
+    if (gx > -80 && gx < CW + 80){
+      fg2.beginFill(0xfbbf24, 0.14); fg2.drawRect(gx - 14, 0, 44, GROUND_Y); fg2.endFill();
+      fg2.lineStyle(5, 0xf8fafc, 1);
+      fg2.moveTo(gx + 8, GROUND_Y); fg2.lineTo(gx + 8, GROUND_Y - 190);
+      fg2.lineStyle(0);
+      for (let r = 0; r < 4; r++) for (let c = 0; c < 5; c++){
+        fg2.beginFill((r + c) % 2 ? 0x111827 : 0xf8fafc, 1);
+        fg2.drawRect(gx + 8 + c * 11, GROUND_Y - 190 + r * 10 + Math.sin(frame * 0.15 + c * 0.5) * 2, 11, 10);
+        fg2.endFill();
+      }
+      fg2.beginFill(0xfbbf24, 1); fg2.drawCircle(gx + 8, GROUND_Y - 196, 6); fg2.endFill();
+    }
+  }
+  /* コイン */
+  let ci = 0;
+  const coinTex = this._coinTexture();
+  for (const c of coins){
+    if (c.taken) continue;
+    const cx = c.x - scrollX;
+    if (cx < -40 || cx > CW + 40) continue;
+    const sq = Math.abs(Math.sin(frame * 0.07 + c.ph));
+    const bob = Math.sin(frame * 0.05 + c.ph) * 3;
+    let sp = this.coinSprites[ci];
+    if (!sp){ sp = new P.Sprite(); sp.anchor.set(0.5, 0.5); this.coinLayer.addChild(sp); this.coinSprites[ci] = sp; }
+    sp.visible = true; sp.texture = coinTex;
+    sp.position.set(cx, c.y + bob);
+    sp.width = 24 * (0.35 + 0.65 * sq); sp.height = 24;
+    ci++;
+  }
+  for (let i = ci; i < this.coinSprites.length; i++) this.coinSprites[i].visible = false;
+  /* パーティクル */
+  const ptg = this.partG; ptg.clear();
+  for (const pt of particles){
+    const a = Math.max(0, pt.life / pt.maxLife);
+    if (a <= 0) continue;
+    this._fill(ptg, pt.color, a);
+    if (pt.shape === 'r'){
+      const hw = pt.size / 2, hh = pt.size / 3, cs = Math.cos(pt.rot), sn = Math.sin(pt.rot);
+      const pts = [];
+      for (const cc of [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]])
+        pts.push(pt.x + cc[0] * cs - cc[1] * sn, pt.y + cc[0] * sn + cc[1] * cs);
+      ptg.drawPolygon(pts);
+    } else ptg.drawCircle(pt.x, pt.y, pt.size);
+    ptg.endFill();
+  }
+  /* 吸い込みコイン */
+  let fi = 0;
+  for (const f of coinFlies){
+    let sp = this.flySprites[fi];
+    if (!sp){ sp = new P.Sprite(); sp.anchor.set(0.5, 0.5); this.flyLayer.addChild(sp); this.flySprites[fi] = sp; }
+    sp.visible = true; sp.texture = coinTex;
+    sp.position.set(f.x, f.y); sp.width = 22; sp.height = 22;
+    fi++;
+  }
+  for (let i = fi; i < this.flySprites.length; i++) this.flySprites[i].visible = false;
+  /* 相手ゴースト */
+  this.ghostLabel.visible = false; this.ghostBox.visible = false;
+  if (raceActive && oppProg.wx > 0 && gameState !== 'OVER'){
+    const c = CHARACTERS.find(x => x.id === oppProg.char) || CHARACTERS[0];
+    const sx = oppProg.wx - scrollX;
+    if (sx >= -100 && sx <= CW + 100){
+      const ghost = {
+        ...c, x: sx, y: oppProg.y, rotation: 0, squashX: 1, squashY: 1,
+        blinkT: frame % 210, grounded: oppProg.y >= GROUND_Y - c.size - 2,
+        runPhase: frame * 0.3, invincibleUntil: -1, trail: [], shield: 0, dead: false,
+      };
+      this.ghostBox.visible = true;
+      this.drawPlayerSet(this.ghostSet, ghost);
+      this.ghostLabel.visible = true;
+      this.ghostLabel.position.set(sx + c.size / 2, oppProg.y - 14);
+    }
+  }
+  /* プレイヤー */
+  if (player && !player.dead && gameState !== 'OVER') this.drawPlayerSet(this.playerSet, player);
+  else this._setVisible(this.playerSet, false);
+  this._setVisible(this.previewSet, false);
+  this.nameText.visible = false;
+  /* フローター */
+  let ti = 0;
+  for (const f of floaters){
+    let tx = this.floatPool[ti];
+    if (!tx){ tx = PW.text('', {}); this.floatLayer.addChild(tx); this.floatPool[ti] = tx; }
+    tx.visible = true;
+    tx.text = f.text;
+    if (tx._jpSize !== f.size){ tx.style.fontSize = f.size; tx._jpSize = f.size; }
+    tx.style.fill = PW.int(f.color);
+    tx.position.set(f.x, f.y);
+    tx.alpha = Math.max(0, f.life / f.maxLife);
+    ti++;
+  }
+  for (let i = ti; i < this.floatPool.length; i++) this.floatPool[i].visible = false;
+};
+JpPixi.prototype.drawMenuPreview = function(st){
+  const g = this.groundG; g.clear();
+  this._fill(g, st.ground); g.drawRect(-20, GROUND_Y, CW + 40, CH - GROUND_Y + 40); g.endFill();
+  this._fill(g, st.groundLine); g.drawRect(-20, GROUND_Y, CW + 40, 7); g.endFill();
+  for (const sp of this.pitSprites) sp.visible = false;
+  for (const sp of this.spikeSprites) sp.visible = false;
+  for (const sp of this.coinSprites) sp.visible = false;
+  for (const sp of this.flySprites) sp.visible = false;
+  this.pitG.clear(); this.obstG.clear(); this.flagG.clear(); this.partG.clear();
+  this.ghostBox.visible = false; this.ghostLabel.visible = false;
+  this._setVisible(this.playerSet, false);
+  for (const tx of this.floatPool) tx.visible = false;
+  const c = CHARACTERS.find(x => x.id === selectedCharId);
+  const bob = Math.sin(frame * 0.06) * 5;
+  const ghost = { ...c, x: CW / 2 - c.size, y: GROUND_Y - c.size * 2 + bob, size: c.size * 2, rotation: 0, squashX: 1, squashY: 1, blinkT: frame % 210, grounded: true, runPhase: 0, invincibleUntil: -1, trail: [] };
+  this.drawPlayerSet(this.previewSet, ghost);
+  this.nameText.visible = true;
+  this.nameText.text = c.name;
+  this.nameText.position.set(CW / 2, GROUND_Y - c.size * 2 - 44 + bob);
+};
+JpPixi.prototype.drawAmbient = function(theme){
+  /* 2D版 drawAmbient と同じ更新（状態の進行）＋描画 */
+  const g = this.ambientG; g.clear();
+  const kind = theme === 'ice' ? 'snow' : theme === 'volcano' ? 'ember' : theme === 'plains' ? 'pollen' : null;
+  if (!kind) return;
+  const spd = level ? level.speed : 0;
+  if (ambient.length < 46 && Math.random() < 0.5)
+    ambient.push({ x: Math.random() * CW, y: kind === 'ember' ? CH + 8 : -8, vx: (Math.random() - 0.5) * 0.5, vy: 0, life: 500, ph: Math.random() * 6.3 });
+  for (let i = ambient.length - 1; i >= 0; i--){
+    const a = ambient[i];
+    a.ph += 0.02;
+    if (kind === 'snow'){ a.y += 1.1 + Math.sin(a.ph) * 0.3; a.x += Math.sin(a.ph) * 0.5 - spd * 0.12; }
+    else if (kind === 'ember'){ a.y -= 1.3 + Math.random() * 0.7; a.x += Math.sin(a.ph) * 0.4 - spd * 0.1; }
+    else { a.y += 0.45; a.x += Math.cos(a.ph) * 0.4 - spd * 0.15; }
+    if (a.y < -14 || a.y > CH + 14 || a.x < -14){ ambient.splice(i, 1); continue; }
+    g.beginFill(kind === 'snow' ? 0xffffff : kind === 'ember' ? 0xfb923c : 0xfef9c3, kind === 'ember' ? 0.75 : 0.55);
+    g.drawCircle(a.x, a.y, kind === 'snow' ? 2.4 : 2); g.endFill();
+  }
+};
+JpPixi.prototype.draw = function(){
+  const PW = window.PWPixi;
+  const st = level || STAGES.find(s => s.id === selectedStageId);
+  const th = THEMES[st.theme];
+  this.bgSprite.texture = PW.vGradTexture(2, 256, [[0, st.bg[0]], [1, st.bg[1]]]);
+  this.drawDeco(st.theme, th);
+  const cg = this.cloudsG; cg.clear();
+  for (const c of clouds){
+    let cx = (c.x - scrollX * 0.18) % 2600; if (cx < -160) cx += 2600;
+    const x = cx - 80;
+    this._fill(cg, th.cloud);
+    cg.drawCircle(x, c.y, 22 * c.s);
+    cg.drawCircle(x + 24 * c.s, c.y + 5 * c.s, 17 * c.s);
+    cg.drawCircle(x - 25 * c.s, c.y + 6 * c.s, 15 * c.s);
+    cg.drawCircle(x + 2 * c.s, c.y + 9 * c.s, 18 * c.s);
+    cg.endFill();
+  }
+  const hg = this.hillsG; hg.clear();
+  this._fill(hg, th.far); this._hillPolygon(hg, 0.22, 34, GROUND_Y - 66, 1.7); hg.endFill();
+  this._fill(hg, th.mid); this._hillPolygon(hg, 0.45, 22, GROUND_Y - 18, 4.2); hg.endFill();
+  let shX = 0, shY = 0;
+  if (shakeT > 0){ shX = (Math.random() - 0.5) * shakeMag; shY = (Math.random() - 0.5) * shakeMag; }
+  this.world.position.set(shX, shY + camY + camDip);
+  if (level && gameState !== 'MENU') this.drawWorld(st, th);
+  else this.drawMenuPreview(st);
+  this.drawAmbient(st.theme);
+  this.stage.render();
+};
+/* Pixi 読込（失敗時は jpPixi = null のまま 2D フォールバック） */
+(function jpBootPixi(){
+  if (!window.PWLoadPixi || !window.PWPixi) return;
+  window.PWLoadPixi().then(function(){
+    try {
+      const cv = document.getElementById('pixiCanvas');
+      const st = window.PWPixi.createStage(cv, { background: 0x020617, maxDpr: 2, force: !!window.__jpForcePixi });
+      if (!st) return;
+      jpPixi = new JpPixi(st, cv);
+      jpPixi.onResize();
+      cv.style.display = 'block';
+    } catch(e){ jpPixi = null; }
+  }).catch(function(){ /* Canvas2D のまま */ });
+})();
+
 /* ---------- メインループ ---------- */
 function loop(ts){
   requestAnimationFrame(loop);
@@ -1667,6 +2203,7 @@ function fitCanvas(){
   canvas.width = Math.round(r.width * dpr);
   canvas.height = Math.round(r.width / 2 * dpr);
   ctx.setTransform(canvas.width / CW, 0, 0, canvas.width / CW, 0, 0);
+  if (jpPixi) jpPixi.onResize();
 }
 window.addEventListener('resize', fitCanvas);
 

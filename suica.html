@@ -6,6 +6,8 @@
 <title>スイカゲーム DX | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
+<script src="lib/pixi_loader.js"></script>
+<script src="lib/pw_pixi.js"></script>
 <style>
   :root{
     --bg1:#0b1026; --bg2:#1b1140; --bg3:#3b1163;
@@ -100,6 +102,11 @@
   }
   #game{display:block; border-radius:14px; touch-action:none; cursor:pointer;
     width:min(92vw, 440px); height:auto;}
+  /* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける。
+     位置・サイズは ScPixi.onResize() が #game に完全一致させる） */
+  #pixiCanvas{position:absolute;box-shadow:none;pointer-events:none;display:none;border-radius:14px}
+  .next-cv-wrap{position:relative;width:74px;height:74px;flex:0 0 74px}
+  #nextPixiCanvas{position:absolute;left:0;top:0;width:74px;height:74px;pointer-events:none;display:none}
   /* 大きな画面ではプレイ領域を比例拡大する（論理座標は 440×660 のまま。
      描画解像度は fitCanvas() が表示サイズに合わせて引き上げ、
      入力座標は getBoundingClientRect 比率換算なのでずれない） */
@@ -264,7 +271,7 @@ html,body{overscroll-behavior:none;}
     <div class="card">
       <h2>NEXT</h2>
       <div class="next-wrap">
-        <canvas id="nextCanvas" width="148" height="148"></canvas>
+        <span class="next-cv-wrap"><canvas id="nextCanvas" width="148" height="148"></canvas><canvas id="nextPixiCanvas"></canvas></span>
         <div>
           <div class="next-name" id="nextName">さくらんぼ</div>
           <div class="next-hint">つぎに落ちてくる<br>フルーツだよ</div>
@@ -311,6 +318,7 @@ html,body{overscroll-behavior:none;}
 
     <div class="stage-shell">
       <canvas id="game" width="440" height="660"></canvas>
+      <canvas id="pixiCanvas"></canvas>
       <div class="race-banner" id="raceBanner"></div>
       <div class="overlay" id="raceResultOverlay">
         <div style="font-size:52px" id="raceResultEmoji">🏆</div>
@@ -457,6 +465,9 @@ function randTier(dropIdx){
 // ---------- Canvas ----------
 const cv = document.getElementById("game");
 const ctx = cv.getContext("2d");
+/* PixiJS 描画ハンドル（読込成功後に代入。それまでは null で Canvas2D 描画） */
+var scPixi = null;
+var scNextPixi = null;
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
 function fitCanvas(){
   /* 表示サイズ（CSS）に応じて解像度を引き上げ、拡大表示でもぼやけないようにする */
@@ -465,6 +476,7 @@ function fitCanvas(){
   const bw = Math.max(1, Math.round(W * scale)), bh = Math.max(1, Math.round(H * scale));
   if (cv.width !== bw || cv.height !== bh){ cv.width = bw; cv.height = bh; }
   ctx.setTransform(scale,0,0,scale,0,0);
+  if (scPixi) scPixi.onResize();
 }
 fitCanvas();
 window.addEventListener('resize', fitCanvas);
@@ -488,6 +500,7 @@ function refreshHUD(){
   drawNext();
 }
 function drawNext(){
+  if (scNextPixi){ scNextPixi.drawNext(); return; }
   const c = nextCtx, S = 148;
   c.setTransform(1,0,0,1,0,0);
   c.clearRect(0,0,S,S);
@@ -1040,6 +1053,7 @@ function resetGame(){
 //  描画
 // =========================================================
 function draw(){
+  if (scPixi){ scPixi.draw(); return; }
   ctx.save();
   ctx.clearRect(0,0,W,H);
   if (shake > 0.2){
@@ -1200,6 +1214,269 @@ function roundRect(c, x, y, w, h, r){
   c.arcTo(x, y, x+w, y, r);
   c.closePath();
 }
+
+// =========================================================
+//  PixiJS 描画層（フェーズ2 移行）
+//  状態・物理・セーブ・マルチ通信は従来どおりで、draw() / drawNext()
+//  の中身だけを PixiJS (WebGL) で描く。lib/pixi_loader.js の読込に
+//  失敗した環境では scPixi が null のままとなり、従来の Canvas2D
+//  描画にフォールバックする。果物の見た目は既存の drawFruitShape()
+//  をそのままオフスクリーンへ焼いたテクスチャで再現し、物理ボディの
+//  位置・角度・つぶれ（sq）・ポップ（scale）を毎フレーム同期する。
+// =========================================================
+function fruitTexture(tier){
+  /* 焼き条件は next 表示の 2D 版（seed 7）と同一。テクスチャ内半径 88px */
+  return window.PWPixi.canvasTex('scfruit|' + tier, 256, 256, (g)=>{
+    drawFruitShape(g, 128, 128, 88, tier, 0, 1, 7);
+  });
+}
+const FRUIT_TEX_K = 256 / 88;   // 表示スプライト幅 = FRUIT_TEX_K × 本体半径
+
+function ScPixi(stage, view){
+  const P = window.PIXI, PW = window.PWPixi;
+  this.stage = stage; this.view = view;
+  const root = stage.root;
+  const gfx = parent => { const g = new P.Graphics(); parent.addChild(g); return g; };
+  /* 静的背景（容器グラデ・グリッド・壁・床）は 2D 版と同手順で焼く */
+  this.bgSprite = new P.Sprite(PW.canvasTex('scbg', W, H, (g)=>{
+    const bg = g.createLinearGradient(0,0,0,H);
+    bg.addColorStop(0, "#241d4d"); bg.addColorStop(0.6, "#1a1440"); bg.addColorStop(1, "#120e30");
+    roundRect(g, 2, 2, W-4, H-4, 14); g.fillStyle = bg; g.fill();
+    g.strokeStyle = "rgba(255,255,255,.045)"; g.lineWidth = 1;
+    for (let gx = WALL; gx <= W-WALL; gx += 44){
+      g.beginPath(); g.moveTo(gx, LINE_Y+16); g.lineTo(gx, H-FLOOR_H); g.stroke();
+    }
+    g.fillStyle = "rgba(122,102,238,.85)";
+    roundRect(g, 0, 30, WALL, H-30, 6); g.fill();
+    roundRect(g, W-WALL, 30, WALL, H-30, 6); g.fill();
+    const fg = g.createLinearGradient(0,H-FLOOR_H,0,H);
+    fg.addColorStop(0,"#8a76ff"); fg.addColorStop(1,"#5a48c2");
+    roundRect(g, 0, H-FLOOR_H, W, FLOOR_H, 6); g.fillStyle = fg; g.fill();
+    g.fillStyle = "rgba(255,255,255,.35)";
+    g.fillRect(WALL, H-FLOOR_H, W-WALL*2, 2);
+  }));
+  root.addChild(this.bgSprite);
+  this.dangerG = gfx(root);
+  this.dangerText = PW.text('DANGER LINE', { size: 10, weight: '900', fill: 0xff96a0, stroke: null, strokeThickness: 0 });
+  this.dangerText.anchor.set(1, 0.5);
+  this.dangerText.position.set(W - WALL - 4, LINE_Y - 9);
+  root.addChild(this.dangerText);
+  this.guideG = gfx(root);
+  this.guideLayer = stage.layer();
+  this.ghostSprite = new P.Sprite(); this.ghostSprite.anchor.set(0.5, 0.5); this.guideLayer.addChild(this.ghostSprite);
+  this.aimSprite = new P.Sprite(); this.aimSprite.anchor.set(0.5, 0.5); this.guideLayer.addChild(this.aimSprite);
+  this.shadowG = gfx(root);
+  this.fruitLayer = stage.layer();
+  this.fruitSprites = [];
+  this.fxG = gfx(root);
+  this.popupLayer = stage.layer();
+  this.popupPool = [];
+}
+ScPixi.prototype.onResize = function(){
+  this.stage.resize(W, H);
+  /* Pixi キャンバスを 2D キャンバスと表示位置・サイズ完全一致させる */
+  this.view.style.left = cv.offsetLeft + 'px';
+  this.view.style.top = cv.offsetTop + 'px';
+  this.view.style.width = cv.clientWidth + 'px';
+  this.view.style.height = cv.clientHeight + 'px';
+};
+ScPixi.prototype.draw = function(){
+  const PW = window.PWPixi;
+  const root = this.stage.root;
+  root.position.set(0, 0);
+  if (shake > 0.2){
+    root.position.set((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
+    shake *= 0.88;
+  }
+  const now = performance.now();
+  /* ゲームオーバーライン */
+  const dg = this.dangerG; dg.clear();
+  const dangerRatio = Math.min(1, overTimer / OVER_TIME);
+  const blink = dangerRatio > 0 && (now % 400 < 220);
+  dg.lineStyle(2.5, 0xff6e78, blink ? 1 : 0.45 + dangerRatio * 0.5);
+  if (blink) dg.lineStyle(2.5, 0xff4d5e, 1);
+  for (let x = WALL; x < W - WALL; x += 16){ dg.moveTo(x, LINE_Y); dg.lineTo(Math.min(x + 9, W - WALL), LINE_Y); }
+  dg.lineStyle(0);
+  if (dangerRatio > 0){
+    dg.beginFill(0xff4d5e, 0.9);
+    dg.drawRect(WALL, LINE_Y - 3, (W - WALL*2) * dangerRatio, 3);
+    dg.endFill();
+  }
+  this.dangerText.style.fill = blink ? 0xff4d5e : 0xff96a0;
+  this.dangerText.alpha = blink ? 1 : 0.75;
+  /* 落下ガイド + 照準フルーツ + レール */
+  const gg = this.guideG; gg.clear();
+  this.ghostSprite.visible = false; this.aimSprite.visible = false;
+  if (gameState === "play"){
+    const t = FRUITS[curTier];
+    const gx = Math.max(WALL + t.r, Math.min(W - WALL - t.r, dropX));
+    const coolOk = now - lastDrop >= DROP_COOL;
+    gg.lineStyle(2, 0xffffff, coolOk ? 0.55 : 0.16);
+    const startY = DROP_Y + t.r + 4, endY = H - FLOOR_H;
+    const phase = (now / 45) % 13;
+    for (let y0 = startY - phase; y0 < endY; y0 += 13){
+      gg.moveTo(gx, Math.max(y0, startY)); gg.lineTo(gx, Math.min(y0 + 4, endY));
+    }
+    gg.lineStyle(0);
+    const tex = fruitTexture(curTier);
+    this.ghostSprite.visible = true;
+    this.ghostSprite.texture = tex;
+    this.ghostSprite.position.set(gx, H - FLOOR_H - t.r);
+    this.ghostSprite.width = this.ghostSprite.height = FRUIT_TEX_K * t.r;
+    this.ghostSprite.alpha = coolOk ? 0.16 : 0.07;
+    gg.beginFill(0xffffff, coolOk ? 0.6 : 0.2); gg.drawCircle(gx, H - FLOOR_H - 3, 4); gg.endFill();
+    this.aimSprite.visible = true;
+    this.aimSprite.texture = tex;
+    this.aimSprite.position.set(gx, DROP_Y + Math.sin(now / 300) * 2.5);
+    this.aimSprite.width = this.aimSprite.height = FRUIT_TEX_K * t.r;
+    this.aimSprite.alpha = coolOk ? 0.95 : 0.45;
+    gg.lineStyle(3, 0xffffff, 0.25);
+    gg.moveTo(WALL, 40); gg.lineTo(W - WALL, 40);
+    gg.lineStyle(0);
+    gg.beginFill(0xffb340, 1); gg.drawCircle(gx, 40, 6); gg.endFill();
+  }
+  /* フルーツ本体（床影つき・ボディ同期） */
+  const sg = this.shadowG; sg.clear();
+  const floorY = H - FLOOR_H;
+  let fi = 0;
+  for (const b of fruits){
+    const hRatio = Math.max(0, 1 - (floorY - (b.y + b.r)) / 420);
+    sg.beginFill(0x000000, 0.26 * hRatio);
+    sg.drawEllipse(b.x, floorY - 3, b.r * 0.85 * Math.max(0.3, hRatio), b.r * 0.16 * Math.max(0.3, hRatio));
+    sg.endFill();
+    let sp = this.fruitSprites[fi];
+    if (!sp){
+      sp = new window.PIXI.Sprite(); sp.anchor.set(0.5, 0.5);
+      this.fruitLayer.addChild(sp); this.fruitSprites[fi] = sp;
+    }
+    sp.visible = true;
+    sp.texture = fruitTexture(b.tier);
+    sp.position.set(b.x, b.y);
+    sp.rotation = b.angle;
+    const base = FRUIT_TEX_K * b.r * b.scale;
+    const sq = Math.abs(b.sq) > 0.015 ? b.sq : 0;
+    sp.width = base * (1 + sq); sp.height = base * (1 - sq);
+    sp.alpha = 1;
+    fi++;
+  }
+  for (let i = fi; i < this.fruitSprites.length; i++) this.fruitSprites[i].visible = false;
+  /* 演出: フラッシュ / 粒 / リング / 吸い込み（juice は 2D 版と同状態を描く） */
+  const fx = this.fxG; fx.clear();
+  for (const b of fruits){
+    if (b.flash > 0.02){
+      fx.beginFill(0xffffff, b.flash * 0.5);
+      fx.drawCircle(b.x, b.y, b.r * b.scale);
+      fx.endFill();
+    }
+  }
+  for (const p of particles){
+    const k = 1 - p.life / p.maxLife;
+    if (k <= 0) continue;
+    fx.beginFill(PW.int(p.color), k);
+    fx.drawCircle(p.x, p.y, p.size * (0.4 + 0.6 * k));
+    fx.endFill();
+  }
+  for (const r of rings){
+    const k = 1 - r.life / r.maxLife;
+    if (k <= 0) continue;
+    fx.lineStyle(3, PW.int(r.color), k * 0.75);
+    fx.drawCircle(r.x, r.y, r.r);
+  }
+  fx.lineStyle(0);
+  for (const f of flyers){
+    const t = f.t, u = 1 - t;
+    const px = u*u*f.sx + 2*u*t*f.cx + t*t*f.tx;
+    const py = u*u*f.sy + 2*u*t*f.cy + t*t*f.ty;
+    fx.beginFill(PW.int(f.color), 0.95); fx.drawCircle(px, py, 6 - 3 * t); fx.endFill();
+    fx.beginFill(0xffffff, 0.95); fx.drawCircle(px, py, 2.4 - 1.2 * t); fx.endFill();
+  }
+  /* スコアポップアップ / コンボ表示 */
+  let ti = 0;
+  for (const p of popups){
+    let tx = this.popupPool[ti];
+    if (!tx){
+      tx = PW.text('', { size: 18, stroke: 'rgba(30,10,40,0.65)', strokeThickness: 4 });
+      this.popupLayer.addChild(tx); this.popupPool[ti] = tx;
+    }
+    tx.visible = true;
+    tx.text = p.text;
+    if (tx._scSize !== p.size){ tx.style.fontSize = p.size; tx._scSize = p.size; }
+    tx.style.fill = PW.int(p.color);
+    tx.position.set(p.x, p.y - p.size * 0.35);
+    tx.alpha = Math.min(1, (p.life / p.maxLife) * 1.6);
+    ti++;
+  }
+  for (let i = ti; i < this.popupPool.length; i++) this.popupPool[i].visible = false;
+  this.stage.render();
+};
+
+/* ── NEXT 表示（小型キャンバスも同じ型で移行） ── */
+function ScNextPixi(stage, view){
+  this.stage = stage; this.view = view;
+  this.sp = new window.PIXI.Sprite();
+  this.sp.anchor.set(0.5, 0.5);
+  stage.root.addChild(this.sp);
+  this.onResize();
+}
+ScNextPixi.prototype.onResize = function(){
+  this.stage.resize(148, 148);
+  this.view.style.width = '74px'; this.view.style.height = '74px';
+};
+ScNextPixi.prototype.drawNext = function(){
+  const t = FRUITS[nextTier];
+  const r = Math.min(52, 20 + t.r * 0.42);
+  this.sp.texture = fruitTexture(nextTier);
+  this.sp.width = this.sp.height = FRUIT_TEX_K * r;
+  this.sp.position.set(74, 74);
+  this.sp.rotation = 0;
+  this.stage.render();
+};
+
+/* Pixi 読込（失敗時は scPixi = null のまま 2D フォールバック） */
+(function scBootPixi(){
+  if (!window.PWLoadPixi || !window.PWPixi) return;
+  window.PWLoadPixi().then(function(){
+    try{
+      const pcv = document.getElementById('pixiCanvas');
+      const st = window.PWPixi.createStage(pcv, { background: 0x120e30, maxDpr: 2, force: !!window.__scForcePixi });
+      if (!st) return;
+      scPixi = new ScPixi(st, pcv);
+      scPixi.onResize();
+      pcv.style.display = 'block';
+    }catch(e){ scPixi = null; }
+    try{
+      /* NEXT は透過背景が必須。createStage は backgroundAlpha を渡せないため、
+         同じポリシー（ソフトウェアGLでは force 時のみ・解像度/AA の降格も同一）で
+         Application を直接組み立てる（判定は PWPixi.isSoftwareGL を共用）。 */
+      const P = window.PIXI, PW = window.PWPixi;
+      const software = PW.isSoftwareGL();
+      if (P && (!software || !!window.__scForcePixi)){
+        const ncv = document.getElementById('nextPixiCanvas');
+        const maxDpr = software ? 1 : 2;
+        const app = new P.Application({
+          view: ncv, antialias: !software, autoStart: false, autoDensity: false,
+          backgroundAlpha: 0,
+          resolution: Math.min(window.devicePixelRatio || 1, maxDpr),
+          powerPreference: 'high-performance'
+        });
+        const nroot = new P.Container(); app.stage.addChild(nroot);
+        const nst = {
+          app: app, root: nroot, w: 0, h: 0,
+          resize: function(w, h){
+            this.w = w; this.h = h;
+            const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+            if (app.renderer.resolution !== dpr) app.renderer.resolution = dpr;
+            app.renderer.resize(w, h);
+          },
+          render: function(){ app.renderer.render(app.stage); }
+        };
+        scNextPixi = new ScNextPixi(nst, ncv);
+        ncv.style.display = 'block';
+        drawNext();
+      }
+    }catch(e){ scNextPixi = null; }
+  }).catch(function(){ /* Canvas2D のまま */ });
+})();
 
 // =========================================================
 //  メインループ
