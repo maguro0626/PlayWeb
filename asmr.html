@@ -6,6 +6,9 @@
 <title>ASMR工房 - PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
+<script src="arcade_live.js"></script>
+<script src="lib/pixi_loader.js"></script>
+<script src="lib/pw_pixi.js"></script>
 <style>
   :root{ --bg:#17130f; --panel:rgba(255,255,255,.06); --line:rgba(255,255,255,.1); --txt:#f7f1e6; --sub:#b8ab93; --acc:#a8d8a8; --acc2:#f2c98a; }
   *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -48,6 +51,8 @@
   main{width:100%;display:flex;flex-direction:column;align-items:center;padding:6px 10px 2px}
   #stage{position:relative;width:min(94vw,520px)}
   canvas{display:block;width:100%;touch-action:none;border-radius:18px;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+  /* PixiJS 描画層（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
+  #pixiCanvas{position:absolute;left:0;top:0;pointer-events:none;display:none}
   .overlay{position:absolute;inset:0;border-radius:18px;background:rgba(14,10,6,.86);backdrop-filter:blur(6px);display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:11px;text-align:center;padding:20px;z-index:5;overflow-y:auto;overscroll-behavior:none}
   .overlay>*:first-child{margin-top:auto}
   .overlay>*:last-child{margin-bottom:auto}
@@ -94,6 +99,7 @@
 <main>
   <div id="stage">
     <canvas id="cv"></canvas>
+    <canvas id="pixiCanvas"></canvas>
     <div id="toast"></div>
     <div class="overlay" id="startOv">
       <h2>🎧 ASMR工房</h2>
@@ -2226,6 +2232,54 @@ function selectMat(id){
 }
 
 /* ================================================================
+   PixiJS 描画層（フェーズ3移行・テクスチャ合成方式）
+   ---------------------------------------------------------------
+   ASMR の描画は素材ごとにグラデーション／クリップ／楕円／二次曲線を
+   多用し、削り・軌跡の表現が Canvas2D の合成前提で組まれている。
+   Pixi の Graphics で再実装すると質感が劣化するため、標準パターンの
+   許容方式「テクスチャ合成」で移行する:
+   - 既存の全 draw 関数は一切変更せず、描画先 ctx をオフスクリーン
+     2D キャンバスへ差し替える（描画コード・状態・物理・音・入力は無傷）
+   - 毎フレーム、オフスクリーンを Pixi テクスチャとして更新し、
+     スプライト1枚を WebGL で表示する（表示・合成は Pixi が担当）
+   - ソフトウェア GL では createStage が null を返し従来 2D のまま
+   ================================================================ */
+var asPixi = null;              /* { stage, tex, sprite, off, lastW, lastH } */
+var AS_OFF = null;              /* オフスクリーン 2D キャンバス */
+function asInitPixi(){
+  if(!window.PWLoadPixi || !window.PWPixi) return;
+  window.PWLoadPixi().then(function(){
+    try{
+      var pcv = document.getElementById('pixiCanvas');
+      var st = window.PWPixi.createStage(pcv, { background: 0x17130f, maxDpr: 2, force: !!window.__asForcePixi });
+      if(!st) return; /* ソフトウェアGL等では 2D のまま */
+      AS_OFF = document.createElement('canvas');
+      AS_OFF.width = cv.width; AS_OFF.height = cv.height;
+      var tex = window.PIXI.Texture.from(AS_OFF);
+      var sp = new window.PIXI.Sprite(tex);
+      st.root.addChild(sp);
+      asPixi = { stage: st, tex: tex, sprite: sp, off: AS_OFF, lastW: 0, lastH: 0 };
+      ctx = AS_OFF.getContext('2d');   /* 以後の draw はオフスクリーンへ */
+      resize();
+      pcv.style.display = 'block';
+    }catch(e){ asPixi = null; AS_OFF = null; }
+  }).catch(function(){ /* ローダー失敗時は Canvas2D のまま */ });
+}
+function asSyncPixi(){
+  if(!asPixi) return;
+  var w = stageEl.clientWidth;
+  if(!w) return;
+  var h = Math.round(w * H / W);
+  if(asPixi.lastW !== w || asPixi.lastH !== h){
+    asPixi.lastW = w; asPixi.lastH = h;
+    asPixi.stage.resize(w, h);
+    asPixi.sprite.width = w; asPixi.sprite.height = h;
+  }
+  if(asPixi.tex.baseTexture) asPixi.tex.baseTexture.update();
+  asPixi.stage.render();
+}
+
+/* ================================================================
    メインループ・初期化
    ================================================================ */
 var lastFrame = 0;
@@ -2282,6 +2336,7 @@ function frame(ts){
   drawFloaters(dt);
   updateJuiceOrbs(dt);
   updateMeterSmooth(dt);
+  if(asPixi) asSyncPixi();
 }
 function resize(){
   var w = stageEl.clientWidth;
@@ -2290,6 +2345,7 @@ function resize(){
   cv.width = Math.round(w * dpr);
   cv.height = Math.round(w * (H / W) * dpr);
   cv.style.height = (w * H / W) + 'px';
+  if(asPixi && AS_OFF){ AS_OFF.width = cv.width; AS_OFF.height = cv.height; }
   ctx.setTransform(cv.width / W, 0, 0, cv.width / W, 0, 0);
 }
 function init(){
@@ -2340,6 +2396,7 @@ function init(){
   cv.addEventListener('contextmenu', function(e){ e.preventDefault(); });
   window.addEventListener('resize', resize);
   resize();
+  asInitPixi();
   requestAnimationFrame(frame);
   setTimeout(resize, 60);
 }
