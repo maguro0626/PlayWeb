@@ -280,10 +280,11 @@
   /* ===== 3D表示（Three.js・描画レイヤーのみ差し替え） ===== */
   #s3dHallWrap{width:100%; margin-top:10px; background:linear-gradient(180deg,#1b1430,#120d22); border:1px solid var(--line); border-radius:18px; overflow:hidden; position:relative; height:min(64vh,540px); min-height:330px;}
   #s3dHallWrap canvas{display:block; touch-action:none; cursor:pointer;}
-  #s3dCabWrap{position:absolute; z-index:3; pointer-events:none;}
+  #s3dCabWrap{position:absolute; z-index:3; pointer-events:auto;}
   #s3dCabWrap canvas{display:block;}
   #cabinet.use3d #lampRow, #cabinet.use3d #dataBar, #cabinet.use3d #zoneLamp,
-  #cabinet.use3d #reelFrame, #cabinet.use3d #naviRow, #cabinet.use3d #dispRow, #cabinet.use3d #tray{visibility:hidden;}
+  #cabinet.use3d #reelFrame, #cabinet.use3d #naviRow, #cabinet.use3d #dispRow,
+  #cabinet.use3d #deck, #cabinet.use3d #msgBar, #cabinet.use3d #tray{visibility:hidden;}
   #s3dDataTap{position:absolute; z-index:4; cursor:pointer;}
   #s3dOffPill{position:absolute; left:10px; bottom:8px; z-index:6; pointer-events:auto; font-size:11px; font-weight:800; padding:5px 11px; border-radius:99px; background:rgba(10,6,20,.74); border:1px solid rgba(255,211,77,.55); color:#ffe9a8; cursor:pointer;}
 </style>
@@ -1982,7 +1983,7 @@ window.__SLOT = {
   'use strict';
   let THREE = null;
   const S3D = {
-    pref: 'auto', state: 'idle', active: false, softwareGL: false, glInfo: '',
+    pref: 'auto', state: 'idle', active: false, softwareGL: false, glInfo: '', failReason: '',
     quality: 2, renderer: null, hall: null, mach: null,
     calib: { dir: -1, phase: -Math.PI / 21, rot: Math.PI / 2, du: 132, dv: 86 },
     fpsT: 0, fpsN: 0, fpsBad: 0
@@ -2009,21 +2010,65 @@ window.__SLOT = {
     else { setPref('on'); enable3D(); }
   });
   function setPref(p) { S3D.pref = p; try { localStorage.setItem('slot_3d', p); } catch (e) {} syncTgl(); }
+  /* 描画モード表示：黙って 2D に落とさない。現在のモードと、3D に
+     なっていない理由は設定ボタン（ヘッダー＋台画面下部）に常時出す。 */
+  let modeBtn = null;
+  function ensureModeBtn() {
+    if (modeBtn) return;
+    modeBtn = document.createElement('button');
+    modeBtn.className = 'hbtn'; modeBtn.type = 'button'; modeBtn.id = 's3dModeBtn';
+    modeBtn.addEventListener('click', () => {
+      if (S3D.active) { setPref('off'); disable3D(); }
+      else { setPref('on'); enable3D(); }
+    });
+    $('underDeck').appendChild(modeBtn);
+  }
+  function modeText() {
+    if (S3D.state === 'on') return '🧊 3D表示中';
+    if (S3D.state === 'loading') return '🧊 3D読込中…';
+    if (S3D.state === 'failed') return '🧊 3D不可（2D表示）';
+    if (S3D.state === 'soft-off') return '🧊 2D表示（ソフトウェア描画のため）';
+    if (S3D.pref === 'off') return '🧊 2D表示（手動OFF）';
+    return '🧊 2D表示';
+  }
   function syncTgl() {
-    tglBtn.textContent = S3D.state === 'failed' ? '🧊 3D不可（2D表示）' : S3D.active ? '🧊 3D表示 ON' : '🧊 3D表示 OFF';
+    ensureModeBtn();
+    tglBtn.textContent = modeText();
+    const det = '描画モード: ' + modeText()
+      + (S3D.glInfo ? '\nGPU: ' + S3D.glInfo : '')
+      + (S3D.failReason ? '\n理由: ' + S3D.failReason : '')
+      + '\nタップで 3D / 2D を切り替え';
+    tglBtn.title = det;
+    if (modeBtn) { modeBtn.textContent = S3D.state === 'on' ? '🧊 3D表示中' : '🧊 2D表示'; modeBtn.title = det; }
   }
 
-  /* ---------- WebGL 判定 ---------- */
+  /* ---------- WebGL 判定 ----------
+     方針（作り直し）: WebGL コンテキストが作れたら原則 3D を有効化する。
+     「ソフトウェア描画と確実に言える」場合だけ auto では 2D に落とす。
+     レンダラ文字列が取れない・未知の場合はハードウェアとみなす。
+     旧方式は例外・判定不能をすべて 3D 不可に倒し、理由も表示しなかった
+     ため、端末によっては黙って 2D のままになっていた。 */
+  function isSoftwareRenderer(info) {
+    return /swiftshader|llvmpipe|softpipe|software rasterizer|microsoft basic render/i.test(info || '');
+  }
+  function decide3D(pref, probe) {
+    if (pref === 'off') return { use: false, state: 'off', reason: '手動で 2D に設定されています' };
+    if (!probe.ok) return { use: false, state: 'failed', reason: probe.info === 'no-webgl' ? 'WebGL が使えません' : 'WebGL の初期化で例外が発生しました' };
+    if (pref === 'auto' && probe.soft) return { use: false, state: 'soft-off', reason: 'ソフトウェア描画（' + probe.info + '）のため軽量化で 2D にしています。3D ボタンで強制できます' };
+    return { use: true, state: 'loading', reason: '' };
+  }
   function probeGL() {
     try {
       const c = document.createElement('canvas');
       const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
-      if (!gl) return { ok: false, soft: true, info: 'no-webgl' };
+      if (!gl) return { ok: false, soft: false, info: 'no-webgl' };
       let info = '';
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      if (ext) info = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
-      return { ok: true, soft: /swiftshader|llvmpipe|software|offscreen/i.test(info), info };
-    } catch (e) { return { ok: false, soft: true, info: 'err' }; }
+      try {
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        if (ext) info = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+      } catch (e) { info = ''; }
+      return { ok: true, soft: isSoftwareRenderer(info), info: info || '(unknown)' };
+    } catch (e) { return { ok: false, soft: false, info: 'exception' }; }
   }
 
   /* ---------- Canvas テクスチャ汎用 ---------- */
@@ -2325,30 +2370,90 @@ window.__SLOT = {
     }
     return Promise.resolve();
   }
+  /* ---------- 図形ヘルパー（角丸シェイプ） ---------- */
+  function rrPath(p, cx, cy, w, h, r) {
+    const x = cx - w / 2, y = cy - h / 2;
+    p.moveTo(x + r, y);
+    p.lineTo(x + w - r, y); p.absarc(x + w - r, y + r, r, -Math.PI / 2, 0, false);
+    p.lineTo(x + w, y + h - r); p.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2, false);
+    p.lineTo(x + r, y + h); p.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI, false);
+    p.lineTo(x, y + r); p.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5, false);
+    return p;
+  }
+  function rrShape(cx, cy, w, h, r) { return rrPath(new THREE.Shape(), cx, cy, w, h, r); }
+  function rrHole(cx, cy, w, h, r) { return rrPath(new THREE.Path(), cx, cy, w, h, r); }
+
+  /* ================================================================
+     台画面 3D（作り直し）: 透視投影の「実体としての筐体」。
+     旧方式は正射投影で DOM と同位置に平面を貼るだけだったため、
+     有効化されても見た目が 2D と変わらなかった。ここでは窓穴あき
+     シェル／傾斜デッキ／円柱ボタン／レバー／張り出すトレイまで
+     実体ジオメトリで組み、操作はレイキャスト→既存 DOM ボタンの
+     click() 転送で従来フロー（ベット→レバー→停止×3）と対応させる。
+     ================================================================ */
   function buildMachine() {
     const scene = new THREE.Scene();
-    // 筐体フェイスは平面的なレイアウト一致が要るため正射投影にする
-    // （透視だと近いカメラでリール端キャップが膨らみ、窓の割付が崩れる）
-    const camera = new THREE.OrthographicCamera(-600, 600, 340, -340, -2000, 4000);
-    camera.position.set(0, 0, 1000); camera.lookAt(0, 0, 0);
-    scene.add(new THREE.HemisphereLight(0xfff4e0, 0x1a0c14, 0.9));
-    const dl = new THREE.DirectionalLight(0xffffff, 0.45); dl.position.set(200, 320, 640); scene.add(dl);
+    const camera = new THREE.PerspectiveCamera(33, 1, 1, 8000);
+    scene.add(new THREE.HemisphereLight(0xfff4e0, 0x1a0c14, 0.85));
+    const dl = new THREE.DirectionalLight(0xffffff, 0.35); dl.position.set(240, 380, 700); scene.add(dl);
     const M = {
       scene, camera, built: false, sig: '', imgs: null, stripTex: [], blurTex: [],
       reelMesh: [], reelMat: [], reelBaseY: [0, 0, 0], bounceT: [0, 0, 0], prevStopped: [null, null, null],
-      blurState: [false, false, false], reelGeoKey: '', lampGeoR: 0,
+      blurState: [false, false, false], reelGeoKey: '', lampGeoR: 0, shellKey: '', bezelKey: '',
       lampInten: 0, lampCls: null, lampOn: false, lampPattern: 'steady', frameCls: '', frameMode: '',
-      dataSig: '', zoneSig: '', dispSig: '', naviSig: '', noSig: '', winTxt: null, winShow: false, winStart: 0, winBaseW: 300, winBaseH: 80,
-      coinCount: -1, trayBumpT: -1, prevBump: false, trayBaseY: 0,
-      payIds: ['lampL0', 'lampL1', 'lampL2', 'lampR0', 'lampR1', 'lampR2']
+      dataSig: '', zoneSig: '', dispSig: '', naviSig: '', noSig: '', msgSig: '__', betSig: '__',
+      winTxt: null, winShow: false, winStart: 0, winBaseW: 300, winBaseH: 80,
+      coinCount: -1, trayBumpT: -1, prevBump: false, trayBaseY: 0, trayW: 0, trayH: 0,
+      payIds: ['lampL0', 'lampL1', 'lampL2', 'lampR0', 'lampR1', 'lampR2'],
+      press: {}, leverT: -1e9, prevPull: false, hitList: [], darkOn: false,
+      stopLit: [null, null, null], stopDis: [null, null, null], stopBaseZ: 12.5, deckCx: 0, deckCy: 0
     };
     S3D.mach = M;
     const PLANE = new THREE.PlaneGeometry(1, 1);
+    const BOX = new THREE.BoxGeometry(1, 1, 1);
     const std = (color, rough, metal) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
-    // 告知ランプ
-    M.domeMat = std(0x241d33, 0.35, 0.1); M.domeMat.emissive = new THREE.Color(0xffa02e); M.domeMat.emissiveIntensity = 0;
+    const panelMat = std(0x14101f, 0.5, 0.45);
+    function panel(w, h, d) {
+      const m = new THREE.Mesh(BOX, panelMat);
+      m.scale.set(w, h, d); m.receiveShadow = true; scene.add(m); return m;
+    }
+    function texPlane(tex, order) {
+      const m = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
+      if (order) m.renderOrder = order;
+      scene.add(m); return m;
+    }
+    // キーライト（影つき）
+    M.keyLight = new THREE.DirectionalLight(0xffe9c4, 0.6);
+    M.keyLight.position.set(-260, 340, 640);
+    M.keyLight.castShadow = true;
+    M.keyLight.shadow.mapSize.set(1024, 1024);
+    M.keyLight.shadow.bias = -0.4;
+    scene.add(M.keyLight); scene.add(M.keyLight.target);
+    // 筐体シェル（窓穴あき・レイアウト時に再構築）
+    {
+      const bc = cnv(512, 768), bx = bc.getContext('2d');
+      const bg = bx.createLinearGradient(0, 0, 0, 768);
+      bg.addColorStop(0, '#6d1226'); bg.addColorStop(0.34, '#4a0d1c'); bg.addColorStop(0.62, '#2b0812'); bg.addColorStop(1, '#1c050c');
+      bx.fillStyle = bg; bx.fillRect(0, 0, 512, 768);
+      const gg = bx.createLinearGradient(0, 0, 512, 0);
+      gg.addColorStop(0, 'rgba(255,211,77,0)'); gg.addColorStop(0.18, '#ffd34d'); gg.addColorStop(0.5, '#fff3b0'); gg.addColorStop(0.82, '#ffd34d'); gg.addColorStop(1, 'rgba(255,211,77,0)');
+      bx.fillStyle = gg; bx.fillRect(0, 10, 512, 3);
+      const eg = bx.createLinearGradient(0, 0, 512, 0);
+      eg.addColorStop(0, 'rgba(0,0,0,.42)'); eg.addColorStop(0.07, 'rgba(0,0,0,0)'); eg.addColorStop(0.93, 'rgba(0,0,0,0)'); eg.addColorStop(1, 'rgba(0,0,0,.42)');
+      bx.fillStyle = eg; bx.fillRect(0, 0, 512, 768);
+      const rg = bx.createRadialGradient(90, 60, 8, 90, 60, 330);
+      rg.addColorStop(0, 'rgba(255,190,90,.20)'); rg.addColorStop(1, 'rgba(255,190,90,0)');
+      bx.fillStyle = rg; bx.fillRect(0, 0, 512, 768);
+      M.bodyTex = ctex(bc); M.bodyTex.wrapS = THREE.RepeatWrapping; M.bodyTex.wrapT = THREE.RepeatWrapping;
+    }
+    M.shellMat = new THREE.MeshStandardMaterial({ map: M.bodyTex, roughness: 0.42, metalness: 0.22 });
+    M.shellSideMat = std(0x2a0812, 0.6, 0.3);
+    M.shell = null;
+    M.trim = new THREE.Mesh(BOX, std(0xd9a441, 0.3, 0.85)); scene.add(M.trim);
+    // 告知ランプ（ドームは前方へ大きく張り出す）
+    M.domeMat = std(0x241d33, 0.35, 0.1); M.domeMat.emissive = new THREE.Color(0xffa02e); M.domeMat.emissiveIntensity = 0; M.domeMat.transparent = true;
     M.dome = new THREE.Mesh(new THREE.SphereGeometry(28, 26, 16, 0, Math.PI * 2, 0, Math.PI / 2), M.domeMat);
-    M.dome.geometry.rotateX(Math.PI / 2); scene.add(M.dome);
+    M.dome.geometry.rotateX(Math.PI / 2); M.dome.castShadow = true; scene.add(M.dome);
     M.ring = new THREE.Mesh(new THREE.TorusGeometry(28, 3, 10, 36), std(0xb9c0cf, 0.3, 0.85)); scene.add(M.ring);
     M.faceOff = ctex(drawLampFace('off')); M.faceOn = ctex(drawLampFace('on')); M.faceRainbow = ctex(drawLampFace('rainbow'));
     M.faceMat = new THREE.MeshBasicMaterial({ map: M.faceOff, transparent: true });
@@ -2356,6 +2461,7 @@ window.__SLOT = {
     M.lampGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW_TEX, color: 0xffb45e, transparent: true, opacity: 0, depthWrite: false }));
     M.lampGlow.renderOrder = 13; scene.add(M.lampGlow);
     M.lampLight = new THREE.PointLight(0xffb45e, 0, 950); scene.add(M.lampLight);
+    M.dimMats = [M.domeMat, M.faceMat];
     // ロゴ／台番号
     {
       const c = cnv(1024, 144), x = c.getContext('2d');
@@ -2365,20 +2471,24 @@ window.__SLOT = {
       x.fillText('ルミナスセブン', 512, 76);
       x.fillStyle = '#b9aed0'; x.font = '800 25px ' + FONT;
       x.fillText('L U M I N O U S   S E V E N', 512, 122);
-      M.logoPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: ctex(c), transparent: true }));
-      scene.add(M.logoPlane);
+      M.logoTex = ctex(c);
+      M.logoPanel = panel(10, 10, 9);
+      M.logoPlane = texPlane(M.logoTex);
+      M.logoMat = M.logoPlane.material; M.dimMats.push(M.logoMat);
     }
     M.noCnv = cnv(168, 128); M.noCtx = M.noCnv.getContext('2d'); M.noTex = ctex(M.noCnv);
-    M.noPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: M.noTex, transparent: true })); scene.add(M.noPlane);
+    M.noPanel = panel(10, 10, 8);
+    M.noPlane = texPlane(M.noTex); M.dimMats.push(M.noPlane.material);
     // データ帯／ゾーン
     M.dataCnv = cnv(1024, 96); M.dataCtx = M.dataCnv.getContext('2d'); M.dataTex = ctex(M.dataCnv);
-    M.dataPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: M.dataTex, transparent: true })); scene.add(M.dataPlane);
+    M.dataPanel = panel(10, 10, 10); M.dataPanel.userData.act = 'data';
+    M.dataPlane = texPlane(M.dataTex); M.dataPlane.userData.act = 'data';
     M.zoneCnv = cnv(1024, 64); M.zoneCtx = M.zoneCnv.getContext('2d'); M.zoneTex = ctex(M.zoneCnv);
-    M.zonePlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: M.zoneTex, transparent: true })); scene.add(M.zonePlane);
+    M.zonePlane = texPlane(M.zoneTex);
     // リール窓
-    M.rimMat = new THREE.MeshBasicMaterial({ color: 0x74451f });
-    M.rimPlane = new THREE.Mesh(PLANE, M.rimMat); scene.add(M.rimPlane);
-    M.backPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ color: 0x0d0610 })); scene.add(M.backPlane);
+    M.winBack = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ color: 0x0d0610 })); scene.add(M.winBack);
+    M.bezelMat = std(0x6e451f, 0.42, 0.6); M.bezelMat.emissive = new THREE.Color(0x000000);
+    M.bezel = null;
     const capMat = std(0x241a20, 0.7, 0.2);
     // リール円柱は窓の高さでクリップする（上下へはみ出させない）
     M.clipTop = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
@@ -2406,19 +2516,20 @@ window.__SLOT = {
       M.glassPlane.renderOrder = 11; scene.add(M.glassPlane);
     }
     M.frameLampMat = [new THREE.MeshBasicMaterial({ color: 0x241a2e }), new THREE.MeshBasicMaterial({ color: 0x241a2e })];
-    M.frameLampMesh = [new THREE.Mesh(PLANE, M.frameLampMat[0]), new THREE.Mesh(PLANE, M.frameLampMat[1])];
+    M.frameLampMesh = [new THREE.Mesh(BOX, M.frameLampMat[0]), new THREE.Mesh(BOX, M.frameLampMat[1])];
     M.frameLampMesh.forEach(m2 => scene.add(m2));
     M.payLampMat = []; M.payLampMesh = [];
+    const payGeo = new THREE.SphereGeometry(1, 18, 12);
     for (let i = 0; i < 6; i++) {
       const mt = new THREE.MeshBasicMaterial({ color: 0x241f31 }); M.payLampMat.push(mt);
-      const ms = new THREE.Mesh(new THREE.CircleGeometry(1, 20), mt); M.payLampMesh.push(ms); scene.add(ms);
+      const ms = new THREE.Mesh(payGeo, mt); M.payLampMesh.push(ms); scene.add(ms);
     }
     M.winCnv = cnv(1024, 160); M.winCtx = M.winCnv.getContext('2d'); M.winTex = ctex(M.winCnv);
     M.winMat = new THREE.MeshBasicMaterial({ map: M.winTex, transparent: true, opacity: 0, depthWrite: false });
     M.winPlane = new THREE.Mesh(PLANE, M.winMat); M.winPlane.renderOrder = 12; M.winPlane.visible = false; scene.add(M.winPlane);
     // ナビ／表示部
     M.naviCnv = []; M.naviCtx = []; M.naviTex = []; M.naviMat = []; M.naviPlane = [];
-    M.dispCnv = []; M.dispCtx = []; M.dispTex = []; M.dispPlane = [];
+    M.dispCnv = []; M.dispCtx = []; M.dispTex = []; M.dispPlane = []; M.dispPanel = [];
     for (let i = 0; i < 3; i++) {
       const nc = cnv(320, 72); M.naviCnv.push(nc); M.naviCtx.push(nc.getContext('2d'));
       const nt = ctex(nc); M.naviTex.push(nt);
@@ -2426,24 +2537,87 @@ window.__SLOT = {
       M.naviMat.push(nm); const np = new THREE.Mesh(PLANE, nm); M.naviPlane.push(np); scene.add(np);
       const dc = cnv(340, 110); M.dispCnv.push(dc); M.dispCtx.push(dc.getContext('2d'));
       const dt = ctex(dc); M.dispTex.push(dt);
+      M.dispPanel.push(panel(10, 10, 9));
       const dp = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: dt, transparent: true }));
       M.dispPlane.push(dp); scene.add(dp);
     }
-    // メダルトレイ
+    /* ---------- デッキ（傾斜した操作面＋3Dボタン＋レバー） ---------- */
+    M.deckGroup = new THREE.Group(); scene.add(M.deckGroup);
+    M.deckPanel = new THREE.Mesh(BOX, std(0x232030, 0.62, 0.35));
+    M.deckPanel.receiveShadow = true; M.deckGroup.add(M.deckPanel);
+    const cylZ = new THREE.CylinderGeometry(0.5, 0.5, 1, 30); cylZ.rotateX(Math.PI / 2);
+    M.stopGrp = []; M.stopBtnMesh = []; M.stopTopMat = []; M.stopTopCtx = []; M.stopTopTex = []; M.stopTopCnv = []; M.stopBaseRing = [];
+    const stopSide = std(0xa31324, 0.35, 0.15), stopBottom = std(0x3d060e, 0.6, 0.1);
+    for (let r = 0; r < 3; r++) {
+      const grp = new THREE.Group(); M.deckGroup.add(grp); M.stopGrp.push(grp);
+      const base = new THREE.Mesh(cylZ, std(0x2c2c35, 0.4, 0.7)); base.position.z = 2.5; grp.add(base); M.stopBaseRing.push(base);
+      const tc = cnv(256, 256); M.stopTopCnv.push(tc); M.stopTopCtx.push(tc.getContext('2d'));
+      const tt = ctex(tc); M.stopTopTex.push(tt);
+      const tm = new THREE.MeshStandardMaterial({ map: tt, roughness: 0.3, metalness: 0.08 });
+      tm.emissive = new THREE.Color(0xffb62e); tm.emissiveIntensity = 0; M.stopTopMat.push(tm);
+      const btn = new THREE.Mesh(cylZ, [stopSide, tm, stopBottom]);
+      btn.castShadow = true; btn.userData.act = 'stop' + r; grp.add(btn); M.stopBtnMesh.push(btn);
+    }
+    // BET／貸出ボタン（箱型＋ラベル面）
+    function deckBtn(sideColor) {
+      const g = new THREE.Group(); M.deckGroup.add(g);
+      const box = new THREE.Mesh(BOX, std(sideColor, 0.45, 0.2)); box.castShadow = true; g.add(box);
+      const lc = cnv(512, 128), lx = lc.getContext('2d');
+      const lt = ctex(lc);
+      const lp = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: lt }));
+      g.add(lp);
+      return { grp: g, box, label: lp, lctx: lx, ltex: lt };
+    }
+    M.betBtn3 = deckBtn(0x1d7a44); M.betBtn3.box.userData.act = 'bet'; M.betBtn3.label.userData.act = 'bet';
+    M.lendBtn3 = deckBtn(0x2c4f7c); M.lendBtn3.box.userData.act = 'lend'; M.lendBtn3.label.userData.act = 'lend';
+    {
+      const x = M.lendBtn3.lctx;
+      const g = x.createLinearGradient(0, 0, 0, 128);
+      g.addColorStop(0, '#6db9ff'); g.addColorStop(1, '#38618f');
+      x.fillStyle = g; x.fillRect(0, 0, 512, 128);
+      x.fillStyle = '#06121f'; x.font = '900 52px ' + FONT; x.textAlign = 'center';
+      x.fillText('メダル貸出', 256, 84);
+      M.lendBtn3.ltex.needsUpdate = true;
+    }
+    // レバー（土台＋スティック＋ノブ、手前に倒れる）
+    M.leverBase = new THREE.Mesh(cylZ, std(0x2c2c35, 0.4, 0.7)); M.leverBase.userData.act = 'lever'; M.deckGroup.add(M.leverBase);
+    M.leverPivot = new THREE.Group(); M.deckGroup.add(M.leverPivot);
+    M.leverTilt = new THREE.Group(); M.leverTilt.rotation.x = 0.42; M.leverPivot.add(M.leverTilt);
+    {
+      const sg = new THREE.CylinderGeometry(5.2, 6.4, 58, 14); sg.translate(0, 29, 0);
+      M.leverStick = new THREE.Mesh(sg, std(0xb9c0cf, 0.28, 0.9));
+      M.leverStick.castShadow = true; M.leverStick.userData.act = 'lever'; M.leverTilt.add(M.leverStick);
+      M.leverKnob = new THREE.Mesh(new THREE.SphereGeometry(16.5, 26, 18),
+        new THREE.MeshPhongMaterial({ color: 0xd81f36, shininess: 90, specular: 0xbbbbbb }));
+      M.leverKnob.position.set(0, 58, 0); M.leverKnob.castShadow = true; M.leverKnob.userData.act = 'lever';
+      M.leverTilt.add(M.leverKnob);
+    }
+    // メッセージバー
+    M.msgPanel = panel(10, 10, 6);
+    M.msgCnv = cnv(1024, 64); M.msgCtx = M.msgCnv.getContext('2d'); M.msgTex = ctex(M.msgCnv);
+    M.msgPlane = texPlane(M.msgTex);
+    // メダルトレイ（手前に張り出す受け皿）
     M.trayGroup = new THREE.Group(); scene.add(M.trayGroup);
-    M.trayBox = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 20), std(0x2c2c35, 0.45, 0.6));
-    M.trayGroup.add(M.trayBox);
+    const trayMat = std(0x2c2c35, 0.45, 0.6);
+    M.trayBox = new THREE.Mesh(BOX, trayMat); M.trayBox.receiveShadow = true; M.trayGroup.add(M.trayBox);
+    M.trayLipF = new THREE.Mesh(BOX, trayMat); M.trayGroup.add(M.trayLipF);
+    M.trayLipL = new THREE.Mesh(BOX, trayMat); M.trayGroup.add(M.trayLipL);
+    M.trayLipR = new THREE.Mesh(BOX, trayMat); M.trayGroup.add(M.trayLipR);
     {
       const c = cnv(512, 32), x = c.getContext('2d');
       x.fillStyle = '#9a9aa5'; x.font = '800 21px ' + FONT; x.textAlign = 'center';
       x.fillText('M E D A L   T R A Y', 256, 23);
       const lp = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: ctex(c), transparent: true }));
-      lp.position.set(0, 0, 11); lp.scale.set(200, 12, 1); M.trayLabel = lp; M.trayGroup.add(lp);
+      M.trayLabel = lp; M.trayGroup.add(lp);
     }
-    const coinGeo = new THREE.CylinderGeometry(8.5, 8.5, 3, 18); coinGeo.rotateX(Math.PI / 2);
+    const coinGeo = new THREE.CylinderGeometry(8.5, 8.5, 3, 18);
     M.coinMesh = new THREE.InstancedMesh(coinGeo, std(0xffd34d, 0.3, 0.75), 14);
     M.coinMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     M.trayGroup.add(M.coinMesh);
+    M.hitList = [M.dataPanel, M.dataPlane,
+      M.stopBtnMesh[0], M.stopBtnMesh[1], M.stopBtnMesh[2],
+      M.betBtn3.box, M.betBtn3.label, M.lendBtn3.box, M.lendBtn3.label,
+      M.leverKnob, M.leverStick, M.leverBase];
     return loadSymImages().then(imgs => { M.imgs = imgs; return buildStripTextures(imgs); }).then(() => { M.built = true; });
   }
   function relTo(el, anc) {
@@ -2454,55 +2628,95 @@ window.__SLOT = {
   function layoutMachine() {
     const M = S3D.mach; if (!M || !M.built) return;
     const lampR = relTo($('lampRow'), cab), dataR = relTo($('dataBar'), cab), zoneR = relTo($('zoneLamp'), cab),
-      frameR = relTo($('reelFrame'), cab), reelsR = relTo($('reels'), cab), naviR = relTo($('naviRow'), cab), dispR = relTo($('dispRow'), cab);
+      frameR = relTo($('reelFrame'), cab), reelsR = relTo($('reels'), cab), dispR = relTo($('dispRow'), cab),
+      deckR = relTo($('deck'), cab), msgR = relTo($('msgBar'), cab);
     const trayEl = $('tray');
     const trayR = trayEl.offsetHeight > 4 ? relTo(trayEl, cab) : null;
-    const left = Math.min(lampR.x, dataR.x, frameR.x), right = Math.max(lampR.x + lampR.w, dataR.x + dataR.w, frameR.x + frameR.w);
-    let bottom = Math.max(frameR.y + frameR.h, naviR.y + naviR.h, dispR.y + dispR.h);
+    const left = Math.min(lampR.x, dataR.x, frameR.x, deckR.x), right = Math.max(lampR.x + lampR.w, dataR.x + dataR.w, frameR.x + frameR.w, deckR.x + deckR.w);
+    let bottom = Math.max(frameR.y + frameR.h, dispR.y + dispR.h, deckR.y + deckR.h, msgR.y + msgR.h);
     if (trayR) bottom = Math.max(bottom, trayR.y + trayR.h);
     const top = lampR.y, W = right - left, H = bottom - top;
     if (W < 40 || H < 40) return;
-    const sig = [W, H, left, top, cellH, reelsR.w, trayR ? 1 : 0].join('|');
+    const sig = [W, H, left, top, cellH, reelsR.w, reelsR.h, deckR.w, deckR.h, trayR ? 1 : 0].join('|');
     if (sig === M.sig) return;
     M.sig = sig;
     cabWrap.style.left = left + 'px'; cabWrap.style.top = top + 'px';
     cabWrap.style.width = W + 'px'; cabWrap.style.height = H + 'px';
-    dataTap.style.left = dataR.x + 'px'; dataTap.style.top = dataR.y + 'px';
-    dataTap.style.width = dataR.w + 'px'; dataTap.style.height = dataR.h + 'px';
     const SX = r => r.x + r.w / 2 - left - W / 2, SY = r => H / 2 - (r.y + r.h / 2 - top);
-    M.camera.left = -W / 2; M.camera.right = W / 2; M.camera.top = H / 2; M.camera.bottom = -H / 2;
+    // 透視カメラ：正面やや見下ろし。筐体の厚みと張り出しが見える角度
+    const D = (H / 2) / Math.tan(33 * Math.PI / 360);
+    M.camera.aspect = W / H;
+    M.camera.position.set(0, H * 0.085, D);
+    M.camera.lookAt(0, -H * 0.015, 0);
     M.camera.updateProjectionMatrix();
+    M.keyLight.position.set(-W * 0.5, H * 0.55, 640);
+    M.keyLight.target.position.set(0, -H * 0.1, 0);
+    const sc = M.keyLight.shadow.camera;
+    sc.left = -W; sc.right = W; sc.top = H; sc.bottom = -H; sc.far = 2600; sc.updateProjectionMatrix();
     const place = (mesh, r, z) => { mesh.position.set(SX(r), SY(r), z); mesh.scale.set(r.w, r.h, 1); };
+    const placePanel = (mesh, r, z, padW, padH, d) => {
+      mesh.position.set(SX(r), SY(r), z); mesh.scale.set(r.w + padW, r.h + padH, d);
+    };
+    // 筐体シェル（窓穴あき押し出し）＋金のトリム
+    const winCX = SX(reelsR), winCY = SY(reelsR);
+    const shellKey = [W, H, winCX.toFixed(0), winCY.toFixed(0), reelsR.w, reelsR.h].join('|');
+    if (shellKey !== M.shellKey) {
+      M.shellKey = shellKey;
+      const shape = rrShape(0, 0, W - 2, H - 2, 20);
+      shape.holes.push(rrHole(winCX, winCY, reelsR.w + 16, reelsR.h + 16, 12));
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: 30, bevelEnabled: false, curveSegments: 6 });
+      if (M.shell) { M.shell.geometry.dispose(); M.shell.geometry = geo; }
+      else { M.shell = new THREE.Mesh(geo, [M.shellMat, M.shellSideMat]); M.shell.receiveShadow = true; M.scene.add(M.shell); }
+      M.shell.position.set(0, 0, -28);
+      M.bodyTex.repeat.set(1 / W, 1 / H); M.bodyTex.offset.set(0.5, 0.5); M.bodyTex.needsUpdate = true;
+      const bShape = rrShape(0, 0, frameR.w + 20, frameR.h + 20, 18);
+      bShape.holes.push(rrHole(SX(reelsR) - SX(frameR), SY(reelsR) - SY(frameR), reelsR.w + 14, reelsR.h + 14, 12));
+      const bGeo = new THREE.ExtrudeGeometry(bShape, { depth: 13, bevelEnabled: true, bevelThickness: 2, bevelSize: 2, bevelSegments: 1, curveSegments: 6 });
+      if (M.bezel) { M.bezel.geometry.dispose(); M.bezel.geometry = bGeo; }
+      else { M.bezel = new THREE.Mesh(bGeo, M.bezelMat); M.bezel.receiveShadow = true; M.scene.add(M.bezel); }
+      M.bezel.position.set(SX(frameR), SY(frameR), 1);
+    }
+    M.trim.position.set(0, H / 2 - 9, 3); M.trim.scale.set(Math.max(10, W - 30), 3, 2);
     // ランプまわり
     const blR = relTo($('bigLamp'), cab), logoR = relTo($('logoPlate'), cab), noR = relTo($('machineNo'), cab);
     const lr = blR.h / 2;
     if (Math.abs(lr - M.lampGeoR) > 1) {
       M.lampGeoR = lr;
       M.dome.geometry.dispose();
-      M.dome.geometry = new THREE.SphereGeometry(lr * 0.94, 26, 16, 0, Math.PI * 2, 0, Math.PI / 2);
+      M.dome.geometry = new THREE.SphereGeometry(lr * 0.97, 26, 16, 0, Math.PI * 2, 0, Math.PI / 2);
       M.dome.geometry.rotateX(Math.PI / 2);
       M.ring.geometry.dispose(); M.ring.geometry = new THREE.TorusGeometry(lr, lr * 0.1, 10, 36);
-      M.face.scale.set(lr * 0.62, lr * 0.62, 1);
+      M.face.scale.set(lr * 0.62 * 0.94, lr * 0.62 * 0.94, 1);
     }
-    M.dome.position.set(SX(blR), SY(blR), 2); M.dome.scale.set(1, 1, 0.6);
-    M.ring.position.set(SX(blR), SY(blR), 3);
-    M.face.position.set(SX(blR), SY(blR), 2 + lr * 0.52);
-    M.lampGlow.position.set(SX(blR), SY(blR), 16);
-    M.lampGlow.scale.set(lr * 5.6, lr * 5.6, 1);
-    M.lampLight.position.set(SX(blR), SY(blR), 140);
-    place(M.logoPlane, logoR, 2); place(M.noPlane, noR, 2);
-    place(M.dataPlane, dataR, 2); place(M.zonePlane, zoneR, 2);
+    // 透視で張り出す分、端に近い場合は少し内側へ寄せて見切れを防ぐ
+    const lampOX = (blR.x - left < 40) ? 4 : 0, lampOY = (blR.y - top < 30) ? -5 : 0;
+    M.dome.position.set(SX(blR) + lampOX, SY(blR) + lampOY, 3); M.dome.scale.set(0.94, 0.94, 0.9);
+    M.ring.position.set(SX(blR) + lampOX, SY(blR) + lampOY, 5); M.ring.scale.set(0.94, 0.94, 1);
+    M.face.position.set(SX(blR) + lampOX, SY(blR) + lampOY, 3 + lr * 0.92);
+    M.lampGlow.position.set(SX(blR) + lampOX, SY(blR) + lampOY, lr * 0.9 + 12);
+    M.lampGlow.scale.set(lr * 5.6 * 0.94, lr * 5.6 * 0.94, 1);
+    M.lampLight.position.set(SX(blR) + lampOX, SY(blR) + lampOY, 120);
+    { // ロゴはテクスチャの縦横比を保つ（横画面で引き伸ばさない）
+      const logoW = Math.min(logoR.w, logoR.h * (1024 / 144));
+      M.logoPanel.position.set(SX(logoR), SY(logoR), 4); M.logoPanel.scale.set(logoW * 0.66 + 16, logoR.h + 8, 9);
+      M.logoPlane.position.set(SX(logoR), SY(logoR), 9.5); M.logoPlane.scale.set(logoW, logoR.h, 1);
+    }
+    placePanel(M.noPanel, noR, 4, 8, 6, 8); place(M.noPlane, noR, 9);
+    placePanel(M.dataPanel, dataR, 3, 0, 0, 10); place(M.dataPlane, dataR, 9);
+    place(M.zonePlane, zoneR, 5);
     const dispEls = [$('creditVal').parentElement, $('winVal').parentElement, $('walletVal').parentElement];
     for (let i = 0; i < 3; i++) {
-      place(M.dispPlane[i], relTo(dispEls[i], cab), 2);
-      place(M.naviPlane[i], relTo($('navi' + i), cab), 2);
+      const dr = relTo(dispEls[i], cab);
+      placePanel(M.dispPanel[i], dr, 3, 0, 0, 9);
+      place(M.dispPlane[i], dr, 8.5);
+      place(M.naviPlane[i], relTo($('navi' + i), cab), 6);
     }
-    // リール窓
+    // リール窓（円柱はシェル前面より奥に沈める）
     const R = 21 * cellH / (2 * Math.PI);
-    M.clipTop.constant = H / 2 - (reelsR.y - top);
-    M.clipBottom.constant = -(H / 2 - (reelsR.y + reelsR.h - top));
-    M.rimPlane.position.set(SX(frameR), SY(frameR), -R * 0.5 - 2); M.rimPlane.scale.set(frameR.w + 8, frameR.h + 8, 1);
-    M.backPlane.position.set(SX(frameR), SY(frameR), -R * 0.5); M.backPlane.scale.set(frameR.w, frameR.h, 1);
+    const cylZ = -6 - R;
+    M.clipTop.constant = winCY + reelsR.h / 2;
+    M.clipBottom.constant = -(winCY - reelsR.h / 2);
+    M.winBack.position.set(winCX, winCY, -6 - 2 * R - 10); M.winBack.scale.set(reelsR.w + 40, reelsR.h + 40, 1);
     const gkey = R.toFixed(1);
     for (let r = 0; r < 3; r++) {
       const rR = relTo($('reel' + r), cab), w = Math.max(10, rR.w - 2);
@@ -2512,29 +2726,65 @@ window.__SLOT = {
         const g = new THREE.CylinderGeometry(R, R, w, 42, 1, false); g.rotateZ(Math.PI / 2);
         M.reelMesh.forEach(msh => { msh.geometry.dispose(); msh.geometry = g; });
       }
-      M.reelMesh[r].position.set(SX(rR), SY(rR), 0);
+      M.reelMesh[r].position.set(SX(rR), SY(rR), cylZ);
       M.reelBaseY[r] = SY(rR);
     }
-    M.shadePlane.position.set(SX(reelsR), SY(reelsR), R + 2); M.shadePlane.scale.set(reelsR.w, reelsR.h, 1);
-    M.glassPlane.position.set(SX(reelsR), SY(reelsR), R + 4); M.glassPlane.scale.set(reelsR.w, reelsR.h, 1);
-    place(M.frameLampMesh[0], relTo($('frameLampL'), cab), R * 0.35);
-    place(M.frameLampMesh[1], relTo($('frameLampR'), cab), R * 0.35);
+    M.shadePlane.position.set(winCX, winCY, -3); M.shadePlane.scale.set(reelsR.w, reelsR.h, 1);
+    M.glassPlane.position.set(winCX, winCY, 3); M.glassPlane.scale.set(reelsR.w + 16, reelsR.h + 16, 1);
+    for (let s = 0; s < 2; s++) {
+      const fr = relTo($(s ? 'frameLampR' : 'frameLampL'), cab);
+      // 枠ランプはベゼル前面に貼る（DOM 位置はベゼル帯の内側にあるため）
+      M.frameLampMesh[s].position.set(SX(fr), SY(fr), 17.5);
+      M.frameLampMesh[s].scale.set(Math.max(6, fr.w), fr.h, 3);
+    }
     for (let i = 0; i < 6; i++) {
       const pr = relTo($(M.payIds[i]), cab);
-      M.payLampMesh[i].position.set(SX(pr), SY(pr), R * 0.5);
-      M.payLampMesh[i].scale.set(pr.w / 2, pr.w / 2, 1);
+      M.payLampMesh[i].position.set(SX(pr), SY(pr), 10);
+      M.payLampMesh[i].scale.set(pr.w * 0.52, pr.w * 0.52, pr.w * 0.52);
     }
-    M.winPlane.position.set(SX(reelsR), SY(reelsR), R + 7);
+    M.winPlane.position.set(winCX, winCY, 20);
     M.winBaseW = reelsR.w * 0.94; M.winBaseH = cellH * 1.3;
     if (!M.winShow) M.winPlane.scale.set(M.winBaseW, M.winBaseH, 1);
+    /* ---------- デッキ（傾斜グループ内に実寸配置） ---------- */
+    M.deckCx = SX(deckR); M.deckCy = SY(deckR);
+    M.deckGroup.position.set(M.deckCx, M.deckCy, 6);
+    M.deckGroup.rotation.x = -0.30;
+    M.deckPanel.scale.set(deckR.w, deckR.h, 10);
+    const LX = r => SX(r) - M.deckCx, LY = r => SY(r) - M.deckCy;
+    for (let r = 0; r < 3; r++) {
+      const sr = relTo($('stop' + r), cab);
+      const rad = Math.min(sr.w, sr.h) / 2;
+      M.stopGrp[r].position.set(LX(sr), LY(sr), 5);
+      M.stopBaseRing[r].scale.set((rad + 2.5) * 2, (rad + 2.5) * 2, 5);
+      M.stopBtnMesh[r].scale.set(rad * 2 * 0.94, rad * 2 * 0.94, 15);
+      M.stopBtnMesh[r].position.z = M.stopBaseZ;
+    }
+    const betR = relTo($('betBtn'), cab), lendR = relTo($('lendBtn'), cab);
+    M.betBtn3.grp.position.set(LX(betR), LY(betR), 6);
+    M.betBtn3.box.scale.set(betR.w, betR.h, 12);
+    M.betBtn3.label.scale.set(betR.w - 4, betR.h - 4, 1); M.betBtn3.label.position.z = 6.4;
+    M.lendBtn3.grp.position.set(LX(lendR), LY(lendR), 6);
+    M.lendBtn3.box.scale.set(lendR.w, lendR.h, 12);
+    M.lendBtn3.label.scale.set(lendR.w - 4, lendR.h - 4, 1); M.lendBtn3.label.position.z = 6.4;
+    const levR = relTo($('leverWrap'), cab);
+    const levBaseY = LY(levR) - levR.h / 2 + 13;
+    M.leverBase.scale.set(36, 36, 9); M.leverBase.position.set(LX(levR), levBaseY, 9.5);
+    M.leverPivot.position.set(LX(levR), levBaseY + 3, 14);
+    // メッセージ
+    placePanel(M.msgPanel, msgR, 2, 0, 8, 6); place(M.msgPlane, msgR, 6);
+    // トレイ
     if (trayR) {
       M.trayGroup.visible = true;
-      M.trayGroup.position.set(SX(trayR), SY(trayR), 0);
-      M.trayBaseY = SY(trayR);
-      M.trayBox.scale.set(trayR.w, trayR.h, 1);
-      M.trayLabel.position.set(0, trayR.h / 2 - 7, 11);
+      M.trayGroup.position.set(SX(trayR), SY(trayR), 2);
+      M.trayBaseY = SY(trayR); M.trayW = trayR.w; M.trayH = trayR.h;
+      M.trayBox.scale.set(trayR.w, 5, 38); M.trayBox.position.set(0, -trayR.h / 2 + 4, 17);
+      M.trayLipF.scale.set(trayR.w, trayR.h * 0.4, 5); M.trayLipF.position.set(0, -trayR.h / 2 + trayR.h * 0.2, 34);
+      M.trayLipL.scale.set(5, trayR.h * 0.4, 38); M.trayLipL.position.set(-trayR.w / 2 + 2.5, -trayR.h / 2 + trayR.h * 0.2, 17);
+      M.trayLipR.scale.set(5, trayR.h * 0.4, 38); M.trayLipR.position.set(trayR.w / 2 - 2.5, -trayR.h / 2 + trayR.h * 0.2, 17);
+      M.trayLabel.position.set(0, -trayR.h / 2 + trayR.h * 0.2, 37);
       M.trayLabel.scale.set(Math.min(210, trayR.w * 0.42), 12, 1);
-      M.coinMesh.position.set(0, -2, 13);
+      M.coinMesh.position.set(0, 0, 0);
+      M.coinCount = -1;
     } else M.trayGroup.visible = false;
   }
   /* ---------- 台画面の状態同期（読むだけ） ---------- */
@@ -2621,6 +2871,53 @@ window.__SLOT = {
     x.fillText('NO.', 84, 102);
     M.noTex.needsUpdate = true;
   }
+  function drawMsg() {
+    const M = S3D.mach, el = $('msgBar');
+    const sig = el.textContent;
+    if (sig === M.msgSig) return; M.msgSig = sig;
+    const x = M.msgCtx;
+    x.clearRect(0, 0, 1024, 64);
+    x.font = '800 34px ' + FONT; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.shadowColor = 'rgba(0,0,0,.65)'; x.shadowBlur = 6;
+    x.fillStyle = '#ffe9a8'; x.fillText(sig, 512, 34);
+    x.shadowBlur = 0;
+    M.msgTex.needsUpdate = true;
+  }
+  function drawBetLabel() {
+    const M = S3D.mach, t = $('betBtn').textContent;
+    if (t === M.betSig) return; M.betSig = t;
+    const x = M.betBtn3.lctx;
+    const g = x.createLinearGradient(0, 0, 0, 128);
+    g.addColorStop(0, '#5eeaa0'); g.addColorStop(1, '#2f9e5f');
+    x.fillStyle = g; x.fillRect(0, 0, 512, 128);
+    x.fillStyle = '#04160b'; x.font = '900 ' + (t.length > 8 ? 40 : 52) + 'px ' + FONT; x.textAlign = 'center';
+    x.fillText(t, 256, 84);
+    M.betBtn3.ltex.needsUpdate = true;
+  }
+  function drawStopTop(r) {
+    const M = S3D.mach, x = M.stopTopCtx[r];
+    const lit = M.stopLit[r], dis = M.stopDis[r];
+    const g = x.createRadialGradient(88, 76, 8, 128, 128, 128);
+    if (lit) { g.addColorStop(0, '#fff3b0'); g.addColorStop(0.58, '#ffb62e'); g.addColorStop(1, '#c47b00'); }
+    else { g.addColorStop(0, '#ff8a96'); g.addColorStop(0.58, '#d81f36'); g.addColorStop(1, '#8f0f22'); }
+    x.clearRect(0, 0, 256, 256);
+    x.fillStyle = g; x.beginPath(); x.arc(128, 128, 126, 0, Math.PI * 2); x.fill();
+    x.strokeStyle = 'rgba(0,0,0,.35)'; x.lineWidth = 5; x.beginPath(); x.arc(128, 128, 112, 0, Math.PI * 2); x.stroke();
+    if (dis) { x.fillStyle = 'rgba(96,96,110,.5)'; x.beginPath(); x.arc(128, 128, 126, 0, Math.PI * 2); x.fill(); }
+    x.fillStyle = '#ffffff'; x.font = '900 43px ' + FONT; x.textAlign = 'center';
+    x.shadowColor = 'rgba(0,0,0,.45)'; x.shadowBlur = 5;
+    // 円柱キャップの UV は 90° 回っているため、文字を回して正位置にする
+    x.save(); x.translate(128, 128); x.rotate(-Math.PI / 2); x.fillText('STOP', 0, 15); x.restore();
+    x.shadowBlur = 0;
+    M.stopTopTex[r].needsUpdate = true;
+    M.stopTopMat[r].emissiveIntensity = lit ? 0.85 : 0;
+  }
+  function pressDepth(ts, t0) {
+    if (!t0) return 0;
+    const age = ts - t0;
+    if (age < 0 || age > 200) return 0;
+    return age < 70 ? (age / 70) : 1 - (age - 70) / 130;
+  }
   function lampVisual(ts) {
     const M = S3D.mach; if (!M || !M.built) return;
     const cls = $('bigLamp').className || '';
@@ -2669,9 +2966,29 @@ window.__SLOT = {
       else if (M.frameMode === 'bonus') mt.color.setHSL((ts / 1100) % 1, 0.85, 0.6);
       else mt.color.setHex(0x241a2e);
     }
-    M.rimMat.color.setHex($('reelFrame').classList.contains('glow') ? 0xd9a441 : 0x74451f);
+    M.bezelMat.emissive.setHex($('reelFrame').classList.contains('glow') ? 0x8a5c00 : 0x000000);
     for (let i = 0; i < 6; i++) M.payLampMat[i].color.setHex($(M.payIds[i]).classList.contains('on') ? 0xffd34d : 0x241f31);
-    drawData(); drawZone(); drawDispNavi(); drawNo();
+    drawData(); drawZone(); drawDispNavi(); drawNo(); drawMsg(); drawBetLabel();
+    // 消灯演出（DOM の .dark は lampRow のみ減光）の同期
+    const dark = cab.classList.contains('dark');
+    if (dark !== M.darkOn) {
+      M.darkOn = dark;
+      for (const mt of M.dimMats) mt.opacity = dark ? 0.12 : 1;
+    }
+    /* ---------- デッキ操作系の同期 ---------- */
+    for (let r = 0; r < 3; r++) {
+      const el = $('stop' + r);
+      const lit = el.classList.contains('lit'), dis = !!el.disabled;
+      if (lit !== M.stopLit[r] || dis !== M.stopDis[r]) { M.stopLit[r] = lit; M.stopDis[r] = dis; drawStopTop(r); }
+      M.stopBtnMesh[r].position.z = M.stopBaseZ - 5.5 * pressDepth(ts, M.press['stop' + r]);
+    }
+    M.betBtn3.grp.position.z = 6 - 4.5 * pressDepth(ts, M.press.bet);
+    M.lendBtn3.grp.position.z = 6 - 4.5 * pressDepth(ts, M.press.lend);
+    const pull = $('leverWrap').classList.contains('pull');
+    if (pull && !M.prevPull) M.leverT = ts;
+    M.prevPull = pull;
+    const lage = ts - M.leverT;
+    M.leverPivot.rotation.x = lage >= 0 && lage < 340 ? 0.52 * Math.sin(Math.PI * lage / 340) : 0;
     // WIN テキスト
     const wt = $('winText'), show = wt.classList.contains('show');
     if (wt.textContent !== M.winTxt) {
@@ -2710,7 +3027,9 @@ window.__SLOT = {
         M.coinCount = n;
         const d = new THREE.Object3D();
         for (let i = 0; i < 14; i++) {
-          d.position.set((i - (Math.max(n, 1) - 1) / 2) * 19.5, 0, 0);
+          const col = i % 7, row = (i / 7) | 0;
+          d.position.set((col - 3) * 19.5 + (row ? 9 : 0), -M.trayH / 2 + 19 - row * 3, 22 + row * 8);
+          d.rotation.set(0, 0, 0);
           d.scale.setScalar(i < n ? 1 : 0.0001);
           d.updateMatrix();
           M.coinMesh.setMatrixAt(i, d.matrix);
@@ -2728,6 +3047,7 @@ window.__SLOT = {
     const dpr = window.devicePixelRatio || 1;
     R.setPixelRatio(S3D.quality === 2 ? Math.min(dpr, 2) : S3D.quality === 1 ? Math.min(dpr, 1.35) : 1);
     if (S3D.mach && S3D.mach.lampLight) S3D.mach.lampLight.visible = S3D.quality >= 1;
+    if (S3D.mach && S3D.mach.keyLight) S3D.mach.keyLight.castShadow = S3D.quality >= 1;
     S3D._sizeKey = '';
   }
   function fitRenderer(wrap, cam) {
@@ -2768,18 +3088,54 @@ window.__SLOT = {
     } else if (machVis && S3D.mach && S3D.mach.built) {
       if (R.domElement.parentNode !== cabWrap) cabWrap.appendChild(R.domElement);
       layoutMachine();
-      fitRenderer(cabWrap, null);
+      fitRenderer(cabWrap, S3D.mach.camera);
       updateMach(ts);
       R.render(S3D.mach.scene, S3D.mach.camera);
     }
+  }
+  /* ---------- レイキャスト操作（3Dボタン→DOM click() 転送） ---------- */
+  const _ray = { ray: null, vec: null };
+  function rayHit(ev) {
+    const M = S3D.mach;
+    if (!M || !M.built || !M.hitList.length || !S3D.renderer) return null;
+    if (!_ray.ray) { _ray.ray = new THREE.Raycaster(); _ray.vec = new THREE.Vector2(); }
+    const el = S3D.renderer.domElement, rc = el.getBoundingClientRect();
+    if (!rc.width || !rc.height) return null;
+    _ray.vec.set(((ev.clientX - rc.left) / rc.width) * 2 - 1, -((ev.clientY - rc.top) / rc.height) * 2 + 1);
+    _ray.ray.setFromCamera(_ray.vec, M.camera);
+    const hits = _ray.ray.intersectObjects(M.hitList, false);
+    return hits.length ? hits[0] : null;
+  }
+  function bindPointer() {
+    if (S3D._ptrBound) return; S3D._ptrBound = true;
+    const el = S3D.renderer.domElement;
+    el.addEventListener('pointerdown', ev => {
+      if (!S3D.active || $('machineView').classList.contains('hidden')) return;
+      const hit = rayHit(ev);
+      if (!hit) return;
+      const M = S3D.mach, act = hit.object.userData.act;
+      if (!act) return;
+      M.press[act] = performance.now();
+      if (act === 'stop0') $('stop0').click();
+      else if (act === 'stop1') $('stop1').click();
+      else if (act === 'stop2') $('stop2').click();
+      else if (act === 'bet') $('betBtn').click();
+      else if (act === 'lend') $('lendBtn').click();
+      else if (act === 'lever') $('leverWrap').click();
+      else if (act === 'data') $('dataBar').click();
+    });
+    el.addEventListener('pointermove', ev => {
+      if (!S3D.active || $('machineView').classList.contains('hidden')) return;
+      el.style.cursor = rayHit(ev) ? 'pointer' : 'default';
+    });
   }
   function enable3D() {
     if (S3D.state === 'loading' || S3D.active) return;
     const probe = probeGL();
     S3D.softwareGL = probe.soft; S3D.glInfo = probe.info;
-    if (!probe.ok) { S3D.state = 'failed'; syncTgl(); return; }
-    if (S3D.pref === 'auto' && probe.soft) { S3D.state = 'soft-off'; syncTgl(); return; }
-    S3D.state = 'loading'; syncTgl();
+    const dec = decide3D(S3D.pref, probe);
+    if (!dec.use) { S3D.state = dec.state; S3D.failReason = dec.reason; syncTgl(); return; }
+    S3D.state = 'loading'; S3D.failReason = ''; syncTgl();
     PWLoadThree().then(T => {
       THREE = T;
       GLOW_TEX = glowTexture();
@@ -2787,18 +3143,26 @@ window.__SLOT = {
       S3D.renderer.outputEncoding = THREE.sRGBEncoding;
       S3D.renderer.localClippingEnabled = true;
       S3D.renderer.setClearColor(0x000000, 0);
+      S3D.renderer.shadowMap.enabled = true;
+      S3D.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       S3D.renderer.domElement.style.touchAction = 'none';
       applyQuality();
+      bindPointer();
       S3D.hall = buildHall();
       return buildMachine();
     }).then(() => {
-      S3D.active = true; S3D.state = 'on';
+      S3D.active = true; S3D.state = 'on'; S3D.failReason = '';
       cab.classList.add('use3d');
       hallWrap.style.display = ''; $('floorMap').classList.add('hidden');
-      cabWrap.style.display = ''; dataTap.style.display = ''; offPill.style.display = '';
+      cabWrap.style.display = '';
       syncTgl();
       requestAnimationFrame(loop);
-    }).catch(err => { S3D.state = 'failed'; syncTgl(); try { console.warn('slot3d failed', err); } catch (e) {} });
+    }).catch(err => {
+      S3D.state = 'failed';
+      S3D.failReason = '3D初期化に失敗: ' + (err && err.message ? err.message : String(err));
+      syncTgl();
+      try { console.warn('slot3d failed', err); } catch (e) {}
+    });
   }
   function disable3D() {
     S3D.active = false;
@@ -2812,6 +3176,8 @@ window.__SLOT = {
   if (S3D.pref !== 'off') enable3D();
   window.__SLOT3D = {
     S3D, enable: enable3D, disable: disable3D, setPref,
+    decide: decide3D, probe: probeGL, isSoft: isSoftwareRenderer,
+    mode: () => ({ state: S3D.state, active: S3D.active, failReason: S3D.failReason, glInfo: S3D.glInfo }),
     rebuildReels: () => { if (THREE && S3D.mach && S3D.mach.imgs) return buildStripTextures(S3D.mach.imgs); },
     layout: () => { S3D.mach && (S3D.mach.sig = ''); layoutMachine(); }
   };
