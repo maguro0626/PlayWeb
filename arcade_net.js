@@ -72,6 +72,10 @@
     var seats = {};              // machineId -> {status, occupants:[ids]}
     machines.forEach(function (m) { seats[m.id] = { status: 'empty', occupants: [] }; });
     var ws = null, wsFloor = 1, simTimer = null, spectating = null;
+    var myServerId = null;       // サーバー（DO）が割り当てる自分の接続ID
+    var serverLive = false;      // サーバーから snapshot を受信済みか（実接続の証拠）
+    var serverStats = {};        // ws モードの台戦績キャッシュ（DO SQLite から受信）
+    var recruitWanted = {};      // machineId -> bool（sit の recruiting フラグ用）
 
     function on(evt, cb) { (listeners[evt] = listeners[evt] || []).push(cb); }
     function emit(evt, data) { (listeners[evt] || []).slice().forEach(function (cb) { try { cb(data); } catch (e) {} }); }
@@ -88,27 +92,68 @@
       emit('seat', { machineId: machineId, status: s.status, occupants: s.occupants.slice() });
     }
 
-    /* ---------- WebSocket モード ---------- */
+    /* ---------- WebSocket モード ----------
+       サーバー（FloorDO）の実プロトコルとクライアント内部表現の変換は
+       すべてこのアダプタで吸収する（arcade.html は変更不要）。
+       サーバー形式の要点:
+       - snapshot: { you, players: 他人のみ, machines: {id:{seats:[id|null], status, spectators}} }
+       - pos:      { t:'pos', ...player本体 } または { t:'pos', id, gone:true }
+       - seat:     { t:'seat', machineId, seats:[id|null], status, spectators }
+       - stamp:    { t:'stamp', id: サーバーID, stamp }
+       - stats:    { t:'stats', machineId, holderName, highScore, plays, day, daily:[{name,score}] }
+       - プレイヤーの状態は icon（idle/playing）で届くため、移動の有無から
+         クライアント形式の state（walk/sit/idle）へ変換する。 */
     function wsSend(obj) { if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(obj)); } catch (e) {} } }
+    function convPlayer(sp, prev) {
+      var state = 'idle';
+      if (sp.machineId) state = 'sit';
+      else if (prev && (prev.x !== sp.x || prev.y !== sp.y)) state = 'walk';
+      else if (prev && prev.state === 'walk' && sp.icon !== 'playing') state = 'walk';
+      return { id: sp.id, name: sp.name, avatar: sp.avatar, x: sp.x, y: sp.y,
+               state: state, machineId: sp.machineId || null, npc: false };
+    }
+    function convOccupants(ids) {
+      return (ids || []).filter(Boolean).map(function (id) { return id === myServerId ? 'me' : id; });
+    }
     function connectWS() {
       return new Promise(function (resolve) {
         try { ws = new WebSocket(WORKER_URL + (WORKER_URL.indexOf('?') >= 0 ? '&' : '?') + 'floor=' + wsFloor); }
         catch (e) { mode = 'local'; startLocal(); return resolve(api); }
         ws.onopen = function () {
-          wsSend({ t: 'join', name: me.name, avatar: me.avatar });
+          wsSend({ t: 'join', name: me.name, avatar: me.avatar, x: Math.round(me.x), y: Math.round(me.y) });
           resolve(api);
         };
         ws.onmessage = function (ev) {
           var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
           if (msg.t === 'snapshot') {
-            players = {}; (msg.players || []).forEach(function (p) { players[p.id] = p; });
-            if (msg.seats) seats = msg.seats;
+            serverLive = true;
+            myServerId = msg.you || myServerId;
+            var keep = { me: me };
+            (msg.players || []).forEach(function (sp) { if (sp.id !== myServerId) keep[sp.id] = convPlayer(sp, players[sp.id]); });
+            players = keep;
+            if (msg.machines) Object.keys(msg.machines).forEach(function (mid) {
+              var m = msg.machines[mid];
+              seats[mid] = { status: m.status || 'empty', occupants: convOccupants(m.seats) };
+            });
             emit('snapshot', snapshot());
-          } else if (msg.t === 'pos') { if (players[msg.p.id]) Object.assign(players[msg.p.id], msg.p); else players[msg.p.id] = msg.p; emit('pos', msg.p); }
-          else if (msg.t === 'seat') { if (seats[msg.machineId]) { seats[msg.machineId].status = msg.status; seats[msg.machineId].occupants = msg.occupants || []; } emit('seat', msg); }
-          else if (msg.t === 'stamp') emit('stamp', msg);
+          } else if (msg.t === 'pos') {
+            if (msg.id === myServerId) return;
+            if (msg.gone) { delete players[msg.id]; emit('pos', { id: msg.id, gone: true }); return; }
+            var p = convPlayer(msg, players[msg.id]);
+            players[msg.id] = p;
+            emit('pos', p);
+          }
+          else if (msg.t === 'seat') { if (seats[msg.machineId]) { seats[msg.machineId].status = msg.status; seats[msg.machineId].occupants = convOccupants(msg.seats); } emit('seat', { machineId: msg.machineId, status: msg.status, occupants: seats[msg.machineId] ? seats[msg.machineId].occupants.slice() : [] }); }
+          else if (msg.t === 'stamp') { if (msg.id !== myServerId) emit('stamp', { id: msg.id, stamp: msg.stamp }); }
           else if (msg.t === 'spectate') emit('spectate', msg);
-          else if (msg.t === 'stats') emit('stats', msg);
+          else if (msg.t === 'stats') {
+            serverStats[msg.machineId] = {
+              plays: msg.plays || 0,
+              holder: msg.highScore ? { name: msg.holderName, score: msg.highScore } : null,
+              today: { day: msg.day || todayStr(), list: msg.daily || [] },
+            };
+            emit('stats', { machineId: msg.machineId, stats: serverStats[msg.machineId] });
+          }
           else if (msg.t === 'full') { wsFloor = msg.suggestFloor || (wsFloor + 1); emit('full', msg); try { ws.close(); } catch (e) {} connectWS(); }
         };
         ws.onclose = function () { /* フェーズ1: 再接続は手動（画面の再読み込み） */ };
@@ -123,6 +168,7 @@
 
     var api = {
       mode: function () { return mode; },
+      live: function () { return serverLive; },
       on: on,
       connect: function (opts) {
         me = { id: 'me', name: opts.name || 'ゲスト', avatar: opts.avatar || { hair: 0, body: 1, style: 0 },
@@ -158,13 +204,15 @@
         if (mode === 'ws') wsSend({ t: 'move', x: Math.round(x), y: Math.round(y), state: state });
       },
       sendStamp: function (stamp) { emit('stamp', { id: 'me', stamp: stamp }); if (mode === 'ws') wsSend({ t: 'stamp', stamp: stamp }); },
-      sit: function (machineId) { if (me) me.machineId = machineId; updateSeat(machineId, 'me', true); if (mode === 'ws') wsSend({ t: 'sit', machineId: machineId }); },
+      sit: function (machineId) { if (me) me.machineId = machineId; updateSeat(machineId, 'me', true); if (mode === 'ws') wsSend({ t: 'sit', machineId: machineId, recruiting: !!recruitWanted[machineId] }); },
       stand: function () { if (me && me.machineId) { updateSeat(me.machineId, 'me', false); me.machineId = null; } if (mode === 'ws') wsSend({ t: 'stand' }); },
       setRecruiting: function (machineId, onFlag) {
         var s = seats[machineId]; if (!s) return;
+        recruitWanted[machineId] = !!onFlag;
         s.status = onFlag ? 'recruiting' : (s.occupants.length ? 'playing' : 'empty');
         emit('seat', { machineId: machineId, status: s.status, occupants: s.occupants.slice() });
-        if (mode === 'ws') wsSend({ t: 'recruit', machineId: machineId, on: !!onFlag });
+        // サーバーは sit メッセージの recruiting フラグで募集状態を切り替える
+        if (mode === 'ws' && me && me.machineId === machineId) wsSend({ t: 'sit', machineId: machineId, recruiting: !!onFlag });
       },
       spectate: function (machineId) {
         spectating = machineId;
@@ -173,7 +221,14 @@
            （NPCのデモプレイは廃止）。観戦UIの開閉のみ動作する。 */
       },
       /* ── 台戦績（同期アダプタ越し） ── */
-      getStats: function (machineId) { return normStats(stats, machineId); },
+      getStats: function (machineId) {
+        if (mode === 'ws') {
+          // DO SQLite が正本。未取得なら要求だけ出し、応答(stats)でパネルが再描画される
+          if (!serverStats[machineId]) { serverStats[machineId] = { plays: 0, holder: null, today: { day: todayStr(), list: [] } }; wsSend({ t: 'get_stats', machineId: machineId }); }
+          return serverStats[machineId];
+        }
+        return normStats(stats, machineId);
+      },
       recordPlay: function (machineId, canRecord) {
         var st = normStats(stats, machineId); st.plays++; saveStats(stats);
         emit('stats', { machineId: machineId, stats: st });
