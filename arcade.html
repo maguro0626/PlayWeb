@@ -171,6 +171,8 @@
   </div>
   <canvas id="mini" width="236" height="132"></canvas>
   <div id="warpBtns"></div>
+  <button id="gameListToggle" class="wbtn" style="width:100%;margin-top:7px">🎮 ゲーム一覧</button>
+  <div id="gameList" style="display:none;max-height:220px;overflow-y:auto;margin-top:6px"></div>
 </div>
 
 <!-- フロアメンバー -->
@@ -330,7 +332,7 @@ net.on('pos', p => {
   const o = others[p.id] || (others[p.id] = Object.assign({}, p));
   o.tx = p.x; o.ty = p.y; o.state = p.state; o.machineId = p.machineId; o.name = p.name; o.avatar = p.avatar; o.npc = p.npc;
 });
-net.on('seat', s => { refreshPanelIf(s.machineId); refreshMembers(); refreshIntrudeRow(); if (window.PWPixiFx) window.PWPixiFx.seatBurst(s.machineId); });
+net.on('seat', s => { refreshPanelIf(s.machineId); refreshMembers(); refreshIntrudeRow(); if (gameListEl.style.display !== 'none') refreshGameList(); if (window.PWPixiFx) window.PWPixiFx.seatBurst(s.machineId); });
 net.on('stamp', s => { stampFx[s.id] = { stamp: s.stamp, until: Date.now() + 2200 }; });
 net.on('stats', s => { refreshPanelIf(s.machineId); });
 net.on('spectate', ev => {
@@ -468,6 +470,37 @@ mapToggle.onclick = () => {
   const c = !mapBox.classList.contains('collapsed');
   setMapCollapsed(c);
   localStorage.setItem('pw_arcade_map_collapsed', c ? '1' : '0');
+};
+
+/* ── ゲーム一覧（ミニマップ脇）: 選ぶと台の前へワープしてパネルが開く ── */
+const gameListEl = document.getElementById('gameList');
+function refreshGameList() {
+  gameListEl.innerHTML = '';
+  const seats = net.seats();
+  MACHINES.forEach(m => {
+    const b = document.createElement('button');
+    b.className = 'wbtn'; b.style.cssText = 'display:flex;width:100%;justify-content:space-between;align-items:center;margin-bottom:4px';
+    const s = seats[m.id];
+    const st = !s || !s.occupants.length ? '🟢 空き' : s.status === 'recruiting' ? '📣 募集中' : '🔴 プレイ中';
+    b.innerHTML = '<span></span><span style="font-size:11px;opacity:.85"></span>';
+    b.children[0].textContent = m.emoji + ' ' + m.title;
+    b.children[1].textContent = st;
+    b.onclick = () => {
+      const fade = document.getElementById('fade'); fade.style.opacity = 1;
+      setTimeout(() => {
+        me.x = m.x; me.y = Math.min(m.y + 110, WORLD.h - 60);
+        net.sendMove(me.x, me.y, 'idle');
+        fade.style.opacity = 0;
+        openPanel(m);
+      }, 180);
+    };
+    gameListEl.appendChild(b);
+  });
+}
+document.getElementById('gameListToggle').onclick = () => {
+  const open = gameListEl.style.display !== 'none';
+  gameListEl.style.display = open ? 'none' : '';
+  if (!open) refreshGameList();
 };
 
 /* ── ワープ（ミニマップ） ── */
@@ -645,11 +678,11 @@ vsMachines.forEach(m => {
 });
 function openPlayerPop(id, o) {
   popPlayerId = id;
-  document.getElementById('ppName').textContent = o.name || 'プレイヤー';
+  document.getElementById('ppName').textContent = (o.name || 'プレイヤー') + (o.npc ? ' 🤖' : '');
   const seated = o.machineId && byId[o.machineId] ? byId[o.machineId] : null;
-  document.getElementById('ppStatus').textContent = seated
+  document.getElementById('ppStatus').textContent = (o.npc ? '🤖 NPC（いつでも対戦・乱入OK、必ず受けてくれます）／ ' : '') + (seated
     ? '🎮 「' + seated.title + '」でプレイ中'
-    : (o.state === 'walk' ? '🚶 フロアを移動中' : '🧍 フロアにいます');
+    : (o.state === 'walk' ? '🚶 フロアを移動中' : '🧍 フロアにいます'));
   const guest = isGuest();
   document.getElementById('ppGuest').style.display = guest ? '' : 'none';
   document.getElementById('ppActions').style.display = guest ? 'none' : '';
@@ -658,6 +691,7 @@ function openPlayerPop(id, o) {
     intrudeRow.style.display = '';
     document.getElementById('ppIntrudeBtn').textContent = '⚔️ 「' + seated.title + '」に乱入を申し込む（次のゲームから）';
     document.getElementById('ppIntrudeBtn').onclick = () => {
+      markNpcTarget(id);
       net.requestMatch(id, seated.id, true);
       document.getElementById('playerPop').classList.remove('open');
       showMatchToast('「' + seated.title + '」へ乱入を申し込んだよ。相手の承認待ち…', false);
@@ -670,6 +704,7 @@ document.getElementById('playerPopClose').onclick = () => document.getElementByI
 document.getElementById('ppMatchBtn').onclick = () => {
   if (!popPlayerId) return;
   const mid = ppGameSel.value;
+  markNpcTarget(popPlayerId);
   net.requestMatch(popPlayerId, mid, false);
   document.getElementById('playerPop').classList.remove('open');
   showMatchToast('「' + (byId[mid] ? byId[mid].title : mid) + '」で対戦を申し込んだよ。相手の返事待ち…', false);
@@ -683,6 +718,7 @@ function refreshIntrudeRow() {
   const occ = s ? s.occupants.filter(id => id !== 'me') : [];
   row.style.display = (!isGuest() && occ.length) ? '' : 'none';
   document.getElementById('specIntrudeBtn').onclick = () => {
+    markNpcTarget(occ[0]);
     net.requestMatch(occ[0], specMachine.id, true);
     row.style.display = 'none';
     showMatchToast('乱入を申し込んだよ。今のゲームが終わったら対戦開始！', false);
@@ -707,13 +743,25 @@ function hideMatchToast() { document.getElementById('matchToast').style.display 
 
 function launchMatch(machineId, session, role) {
   const m = byId[machineId]; if (!m) return;
+  let npcName = '';
   try {
     sessionStorage.setItem('pw_arcade_session', JSON.stringify({
       machineId: m.id, name: myName(), avatar: savedAvatar,
       floor: net.snapshot().floor, recruiting: false, ts: Date.now(),
     }));
+    npcName = sessionStorage.getItem('pw_vs_npc') || '';
+    sessionStorage.removeItem('pw_vs_npc');
   } catch (e) {}
-  location.href = m.path + '?pw_room=' + encodeURIComponent(session) + '&pw_role=' + role + '&pw_machine=' + encodeURIComponent(machineId);
+  location.href = m.path + '?pw_room=' + encodeURIComponent(session) + '&pw_role=' + role + '&pw_machine=' + encodeURIComponent(machineId) + (npcName ? '&pw_npc=' + encodeURIComponent(npcName) : '');
+}
+/* 申込相手が NPC の時は、ゲーム側が CPU 対戦として扱えるよう印を残す */
+function markNpcTarget(id) {
+  try {
+    if (id && String(id).indexOf('npc-') === 0) {
+      const o = others[id];
+      sessionStorage.setItem('pw_vs_npc', o ? o.name : 'NPC');
+    }
+  } catch (e) {}
 }
 net.on('match_req', ev => {
   const m = byId[ev.machineId];

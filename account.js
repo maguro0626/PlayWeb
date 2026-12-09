@@ -111,6 +111,18 @@
   if (window.__pwAccountLoaded) return;
   window.__pwAccountLoaded = true;
 
+  /* ---------------- ソロモード（ポータルの「ひとりで遊ぶ」経由） ----------------
+     ?solo=1 で入るとセッション中はソロ扱いになり、各ゲームはマルチプレイ
+     機能・UI を無効化する（window.PWSolo / html.pw-solo が目印）。
+     ゲーセン（arcade.html）に入ると解除される。 */
+  try {
+    var __soloQ = new URLSearchParams(location.search);
+    if (__soloQ.get('solo') === '1') sessionStorage.setItem('pw_solo', '1');
+    if (__soloQ.get('solo') === '0' || /arcade\.html/.test(location.pathname)) sessionStorage.removeItem('pw_solo');
+    window.PWSolo = sessionStorage.getItem('pw_solo') === '1';
+    if (window.PWSolo) document.documentElement.classList.add('pw-solo');
+  } catch (e) { window.PWSolo = false; }
+
   /* ---------------- Firebase 設定（Web公開前提の接続情報） ---------------- */
   var FIREBASE_CONFIG = {
     apiKey: 'AIzaSyDdhlAbqi0vZY8ltsk0tX2V0XXxjneWn0g',

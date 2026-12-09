@@ -33,7 +33,7 @@
   var room = params.get('pw_room');
   if (room) {
     window.PW_ROOM_CODE = room;
-    window.PW_MATCH = { room: room, role: params.get('pw_role') || 'guest', machineId: params.get('pw_machine') || null };
+    window.PW_MATCH = { room: room, role: params.get('pw_role') || 'guest', machineId: params.get('pw_machine') || null, npc: params.get('pw_npc') || null };
   }
 
   var stub = {

@@ -123,7 +123,7 @@
       else if (prev && (prev.x !== sp.x || prev.y !== sp.y)) state = 'walk';
       else if (prev && prev.state === 'walk' && sp.icon !== 'playing') state = 'walk';
       return { id: sp.id, name: sp.name, avatar: sp.avatar, x: sp.x, y: sp.y,
-               state: state, machineId: sp.machineId || null, npc: false };
+               state: state, machineId: sp.machineId || null, npc: !!sp.npc };
     }
     function convOccupants(ids) {
       return (ids || []).filter(Boolean).map(function (id) { return id === myServerId ? 'me' : id; });
