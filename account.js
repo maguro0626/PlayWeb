@@ -1488,9 +1488,8 @@
      招待ピッカーの開閉は friends.js から PWAccount.friendsPanelVisible 経由で
      ここへ届く。開いた時は招待・申請の一括チェックも併せて行う */
   function setFriendsPanelVisible(open) {
-    if (open) { startPresenceSession(); checkInvitesAndRequests(); }
-    /* ドロワーが開いたままなら閉じない（招待ピッカーだけ閉じた場合の誤停止防止） */
-    else if (!drawerOpen) schedulePresenceStop();
+    /* フレンド機能は全廃済み（2026-12-09）。在席セッション・招待チェックは
+       もう開始しない。呼び出し側（ドロワー開閉フック等）は互換のため残す。 */
   }
 
   /* ---------------- 招待（Firestore） ----------------
@@ -2341,10 +2340,8 @@
       '<div class="pw-drawer-head"><span>👤 アカウント</span>' +
       '<button class="pw-x" id="pwDrawerClose" aria-label="閉じる">✕</button></div>' +
       '<div id="pwaBody"></div>' +
-      '<div id="pwFriendsSec" data-pw-member-only style="display:none">' +
-      '<div class="pw-drawer-sec">👥 フレンド</div>' +
-      '<div id="pwFriendsMount"></div>' +
-      '</div>' +
+      /* フレンド欄は仮想ゲームセンター化で全廃（2026-12-09 本人決定）。
+         対戦・協力の入口はフロアのプレゼンスに移行した。 */
       '<div id="pwFeedbackSec">' +
       '<button class="pwa-btn sub" id="pwaFeedbackBtn" style="margin-top:16px">📮 お問い合わせ・要望・バグ報告</button>' +
       '</div>' +
@@ -2464,7 +2461,6 @@
         '<div class="pw-drawer-sec">🎮 ゲーム別戦績</div>' + statsHTML(myStats) +
         '<div class="pwa-note" id="pwaStatus">' + esc(statusText || 'クラウドセーブ有効') + '</div>' +
         '<div class="pwa-note">セーブはこの端末に保存され、ログイン中はクラウドにも控えが送られます。別のアカウントでログインすると、そのアカウントのセーブに入れ替わります。</div>' +
-        '<span id="pwFriendsAnchor"></span>' +
         '<button class="pwa-btn sub" id="pwaLogout" style="margin-top:12px">ログアウト</button>' +
         '<div class="pwa-note">ログアウトするとゲストに戻ります。データはこの端末とクラウドに残るので、再ログインすれば続きが遊べます。</div>' +
         '<button class="pwa-btn sub" id="pwaExportBtn" style="margin-top:14px">📤 バックアップを書き出し</button>' +

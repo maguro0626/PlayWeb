@@ -73,6 +73,19 @@
     machines.forEach(function (m) { seats[m.id] = { status: 'empty', occupants: [] }; });
     var ws = null, wsFloor = 1, simTimer = null, spectating = null;
     var myServerId = null;       // サーバー（DO）が割り当てる自分の接続ID
+    /* 端末ごとに永続するクライアントID。フロア→ゲームページ遷移後も
+       同じIDで再接続し、席とマッチングの同一性を保つ。 */
+    function clientId() {
+      try {
+        var id = localStorage.getItem('pw_arcade_client_id');
+        if (!id) {
+          id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+            : 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+          localStorage.setItem('pw_arcade_client_id', id);
+        }
+        return id;
+      } catch (e) { return undefined; }
+    }
     var serverLive = false;      // サーバーから snapshot を受信済みか（実接続の証拠）
     var serverStats = {};        // ws モードの台戦績キャッシュ（DO SQLite から受信）
     var recruitWanted = {};      // machineId -> bool（sit の recruiting フラグ用）
@@ -120,7 +133,7 @@
         try { ws = new WebSocket(WORKER_URL + (WORKER_URL.indexOf('?') >= 0 ? '&' : '?') + 'floor=' + wsFloor); }
         catch (e) { mode = 'local'; startLocal(); return resolve(api); }
         ws.onopen = function () {
-          wsSend({ t: 'join', name: me.name, avatar: me.avatar, x: Math.round(me.x), y: Math.round(me.y) });
+          wsSend({ t: 'join', id: clientId(), name: me.name, avatar: me.avatar, x: Math.round(me.x), y: Math.round(me.y) });
           resolve(api);
         };
         ws.onmessage = function (ev) {
@@ -155,9 +168,13 @@
             emit('stats', { machineId: msg.machineId, stats: serverStats[msg.machineId] });
           }
           else if (msg.t === 'full') { wsFloor = msg.suggestFloor || (wsFloor + 1); emit('full', msg); try { ws.close(); } catch (e) {} connectWS(); }
+          else if (msg.t.indexOf('match_') === 0) emit(msg.t, msg);
         };
         ws.onclose = function () { /* フェーズ1: 再接続は手動（画面の再読み込み） */ };
         ws.onerror = function () { try { ws.close(); } catch (e) {} };
+        /* ページ遷移時に BFCache へ残ると接続が生き続けて二重化するため、
+           pagehide で明示的に閉じる（サーバー側でも同一IDは後継が畳む） */
+        window.addEventListener('pagehide', function () { try { ws.close(); } catch (e) {} });
       });
     }
     function startLocal() { /* NPCなし: 自分のみでフロアが動作する */ }
@@ -215,11 +232,27 @@
         if (mode === 'ws' && me && me.machineId === machineId) wsSend({ t: 'sit', machineId: machineId, recruiting: !!onFlag });
       },
       spectate: function (machineId) {
+        if (mode === 'ws') {
+          if (machineId) wsSend({ t: 'spectate', machineId: machineId });
+          else if (spectating) wsSend({ t: 'spectate', machineId: spectating, on: false });
+          spectating = machineId;
+          return;
+        }
         spectating = machineId;
-        if (mode === 'ws') { wsSend({ t: 'spectate', machineId: machineId }); return; }
         /* ローカルモード: 実プレイヤーがいないため観戦フィードは流れない
            （NPCのデモプレイは廃止）。観戦UIの開閉のみ動作する。 */
       },
+      /* ── その場対戦マッチング（ws モードのみ実働） ──
+         requestMatch: 相手へ申込。queue=true は乱入（次のゲームから）。
+         応答・結果は match_req / match_go / match_wait / match_queued /
+         match_declined / match_cancelled / match_error イベントで届く。 */
+      requestMatch: function (toId, machineId, queue) {
+        if (mode === 'ws') wsSend({ t: 'match_req', to: toId, machineId: machineId, queue: !!queue });
+      },
+      respondMatch: function (toId, accept) {
+        if (mode === 'ws') wsSend({ t: 'match_res', to: toId, accept: !!accept });
+      },
+      myServerId: function () { return myServerId; },
       /* ── 台戦績（同期アダプタ越し） ── */
       getStats: function (machineId) {
         if (mode === 'ws') {

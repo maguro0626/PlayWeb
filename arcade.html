@@ -208,6 +208,36 @@
   <div class="sub">映像ではなく「操作と状態の中継」で再現しています。隠し情報は表示されません。</div>
   <div id="specReels"></div>
   <div id="specFeed"></div>
+  <div class="btnrow" id="specIntrudeRow" style="display:none">
+    <button class="bigbtn" id="specIntrudeBtn">⚔️ 乱入する（次のゲームから）</button>
+  </div>
+</div>
+
+<!-- プレイヤーポップ（アバタータップ） -->
+<div class="sheet" id="playerPop">
+  <button class="closeX" id="playerPopClose">✕</button>
+  <h2>🧍 <span id="ppName">プレイヤー</span></h2>
+  <div class="sub" id="ppStatus"></div>
+  <div id="ppGuest" class="sub" style="display:none">対戦の申し込みはログインが必要です。</div>
+  <div id="ppActions">
+    <div class="btnrow" id="ppIntrudeRow" style="display:none">
+      <button class="bigbtn" id="ppIntrudeBtn">⚔️ 乱入を申し込む（次のゲームから）</button>
+    </div>
+    <div class="cap" style="margin-top:10px">対戦するゲームを選んで申し込む</div>
+    <div class="btnrow">
+      <select id="ppGameSel" style="flex:1;min-height:40px;border-radius:10px"></select>
+      <button class="bigbtn" id="ppMatchBtn">⚔️ 対戦を申し込む</button>
+    </div>
+  </div>
+</div>
+
+<!-- 対戦申込トースト -->
+<div id="matchToast" style="display:none;position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:90;background:rgba(20,22,38,.97);border:1px solid #ffd34d;border-radius:14px;padding:12px 14px;max-width:min(92vw,430px);box-shadow:0 10px 30px rgba(0,0,0,.5)">
+  <div id="matchToastText" style="font-size:14px;line-height:1.5"></div>
+  <div class="btnrow" id="matchToastBtns" style="margin-top:9px">
+    <button class="bigbtn" id="matchAcceptBtn">受ける</button>
+    <button class="subbtn" id="matchDeclineBtn">断る</button>
+  </div>
 </div>
 
 <!-- スタンプ -->
@@ -288,7 +318,7 @@ net.on('pos', p => {
   const o = others[p.id] || (others[p.id] = Object.assign({}, p));
   o.tx = p.x; o.ty = p.y; o.state = p.state; o.machineId = p.machineId; o.name = p.name; o.avatar = p.avatar; o.npc = p.npc;
 });
-net.on('seat', s => { refreshPanelIf(s.machineId); refreshMembers(); if (window.PWPixiFx) window.PWPixiFx.seatBurst(s.machineId); });
+net.on('seat', s => { refreshPanelIf(s.machineId); refreshMembers(); refreshIntrudeRow(); if (window.PWPixiFx) window.PWPixiFx.seatBurst(s.machineId); });
 net.on('stamp', s => { stampFx[s.id] = { stamp: s.stamp, until: Date.now() + 2200 }; });
 net.on('stats', s => { refreshPanelIf(s.machineId); });
 net.on('spectate', ev => {
@@ -361,6 +391,12 @@ function tapSelect(wx, wy) {
   const shelf = newShelfItems();
   for (const it of shelf) {
     if (Math.abs(wx - it.x) < 66 && Math.abs(wy - it.y) < 96) { openPanel(it.m); return; }
+  }
+  /* アバターをタップしたらプレイヤーポップ（対戦申込） */
+  for (const id of Object.keys(others)) {
+    const o = others[id];
+    const ox = (o.x !== undefined ? o.x : o.tx), oy = (o.y !== undefined ? o.y : o.ty);
+    if (Math.abs(wx - ox) < 44 && wy > oy - 64 && wy < oy + 40) { openPlayerPop(id, o); return; }
   }
   /* 床タップでは何も起きない（移動はスティック専用） */
 }
@@ -551,6 +587,13 @@ document.getElementById('sitBtn').onclick = () => {
   if (isGuest() && m.mode !== 'solo') { if (acct) acct.openModal(); return; }
   net.sit(m.id);
   net.recordPlay(m.id, !isGuest());
+  /* ゲームページ側（arcade_live.js）が同じIDで座り直すためのセッション */
+  try {
+    sessionStorage.setItem('pw_arcade_session', JSON.stringify({
+      machineId: m.id, name: myName(), avatar: savedAvatar,
+      floor: net.snapshot().floor, recruiting: myRecruitMachine === m.id, ts: Date.now(),
+    }));
+  } catch (e) {}
   const fx = document.getElementById('seatFx'); fx.style.display = 'flex';
   setTimeout(() => { location.href = m.path; }, 620);
 };
@@ -571,6 +614,7 @@ document.getElementById('specBtn').onclick = () => {
   document.getElementById('specReels').textContent = '';
   panel.classList.remove('open');
   document.getElementById('specSheet').classList.add('open');
+  refreshIntrudeRow();
   refreshMembers();
 };
 document.getElementById('specClose').onclick = () => {
@@ -578,6 +622,100 @@ document.getElementById('specClose').onclick = () => {
   document.getElementById('specSheet').classList.remove('open');
   refreshMembers();
 };
+
+/* ── その場対戦マッチング ─────────────────────────── */
+let popPlayerId = null;
+const vsMachines = MACHINES.filter(m => m.mode === 'vs' || m.mode === 'coop' || m.mode === 'both');
+const ppGameSel = document.getElementById('ppGameSel');
+vsMachines.forEach(m => {
+  const op = document.createElement('option'); op.value = m.id; op.textContent = m.title;
+  ppGameSel.appendChild(op);
+});
+function openPlayerPop(id, o) {
+  popPlayerId = id;
+  document.getElementById('ppName').textContent = o.name || 'プレイヤー';
+  const seated = o.machineId && byId[o.machineId] ? byId[o.machineId] : null;
+  document.getElementById('ppStatus').textContent = seated
+    ? '🎮 「' + seated.title + '」でプレイ中'
+    : (o.state === 'walk' ? '🚶 フロアを移動中' : '🧍 フロアにいます');
+  const guest = isGuest();
+  document.getElementById('ppGuest').style.display = guest ? '' : 'none';
+  document.getElementById('ppActions').style.display = guest ? 'none' : '';
+  const intrudeRow = document.getElementById('ppIntrudeRow');
+  if (!guest && seated && seated.mode !== 'solo' && seated.mode !== 'coop') {
+    intrudeRow.style.display = '';
+    document.getElementById('ppIntrudeBtn').textContent = '⚔️ 「' + seated.title + '」に乱入を申し込む（次のゲームから）';
+    document.getElementById('ppIntrudeBtn').onclick = () => {
+      net.requestMatch(id, seated.id, true);
+      document.getElementById('playerPop').classList.remove('open');
+      showMatchToast('「' + seated.title + '」へ乱入を申し込んだよ。相手の承認待ち…', false);
+    };
+  } else intrudeRow.style.display = 'none';
+  if (seated && vsMachines.some(m => m.id === seated.id)) ppGameSel.value = seated.id;
+  document.getElementById('playerPop').classList.add('open');
+}
+document.getElementById('playerPopClose').onclick = () => document.getElementById('playerPop').classList.remove('open');
+document.getElementById('ppMatchBtn').onclick = () => {
+  if (!popPlayerId) return;
+  const mid = ppGameSel.value;
+  net.requestMatch(popPlayerId, mid, false);
+  document.getElementById('playerPop').classList.remove('open');
+  showMatchToast('「' + (byId[mid] ? byId[mid].title : mid) + '」で対戦を申し込んだよ。相手の返事待ち…', false);
+};
+
+/* 観戦シートの乱入ボタン: 座っている相手へ次のゲームからの参加を申し込む */
+function refreshIntrudeRow() {
+  const row = document.getElementById('specIntrudeRow');
+  if (!specMachine || (specMachine.mode !== 'vs' && specMachine.mode !== 'both')) { row.style.display = 'none'; return; }
+  const s = net.seats()[specMachine.id];
+  const occ = s ? s.occupants.filter(id => id !== 'me') : [];
+  row.style.display = (!isGuest() && occ.length) ? '' : 'none';
+  document.getElementById('specIntrudeBtn').onclick = () => {
+    net.requestMatch(occ[0], specMachine.id, true);
+    row.style.display = 'none';
+    showMatchToast('乱入を申し込んだよ。今のゲームが終わったら対戦開始！', false);
+  };
+}
+
+/* 申込トースト（受信時は受ける/断るボタン付き） */
+let toastTimer = null;
+function showMatchToast(text, withBtns, onAccept, onDecline) {
+  const t = document.getElementById('matchToast');
+  document.getElementById('matchToastText').textContent = text;
+  document.getElementById('matchToastBtns').style.display = withBtns ? '' : 'none';
+  t.style.display = '';
+  if (withBtns) {
+    document.getElementById('matchAcceptBtn').onclick = () => { hideMatchToast(); if (onAccept) onAccept(); };
+    document.getElementById('matchDeclineBtn').onclick = () => { hideMatchToast(); if (onDecline) onDecline(); };
+  }
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideMatchToast, withBtns ? 30000 : 5000);
+}
+function hideMatchToast() { document.getElementById('matchToast').style.display = 'none'; }
+
+function launchMatch(machineId, session, role) {
+  const m = byId[machineId]; if (!m) return;
+  try {
+    sessionStorage.setItem('pw_arcade_session', JSON.stringify({
+      machineId: m.id, name: myName(), avatar: savedAvatar,
+      floor: net.snapshot().floor, recruiting: false, ts: Date.now(),
+    }));
+  } catch (e) {}
+  location.href = m.path + '?pw_room=' + encodeURIComponent(session) + '&pw_role=' + role + '&pw_machine=' + encodeURIComponent(machineId);
+}
+net.on('match_req', ev => {
+  const m = byId[ev.machineId];
+  const title = m ? m.title : ev.machineId;
+  showMatchToast('⚔️ ' + ev.name + ' さんから「' + title + '」の' + (ev.queue ? '乱入（次のゲームから）' : '対戦') + 'の申し込み！', true,
+    () => net.respondMatch(ev.from, true),
+    () => net.respondMatch(ev.from, false));
+});
+net.on('match_go', ev => { showMatchToast('⚔️ 対戦決定！「' + (byId[ev.machineId] ? byId[ev.machineId].title : '') + '」へ移動します', false); setTimeout(() => launchMatch(ev.machineId, ev.session, ev.role), 700); });
+net.on('match_wait', ev => showMatchToast('✅ 乱入が受け付けられたよ。' + ev.name + ' さんの今のゲームが終わったら対戦開始！', false));
+net.on('match_queued', ev => showMatchToast('✅ ' + ev.name + ' さんの乱入予約が入ったよ。今のゲームが終わると対戦開始！', false));
+net.on('match_declined', ev => showMatchToast('😢 ' + ev.name + ' さんに断られちゃった', false));
+net.on('match_cancelled', () => showMatchToast('対戦はキャンセルになったよ', false));
+net.on('match_error', ev => showMatchToast('⚠️ ' + (ev.reason || '申し込めなかった'), false));
 
 /* ── スタンプ／着せ替え ── */
 const stampPop = document.getElementById('stampPop'), dressPop = document.getElementById('dressPop');
