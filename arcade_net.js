@@ -169,6 +169,7 @@
           }
           else if (msg.t === 'full') { wsFloor = msg.suggestFloor || (wsFloor + 1); emit('full', msg); try { ws.close(); } catch (e) {} connectWS(); }
           else if (msg.t.indexOf('match_') === 0) emit(msg.t, msg);
+          else if (msg.t === 'log') emit('log', { entries: msg.entries || [] });
         };
         ws.onclose = function () { /* フェーズ1: 再接続は手動（画面の再読み込み） */ };
         ws.onerror = function () { try { ws.close(); } catch (e) {} };
@@ -253,6 +254,13 @@
         if (mode === 'ws') wsSend({ t: 'match_res', to: toId, accept: !!accept });
       },
       myServerId: function () { return myServerId; },
+      /* 入退出ログの取得。結果は 'log' イベント {entries:[{ts,name,kind}]}
+         （新しい順）で届く。サーバーに保存されるので、自分が不在の間の
+         出入りも後から見られる。 */
+      getLog: function () {
+        if (mode === 'ws') { wsSend({ t: 'get_log' }); return; }
+        emit('log', { entries: [{ ts: Date.now(), name: me.name, kind: 'join' }] });
+      },
       /* ── 台戦績（同期アダプタ越し） ── */
       getStats: function (machineId) {
         if (mode === 'ws') {
