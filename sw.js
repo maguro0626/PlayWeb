@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v181';
+const CACHE_NAME = 'game-platform-cache-v183';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -15,9 +15,14 @@ const urlsToCache = [
   'arcade.html',
   'arcade_data.js',
   'arcade_net.js',
+  'arcade_live.js',
   'lib/pixi_loader.js',
   'lib/pixi.min.js.b64.1',
   'lib/pixi.min.js.b64.2',
+  'lib/three_loader.js',
+  'lib/three.min.js.b64.1',
+  'lib/three.min.js.b64.2',
+  'lib/three.min.js.b64.3',
   'friends.js',
   'account.js',
   'match.js',

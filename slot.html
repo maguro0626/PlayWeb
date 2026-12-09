@@ -6,6 +6,8 @@
 <title>スロットホール - PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
+<script src="lib/three_loader.js"></script>
+<script src="arcade_live.js"></script>
 <style>
   :root{
     --bg:#0d0a14; --panel:rgba(255,255,255,.06); --line:rgba(255,255,255,.12);
@@ -275,6 +277,15 @@
     #underDeck{grid-area:under; margin:0; flex-wrap:nowrap; gap:5px;}
     #underDeck .hbtn{padding:5px 4px; font-size:11px; white-space:nowrap;}
   }
+  /* ===== 3D表示（Three.js・描画レイヤーのみ差し替え） ===== */
+  #s3dHallWrap{width:100%; margin-top:10px; background:linear-gradient(180deg,#1b1430,#120d22); border:1px solid var(--line); border-radius:18px; overflow:hidden; position:relative; height:min(64vh,540px); min-height:330px;}
+  #s3dHallWrap canvas{display:block; touch-action:none; cursor:pointer;}
+  #s3dCabWrap{position:absolute; z-index:3; pointer-events:none;}
+  #s3dCabWrap canvas{display:block;}
+  #cabinet.use3d #lampRow, #cabinet.use3d #dataBar, #cabinet.use3d #zoneLamp,
+  #cabinet.use3d #reelFrame, #cabinet.use3d #naviRow, #cabinet.use3d #dispRow, #cabinet.use3d #tray{visibility:hidden;}
+  #s3dDataTap{position:absolute; z-index:4; cursor:pointer;}
+  #s3dOffPill{position:absolute; left:10px; bottom:8px; z-index:6; pointer-events:auto; font-size:11px; font-weight:800; padding:5px 11px; border-radius:99px; background:rgba(10,6,20,.74); border:1px solid rgba(255,211,77,.55); color:#ffe9a8; cursor:pointer;}
 </style>
 </head>
 <body>
@@ -1494,6 +1505,12 @@ function detectTenpai() {
   }
   return null;
 }
+/* ゲーセン観戦中継（フロアで座って来た時だけ PWLive が実働する） */
+const SPEC_SYM = { A: '🟥7', B: '🟦7', R: 'BAR', G: '🍇', E: '🔔', C: '🍒', P: '🔁', M: '🐱' };
+function liveFeed(note) {
+  if (!window.PWLive || !PWLive.active) return;
+  PWLive.state({ kind: 'slot', reels: G.stopped.map(s => SPEC_SYM[s] || '・'), credit: SV.credit, note: note });
+}
 function settle() {
   const m = G.machine, mode = G.mode;
   const wins = evalWins(G.stopped);
@@ -1540,10 +1557,12 @@ function settle() {
   G.bet = false;
   updateMachineUI();
   saveGame();
+  liveFeed(pay > 0 ? pay + '枚獲得！' : wins.replay ? 'リプレイ' : (G.heldBonus ? 'リーチ目…！' : 'ハズレ'));
   if (raceActive()) NET.sendScoreSoon();
 }
 function startBonus(kind) {
   const m = G.machine;
+  liveFeed(kind === 'big' ? '🎉 BIG BONUS！' : '🎉 REG BONUS！');
   const via = G.bonusVia || 'solo';
   G.heldBonus = null; G.bonusVia = null;
   // 告知前に揃えた場合は、揃えた瞬間にペカらせる（実機の作法）
@@ -1590,6 +1609,7 @@ function endBonus(kind) {
   msg('ボーナス終了。');
   trayFx();
   updateMachineUI(); saveGame();
+  if (window.PWLive && PWLive.active) PWLive.result(G.bonusPaySum, (kind === 'big' ? 'BIG' : 'REG') + '終了 ' + G.bonusPaySum + '枚獲得');
 }
 /* リール駆動ループ */
 let lastFrameTs = 0, frameCount = 0;
@@ -1950,6 +1970,852 @@ window.__SLOT = {
     return acc;
   }
 };
+</script>
+<script>
+/* ================================================================
+   Three.js 3D表示レイヤー（描画のみ・ロジック無変更）
+   確率/告知プラン/リール制御/セーブ/所持メダル/台データ/メダルレース
+   には一切触れず、状態を読むだけ。WebGL不可・ソフトウェアGL（自動
+   判定時）・ユーザーOFF の場合は従来の 2D 表示に自動で落ちる。
+   ================================================================ */
+(function () {
+  'use strict';
+  let THREE = null;
+  const S3D = {
+    pref: 'auto', state: 'idle', active: false, softwareGL: false, glInfo: '',
+    quality: 2, renderer: null, hall: null, mach: null,
+    calib: { dir: -1, phase: -Math.PI / 21, rot: Math.PI / 2, du: 132, dv: 86 },
+    fpsT: 0, fpsN: 0, fpsBad: 0
+  };
+  try { S3D.pref = localStorage.getItem('slot_3d') || 'auto'; } catch (e) {}
+  const STEP = Math.PI * 2 / 21;
+
+  /* ---------- DOM 受け皿 ---------- */
+  const hallView = $('hallView'), cab = $('cabinet');
+  const hallWrap = document.createElement('div'); hallWrap.id = 's3dHallWrap'; hallWrap.style.display = 'none';
+  $('floorMap').after(hallWrap);
+  const cabWrap = document.createElement('div'); cabWrap.id = 's3dCabWrap'; cabWrap.style.display = 'none';
+  cab.appendChild(cabWrap);
+  const dataTap = document.createElement('div'); dataTap.id = 's3dDataTap'; dataTap.style.display = 'none';
+  cab.appendChild(dataTap);
+  dataTap.addEventListener('click', () => { if (cur >= 0) openDetail(cur); });
+  const offPill = document.createElement('button'); offPill.id = 's3dOffPill'; offPill.textContent = '2Dに戻す'; offPill.style.display = 'none';
+  cabWrap.appendChild(offPill);
+  offPill.addEventListener('click', () => { setPref('off'); disable3D(); });
+  const tglBtn = document.createElement('button'); tglBtn.className = 'hbtn'; tglBtn.type = 'button';
+  $('sndBtn').parentNode.appendChild(tglBtn);
+  tglBtn.addEventListener('click', () => {
+    if (S3D.active) { setPref('off'); disable3D(); }
+    else { setPref('on'); enable3D(); }
+  });
+  function setPref(p) { S3D.pref = p; try { localStorage.setItem('slot_3d', p); } catch (e) {} syncTgl(); }
+  function syncTgl() {
+    tglBtn.textContent = S3D.state === 'failed' ? '🧊 3D不可（2D表示）' : S3D.active ? '🧊 3D表示 ON' : '🧊 3D表示 OFF';
+  }
+
+  /* ---------- WebGL 判定 ---------- */
+  function probeGL() {
+    try {
+      const c = document.createElement('canvas');
+      const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+      if (!gl) return { ok: false, soft: true, info: 'no-webgl' };
+      let info = '';
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) info = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+      return { ok: true, soft: /swiftshader|llvmpipe|software|offscreen/i.test(info), info };
+    } catch (e) { return { ok: false, soft: true, info: 'err' }; }
+  }
+
+  /* ---------- Canvas テクスチャ汎用 ---------- */
+  function cnv(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function rr(ctx, x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function ctex(c) { const t = new THREE.CanvasTexture(c); t.anisotropy = 4; t.encoding = THREE.sRGBEncoding; return t; }
+  function glowTexture() {
+    const c = cnv(128, 128), x = c.getContext('2d');
+    const g = x.createRadialGradient(64, 64, 2, 64, 64, 64);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.35, 'rgba(255,255,255,.45)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+    return ctex(c);
+  }
+  let GLOW_TEX = null;
+
+  /* ================================================================
+     ホール 3D
+     ================================================================ */
+  function machStatus(i) {
+    const m = SV.machines[i];
+    if (cur === i) return { k: 'mine', txt: 'プレイ中（あなた）', lamp: '#ffd34d', col: '#ffd34d' };
+    if (m.bonusFlash > 0) return { k: 'bonus', txt: '当たり中！', lamp: '#ff7ad9', col: '#ffd34d' };
+    if (npcState[i].occupied) return { k: 'npc', txt: '使用中', lamp: '#8b93a7', col: '#9aa3b8' };
+    return { k: 'free', txt: '空き台', lamp: '#3ddc84', col: '#3ddc84' };
+  }
+  function drawPanel(H, i) {
+    const m = SV.machines[i], t = m.today, st = machStatus(i);
+    const x = H.pctx[i], W = 256, Hh = 384;
+    const bg = x.createLinearGradient(0, 0, 0, Hh);
+    bg.addColorStop(0, '#5c1224'); bg.addColorStop(0.55, '#380916'); bg.addColorStop(1, '#1c050c');
+    x.fillStyle = bg; x.fillRect(0, 0, W, Hh);
+    const gold = x.createLinearGradient(0, 0, W, 0);
+    gold.addColorStop(0, 'rgba(255,211,77,0)'); gold.addColorStop(0.5, '#ffd34d'); gold.addColorStop(1, 'rgba(255,211,77,0)');
+    x.fillStyle = gold; x.fillRect(0, 4, W, 3);
+    // 番号バッジ
+    x.fillStyle = '#ffd34d'; rr(x, 10, 12, 74, 30, 8); x.fill();
+    x.fillStyle = '#241a00'; x.font = '900 19px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+    x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText((i + 1) + '番台', 47, 28);
+    // 機種名
+    x.fillStyle = '#ffd9a0'; x.font = '900 17px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+    x.textAlign = 'left'; x.fillText('ルミナスセブン', 12, 62);
+    // データスクリーン
+    x.fillStyle = '#07060d'; rr(x, 10, 78, 236, 218, 10); x.fill();
+    x.strokeStyle = 'rgba(255,255,255,.14)'; x.lineWidth = 2; rr(x, 10, 78, 236, 218, 10); x.stroke();
+    x.textAlign = 'left';
+    x.fillStyle = '#ffffff'; x.font = '900 40px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+    x.fillText(t.games.toLocaleString(), 24, 128);
+    x.fillStyle = '#b9aed0'; x.font = '800 20px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+    x.fillText('G', 24 + x.measureText(t.games.toLocaleString()).width + 34, 128);
+    x.font = '800 23px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+    x.fillStyle = '#ff8291'; x.fillText('BIG ' + t.big, 24, 172);
+    x.fillStyle = '#6db9ff'; x.fillText('REG ' + t.reg, 138, 172);
+    x.fillStyle = '#ffd34d'; x.fillText('合算 ' + fmtGosen(m), 24, 212);
+    x.fillStyle = t.cur >= 400 ? '#ff8291' : '#f5efe2';
+    x.fillText('現在 ' + t.cur + 'G', 24, 252);
+    x.font = '900 30px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+    x.fillStyle = t.diff > 0 ? '#ff8291' : t.diff < 0 ? '#6db9ff' : '#b9aed0';
+    x.textAlign = 'right'; x.fillText(diffStr(t.diff) + ' 枚', 232, 282);
+    // 状態
+    x.textAlign = 'center'; x.fillStyle = st.col;
+    x.font = '900 24px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+    x.fillText(st.txt, 128, 330);
+    x.strokeStyle = st.k === 'mine' ? '#ffd34d' : 'rgba(255,255,255,.10)'; x.lineWidth = st.k === 'mine' ? 5 : 2;
+    rr(x, 3, 3, W - 6, Hh - 6, 14); x.stroke();
+    H.ptex[i].needsUpdate = true;
+    H.sig[i] = [t.games, t.big, t.reg, t.cur, t.diff, st.k].join('|');
+  }
+  function buildHall() {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0d0a14);
+    scene.fog = new THREE.Fog(0x0d0a14, 30, 72);
+    const camera = new THREE.PerspectiveCamera(46, 1.6, 0.1, 100);
+    scene.add(new THREE.HemisphereLight(0xcfc4ff, 0x201016, 0.8));
+    const dl = new THREE.DirectionalLight(0xfff1d6, 0.55); dl.position.set(6, 12, 7); scene.add(dl);
+    const H = { scene, camera, pctx: [], ptex: [], sig: [], lampMat: [], glowMat: [], panelMat: [], hit: [], pan: 0, panT: 0, dist: 13, distT: 13, hover: -1, sigT: 0 };
+    // 床
+    {
+      const c = cnv(1024, 640), x = c.getContext('2d');
+      x.fillStyle = '#171029'; x.fillRect(0, 0, 1024, 640);
+      x.strokeStyle = 'rgba(255,255,255,.045)'; x.lineWidth = 1;
+      for (let gx = 0; gx <= 1024; gx += 64) { x.beginPath(); x.moveTo(gx, 0); x.lineTo(gx, 640); x.stroke(); }
+      for (let gy = 0; gy <= 640; gy += 64) { x.beginPath(); x.moveTo(0, gy); x.lineTo(1024, gy); x.stroke(); }
+      x.fillStyle = '#1f1838'; x.fillRect(0, 288, 1024, 64);
+      x.fillStyle = 'rgba(255,211,77,.16)';
+      for (let dx = 16; dx < 1024; dx += 64) x.fillRect(dx, 316, 30, 6);
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(36, 18),
+        new THREE.MeshStandardMaterial({ map: ctex(c), roughness: 0.95, metalness: 0 }));
+      floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0, -1); scene.add(floor);
+    }
+    // 背面の壁＋ネオン看板
+    {
+      const c = cnv(1024, 256), x = c.getContext('2d');
+      const g = x.createLinearGradient(0, 0, 0, 256);
+      g.addColorStop(0, '#2a1850'); g.addColorStop(1, '#0d0a14');
+      x.fillStyle = g; x.fillRect(0, 0, 1024, 256);
+      const tg = x.createLinearGradient(180, 0, 844, 0);
+      tg.addColorStop(0, '#ffe98a'); tg.addColorStop(0.4, '#ffb62e'); tg.addColorStop(0.7, '#ff7ad9'); tg.addColorStop(1, '#4da6ff');
+      x.fillStyle = tg; x.font = '900 80px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+      x.textAlign = 'center'; x.shadowColor = 'rgba(255,150,80,.85)'; x.shadowBlur = 30;
+      x.fillText('スロットホール', 512, 118);
+      x.shadowBlur = 0; x.fillStyle = '#b9aed0'; x.font = '800 30px sans-serif';
+      x.fillText('S L O T   H A L L', 512, 180);
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(26, 6.5), new THREE.MeshBasicMaterial({ map: ctex(c) }));
+      wall.position.set(0, 4.2, -10.5); scene.add(wall);
+    }
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x671227, roughness: 0.42, metalness: 0.28 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x2b0812, roughness: 0.6, metalness: 0.2 });
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0x43091a, roughness: 0.55, metalness: 0.25 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xa87b34, roughness: 0.35, metalness: 0.7 });
+    // 島台座＋島名プレート
+    for (let isl = 0; isl < 2; isl++) {
+      const z = isl === 0 ? -2.7 : 2.7;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.42, 2.5), baseMat);
+      base.position.set(0, 0.21, z); scene.add(base);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(11.7, 0.07, 2.6), trimMat);
+      trim.position.set(0, 0.45, z); scene.add(trim);
+      const c = cnv(512, 80), x = c.getContext('2d');
+      x.fillStyle = '#ffd34d'; x.font = '900 44px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+      x.textAlign = 'center'; x.shadowColor = 'rgba(255,180,60,.8)'; x.shadowBlur = 14;
+      x.fillText('— ' + (isl === 0 ? 'A' : 'B') + ' 島 —', 256, 54);
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 0.56),
+        new THREE.MeshBasicMaterial({ map: ctex(c), transparent: true }));
+      plate.position.set(0, 3.72, z); plate.rotation.x = -0.18; scene.add(plate);
+    }
+    // 各台
+    for (let i = 0; i < SV.machines.length; i++) {
+      const isl = i < 5 ? 0 : 1, k = i % 5;
+      const gx = (k - 2) * 2.08, gz = isl === 0 ? -2.7 : 2.7;
+      const grp = new THREE.Group(); grp.position.set(gx, 0, gz); scene.add(grp);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.8, 2.55, 0.92), bodyMat);
+      body.position.y = 0.42 + 1.275; body.userData.idx = i; grp.add(body); H.hit.push(body);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(1.84, 0.34, 0.96), darkMat);
+      top.position.y = 0.42 + 2.55 + 0.17; grp.add(top);
+      const pc = cnv(256, 384); H.pctx.push(pc.getContext('2d'));
+      const pt = ctex(pc); H.ptex.push(pt);
+      const pm = new THREE.MeshBasicMaterial({ map: pt });
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.62, 2.42), pm);
+      panel.position.set(0, 1.66, 0.47); panel.userData.idx = i; grp.add(panel); H.hit.push(panel);
+      H.panelMat.push(pm);
+      const lm = new THREE.MeshBasicMaterial({ color: 0x2c2c34 });
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.088, 14, 10), lm);
+      lamp.position.set(0.62, 2.82, 0.48); grp.add(lamp); H.lampMat.push(lm);
+      const gm = new THREE.SpriteMaterial({ map: GLOW_TEX, color: 0xffd34d, transparent: true, opacity: 0, depthWrite: false });
+      const glow = new THREE.Sprite(gm); glow.scale.set(0.85, 0.85, 1);
+      glow.position.set(0.62, 2.82, 0.55); grp.add(glow); H.glowMat.push(gm);
+      H.sig.push('');
+      drawPanel(H, i);
+    }
+    // カメラ操作（パン＋寄り引きのみ・回転はしない＝酔わない範囲）
+    const el = S3D.renderer.domElement;
+    const ptrs = new Map(); let downInfo = null, pinchD = 0;
+    el.addEventListener('pointerdown', e => {
+      if (el.parentNode !== hallWrap) return;
+      el.setPointerCapture(e.pointerId);
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (ptrs.size === 1) downInfo = { x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 };
+      if (ptrs.size === 2) { const p = [...ptrs.values()]; pinchD = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); }
+    });
+    el.addEventListener('pointermove', e => {
+      if (el.parentNode !== hallWrap) return;
+      if (!ptrs.has(e.pointerId)) { H.mouseX = e.clientX; H.mouseY = e.clientY; H.mouseDirty = true; return; }
+      const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (ptrs.size === 1 && downInfo) {
+        const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+        downInfo.moved += Math.abs(dx) + Math.abs(dy);
+        H.panT = clamp(H.panT - dx * 0.0075, -4.6, 4.6);
+        H.distT = clamp(H.distT + dy * 0.02, 9.5, 20);
+      } else if (ptrs.size === 2) {
+        const p = [...ptrs.values()]; const d = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+        if (pinchD > 0) H.distT = clamp(H.distT - (d - pinchD) * 0.03, 9.5, 20);
+        pinchD = d;
+      }
+    });
+    const up = e => {
+      if (el.parentNode !== hallWrap) { ptrs.clear(); downInfo = null; return; }
+      const wasTap = downInfo && ptrs.size === 1 && downInfo.moved < 7 && performance.now() - downInfo.t < 400;
+      ptrs.delete(e.pointerId);
+      if (ptrs.size === 0) {
+        if (wasTap && S3D.hall) {
+          const hit = pickHall(e.clientX, e.clientY);
+          if (hit >= 0) { AU.init(); openDetail(hit); }
+        }
+        downInfo = null;
+      }
+    };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    el.addEventListener('wheel', e => { if (el.parentNode !== hallWrap) return; e.preventDefault(); H.distT = clamp(H.distT + e.deltaY * 0.01, 9.5, 20); }, { passive: false });
+    function pickHall(cx, cy) {
+      const rect = el.getBoundingClientRect();
+      const v = new THREE.Vector2(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+      const rc = new THREE.Raycaster(); rc.setFromCamera(v, H.camera);
+      const hits = rc.intersectObjects(H.hit, false);
+      return hits.length ? hits[0].object.userData.idx : -1;
+    }
+    H.pick = pickHall;
+    return H;
+  }
+  function updateHall(ts) {
+    const H = S3D.hall; if (!H) return;
+    H.pan += (H.panT - H.pan) * 0.075;
+    H.dist += (H.distT - H.dist) * 0.09;
+    const camY = 4.6 + (H.dist - 9.5) * 0.3;
+    H.camera.position.set(H.pan * 0.88, camY, H.dist);
+    H.camera.lookAt(H.pan * 0.55, 1.25, 0.4);
+    // データ変化の監視（NPC進行は5秒間隔なので軽い）
+    if (ts - H.sigT > 350) {
+      H.sigT = ts;
+      for (let i = 0; i < SV.machines.length; i++) {
+        const m = SV.machines[i], t = m.today, st = machStatus(i);
+        const sig = [t.games, t.big, t.reg, t.cur, t.diff, st.k].join('|');
+        if (sig !== H.sig[i]) drawPanel(H, i);
+        H.lampMat[i].color.set(st.lamp);
+      }
+    }
+    // 当たり中ランプの鼓動
+    for (let i = 0; i < SV.machines.length; i++) {
+      const bonus = SV.machines[i].bonusFlash > 0;
+      H.glowMat[i].opacity = bonus ? 0.55 + 0.35 * Math.sin(ts / 130) : (cur === i ? 0.4 : 0);
+      if (bonus) H.lampMat[i].color.setHSL((ts / 900 + i * 0.13) % 1, 0.85, 0.62);
+    }
+    // ホバー強調（マウス）
+    if (H.mouseDirty && H.pick) {
+      H.mouseDirty = false;
+      const idx = H.pick(H.mouseX, H.mouseY);
+      if (idx !== H.hover) {
+        H.hover = idx;
+        S3D.renderer.domElement.style.cursor = idx >= 0 ? 'pointer' : 'grab';
+        for (let i = 0; i < H.panelMat.length; i++) H.panelMat[i].color.setHex(i === idx ? 0xffeec4 : 0xffffff);
+      }
+    }
+  }
+
+  /* ================================================================
+     台画面 3D（筐体上部〜トレイを実レイアウトに合わせて配置）
+     ================================================================ */
+  const FONT = '"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+  function starPath(x, cx, cy, r) {
+    x.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? r * 0.46 : r;
+      const px = cx + Math.cos(a) * rad, py = cy + Math.sin(a) * rad;
+      i ? x.lineTo(px, py) : x.moveTo(px, py);
+    }
+    x.closePath();
+  }
+  function drawLampFace(kind) {
+    const c = cnv(256, 256), x = c.getContext('2d');
+    let g;
+    if (kind === 'on') { g = x.createRadialGradient(96, 76, 8, 128, 128, 130); g.addColorStop(0, '#fffbe8'); g.addColorStop(0.4, '#ffe98a'); g.addColorStop(0.75, '#ffc93d'); g.addColorStop(1, '#f07f13'); }
+    else if (kind === 'rainbow') { g = x.createLinearGradient(0, 0, 256, 256); g.addColorStop(0, '#ffffff'); g.addColorStop(0.35, '#ffe98a'); g.addColorStop(0.65, '#ff7ad9'); g.addColorStop(1, '#b46bff'); }
+    else { g = x.createRadialGradient(92, 72, 8, 128, 128, 130); g.addColorStop(0, '#575064'); g.addColorStop(0.68, '#2b2438'); g.addColorStop(1, '#1a1526'); }
+    x.fillStyle = g; x.beginPath(); x.arc(128, 128, 126, 0, Math.PI * 2); x.fill();
+    const fg = kind === 'off' ? '#7a7264' : kind === 'rainbow' ? '#7a1e6e' : '#a34d00';
+    x.fillStyle = fg; starPath(x, 128, 104, 40); x.fill();
+    x.font = '900 30px ' + FONT; x.textAlign = 'center';
+    x.fillText('B O N U S', 128, 196);
+    const hg = x.createLinearGradient(0, 0, 256, 256);
+    hg.addColorStop(0, 'rgba(255,255,255,.30)'); hg.addColorStop(0.4, 'rgba(255,255,255,0)');
+    x.fillStyle = hg; x.beginPath(); x.arc(128, 128, 126, 0, Math.PI * 2); x.fill();
+    return c;
+  }
+  function loadSymImages() {
+    const jobs = SYMS.map(s => new Promise((res, rej) => {
+      const svg = symSVG(s).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" ');
+      const img = new Image();
+      img.onload = () => res([s, img]); img.onerror = rej;
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }));
+    return Promise.all(jobs).then(pairs => { const o = {}; pairs.forEach(([s, im]) => { o[s] = im; }); return o; });
+  }
+  function buildStripTextures(imgs) {
+    const M = S3D.mach, S = 112, W = S * 21, H = 176;
+    M.stripTex = []; M.blurTex = [];
+    for (let r = 0; r < 3; r++) {
+      const c = cnv(W, H), x = c.getContext('2d');
+      const g = x.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, '#eae3cf'); g.addColorStop(0.5, '#fdfbf4'); g.addColorStop(1, '#eae3cf');
+      x.fillStyle = g; x.fillRect(0, 0, W, H);
+      for (let i = 0; i < 21; i++) {
+        // 円柱のUV方向と2Dストリップの上下を一致させるため、図柄は逆順スロットに焼く
+        const slot = 20 - i;
+        x.save(); x.translate(slot * S + S / 2, H / 2); x.rotate(S3D.calib.rot);
+        x.drawImage(imgs[REELS[r][i]], -S3D.calib.du / 2, -S3D.calib.dv / 2, S3D.calib.du, S3D.calib.dv);
+        x.restore();
+        x.fillStyle = 'rgba(60,40,20,.16)'; x.fillRect(slot * S - 1, 0, 2, H);
+      }
+      const t = ctex(c); t.wrapS = THREE.RepeatWrapping;
+      const bc = cnv(W, H), bx = bc.getContext('2d');
+      bx.globalAlpha = 0.34;
+      for (const off of [-7, 0, 7]) { bx.drawImage(c, off, 0); bx.drawImage(c, off - W, 0); bx.drawImage(c, off + W, 0); }
+      const bt = ctex(bc); bt.wrapS = THREE.RepeatWrapping;
+      M.stripTex.push(t); M.blurTex.push(bt);
+      if (M.reelMat && M.reelMat[r]) { M.reelMat[r].map = t; M.reelMat[r].needsUpdate = true; }
+    }
+    return Promise.resolve();
+  }
+  function buildMachine() {
+    const scene = new THREE.Scene();
+    // 筐体フェイスは平面的なレイアウト一致が要るため正射投影にする
+    // （透視だと近いカメラでリール端キャップが膨らみ、窓の割付が崩れる）
+    const camera = new THREE.OrthographicCamera(-600, 600, 340, -340, -2000, 4000);
+    camera.position.set(0, 0, 1000); camera.lookAt(0, 0, 0);
+    scene.add(new THREE.HemisphereLight(0xfff4e0, 0x1a0c14, 0.9));
+    const dl = new THREE.DirectionalLight(0xffffff, 0.45); dl.position.set(200, 320, 640); scene.add(dl);
+    const M = {
+      scene, camera, built: false, sig: '', imgs: null, stripTex: [], blurTex: [],
+      reelMesh: [], reelMat: [], reelBaseY: [0, 0, 0], bounceT: [0, 0, 0], prevStopped: [null, null, null],
+      blurState: [false, false, false], reelGeoKey: '', lampGeoR: 0,
+      lampInten: 0, lampCls: null, lampOn: false, lampPattern: 'steady', frameCls: '', frameMode: '',
+      dataSig: '', zoneSig: '', dispSig: '', naviSig: '', noSig: '', winTxt: null, winShow: false, winStart: 0, winBaseW: 300, winBaseH: 80,
+      coinCount: -1, trayBumpT: -1, prevBump: false, trayBaseY: 0,
+      payIds: ['lampL0', 'lampL1', 'lampL2', 'lampR0', 'lampR1', 'lampR2']
+    };
+    S3D.mach = M;
+    const PLANE = new THREE.PlaneGeometry(1, 1);
+    const std = (color, rough, metal) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+    // 告知ランプ
+    M.domeMat = std(0x241d33, 0.35, 0.1); M.domeMat.emissive = new THREE.Color(0xffa02e); M.domeMat.emissiveIntensity = 0;
+    M.dome = new THREE.Mesh(new THREE.SphereGeometry(28, 26, 16, 0, Math.PI * 2, 0, Math.PI / 2), M.domeMat);
+    M.dome.geometry.rotateX(Math.PI / 2); scene.add(M.dome);
+    M.ring = new THREE.Mesh(new THREE.TorusGeometry(28, 3, 10, 36), std(0xb9c0cf, 0.3, 0.85)); scene.add(M.ring);
+    M.faceOff = ctex(drawLampFace('off')); M.faceOn = ctex(drawLampFace('on')); M.faceRainbow = ctex(drawLampFace('rainbow'));
+    M.faceMat = new THREE.MeshBasicMaterial({ map: M.faceOff, transparent: true });
+    M.face = new THREE.Mesh(new THREE.CircleGeometry(1, 32), M.faceMat); scene.add(M.face);
+    M.lampGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW_TEX, color: 0xffb45e, transparent: true, opacity: 0, depthWrite: false }));
+    M.lampGlow.renderOrder = 13; scene.add(M.lampGlow);
+    M.lampLight = new THREE.PointLight(0xffb45e, 0, 950); scene.add(M.lampLight);
+    // ロゴ／台番号
+    {
+      const c = cnv(1024, 144), x = c.getContext('2d');
+      const tg = x.createLinearGradient(180, 0, 844, 0);
+      tg.addColorStop(0, '#ffe98a'); tg.addColorStop(0.38, '#ffb62e'); tg.addColorStop(0.68, '#ff7ad9'); tg.addColorStop(1, '#4da6ff');
+      x.fillStyle = tg; x.font = '900 74px ' + FONT; x.textAlign = 'center';
+      x.fillText('ルミナスセブン', 512, 76);
+      x.fillStyle = '#b9aed0'; x.font = '800 25px ' + FONT;
+      x.fillText('L U M I N O U S   S E V E N', 512, 122);
+      M.logoPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: ctex(c), transparent: true }));
+      scene.add(M.logoPlane);
+    }
+    M.noCnv = cnv(168, 128); M.noCtx = M.noCnv.getContext('2d'); M.noTex = ctex(M.noCnv);
+    M.noPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: M.noTex, transparent: true })); scene.add(M.noPlane);
+    // データ帯／ゾーン
+    M.dataCnv = cnv(1024, 96); M.dataCtx = M.dataCnv.getContext('2d'); M.dataTex = ctex(M.dataCnv);
+    M.dataPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: M.dataTex, transparent: true })); scene.add(M.dataPlane);
+    M.zoneCnv = cnv(1024, 64); M.zoneCtx = M.zoneCnv.getContext('2d'); M.zoneTex = ctex(M.zoneCnv);
+    M.zonePlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: M.zoneTex, transparent: true })); scene.add(M.zonePlane);
+    // リール窓
+    M.rimMat = new THREE.MeshBasicMaterial({ color: 0x74451f });
+    M.rimPlane = new THREE.Mesh(PLANE, M.rimMat); scene.add(M.rimPlane);
+    M.backPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ color: 0x0d0610 })); scene.add(M.backPlane);
+    const capMat = std(0x241a20, 0.7, 0.2);
+    // リール円柱は窓の高さでクリップする（上下へはみ出させない）
+    M.clipTop = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+    M.clipBottom = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    capMat.clippingPlanes = [M.clipTop, M.clipBottom];
+    for (let r = 0; r < 3; r++) {
+      const sm = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.02 });
+      sm.clippingPlanes = [M.clipTop, M.clipBottom];
+      M.reelMat.push(sm);
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 12), [sm, capMat, capMat]);
+      M.reelMesh.push(mesh); scene.add(mesh);
+    }
+    {
+      const sc = cnv(64, 256), sx = sc.getContext('2d');
+      const sg = sx.createLinearGradient(0, 0, 0, 256);
+      sg.addColorStop(0, 'rgba(16,8,32,.42)'); sg.addColorStop(0.26, 'rgba(16,8,32,0)'); sg.addColorStop(0.72, 'rgba(16,8,32,0)'); sg.addColorStop(1, 'rgba(16,8,32,.42)');
+      sx.fillStyle = sg; sx.fillRect(0, 0, 64, 256);
+      M.shadePlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: ctex(sc), transparent: true, depthWrite: false }));
+      M.shadePlane.renderOrder = 10; scene.add(M.shadePlane);
+      const gc = cnv(256, 256), gx = gc.getContext('2d');
+      const gg = gx.createLinearGradient(0, 0, 256, 256);
+      gg.addColorStop(0, 'rgba(255,255,255,.15)'); gg.addColorStop(0.22, 'rgba(255,255,255,.05)'); gg.addColorStop(0.38, 'rgba(255,255,255,0)'); gg.addColorStop(0.72, 'rgba(255,255,255,0)'); gg.addColorStop(0.92, 'rgba(255,255,255,.06)'); gg.addColorStop(1, 'rgba(255,255,255,.12)');
+      gx.fillStyle = gg; gx.fillRect(0, 0, 256, 256);
+      M.glassPlane = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: ctex(gc), transparent: true, depthWrite: false }));
+      M.glassPlane.renderOrder = 11; scene.add(M.glassPlane);
+    }
+    M.frameLampMat = [new THREE.MeshBasicMaterial({ color: 0x241a2e }), new THREE.MeshBasicMaterial({ color: 0x241a2e })];
+    M.frameLampMesh = [new THREE.Mesh(PLANE, M.frameLampMat[0]), new THREE.Mesh(PLANE, M.frameLampMat[1])];
+    M.frameLampMesh.forEach(m2 => scene.add(m2));
+    M.payLampMat = []; M.payLampMesh = [];
+    for (let i = 0; i < 6; i++) {
+      const mt = new THREE.MeshBasicMaterial({ color: 0x241f31 }); M.payLampMat.push(mt);
+      const ms = new THREE.Mesh(new THREE.CircleGeometry(1, 20), mt); M.payLampMesh.push(ms); scene.add(ms);
+    }
+    M.winCnv = cnv(1024, 160); M.winCtx = M.winCnv.getContext('2d'); M.winTex = ctex(M.winCnv);
+    M.winMat = new THREE.MeshBasicMaterial({ map: M.winTex, transparent: true, opacity: 0, depthWrite: false });
+    M.winPlane = new THREE.Mesh(PLANE, M.winMat); M.winPlane.renderOrder = 12; M.winPlane.visible = false; scene.add(M.winPlane);
+    // ナビ／表示部
+    M.naviCnv = []; M.naviCtx = []; M.naviTex = []; M.naviMat = []; M.naviPlane = [];
+    M.dispCnv = []; M.dispCtx = []; M.dispTex = []; M.dispPlane = [];
+    for (let i = 0; i < 3; i++) {
+      const nc = cnv(320, 72); M.naviCnv.push(nc); M.naviCtx.push(nc.getContext('2d'));
+      const nt = ctex(nc); M.naviTex.push(nt);
+      const nm = new THREE.MeshBasicMaterial({ map: nt, transparent: true, opacity: 0, depthWrite: false });
+      M.naviMat.push(nm); const np = new THREE.Mesh(PLANE, nm); M.naviPlane.push(np); scene.add(np);
+      const dc = cnv(340, 110); M.dispCnv.push(dc); M.dispCtx.push(dc.getContext('2d'));
+      const dt = ctex(dc); M.dispTex.push(dt);
+      const dp = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: dt, transparent: true }));
+      M.dispPlane.push(dp); scene.add(dp);
+    }
+    // メダルトレイ
+    M.trayGroup = new THREE.Group(); scene.add(M.trayGroup);
+    M.trayBox = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 20), std(0x2c2c35, 0.45, 0.6));
+    M.trayGroup.add(M.trayBox);
+    {
+      const c = cnv(512, 32), x = c.getContext('2d');
+      x.fillStyle = '#9a9aa5'; x.font = '800 21px ' + FONT; x.textAlign = 'center';
+      x.fillText('M E D A L   T R A Y', 256, 23);
+      const lp = new THREE.Mesh(PLANE, new THREE.MeshBasicMaterial({ map: ctex(c), transparent: true }));
+      lp.position.set(0, 0, 11); lp.scale.set(200, 12, 1); M.trayLabel = lp; M.trayGroup.add(lp);
+    }
+    const coinGeo = new THREE.CylinderGeometry(8.5, 8.5, 3, 18); coinGeo.rotateX(Math.PI / 2);
+    M.coinMesh = new THREE.InstancedMesh(coinGeo, std(0xffd34d, 0.3, 0.75), 14);
+    M.coinMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    M.trayGroup.add(M.coinMesh);
+    return loadSymImages().then(imgs => { M.imgs = imgs; return buildStripTextures(imgs); }).then(() => { M.built = true; });
+  }
+  function relTo(el, anc) {
+    let x = 0, y = 0, n = el;
+    while (n && n !== anc) { x += n.offsetLeft; y += n.offsetTop; n = n.offsetParent; }
+    return { x, y, w: el.offsetWidth, h: el.offsetHeight };
+  }
+  function layoutMachine() {
+    const M = S3D.mach; if (!M || !M.built) return;
+    const lampR = relTo($('lampRow'), cab), dataR = relTo($('dataBar'), cab), zoneR = relTo($('zoneLamp'), cab),
+      frameR = relTo($('reelFrame'), cab), reelsR = relTo($('reels'), cab), naviR = relTo($('naviRow'), cab), dispR = relTo($('dispRow'), cab);
+    const trayEl = $('tray');
+    const trayR = trayEl.offsetHeight > 4 ? relTo(trayEl, cab) : null;
+    const left = Math.min(lampR.x, dataR.x, frameR.x), right = Math.max(lampR.x + lampR.w, dataR.x + dataR.w, frameR.x + frameR.w);
+    let bottom = Math.max(frameR.y + frameR.h, naviR.y + naviR.h, dispR.y + dispR.h);
+    if (trayR) bottom = Math.max(bottom, trayR.y + trayR.h);
+    const top = lampR.y, W = right - left, H = bottom - top;
+    if (W < 40 || H < 40) return;
+    const sig = [W, H, left, top, cellH, reelsR.w, trayR ? 1 : 0].join('|');
+    if (sig === M.sig) return;
+    M.sig = sig;
+    cabWrap.style.left = left + 'px'; cabWrap.style.top = top + 'px';
+    cabWrap.style.width = W + 'px'; cabWrap.style.height = H + 'px';
+    dataTap.style.left = dataR.x + 'px'; dataTap.style.top = dataR.y + 'px';
+    dataTap.style.width = dataR.w + 'px'; dataTap.style.height = dataR.h + 'px';
+    const SX = r => r.x + r.w / 2 - left - W / 2, SY = r => H / 2 - (r.y + r.h / 2 - top);
+    M.camera.left = -W / 2; M.camera.right = W / 2; M.camera.top = H / 2; M.camera.bottom = -H / 2;
+    M.camera.updateProjectionMatrix();
+    const place = (mesh, r, z) => { mesh.position.set(SX(r), SY(r), z); mesh.scale.set(r.w, r.h, 1); };
+    // ランプまわり
+    const blR = relTo($('bigLamp'), cab), logoR = relTo($('logoPlate'), cab), noR = relTo($('machineNo'), cab);
+    const lr = blR.h / 2;
+    if (Math.abs(lr - M.lampGeoR) > 1) {
+      M.lampGeoR = lr;
+      M.dome.geometry.dispose();
+      M.dome.geometry = new THREE.SphereGeometry(lr * 0.94, 26, 16, 0, Math.PI * 2, 0, Math.PI / 2);
+      M.dome.geometry.rotateX(Math.PI / 2);
+      M.ring.geometry.dispose(); M.ring.geometry = new THREE.TorusGeometry(lr, lr * 0.1, 10, 36);
+      M.face.scale.set(lr * 0.62, lr * 0.62, 1);
+    }
+    M.dome.position.set(SX(blR), SY(blR), 2); M.dome.scale.set(1, 1, 0.6);
+    M.ring.position.set(SX(blR), SY(blR), 3);
+    M.face.position.set(SX(blR), SY(blR), 2 + lr * 0.52);
+    M.lampGlow.position.set(SX(blR), SY(blR), 16);
+    M.lampGlow.scale.set(lr * 5.6, lr * 5.6, 1);
+    M.lampLight.position.set(SX(blR), SY(blR), 140);
+    place(M.logoPlane, logoR, 2); place(M.noPlane, noR, 2);
+    place(M.dataPlane, dataR, 2); place(M.zonePlane, zoneR, 2);
+    const dispEls = [$('creditVal').parentElement, $('winVal').parentElement, $('walletVal').parentElement];
+    for (let i = 0; i < 3; i++) {
+      place(M.dispPlane[i], relTo(dispEls[i], cab), 2);
+      place(M.naviPlane[i], relTo($('navi' + i), cab), 2);
+    }
+    // リール窓
+    const R = 21 * cellH / (2 * Math.PI);
+    M.clipTop.constant = H / 2 - (reelsR.y - top);
+    M.clipBottom.constant = -(H / 2 - (reelsR.y + reelsR.h - top));
+    M.rimPlane.position.set(SX(frameR), SY(frameR), -R * 0.5 - 2); M.rimPlane.scale.set(frameR.w + 8, frameR.h + 8, 1);
+    M.backPlane.position.set(SX(frameR), SY(frameR), -R * 0.5); M.backPlane.scale.set(frameR.w, frameR.h, 1);
+    const gkey = R.toFixed(1);
+    for (let r = 0; r < 3; r++) {
+      const rR = relTo($('reel' + r), cab), w = Math.max(10, rR.w - 2);
+      const key = gkey + 'x' + w;
+      if (key !== M.reelGeoKey) {
+        M.reelGeoKey = key;
+        const g = new THREE.CylinderGeometry(R, R, w, 42, 1, false); g.rotateZ(Math.PI / 2);
+        M.reelMesh.forEach(msh => { msh.geometry.dispose(); msh.geometry = g; });
+      }
+      M.reelMesh[r].position.set(SX(rR), SY(rR), 0);
+      M.reelBaseY[r] = SY(rR);
+    }
+    M.shadePlane.position.set(SX(reelsR), SY(reelsR), R + 2); M.shadePlane.scale.set(reelsR.w, reelsR.h, 1);
+    M.glassPlane.position.set(SX(reelsR), SY(reelsR), R + 4); M.glassPlane.scale.set(reelsR.w, reelsR.h, 1);
+    place(M.frameLampMesh[0], relTo($('frameLampL'), cab), R * 0.35);
+    place(M.frameLampMesh[1], relTo($('frameLampR'), cab), R * 0.35);
+    for (let i = 0; i < 6; i++) {
+      const pr = relTo($(M.payIds[i]), cab);
+      M.payLampMesh[i].position.set(SX(pr), SY(pr), R * 0.5);
+      M.payLampMesh[i].scale.set(pr.w / 2, pr.w / 2, 1);
+    }
+    M.winPlane.position.set(SX(reelsR), SY(reelsR), R + 7);
+    M.winBaseW = reelsR.w * 0.94; M.winBaseH = cellH * 1.3;
+    if (!M.winShow) M.winPlane.scale.set(M.winBaseW, M.winBaseH, 1);
+    if (trayR) {
+      M.trayGroup.visible = true;
+      M.trayGroup.position.set(SX(trayR), SY(trayR), 0);
+      M.trayBaseY = SY(trayR);
+      M.trayBox.scale.set(trayR.w, trayR.h, 1);
+      M.trayLabel.position.set(0, trayR.h / 2 - 7, 11);
+      M.trayLabel.scale.set(Math.min(210, trayR.w * 0.42), 12, 1);
+      M.coinMesh.position.set(0, -2, 13);
+    } else M.trayGroup.visible = false;
+  }
+  /* ---------- 台画面の状態同期（読むだけ） ---------- */
+  function drawData() {
+    const M = S3D.mach, x = M.dataCtx;
+    const vals = [$('dGames').textContent, $('dBig').textContent, $('dReg').textContent, $('dGosen').textContent, $('dCur').textContent, $('dDiff').textContent];
+    const hot = $('curCell').classList.contains('hot') ? 1 : 0;
+    const sig = vals.join('|') + '|' + hot;
+    if (sig === M.dataSig) return; M.dataSig = sig;
+    const labels = ['総ゲーム', 'BIG', 'REG', '合算', '現在', '差枚'];
+    const colors = ['#ffe9a8', '#ff5b6a', '#5ea2ff', '#ffd34d', hot ? '#ff8291' : '#ffe9a8', $('dDiff').style.color || '#ffe9a8'];
+    x.clearRect(0, 0, 1024, 96);
+    const cw = (1024 - 50) / 6;
+    for (let i = 0; i < 6; i++) {
+      const cx = i * (cw + 10);
+      x.fillStyle = '#0a0812'; rr(x, cx, 2, cw, 92, 10); x.fill();
+      x.strokeStyle = 'rgba(255,255,255,.13)'; x.lineWidth = 2; rr(x, cx, 2, cw, 92, 10); x.stroke();
+      x.textAlign = 'center'; x.fillStyle = '#b9aed0'; x.font = '800 19px ' + FONT;
+      x.fillText(labels[i], cx + cw / 2, 25);
+      x.fillStyle = colors[i]; x.font = '900 38px ' + FONT;
+      x.fillText(vals[i], cx + cw / 2, 69);
+    }
+    M.dataTex.needsUpdate = true;
+  }
+  function drawZone() {
+    const M = S3D.mach, x = M.zoneCtx, el = $('zoneLamp');
+    const sig = el.textContent + '|' + el.className;
+    if (sig === M.zoneSig) return; M.zoneSig = sig;
+    x.clearRect(0, 0, 1024, 64);
+    if (el.textContent) {
+      x.font = '900 37px ' + FONT; x.textAlign = 'center';
+      x.shadowColor = 'rgba(255,120,150,.9)'; x.shadowBlur = el.classList.contains('on') ? 17 : 0;
+      x.fillStyle = el.classList.contains('on') ? '#ffd9e2' : '#ffb3c2';
+      x.fillText(el.textContent, 512, 44);
+      x.shadowBlur = 0;
+    }
+    M.zoneTex.needsUpdate = true;
+  }
+  function drawDispNavi() {
+    const M = S3D.mach;
+    const dispEls = [$('creditVal'), $('winVal'), $('walletVal')];
+    const sig = dispEls.map(e => e.textContent).join('|') + '#' + [0, 1, 2].map(i => $('navi' + i).textContent).join('|');
+    if (sig !== M.dispSig) {
+      M.dispSig = sig;
+      for (let i = 0; i < 3; i++) {
+        const x = M.dispCtx[i], cell = dispEls[i].parentElement;
+        const lb = cell.querySelector('.lb').textContent, win = cell.classList.contains('win');
+        x.clearRect(0, 0, 340, 110);
+        x.fillStyle = '#0a0812'; rr(x, 2, 2, 336, 106, 12); x.fill();
+        x.strokeStyle = 'rgba(255,255,255,.13)'; x.lineWidth = 2; rr(x, 2, 2, 336, 106, 12); x.stroke();
+        x.textAlign = 'center'; x.fillStyle = '#b9aed0'; x.font = '800 21px ' + FONT;
+        x.fillText(lb, 170, 30);
+        x.fillStyle = win ? '#ffd34d' : '#7dffb0'; x.font = '900 50px ' + FONT;
+        x.fillText(dispEls[i].textContent, 170, 86);
+        M.dispTex[i].needsUpdate = true;
+        const nx = M.naviCtx[i], nt = $('navi' + i).textContent;
+        nx.clearRect(0, 0, 320, 72);
+        if (nt) {
+          const g = nx.createLinearGradient(0, 0, 320, 0);
+          g.addColorStop(0, '#ffe98a'); g.addColorStop(1, '#ffb62e');
+          nx.fillStyle = g; rr(nx, 2, 6, 316, 60, 10); nx.fill();
+          nx.fillStyle = '#0d0a14'; nx.font = '900 27px ' + FONT; nx.textAlign = 'center';
+          nx.fillText(nt, 160, 46);
+        }
+        M.naviTex[i].needsUpdate = true;
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      const target = $('navi' + i).classList.contains('on') ? 1 : 0;
+      const mt = M.naviMat[i];
+      mt.opacity += (target - mt.opacity) * 0.3;
+    }
+  }
+  function drawNo() {
+    const M = S3D.mach, x = M.noCtx;
+    const sig = 'n' + cur;
+    if (sig === M.noSig) return; M.noSig = sig;
+    x.clearRect(0, 0, 168, 128);
+    x.fillStyle = '#0a0812'; rr(x, 2, 2, 164, 124, 12); x.fill();
+    x.strokeStyle = 'rgba(255,255,255,.13)'; x.lineWidth = 2; rr(x, 2, 2, 164, 124, 12); x.stroke();
+    x.textAlign = 'center'; x.fillStyle = '#ffd34d'; x.font = '900 56px ' + FONT;
+    x.fillText(String(cur + 1), 84, 66);
+    x.fillStyle = '#b9aed0'; x.font = '800 20px ' + FONT;
+    x.fillText('NO.', 84, 102);
+    M.noTex.needsUpdate = true;
+  }
+  function lampVisual(ts) {
+    const M = S3D.mach; if (!M || !M.built) return;
+    const cls = $('bigLamp').className || '';
+    if (cls !== M.lampCls) {
+      M.lampCls = cls;
+      M.lampOn = /\bon\b/.test(cls) || cls.indexOf('rainbow') >= 0;
+      M.lampPattern = cls.indexOf('rainbow') >= 0 ? 'rainbow' : cls.indexOf('blink') >= 0 ? 'blink' : cls.indexOf('fade') >= 0 ? 'fade' : 'steady';
+      M.faceMat.map = M.lampPattern === 'rainbow' ? M.faceRainbow : M.lampOn ? M.faceOn : M.faceOff;
+      M.faceMat.needsUpdate = true;
+    }
+    let target = 0;
+    if (M.lampOn) {
+      if (M.lampPattern === 'blink') target = (ts % 460) < 255 ? 1 : 0.1;
+      else if (M.lampPattern === 'fade') target = 0.58 + 0.42 * Math.sin(ts / 1700 * Math.PI * 2);
+      else target = 1;
+    }
+    M.lampInten += (target - M.lampInten) * (M.lampPattern === 'blink' ? 0.85 : 0.38);
+    if (M.lampPattern === 'rainbow' && M.lampOn) M.domeMat.emissive.setHSL((ts / 1400) % 1, 0.8, 0.55);
+    else M.domeMat.emissive.setHex(0xffa02e);
+    M.domeMat.emissiveIntensity = 1.9 * M.lampInten;
+    M.lampGlow.material.opacity = 0.8 * M.lampInten;
+    M.lampLight.intensity = S3D.quality >= 1 ? 2.4 * M.lampInten : 0;
+  }
+  function updateMach(ts) {
+    const M = S3D.mach; if (!M || !M.built) return;
+    lampVisual(ts);
+    if (G) {
+      for (let r = 0; r < 3; r++) {
+        M.reelMesh[r].rotation.x = S3D.calib.dir * G.pos[r] * STEP + S3D.calib.phase;
+        const sp = $('reel' + r).classList.contains('spinning');
+        if (sp !== M.blurState[r] && M.stripTex[r]) {
+          M.blurState[r] = sp;
+          M.reelMat[r].map = sp ? M.blurTex[r] : M.stripTex[r];
+          M.reelMat[r].needsUpdate = true;
+        }
+        if (G.stopped[r] && !M.prevStopped[r]) M.bounceT[r] = ts;
+        M.prevStopped[r] = G.stopped[r];
+        const bk = clamp((ts - M.bounceT[r]) / 130, 0, 1);
+        M.reelMesh[r].position.y = M.reelBaseY[r] - (bk < 1 ? Math.sin(bk * Math.PI) * cellH * 0.05 : 0);
+      }
+    }
+    const fcls = $('frameLampL').className;
+    if (fcls !== M.frameCls) { M.frameCls = fcls; M.frameMode = fcls.indexOf('bonus') >= 0 ? 'bonus' : fcls.indexOf('warn') >= 0 ? 'warn' : ''; }
+    for (const mt of M.frameLampMat) {
+      if (M.frameMode === 'warn') mt.color.setHex(0xffb62e);
+      else if (M.frameMode === 'bonus') mt.color.setHSL((ts / 1100) % 1, 0.85, 0.6);
+      else mt.color.setHex(0x241a2e);
+    }
+    M.rimMat.color.setHex($('reelFrame').classList.contains('glow') ? 0xd9a441 : 0x74451f);
+    for (let i = 0; i < 6; i++) M.payLampMat[i].color.setHex($(M.payIds[i]).classList.contains('on') ? 0xffd34d : 0x241f31);
+    drawData(); drawZone(); drawDispNavi(); drawNo();
+    // WIN テキスト
+    const wt = $('winText'), show = wt.classList.contains('show');
+    if (wt.textContent !== M.winTxt) {
+      M.winTxt = wt.textContent;
+      const x = M.winCtx;
+      x.clearRect(0, 0, 1024, 160);
+      if (M.winTxt) {
+        x.font = '900 96px ' + FONT; x.textAlign = 'center';
+        x.shadowColor = 'rgba(255,180,40,.9)'; x.shadowBlur = 34;
+        x.fillStyle = '#ffffff'; x.fillText(M.winTxt, 512, 108);
+        x.shadowBlur = 10; x.fillText(M.winTxt, 512, 108);
+      }
+      M.winTex.needsUpdate = true;
+    }
+    if (show && !M.winShow) { M.winShow = true; M.winStart = ts; }
+    if (!show) M.winShow = false;
+    if (M.winShow) {
+      const k = (ts - M.winStart) / 1150;
+      if (k >= 1) { M.winShow = false; M.winPlane.visible = false; }
+      else {
+        M.winPlane.visible = true;
+        M.winMat.opacity = k < 0.18 ? k / 0.18 : k < 0.78 ? 1 : 1 - (k - 0.78) / 0.22;
+        const s = k < 0.18 ? 0.5 + 0.68 * (k / 0.18) : k < 0.32 ? 1.18 - 0.18 * ((k - 0.18) / 0.14) : 1 + 0.04 * ((k - 0.32) / 0.68);
+        M.winPlane.scale.x = M.winBaseW * s; M.winPlane.scale.y = M.winBaseH * s;
+      }
+    } else M.winPlane.visible = false;
+    // トレイ
+    const tray = $('tray'), bump = tray.classList.contains('bump');
+    if (bump && !M.prevBump) M.trayBumpT = ts;
+    M.prevBump = bump;
+    if (M.trayGroup.visible) {
+      const bk = clamp((ts - M.trayBumpT) / 300, 0, 1);
+      M.trayGroup.position.y = M.trayBaseY - (bk < 1 ? Math.sin(bk * Math.PI) * 3 : 0);
+      const n = clamp(Math.round(totalMedals() / 120), 0, 14);
+      if (n !== M.coinCount) {
+        M.coinCount = n;
+        const d = new THREE.Object3D();
+        for (let i = 0; i < 14; i++) {
+          d.position.set((i - (Math.max(n, 1) - 1) / 2) * 19.5, 0, 0);
+          d.scale.setScalar(i < n ? 1 : 0.0001);
+          d.updateMatrix();
+          M.coinMesh.setMatrixAt(i, d.matrix);
+        }
+        M.coinMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
+
+  /* ================================================================
+     有効化／無効化／品質／メインループ
+     ================================================================ */
+  function applyQuality() {
+    const R = S3D.renderer; if (!R) return;
+    const dpr = window.devicePixelRatio || 1;
+    R.setPixelRatio(S3D.quality === 2 ? Math.min(dpr, 2) : S3D.quality === 1 ? Math.min(dpr, 1.35) : 1);
+    if (S3D.mach && S3D.mach.lampLight) S3D.mach.lampLight.visible = S3D.quality >= 1;
+    S3D._sizeKey = '';
+  }
+  function fitRenderer(wrap, cam) {
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    if (!w || !h) return;
+    const key = w + 'x' + h + 'q' + S3D.quality;
+    if (key === S3D._sizeKey) return;
+    S3D._sizeKey = key;
+    S3D.renderer.setSize(w, h, false);
+    const cv = S3D.renderer.domElement;
+    cv.style.width = '100%'; cv.style.height = '100%';
+    if (cam) { cam.aspect = w / h; cam.updateProjectionMatrix(); }
+  }
+  function loop(ts) {
+    requestAnimationFrame(loop);
+    if (!S3D.active || !S3D.renderer) return;
+    if (!S3D.fpsT) S3D.fpsT = ts;
+    S3D.fpsN++;
+    if (ts - S3D.fpsT >= 1500) {
+      const fps = S3D.fpsN / ((ts - S3D.fpsT) / 1000);
+      S3D.fpsT = ts; S3D.fpsN = 0;
+      if (fps < 45 && S3D.quality > 0) { S3D.quality--; applyQuality(); }
+    }
+    const hallVis = !hallView.classList.contains('hidden');
+    const machVis = !$('machineView').classList.contains('hidden');
+    const R = S3D.renderer;
+    if (hallVis && S3D.hall) {
+      if (R.domElement.parentNode !== hallWrap) hallWrap.appendChild(R.domElement);
+      const H = S3D.hall;
+      fitRenderer(hallWrap, H.camera);
+      if (!H.fitted) {
+        H.fitted = true;
+        const a = hallWrap.clientWidth / Math.max(1, hallWrap.clientHeight);
+        H.dist = H.distT = clamp(2.7 + 5.9 / (0.4245 * a), 10.5, 24);
+      }
+      updateHall(ts);
+      R.render(H.scene, H.camera);
+    } else if (machVis && S3D.mach && S3D.mach.built) {
+      if (R.domElement.parentNode !== cabWrap) cabWrap.appendChild(R.domElement);
+      layoutMachine();
+      fitRenderer(cabWrap, null);
+      updateMach(ts);
+      R.render(S3D.mach.scene, S3D.mach.camera);
+    }
+  }
+  function enable3D() {
+    if (S3D.state === 'loading' || S3D.active) return;
+    const probe = probeGL();
+    S3D.softwareGL = probe.soft; S3D.glInfo = probe.info;
+    if (!probe.ok) { S3D.state = 'failed'; syncTgl(); return; }
+    if (S3D.pref === 'auto' && probe.soft) { S3D.state = 'soft-off'; syncTgl(); return; }
+    S3D.state = 'loading'; syncTgl();
+    PWLoadThree().then(T => {
+      THREE = T;
+      GLOW_TEX = glowTexture();
+      S3D.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      S3D.renderer.outputEncoding = THREE.sRGBEncoding;
+      S3D.renderer.localClippingEnabled = true;
+      S3D.renderer.setClearColor(0x000000, 0);
+      S3D.renderer.domElement.style.touchAction = 'none';
+      applyQuality();
+      S3D.hall = buildHall();
+      return buildMachine();
+    }).then(() => {
+      S3D.active = true; S3D.state = 'on';
+      cab.classList.add('use3d');
+      hallWrap.style.display = ''; $('floorMap').classList.add('hidden');
+      cabWrap.style.display = ''; dataTap.style.display = ''; offPill.style.display = '';
+      syncTgl();
+      requestAnimationFrame(loop);
+    }).catch(err => { S3D.state = 'failed'; syncTgl(); try { console.warn('slot3d failed', err); } catch (e) {} });
+  }
+  function disable3D() {
+    S3D.active = false;
+    if (S3D.state === 'on' || S3D.state === 'loading') S3D.state = 'idle';
+    cab.classList.remove('use3d');
+    hallWrap.style.display = 'none'; $('floorMap').classList.remove('hidden');
+    cabWrap.style.display = 'none'; dataTap.style.display = 'none'; offPill.style.display = 'none';
+    syncTgl();
+  }
+  syncTgl();
+  if (S3D.pref !== 'off') enable3D();
+  window.__SLOT3D = {
+    S3D, enable: enable3D, disable: disable3D, setPref,
+    rebuildReels: () => { if (THREE && S3D.mach && S3D.mach.imgs) return buildStripTextures(S3D.mach.imgs); },
+    layout: () => { S3D.mach && (S3D.mach.sig = ''); layoutMachine(); }
+  };
+})();
 </script>
 <script>window.PW_GAME = 'slot'; window.PW_JOIN_CFG = { openers: [{ click: '#raceEntryBtn' }], input: '#joinCode', joinBtn: '#joinBtn', hostBtn: '#hostBtn' };</script>
 <script src="friends.js"></script>
