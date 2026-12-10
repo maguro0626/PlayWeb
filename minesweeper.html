@@ -124,6 +124,162 @@
 html,body{overscroll-behavior:none;}
 #boardWrap,.modalCard,.panel{overscroll-behavior:none;}
 </style>
+<style>
+/* ============================================================
+   UIリニューアル: 「重機の操作盤」— 鋼板フレーム＋計器＋金属タイル
+   トークン先行定義。パネルの margin/padding/border 寸法は
+   calcCellSize() の前提（chrome=42）のため変更しない。
+   ============================================================ */
+:root{
+  --bg:#101216;                 /* 作業場の暗がり */
+  --steel-1:#2b2f38;            /* 鋼板（明） */
+  --steel-2:#1d2027;            /* 鋼板（暗） */
+  --steel-edge:rgba(255,255,255,.14);
+  --pit:#0b0d11;                /* 盤面の掘削ピット */
+  --tile-hi:#5a6a86;            /* 未掘タイル上面 */
+  --tile:#3e4c66;               /* 未掘タイル */
+  --tile-lo:#29344a;            /* 未掘タイル下面 */
+  --soil:#15181f;               /* 掘った土 */
+  --accent:#ff7a1a;             /* 安全オレンジ */
+  --amber:#ffb020;              /* 計器アンバー */
+  --led:#ff4438;                /* LED赤 */
+  --txt:#f2f0e9; --sub:#9aa1b1;
+  --r-panel:14px; --r-ctl:10px;
+  --ease:cubic-bezier(.22,.9,.28,1);
+}
+body{background:
+  radial-gradient(900px 520px at 50% -12%, rgba(255,176,32,.10) 0%, transparent 55%),
+  radial-gradient(1100px 800px at 50% 115%, rgba(62,76,102,.28) 0%, transparent 60%),
+  var(--bg);}
+/* ヘッダー: 鋼板プレートのロゴ＋計器ボタン */
+.logo{color:var(--txt);background:none;-webkit-background-clip:initial;background-clip:initial;
+  letter-spacing:.18em;text-shadow:0 1px 0 rgba(0,0,0,.6)}
+.hbtn{min-height:44px;padding:0 14px;border-radius:var(--r-ctl);font-weight:700;
+  background:linear-gradient(180deg,var(--steel-1),var(--steel-2));
+  border:1px solid var(--steel-edge);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 2px 6px rgba(0,0,0,.45);
+  transition:transform .12s var(--ease),filter .12s var(--ease)}
+.hbtn:hover{filter:brightness(1.15)}
+.hbtn:active{transform:translateY(1px) scale(.98)}
+/* 機械本体パネル（寸法は不変・質感のみ） */
+.panel{background:linear-gradient(180deg,#262a33,#1a1d24 55%,#171a20);
+  border:1px solid var(--steel-edge);border-radius:var(--r-panel);
+  backdrop-filter:none;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14),inset 0 -1px 0 rgba(0,0,0,.6),0 24px 60px rgba(0,0,0,.55);
+  max-width:min(1120px,calc(100vw - 16px))}
+/* セグメント: 計器スイッチ（44px・点灯はアンバー） */
+.seg{background:#0d0f14;border:1px solid rgba(0,0,0,.7);border-radius:12px;padding:3px;gap:3px;
+  box-shadow:inset 0 2px 6px rgba(0,0,0,.75),inset 0 -1px 0 rgba(255,255,255,.07)}
+.seg button{min-height:44px;padding:0 14px;border-radius:9px;color:var(--sub);
+  transition:background .15s var(--ease),color .15s var(--ease)}
+.seg button.on{background:linear-gradient(180deg,var(--amber),var(--accent));color:#241300;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 2px 10px rgba(255,122,26,.35)}
+/* HUD: 計器盤 */
+.hud{align-items:flex-end}
+.lcdWrap{display:flex;flex-direction:column;align-items:center;gap:3px}
+.lcdLabel{font-size:11px;font-weight:800;letter-spacing:.24em;color:var(--sub)}
+.lcd{background:#0a0505;border:1px solid rgba(0,0,0,.85);border-radius:8px;color:var(--led);
+  font-size:24px;padding:5px 12px;min-width:96px;letter-spacing:.16em;font-variant-numeric:tabular-nums;
+  text-shadow:0 0 9px rgba(255,68,56,.75),0 0 2px rgba(255,68,56,.9);
+  box-shadow:inset 0 3px 10px rgba(0,0,0,.9),inset 0 -1px 0 rgba(255,255,255,.08),0 1px 0 rgba(255,255,255,.07)}
+.lcd.blue{color:var(--amber);text-shadow:0 0 9px rgba(255,176,32,.7),0 0 2px rgba(255,176,32,.9)}
+#face{width:56px;height:56px;font-size:30px;border-radius:50%;
+  background:radial-gradient(circle at 35% 28%,#454c5c,#262b35 62%,#1b1f27);
+  border:1px solid var(--steel-edge);
+  box-shadow:inset 0 2px 3px rgba(255,255,255,.28),inset 0 -4px 8px rgba(0,0,0,.55),0 4px 12px rgba(0,0,0,.55);
+  transition:transform .12s var(--ease)}
+#face:active{transform:scale(.92)}
+/* 盤面ピット: 掘削場。署名要素＝鋼板フレーム＋四隅リベット＋警告ストライプ */
+#boardWrap{background:
+    radial-gradient(120% 90% at 50% 0%, rgba(255,176,32,.05) 0%, transparent 55%),
+    repeating-linear-gradient(0deg, rgba(255,255,255,.014) 0 2px, transparent 2px 5px),
+    var(--pit);
+  border:1px solid rgba(0,0,0,.8);border-radius:12px;
+  box-shadow:inset 0 4px 18px rgba(0,0,0,.85),inset 0 0 0 1px rgba(255,255,255,.05),0 1px 0 rgba(255,255,255,.06)}
+#boardWrap::before{content:"";position:absolute;inset:0;z-index:7;pointer-events:none;border-radius:12px;
+  background:
+    radial-gradient(circle 3.5px at 11px 11px,#8b93a5 0 2px,#3a3f4a 2.5px,transparent 4px),
+    radial-gradient(circle 3.5px at calc(100% - 11px) 11px,#8b93a5 0 2px,#3a3f4a 2.5px,transparent 4px),
+    radial-gradient(circle 3.5px at 11px calc(100% - 11px),#8b93a5 0 2px,#3a3f4a 2.5px,transparent 4px),
+    radial-gradient(circle 3.5px at calc(100% - 11px) calc(100% - 11px),#8b93a5 0 2px,#3a3f4a 2.5px,transparent 4px)}
+.hud{position:relative;margin-bottom:4px}
+#boardWrap{margin-top:9px}
+.hud::after{content:"";position:absolute;left:2px;right:2px;bottom:-8px;height:5px;pointer-events:none;
+  border-radius:3px;opacity:.55;
+  background:repeating-linear-gradient(45deg,var(--amber) 0 10px,#14161c 10px 20px)}
+#panHint{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:8;pointer-events:none;
+  background:rgba(10,12,16,.88);border:1px solid var(--steel-edge);border-radius:999px;
+  color:var(--txt);font-size:12px;font-weight:700;padding:6px 14px;white-space:nowrap;
+  opacity:0;transition:opacity .25s var(--ease)}
+#boardWrap.pannable:not(.panned) #panHint{opacity:.94}
+/* セル: ベベルの効いた金属タイル／掘ると暗い土 */
+.cell{background:linear-gradient(145deg,var(--tile-hi) 0%,var(--tile) 46%,var(--tile-lo) 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.38),inset 1px 0 0 rgba(255,255,255,.15),
+    inset 0 -2px 0 rgba(0,0,0,.5),inset -1px 0 0 rgba(0,0,0,.32),0 1px 3px rgba(0,0,0,.55);
+  transition:transform .07s var(--ease),filter .1s var(--ease)}
+@media (hover:hover){ .cell:not(.open):hover{filter:brightness(1.2)} }
+.cell:not(.open):active{transform:scale(.9);filter:brightness(1.25)}
+.cell.open{background:linear-gradient(180deg,#12151b,var(--soil));
+  box-shadow:inset 0 2px 6px rgba(0,0,0,.7),inset 0 0 0 1px rgba(255,255,255,.045);
+  text-shadow:0 1px 3px rgba(0,0,0,.85)}
+.cell.flag{background:linear-gradient(145deg,#9a5514,#6b3a0a 55%,#4d2906);
+  box-shadow:inset 0 1px 0 rgba(255,214,150,.5),inset 0 -2px 0 rgba(0,0,0,.55),0 1px 3px rgba(0,0,0,.55)}
+.cell.mine{background:linear-gradient(145deg,#5c1a1a,#380d0d)}
+.cell.boom{background:radial-gradient(circle,#ff5a3c,#8f1d10);box-shadow:0 0 18px rgba(255,90,60,.65)}
+/* 数字色: 慣習（1青2緑3赤…）を守り、暗い土の上で読める濃さに */
+.n1{color:#5ea8ff}.n2{color:#35d07f}.n3{color:#ff6b5e}.n4{color:#b18cff}
+.n5{color:#ffb020}.n6{color:#2dd4d4}.n7{color:#ff7ac0}.n8{color:#cfd6e2}
+/* メッセージ・ベスト・フラグモード */
+.msg{color:var(--txt)}
+.best{color:var(--sub)}
+#flagMode{min-height:48px;width:min(340px,100%);font-size:15px;border-radius:12px}
+#flagMode.on{background:linear-gradient(180deg,var(--amber),var(--accent));color:#241300;
+  border-color:rgba(0,0,0,.4);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 16px rgba(255,122,26,.45)}
+/* 遊び方: 折りたたみ（デフォルト閉） */
+.helpDetails{width:100%;max-width:640px;padding:0 16px 10px}
+.helpDetails summary{min-height:44px;display:flex;align-items:center;justify-content:center;gap:6px;
+  color:var(--sub);font-size:13px;font-weight:700;cursor:pointer;list-style:none}
+.helpDetails summary::-webkit-details-marker{display:none}
+.helpDetails .help{padding:2px 0 6px}
+/* オンライン・モーダルも同じ鋼板の言語で */
+.onlinePanel{border-top:1px solid var(--steel-edge)}
+.codeDisp{background:#0a0505;color:var(--amber);border-color:rgba(0,0,0,.85);
+  text-shadow:0 0 9px rgba(255,176,32,.7);box-shadow:inset 0 3px 10px rgba(0,0,0,.9)}
+.codeInput{background:#0d0f14;border-color:var(--steel-edge);min-height:44px}
+.progBar{background:#0d0f14;border-color:rgba(0,0,0,.7)}
+.progFill.me{background:linear-gradient(90deg,#1d9e57,#35d07f)}
+.progFill.opp{background:linear-gradient(90deg,#c25e08,var(--amber))}
+.modalCard{background:linear-gradient(180deg,#262a33,#191c23);border:1px solid var(--steel-edge);
+  border-radius:var(--r-panel);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 24px 60px rgba(0,0,0,.65)}
+.bigbtn{min-height:48px;background:linear-gradient(180deg,var(--amber),var(--accent));color:#241300;border-radius:12px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 16px rgba(255,122,26,.4)}
+.ghostbtn{min-height:48px;background:linear-gradient(180deg,var(--steel-1),var(--steel-2));
+  border:1px solid var(--steel-edge);border-radius:12px}
+@media (max-width:480px){
+  .logo{font-size:16px}
+  .lcd{font-size:21px;min-width:84px;padding:5px 9px}
+  .seg button{padding:0 11px}
+}
+@media (max-height:520px){
+  /* 横画面: 盤面の見える行数を優先してクロームを圧縮（タップ44pxは維持） */
+  header{padding:4px 10px 0}
+  .logo{font-size:15px}
+  .panel{padding-top:6px;padding-bottom:6px}
+  .controls{margin-bottom:2px}
+  .lcdLabel{display:none}
+  .lcd{font-size:20px;padding:3px 10px}
+  #face{width:48px;height:48px;font-size:26px}
+  .msg{min-height:0;margin-top:4px}
+  .best{display:none}
+  .modeRow{margin-top:4px}
+  #flagMode{min-height:44px}
+  .helpDetails summary{min-height:36px}
+}
+@media (prefers-reduced-motion:reduce){
+  .cell,.hbtn,#face,.seg button,#panHint{transition:none}
+}
+</style>
 </head>
 <body>
 <header>
@@ -146,11 +302,11 @@ html,body{overscroll-behavior:none;}
     </div>
   </div>
   <div class="hud">
-    <div class="lcd" id="mineCount">010</div>
+    <div class="lcdWrap"><span class="lcdLabel">残り地雷</span><div class="lcd" id="mineCount">010</div></div>
     <button id="face" title="リスタート">😊</button>
-    <div class="lcd blue" id="timer">000</div>
+    <div class="lcdWrap"><span class="lcdLabel">タイム</span><div class="lcd blue" id="timer">000</div></div>
   </div>
-  <div id="boardWrap"><div id="board"></div><div id="fxLayer"></div></div>
+  <div id="boardWrap"><div id="board"></div><div id="fxLayer"></div><div id="panHint">↔ ドラッグで盤面を移動</div></div>
   <div class="msg" id="msg"></div>
   <div class="best" id="best"></div>
   <div class="modeRow"><button class="hbtn" id="flagMode">🚩 フラグモード: OFF</button></div>
@@ -187,7 +343,7 @@ html,body{overscroll-behavior:none;}
   </div>
 </div>
 
-<p class="help">左クリック / タップ: 開く　右クリック / 長押し: フラグ 🚩<br>数字を両ボタン同時押し（またはダブルタップ）で周囲を一括オープン（コード）。最初のクリックは絶対に安全です。<br>💾 ソロの途中経過は自動保存され、次に開いたとき「つづきから」再開できます（😊ボタンで新規開始すると破棄）。<br>🌐 オンライン対戦: ふたりとも同じシード＋同じ初手ルールで生成した盤面で勝負。先に全部開けた方が勝ち、地雷を踏んだら負けです。</p>
+<details class="helpDetails"><summary>？ 遊び方</summary><p class="help">左クリック / タップ: 開く　右クリック / 長押し: フラグ 🚩<br>数字を両ボタン同時押し（またはダブルタップ）で周囲を一括オープン（コード）。最初のクリックは絶対に安全です。<br>💾 ソロの途中経過は自動保存され、次に開いたとき「つづきから」再開できます（😊ボタンで新規開始すると破棄）。<br>🌐 オンライン対戦: ふたりとも同じシード＋同じ初手ルールで生成した盤面で勝負。先に全部開けた方が勝ち、地雷を踏んだら負けです。</p></details>
 
 <script>
 "use strict";
@@ -367,6 +523,7 @@ function clampPan(){
   panX = boardWpx<=vw ? (vw-boardWpx)/2 : Math.max(vw-boardWpx, Math.min(0, panX));
   panY = boardHpx<=vh ? (vh-boardHpx)/2 : Math.max(vh-boardHpx, Math.min(0, panY));
   bd.style.transform='translate('+panX+'px,'+panY+'px)';
+  wrap.classList.toggle('pannable', boardWpx>vw+24 || boardHpx>vh+24); // パン可能な時だけ移動ヒントを出す（見た目のみ）
 }
 function cellFromEvent(e){
   const t=e.target;
@@ -390,7 +547,7 @@ window.addEventListener('pointermove', e=>{
   if(press.mode==='pending' && Math.hypot(dx,dy)>PAN_THRESHOLD){
     press.mode='pan'; clearTimeout(press.timer); suppressClick=true; // 動いたら長押しフラグはキャンセル
   }
-  if(press.mode==='pan'){ panX=press.px+dx; panY=press.py+dy; clampPan(); if(e.cancelable) e.preventDefault(); }
+  if(press.mode==='pan'){ panX=press.px+dx; panY=press.py+dy; clampPan(); $('boardWrap').classList.add('panned'); if(e.cancelable) e.preventDefault(); }
 });
 window.addEventListener('pointerup', e=>{
   if(!press || e.pointerId!==press.id) return;
@@ -616,7 +773,7 @@ document.querySelectorAll('#diffSeg button').forEach(b=>{
 });
 $('face').onclick=()=>{ if(netMode==='online') return; clearSave(); init(); };
 $('soundBtn').onclick=()=>{ soundOn=!soundOn; $('soundBtn').textContent=soundOn?'🔊 サウンド':'🔇 ミュート'; };
-$('flagMode').onclick=()=>{ flagMode=!flagMode; $('flagMode').textContent='🚩 フラグモード: '+(flagMode?'ON':'OFF'); };
+$('flagMode').onclick=()=>{ flagMode=!flagMode; $('flagMode').textContent='🚩 フラグモード: '+(flagMode?'ON':'OFF'); $('flagMode').classList.toggle('on',flagMode); };
 
 /* ============================================================
    オンライン対戦「レースモード」（PeerJS / WebRTC P2P）
