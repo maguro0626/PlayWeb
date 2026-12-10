@@ -310,6 +310,288 @@ textarea.code{width:100%;min-height:110px;background:#0f0e28;color:#b7f0ff;borde
 .help-body{font-size:13.5px;line-height:1.8}
 .help-body h4{font-size:14px;margin:10px 0 2px;color:#ffd58a}
 .help-body h4:first-child{margin-top:0}
+
+/* ================================================================
+   UI刷新（第5波）: 夕方の音楽室
+   Design Read: 楽譜の紙と木の譜面台の上で動物バンドが待っている。
+   選ぶ画面は紙の楽譜、演奏画面は暗いステージ。次に押すボタンは
+   1つだけ、譜面の音符のように跳ねて光る。
+   署名要素: 五線譜モチーフ（タイトル背景・曲カードの綴じ目・
+   ステップ表示）。判定・同期・音・Pixi構造には触れない。
+   ================================================================ */
+:root{
+  --paper:#f7eed6; --paper2:#efdfba;          /* 楽譜の紙 */
+  --inkp:#3b2a17; --inkp-dim:#7d6540;          /* 紙の上の墨 */
+  --wood:#7a4a21; --wood-deep:#452a12; --brass:#c9973f; /* 木と真鍮 */
+  --ink:#f7efdd; --ink-dim:#cdbd9c;            /* 暗地の暖白 */
+  --panel:rgba(52,38,26,.92); --panel2:rgba(66,48,32,.95);
+  --line:rgba(201,151,63,.42);
+}
+body{background:#171126}
+::-webkit-scrollbar-thumb{background:rgba(201,151,63,.45)}
+
+/* ---------- 共通ボタン・チップ（44px以上） ---------- */
+.btn{min-height:48px;padding:10px 20px;border-radius:14px;font-size:15px;
+  background:linear-gradient(180deg,#5a4128,#46301b);border:1px solid rgba(201,151,63,.6);
+  box-shadow:0 4px 0 rgba(0,0,0,.45);
+  transition:transform .08s cubic-bezier(.3,1.4,.5,1),box-shadow .08s,filter .15s}
+.btn:active{transform:translateY(3px);box-shadow:0 1px 0 rgba(0,0,0,.45)}
+.btn.primary{background:linear-gradient(180deg,#ffc25e,#ff9435);color:#3a1c00;border-color:#ffe0a3;
+  box-shadow:0 5px 0 #9a5510,0 10px 22px rgba(255,150,50,.35);font-size:16px}
+.btn.primary:active{box-shadow:0 1px 0 #9a5510}
+.btn.pink{box-shadow:0 4px 0 #8f2a4e}
+.btn.cyan{box-shadow:0 4px 0 #14607f}
+.btn.ghost{background:rgba(247,238,214,.08);border-color:rgba(247,238,214,.38)}
+.btn.sm{min-height:44px;padding:8px 14px;font-size:13px;border-radius:12px}
+.chip{font-size:12px;padding:3px 10px;background:rgba(247,238,214,.1);
+  border-color:rgba(201,151,63,.5);color:var(--ink-dim)}
+#fanCount,#hudScore,#hudCombo,.big-score{font-variant-numeric:tabular-nums}
+
+/* ---------- タイトル: 夕方の音楽室 ---------- */
+#scr-title{background:radial-gradient(120% 72% at 50% -10%,#4a3568 0%,#2a1e42 52%,#171126 100%)}
+#scr-title::before{content:"";position:absolute;left:0;right:0;top:84px;height:130px;pointer-events:none;
+  background:repeating-linear-gradient(180deg,rgba(247,238,214,.15) 0 1.5px,transparent 1.5px 26px);
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 16%,#000 84%,transparent);
+  mask-image:linear-gradient(90deg,transparent,#000 16%,#000 84%,transparent)}
+.title-wrap{justify-content:center;gap:12px;padding:58px 16px 17vh}
+.logo-note{color:var(--amber)}
+.logo{background:none;-webkit-background-clip:initial;background-clip:initial;color:var(--paper);filter:none;
+  text-shadow:0 3px 0 rgba(69,42,18,.95),0 12px 30px rgba(0,0,0,.5)}
+.logo small{color:var(--brass);-webkit-text-fill-color:var(--brass)}
+.title-sub{color:var(--ink-dim);font-size:13.5px}
+.fanbar{background:rgba(23,17,38,.75);border:1px solid rgba(201,151,63,.55);border-radius:14px;
+  padding:8px 16px;backdrop-filter:none}
+.menu-cards{gap:10px;width:100%;max-width:920px}
+.mode-card{width:198px;display:grid;grid-template-columns:auto 1fr;column-gap:12px;align-items:center;text-align:left;
+  background:linear-gradient(180deg,var(--paper),var(--paper2));border:1px solid #d8c491;border-radius:10px;
+  color:var(--inkp);box-shadow:0 3px 0 #b89b5e,0 12px 24px rgba(0,0,0,.4);padding:13px 14px;position:relative}
+.mode-card:hover{transform:translateY(-2px);box-shadow:0 5px 0 #b89b5e,0 16px 30px rgba(0,0,0,.45)}
+.mode-card:active{transform:translateY(2px);box-shadow:0 1px 0 #b89b5e}
+.mode-card .ic{grid-row:span 2;margin:0;border-radius:10px;background:rgba(122,74,33,.13)!important}
+.mode-card h3{color:var(--inkp);font-size:16px;margin:0}
+.mode-card p{color:var(--inkp-dim);font-size:12px}
+.mode-card[data-go="play"]{width:100%;max-width:580px;padding:17px 16px;border:2px solid var(--amber);
+  box-shadow:0 4px 0 #9a5510,0 16px 34px rgba(0,0,0,.45)}
+.mode-card[data-go="play"]:hover{box-shadow:0 6px 0 #9a5510,0 20px 38px rgba(0,0,0,.5)}
+.mode-card[data-go="play"] .ic{width:60px;height:60px}
+.mode-card[data-go="play"] h3{font-size:21px}
+.mode-card[data-go="play"] p{font-size:13px}
+.mode-card[data-go="play"]::after{content:"まずはここから";position:absolute;top:-11px;right:14px;
+  background:var(--pink);color:#fff;font-size:11.5px;font-weight:900;padding:3px 12px;border-radius:999px;
+  box-shadow:0 3px 8px rgba(0,0,0,.35);transform:rotate(2deg)}
+.title-foot{color:#9a8a68}
+
+/* ---------- 汎用ヘッダー: 木の譜面台 ---------- */
+.subhead{background:linear-gradient(180deg,#4a3018,#38220f);border-bottom:2px solid var(--brass);
+  padding:50px 12px 8px;gap:8px}
+h2.scr-title{font-size:19px;color:var(--paper)}
+.body-wrap{background:
+  repeating-linear-gradient(180deg,rgba(247,238,214,.045) 0 1px,transparent 1px 26px),
+  radial-gradient(120% 90% at 50% 0%,#33254f 0%,#1d1533 60%,#171126 100%)}
+
+/* ---------- ステップ表示（次に押す場所を1つ光らせる） ---------- */
+.flowbar{gap:8px}
+.flowbar .fst{font-size:12.5px;padding:7px 13px;background:rgba(23,17,38,.65);
+  border:1px solid rgba(201,151,63,.45);color:var(--ink-dim)}
+.flowbar .fst.on{background:linear-gradient(180deg,#ffc25e,#ff9435);color:#3a1c00;border-color:#ffe0a3;
+  font-size:13.5px;padding:8px 16px;box-shadow:0 3px 0 #9a5510}
+.scr-desc{font-size:13px}
+
+/* ---------- 曲選択: 楽譜のページ ---------- */
+.song-card{background:linear-gradient(180deg,var(--paper),var(--paper2));border:1px solid #d8c491;
+  border-radius:8px;color:var(--inkp);box-shadow:0 3px 0 #b89b5e,0 10px 22px rgba(0,0,0,.38);
+  padding:16px 16px 14px 21px;position:relative;overflow:hidden}
+.song-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;
+  background:repeating-linear-gradient(180deg,var(--brass) 0 10px,transparent 10px 20px)}
+.song-card::after{content:"♪";position:absolute;right:12px;top:4px;font-size:32px;font-weight:900;
+  color:rgba(122,74,33,.15);pointer-events:none}
+.song-card:hover{transform:translateY(-2px)}
+.song-card:active{transform:translateY(2px);box-shadow:0 1px 0 #b89b5e}
+.song-card h3{font-size:20px;color:var(--inkp)}
+.song-card .artist{color:#a34d1f;font-size:12.5px}
+.song-card p{color:var(--inkp-dim);font-size:12.5px;min-height:0}
+.song-card .chip{background:rgba(122,74,33,.1);border:1px solid rgba(122,74,33,.32);color:#6d4c22}
+.song-card .parts-line{color:var(--inkp-dim);font-size:12px}
+.song-card .best{color:#a34d1f}
+#scr-songs .scroll{display:flex;flex-direction:column;flex:1;min-height:0}
+#scr-songs .song-grid{margin:auto;width:100%;max-width:1240px}
+@media (min-width:900px){
+  #scr-songs .song-grid{grid-template-columns:repeat(4,1fr);gap:16px;padding:28px}
+  .song-card{padding:22px 20px 18px 25px}
+  .song-card h3{font-size:24px}
+  .song-card p{font-size:14px}
+}
+
+/* ---------- パート・演奏タイプ選択: 紙の札 ---------- */
+.part-card,.type-btn{background:linear-gradient(180deg,var(--paper),var(--paper2));border:2px solid #d8c491;
+  color:var(--inkp);border-radius:10px;box-shadow:0 3px 0 #b89b5e;position:relative;padding:12px}
+.part-card .pname{color:var(--inkp-dim);font-size:11.5px}
+.part-card .prole{color:#a34d1f;font-size:12px}
+.part-card .pbest{color:#1d7a8c}
+.part-card.sel{border-color:var(--amber);background:linear-gradient(180deg,#fff3d6,#ffe3ae);
+  box-shadow:0 3px 0 #9a5510,0 0 0 3px rgba(255,179,64,.35)}
+.part-card.sel::after{content:"✓";position:absolute;top:8px;right:10px;width:24px;height:24px;border-radius:50%;
+  background:var(--amber);color:#3a1c00;font-weight:900;font-size:14px;
+  display:flex;align-items:center;justify-content:center}
+.type-btn p{color:var(--inkp-dim);font-size:11.5px}
+.type-btn.sel{border-color:var(--pink);background:linear-gradient(180deg,#ffeef4,#ffd9e6);
+  box-shadow:0 3px 0 #b03a5f,0 0 0 3px rgba(255,93,143,.3)}
+.type-diagram .td-b{background:#4a3018;border-color:rgba(201,151,63,.65)}
+.play-cta{gap:10px}
+.play-cta .btn.primary{flex:1;min-height:58px;font-size:17px}
+.play-cta .chip{font-size:12.5px;padding:6px 12px}
+
+/* ---------- 弾き方ガイド: 楽譜の1ページ ---------- */
+.guide-card{background:linear-gradient(180deg,var(--paper),var(--paper2));color:var(--inkp);
+  border:1px solid #d8c491;border-radius:10px;box-shadow:0 4px 0 #b89b5e,0 14px 30px rgba(0,0,0,.4)}
+.guide-card p{color:var(--inkp)}
+.guide-card p b{color:#a34d1f}
+.guide-pads .gp{background:#4a3018;border-color:rgba(201,151,63,.6);color:var(--paper)}
+.guide-strings .gstr{background:linear-gradient(90deg,rgba(122,74,33,.22),rgba(122,74,33,.07));
+  border-color:rgba(122,74,33,.35);color:var(--inkp)}
+.guide-vocal{background:repeating-linear-gradient(180deg,rgba(122,74,33,.18) 0 1px,transparent 1px 18px),
+  linear-gradient(180deg,#efe0c4,#e2cfa3);border-color:#c9b078}
+.guide-btns .btn{min-height:56px;font-size:16px}
+.guide-btns .btn.primary{flex:1;max-width:340px}
+
+/* ---------- 演奏画面: 暗いステージと木の操作台 ---------- */
+#scr-play{background:#120d24}
+#playTopBar{background:linear-gradient(180deg,#38220f,#2a1a0b);border-bottom:2px solid var(--brass);
+  padding:50px 10px 6px}
+#playTopBar .ttl{color:var(--paper);font-size:15px}
+#progWrap{height:8px;background:rgba(247,238,214,.14)}
+#ctrlArea{background:linear-gradient(180deg,#2e1f10,#1d1308);border-top:2px solid var(--brass)}
+.pbtn{background:radial-gradient(circle at 35% 30%,#6d5136,#3d2a16 72%);border-color:rgba(255,224,163,.55)}
+.pbtn small{color:#ffd58a}
+.cluster .clabel{color:#d8c491;font-size:11px}
+.sbtn{height:44px;min-height:44px;background:linear-gradient(180deg,#5a4128,#3d2a16);
+  border-color:rgba(255,224,163,.5)}
+.drumpads .dp{background:radial-gradient(circle at 40% 30%,#6d5136,#3d2a16 75%);
+  border-color:rgba(255,224,163,.5);min-height:56px}
+#touchPad{border-color:rgba(255,179,64,.55);background:rgba(255,179,64,.06);color:#ffe2ae}
+#vocalStrip{background:repeating-linear-gradient(180deg,rgba(247,238,214,.07) 0 1px,transparent 1px 16.6%),
+  linear-gradient(180deg,#3d2a16,#241708);border-color:rgba(201,151,63,.5)}
+.strings .str{background:linear-gradient(90deg,rgba(247,238,214,.3),rgba(247,238,214,.09));
+  border-color:rgba(247,238,214,.3)}
+
+/* ---------- 結果: 賞状の紙 ---------- */
+#scr-result{background:radial-gradient(120% 90% at 50% 0%,#4a3568 0%,#241a3d 55%,#171126 100%)}
+.result-wrap{margin:58px 14px 16px;background:linear-gradient(180deg,var(--paper),var(--paper2));
+  border:3px double var(--brass);border-radius:12px;color:var(--inkp);
+  padding:22px 16px 20px;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+#scr-result .chip{background:rgba(122,74,33,.1);border-color:rgba(122,74,33,.35);color:#6d4c22;
+  font-size:13px;padding:5px 14px}
+.big-score{background:none;-webkit-background-clip:initial;background-clip:initial;color:#a34d1f;
+  -webkit-text-fill-color:#a34d1f;filter:none;text-shadow:0 3px 0 rgba(184,155,94,.55)}
+.big-score small{-webkit-text-fill-color:var(--inkp-dim)}
+.rank-badge{background:radial-gradient(circle at 35% 30%,#e85d3c,#b03a1f);color:#fff7e6;
+  padding:9px 24px;font-size:16px;box-shadow:0 4px 0 #7c2712,inset 0 0 0 2px rgba(255,247,230,.35)}
+.judge-cell{background:rgba(255,255,255,.45);border:1px solid #d8c491;color:var(--inkp)}
+.comment-box{background:rgba(255,255,255,.45);border:1px solid #d8c491;color:var(--inkp)}
+.comment-box .who{color:#a34d1f}
+.result-wrap .btn{min-height:54px;font-size:16px}
+.result-wrap .btn.ghost{background:rgba(122,74,33,.1);color:var(--inkp);border-color:rgba(122,74,33,.45);
+  box-shadow:0 4px 0 rgba(122,74,33,.35)}
+
+/* ---------- ラヂオ・試奏・合奏: 紙の札 ---------- */
+.row-card{background:linear-gradient(180deg,var(--paper),var(--paper2));color:var(--inkp);
+  border:1px solid #d8c491;border-radius:10px;box-shadow:0 3px 0 #b89b5e;min-height:58px}
+.row-card p{color:var(--inkp-dim);font-size:12px}
+.row-card.sel{border-color:var(--cyan);background:linear-gradient(180deg,#eaf7ff,#d3ecff)}
+#scr-radio .scroll{display:flex;flex-direction:column;flex:1;min-height:0}
+#scr-radio .list-rows{margin:auto 0;width:100%}
+#scr-radio .row-card{min-height:72px}
+.inst-btn{background:linear-gradient(180deg,var(--paper),var(--paper2));color:var(--inkp);
+  border:1px solid #d8c491;min-height:48px;font-size:12.5px;box-shadow:0 2px 0 #b89b5e}
+.inst-btn.sel{border-color:var(--amber);background:linear-gradient(180deg,#fff3d6,#ffe3ae)}
+.keys{background:#2a1a0b;border-color:var(--brass)}
+.wkey{background:linear-gradient(180deg,#fffaf0,#eadfc2)}
+#scr-ens select,#scr-ens input[type=text]{min-height:48px;font-size:16px}
+
+/* ---------- 作曲エディタ: 木の机 ---------- */
+#scr-edit{background:#1d1533}
+.ed-toolbar{background:linear-gradient(180deg,#4a3018,#38220f);border-bottom:2px solid var(--brass)}
+.tbtn{min-height:44px;padding:8px 12px;border-radius:10px;background:rgba(247,238,214,.1);
+  border-color:rgba(201,151,63,.5);font-size:13px}
+.tbtn.on{background:rgba(255,179,64,.3);color:#ffe2ae}
+.ed-toolbar input[type=text],.ed-toolbar select,.ed-toolbar input[type=number]{
+  min-height:44px;font-size:14px;background:#241708;border-color:rgba(201,151,63,.5);color:var(--paper)}
+#edTitle{font-size:16px}
+.ed-parts{background:#241a3d;border-right:1px solid rgba(201,151,63,.4)}
+.ed-part{border-bottom-color:rgba(201,151,63,.18)}
+.ed-part.sel{background:rgba(255,179,64,.14);box-shadow:inset 3px 0 0 var(--amber)}
+.ed-part .tbtn{min-height:40px}
+.ed-bottom{background:#38220f;border-top:2px solid var(--brass);color:var(--ink-dim)}
+.ed-bottom select{min-height:44px;font-size:14px;background:#241708;color:var(--paper);
+  border:1px solid rgba(201,151,63,.5);border-radius:8px;padding:6px}
+.chord-pal{background:#241a3d;border-top-color:rgba(201,151,63,.4)}
+.chord-pal .cb{min-height:44px;padding:8px 12px;background:rgba(247,238,214,.1);
+  border-color:rgba(201,151,63,.5)}
+#edCoach{background:linear-gradient(90deg,rgba(255,179,64,.22),rgba(255,93,143,.14))}
+
+/* ---------- モーダル・トースト・チュートリアル ---------- */
+.modal{background:linear-gradient(180deg,var(--paper),var(--paper2));color:var(--inkp);
+  border:1px solid #d8c491;border-radius:14px}
+.help-body h4{color:#a34d1f}
+.modal input[type=text],.modal select{min-height:48px;font-size:16px;
+  background:#fffaf0!important;color:var(--inkp)!important;border:1px solid #c9b078!important}
+.modal .btn.ghost{background:rgba(122,74,33,.1);color:var(--inkp);border-color:rgba(122,74,33,.45)}
+.modal .inst-grid .inst-btn{box-shadow:0 2px 0 #b89b5e}
+.toast{background:#38220f;border:2px solid var(--amber);color:#ffe2ae;border-radius:14px}
+#tutBanner{background:linear-gradient(165deg,#4a3018,#2e1f10);border-radius:14px}
+
+/* ---------- 小さい画面・横画面 ---------- */
+@media (max-width:640px){
+  .mode-card{width:calc(50% - 5px)}
+  .mode-card[data-go="play"]{width:100%}
+  .title-wrap{padding-bottom:15vh}
+}
+@media (max-height:500px){
+  .dpad,.abxy{grid-template-columns:repeat(3,44px);grid-template-rows:repeat(3,44px)}
+  .title-wrap{padding:50px 16px 10px;gap:7px}
+  .logo{font-size:min(34px,6.5vw)}
+  .logo-note{font-size:12px}
+  .title-sub{font-size:12px}
+  .fanbar{padding:5px 14px}
+  .menu-cards{gap:8px;max-width:920px}
+  .mode-card{width:calc(25% - 6px);padding:10px 12px}
+  .mode-card .ic{width:40px;height:40px}
+  .mode-card h3{font-size:14.5px}
+  .mode-card p{font-size:11px}
+  .mode-card[data-go="play"]{width:calc(50% - 4px);max-width:none;padding:12px 14px}
+  .mode-card[data-go="play"] .ic{width:48px;height:48px}
+  .mode-card[data-go="play"] h3{font-size:18px}
+  #stageCv{height:64px}
+  #ctrlArea{padding:4px 10px calc(6px + env(safe-area-inset-bottom))}
+  #progWrap{height:6px}
+  .result-wrap{margin:52px 10px 8px;padding:14px 14px 12px;gap:8px}
+  .big-score{font-size:54px}
+}
+.guide-card p span{color:var(--inkp-dim)!important}
+.mode-card h3{white-space:nowrap}
+#playTopBar .ttl{flex:1;min-width:0}
+#playPartChip{max-width:26vw}
+.judge-cell .k{filter:brightness(.72) saturate(1.25)}
+@media (max-width:640px){
+  #guidePartChip,#songSrcChip,#scr-radio .subhead .chip{display:none}
+  .subhead{gap:6px}
+  .subhead .btn.sm{padding:8px 10px}
+  h2.scr-title{font-size:17px;flex:none}
+  .subhead .chip{flex:none}
+  #scr-try .scroll{max-height:52%!important}
+  .keys{height:172px}
+  .mode-card .ic{width:44px;height:44px}
+  .mode-card h3{font-size:15px}
+  .mode-card[data-go="play"] .ic{width:56px;height:56px}
+  .flowbar{gap:5px}
+  .flowbar .fst{font-size:11.5px;padding:6px 9px}
+  .flowbar .fst.on{font-size:12.5px;padding:7px 11px}
+  .flowbar .farr{font-size:10px}
+}
+@media (prefers-reduced-motion:reduce){
+  .rank-badge.pop-in,#resFans.land,#resFullCombo.on,#resRankUp.on{animation:none}
+  .mode-card,.song-card,.btn{transition:none}
+}
 </style>
 </head>
 <body>
