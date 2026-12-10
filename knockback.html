@@ -7,8 +7,9 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
-<script src="lib/pixi_loader.js"></script>
-<script src="lib/pw_pixi.js"></script>
+<script type="importmap">
+{"imports":{"three":"./lib/three185/three.module.min.js"}}
+</script>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; -webkit-touch-callout:none; }
 html, body { width:100%; height:100%; overflow:hidden; background:#14090a; }
@@ -32,8 +33,15 @@ background:
   radial-gradient(circle, rgba(255,224,196,.12) 1.7px, transparent 1.8px) 8px calc(100% - 13px) / 17px 13px repeat-x,
   radial-gradient(ellipse at 50% -12%, #4a1830 0%, #220c16 55%, #12050a 100%); }
 #cv { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
-/* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
-#pixiCanvas { position:absolute; inset:0; width:100%; height:100%; display:none; pointer-events:none; }
+/* Three.js 3D描画用（入力は下の2Dキャンバスが受ける） */
+#glCanvas { position:absolute; inset:0; width:100%; height:100%; display:block; pointer-events:none; }
+#kb3dNote { position:absolute; left:50%; top:64px; transform:translateX(-50%); z-index:40; display:none;
+width:min(480px,92vw); text-align:center; padding:14px 16px; color:var(--paper);
+background:rgba(24,10,16,.94); border:1px solid rgba(255,183,128,.55); border-left:5px solid var(--hot);
+clip-path:polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+font-size:14px; font-weight:800; line-height:1.7; }
+#kb3dNote.show { display:block; }
+#kb3dNote button { margin-top:10px; }
 /* ── HUD（スポーツ中継のスコアバグ。%の熱さが色と大きさで分かる） ── */
 #hud { position:absolute; left:0; right:0; top:0; padding:10px 10px 0; display:none; z-index:5; pointer-events:none; }
 #hud.show { display:flex; align-items:flex-start; gap:8px; }
@@ -337,7 +345,8 @@ box-shadow:0 0 0 2px rgba(110,190,255,.35), 0 10px 20px rgba(0,0,0,.45); }
 </head>
 <body>
 <div id="stage">
-<canvas id="cv"></canvas><canvas id="pixiCanvas"></canvas>
+<canvas id="cv"></canvas><canvas id="glCanvas"></canvas>
+<div id="kb3dNote"><div class="kb3dNoteMsg">3D表示を読み込んでいます…</div><button class="miniBtn" onclick="window.__kbBackToTitle&&window.__kbBackToTitle()">タイトルへ戻る</button></div>
 <div id="koFlash"></div>
 
 <div id="hud">
@@ -478,7 +487,7 @@ PC: ←→ 移動、↑ ジャンプ、Z 攻撃、X スマッシュ（長押し�
 <script>
 'use strict';
 /* ================================================================
-ふっとばしアリーナ (v166)
+ふっとばしアリーナ (v166 / 3D化)
 一画面の足場アリーナで % を溜めて場外へ吹っ飛ばす対戦アクション。
 v166: 本人評価（操作感・UI・識別性・グラフィック・技数すべて不足）を受けての再構築。
 方針は「まず本家（プラットフォームファイター）のシステムと操作体系を完全再現し、
@@ -1963,10 +1972,10 @@ let selStageSolo = 0, selStageNet = 0;
 function storeSave() { try { localStorage.setItem('knockback_save_v1', JSON.stringify(save)); } catch (e) {} }
 
 const cv = $('cv');
-/* ctx は Pixi 描画層がファイター焼き付け時に一時差し替えするため let にする */
+/* ctx は入力用2Dキャンバス（描画はThree.js側） */
 let ctx = cv.getContext('2d');
-/* PixiJS 描画ハンドル（読込成功後に代入。それまでは null で Canvas2D 描画） */
-var kbPixi = null; window.kbPixi = null;
+/* 3D描画ハンドルはモジュール側が window.__kb3dDraw として登録する。
+   読み込めない環境では無言で2Dに戻らず、明示メッセージを出す（スロット/モンスターライズ方針） */
 let viewS = 1, viewOX = 0, viewOY = 0, viewW = 0, viewH = 0;
 function fitCanvas() {
   const st = $('stage');
@@ -1976,7 +1985,7 @@ function fitCanvas() {
   viewW = w; viewH = h;
   viewS = Math.min(w / VIEW.w, h / VIEW.h);
   viewOX = (w - VIEW.w * viewS) / 2; viewOY = (h - VIEW.h * viewS) / 2;
-  if (kbPixi) kbPixi.onResize();
+  if (window.__kb3dResize) window.__kb3dResize(w, h);
 }
 window.addEventListener('resize', fitCanvas);
 window.addEventListener('orientationchange', () => setTimeout(fitCanvas, 60));
@@ -2114,568 +2123,48 @@ function armAngle(f) {
   if (f.state === 'ledge') return 2.6;
   return -0.25 + Math.sin(performance.now() / 340 + f.side * 2) * 0.07;
 }
-function drawArm(f, shoulderX, shoulderY, len, thick, gloveR) {
-  const a = armAngle(f);
-  const ex = shoulderX + Math.cos(a) * len, ey = shoulderY + Math.sin(a) * len;
-  ctx.strokeStyle = f.ch.dark; ctx.lineWidth = thick; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(shoulderX, shoulderY); ctx.lineTo(ex, ey); ctx.stroke();
-  ctx.fillStyle = f.ch.color;
-  ctx.beginPath(); ctx.arc(ex, ey, gloveR, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 1.6; ctx.stroke();
-}
-function drawWindSlash(f) {
-  if (f.state !== 'attack' || !f.atkDef) return;
-  const d = f.atkDef;
-  if (d.noBox) return;
-  if (f.atkT < d.startup - 1 || f.atkT > d.startup + d.active + 2) return;
-  const cx = f.ch.w / 2 - 2, cy = -f.ch.h * 0.52, r = d.range * 0.92;
-  ctx.save();
-  ctx.translate(cx, cy);
-  /* 風切りの向きは技の arc に合わせる（上技は上、下技は下、全周は輪） */
-  if (d.arc === 'up') ctx.rotate(-Math.PI / 2);
-  else if (d.arc === 'down') ctx.rotate(Math.PI / 2);
-  const grad = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, r);
-  grad.addColorStop(0, 'rgba(255,255,255,0)');
-  grad.addColorStop(0.75, 'rgba(255,255,255,0.55)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  if (d.arc === 'all') { ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2); ctx.fill(); }
-  else { ctx.moveTo(0, 0); ctx.arc(0, 0, r, -1.05, 1.05); ctx.closePath(); ctx.fill(); }
-  ctx.strokeStyle = 'rgba(40,26,18,0.35)'; ctx.lineWidth = 2;
-  ctx.beginPath();
-  if (d.arc === 'all') ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2); else ctx.arc(0, 0, r, -1.05, 1.05);
-  ctx.stroke();
-  ctx.restore();
-}
-/* 表情（#164 小さくても表情は作る）: 通常=点目、被弾=×目、溜め=キッとした目 */
-function drawEyes(f, x1, x2, y, r, color) {
-  ctx.fillStyle = color; ctx.strokeStyle = color; ctx.lineCap = 'round';
-  if (f.state === 'shieldbreak') {
-    /* 気絶は◎目で表す */
-    ctx.lineWidth = 1.8;
-    for (const ex of [x1, x2]) {
-      ctx.beginPath(); ctx.arc(ex, y, r * 1.2, 0, Math.PI * 2); ctx.stroke();
-      ctx.beginPath(); ctx.arc(ex, y, r * 0.45, 0, Math.PI * 2); ctx.stroke();
-    }
-  } else if (f.state === 'hitstun') {
-    ctx.lineWidth = 2.2;
-    for (const ex of [x1, x2]) {
-      ctx.beginPath();
-      ctx.moveTo(ex - r, y - r); ctx.lineTo(ex + r, y + r);
-      ctx.moveTo(ex + r, y - r); ctx.lineTo(ex - r, y + r);
-      ctx.stroke();
-    }
-  } else if (f.state === 'charge') {
-    ctx.lineWidth = 2.4;
-    for (const ex of [x1, x2]) {
-      ctx.beginPath(); ctx.moveTo(ex - r, y + r * 0.5); ctx.lineTo(ex + r, y - r * 0.5); ctx.stroke();
-    }
-  } else {
-    ctx.beginPath(); ctx.arc(x1, y, r, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(x2, y, r, 0, Math.PI * 2); ctx.fill();
-  }
-}
-function drawFighter(f, now) {
-  if (f.state === 'dead') return;
-  const ch = f.ch;
-  ctx.save();
-  /* 被弾直後は受け側だけ見た目を震わせる（判定座標は動かさない #047） */
-  let shX = 0, shY = 0;
-  if (f.dmgShakeT > 0) {
-    const a = f.dmgShakeAmp * (f.dmgShakeT / 0.13);
-    shX = (Math.random() - 0.5) * 2 * a;
-    shY = (Math.random() - 0.5) * 2 * a * 0.6;
-  }
-  ctx.translate(f.x + shX, f.y + shY);
-  /* 11 無敵時間の点滅: 復活台を降りた後も無敵が続く間ずっと点滅で伝える（#221） */
-  if (f.invulnT > 0) ctx.globalAlpha = (Math.floor(now / 90) % 2 === 0) ? 0.38 : 0.92;
-  else if (f.state === 'dodge') ctx.globalAlpha = 0.62;
-  /* スクワッシュ＆ストレッチ（体積を保つ #120） */
-  let sqX = 1, sqY = 1;
-  if (Juice.jumpSq[f.side] > 0) { const p = Juice.jumpSq[f.side] / 0.14; sqY = 1 + 0.16 * p; sqX = 1 - 0.11 * p; }  /* 03 跳ぶ瞬間は縦に伸びる */
-  else if (f.landT > 0) { const p = f.landT / 0.10; sqY = 0.78 + 0.22 * (1 - p); sqX = 1.2 - 0.2 * (1 - p); }
-  else if (f.state === 'charge') { sqY = 0.86; sqX = 1.13; }
-  else if (!f.grounded && f.vy < -240) { sqY = 1.09; sqX = 0.93; }
-  else if (!f.grounded && f.vy > 620) { sqY = 1.06; sqX = 0.95; }
-  /* 傾き: 走りは前傾、被弾はのけぞり、吹っ飛び中は回転（重心をずらして勢いを出す #253） */
-  let rot = 0;
-  if (f.state === 'hitstun' && f.tumble) rot = (now / 55) % (Math.PI * 2) * (f.vx >= 0 ? 1 : -1);
-  /* ダメージポーズへは約4Fかけてブレンドする（瞬時切替でも止めっぱなしでもなく #047） */
-  else if (f.state === 'hitstun') rot = clamp(-f.vx * 0.00045, -0.55, 0.55) * Math.min(1, f.hitT / 0.066);
-  else if (f.grounded) rot = clamp(f.vx * 0.00022, -0.14, 0.14);
-  else rot = clamp(f.vx * 0.00016, -0.2, 0.2);
-  ctx.rotate(rot);
-  ctx.scale(f.face * sqX, sqY);
-  const runOff = (f.grounded && Math.abs(f.vx) > 20) ? Math.sin(f.walkCycle) * 6 : 0;
-  const airPose = !f.grounded && f.state !== 'ledge';
-  ctx.lineJoin = 'round';
-
-  if (f.ci === 0) { /* ポコ: 丸い体・三角耳・しっぽ */
-    ctx.fillStyle = ch.dark;
-    ctx.beginPath(); ctx.arc(-19, -14, 9, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = ch.dark;
-    ctx.beginPath(); ctx.ellipse(-10 + runOff, -2, 8, 4.5, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(11 - runOff, -2, 8, 4.5, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = ch.color;
-    ctx.beginPath(); ctx.arc(0, -27, 25, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = ch.cream;
-    ctx.beginPath(); ctx.ellipse(4, -19, 12.5, 15, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = ch.color;
-    ctx.beginPath(); ctx.moveTo(-16, -44); ctx.lineTo(-9, -58); ctx.lineTo(-3, -45); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(6, -46); ctx.lineTo(14, -59); ctx.lineTo(19, -44); ctx.closePath(); ctx.fill();
-    drawEyes(f, 9, 19, -31, 2.6, '#2b1c10');
-    ctx.fillStyle = '#b9542e';
-    ctx.beginPath(); ctx.ellipse(14, -25.5, 2.6, 1.9, 0, 0, Math.PI * 2); ctx.fill();
-    /* 背中の縞と赤いスカーフ */
-    ctx.strokeStyle = ch.dark; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(-6, -28, 15, 2.5, 3.5); ctx.stroke();
-    ctx.beginPath(); ctx.arc(-6, -28, 20, 2.6, 3.3); ctx.stroke();
-    ctx.fillStyle = '#e2483d';
-    ctx.beginPath(); ctx.ellipse(1, -43, 12, 4.6, 0.12, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(-7, -41); ctx.lineTo(-15, -31); ctx.lineTo(-5, -29); ctx.closePath(); ctx.fill();
-    drawWindSlash(f);
-    drawArm(f, 7, -36, (f.atkDef ? f.atkDef.range : 46) * 0.72, 8.5, 8);
-  } else if (f.ci === 1) { /* ピョン: 長い耳・細長い体・脚が長い */
-    const earSway = clamp(-f.vx * 0.0006, -0.3, 0.3) + (airPose ? -0.16 : 0);
-    ctx.strokeStyle = ch.color; ctx.lineWidth = 8; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(-5, -56); ctx.lineTo(-8 + earSway * 22, -84); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(7, -57); ctx.lineTo(11 + earSway * 22, -85); ctx.stroke();
-    ctx.strokeStyle = '#f2a7bb'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(-5, -58); ctx.lineTo(-7 + earSway * 22, -80); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(7, -59); ctx.lineTo(10 + earSway * 22, -81); ctx.stroke();
-    ctx.fillStyle = ch.dark;
-    const kick = (f.state === 'attack' && f.atkDef && ['fair', 'ftilt', 'dash', 'fspec'].includes(f.atkKind) && f.atkT >= f.atkDef.startup && f.atkT < f.atkDef.startup + f.atkDef.active + 3);
-    if (kick) { ctx.beginPath(); ctx.ellipse(24, -14, 13, 5, 0.2, 0, Math.PI * 2); ctx.fill(); }
-    ctx.beginPath(); ctx.ellipse(-8 + runOff * 0.7, -2.5, 11, 4.5, 0, 0, Math.PI * 2); ctx.fill();
-    if (!kick) { ctx.beginPath(); ctx.ellipse(10 - runOff * 0.7, -2.5, 11, 4.5, 0, 0, Math.PI * 2); ctx.fill(); }
-    ctx.fillStyle = ch.color;
-    ctx.beginPath(); ctx.ellipse(0, -31, 19, 29, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = ch.cream;
-    ctx.beginPath(); ctx.ellipse(3, -24, 11, 17, 0, 0, Math.PI * 2); ctx.fill();
-    drawEyes(f, 7, 16, -40, 2.5, '#17352a');
-    ctx.fillStyle = '#e26d8d';
-    ctx.beginPath(); ctx.ellipse(12, -34.5, 2.4, 1.8, 0, 0, Math.PI * 2); ctx.fill();
-    /* 耳の付け根のリボン・白いしっぽ・お腹のニンジン刺繍 */
-    ctx.fillStyle = '#ff5d7e';
-    ctx.beginPath(); ctx.ellipse(1, -57, 6.5, 4.2, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath(); ctx.arc(-17, -13, 5.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ff8c42';
-    ctx.beginPath(); ctx.moveTo(3, -27); ctx.lineTo(6.5, -19); ctx.lineTo(-0.5, -19); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = '#57a75a'; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.moveTo(3, -27); ctx.lineTo(1, -30); ctx.moveTo(3, -27); ctx.lineTo(5, -30); ctx.stroke();
-    drawWindSlash(f);
-    if (!kick) drawArm(f, 6, -42, (f.atkDef ? f.atkDef.range : 46) * 0.7, 6.5, 6.5);
-  } else if (f.ci === 2) { /* ゴロン: 岩の台形ボディ・太い腕・小さい頭 */
-    ctx.fillStyle = ch.dark;
-    ctx.fillRect(-24 + runOff * 0.4, -7, 17, 7); ctx.fillRect(8 - runOff * 0.4, -7, 17, 7);
-    ctx.fillStyle = ch.color;
-    ctx.beginPath();
-    ctx.moveTo(-27, 0); ctx.lineTo(27, 0); ctx.lineTo(21, -52); ctx.quadraticCurveTo(20, -60, 12, -60);
-    ctx.lineTo(-12, -60); ctx.quadraticCurveTo(-20, -60, -21, -52); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.32)'; ctx.lineWidth = 2.2; ctx.stroke();
-    ctx.strokeStyle = 'rgba(40,48,60,0.5)'; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.moveTo(-14, -18); ctx.lineTo(-6, -30); ctx.lineTo(-11, -40); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(14, -10); ctx.lineTo(10, -22); ctx.stroke();
-    ctx.fillStyle = '#7c8b9f';
-    ctx.beginPath(); ctx.arc(2, -64, 11.5, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 1.8; ctx.stroke();
-    ctx.fillStyle = '#1d2733';
-    ctx.fillRect(-4, -67, 13, 3.4);
-    drawEyes(f, 1, 9, -61, 1.9, '#1d2733');
-    /* 眉の岩・肩の苔・革ベルト */
-    ctx.fillStyle = '#5d6a7a';
-    ctx.fillRect(-5, -71, 17, 4.5);
-    ctx.fillStyle = '#5d7052';
-    ctx.beginPath(); ctx.ellipse(-19, -50, 7.5, 3.8, -0.4, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(18, -34, 5.5, 3, 0.4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#6b4a2a';
-    ctx.fillRect(-23, -15, 46, 6.5);
-    ctx.fillStyle = '#ffd23e';
-    ctx.fillRect(-3, -14.5, 8, 5.5);
-    drawWindSlash(f);
-    drawArm(f, 16, -46, (f.atkDef ? f.atkDef.range : 46) * 0.66, 12, 11);
-  } else if (f.ci === 3) { /* ミケ: 三毛猫。白地にオレンジと黒のブチ、片耳ずつ色違い */
-    ctx.fillStyle = '#3a3230';
-    ctx.beginPath(); ctx.ellipse(-17 + runOff * 0.5, -3, 9, 4.5, 0.4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = ch.dark;
-    ctx.beginPath(); ctx.ellipse(-9 + runOff, -2, 7.5, 4, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(10 - runOff, -2, 7.5, 4, 0, 0, Math.PI * 2); ctx.fill();
-    /* しっぽ（ブチ模様） */
-    ctx.strokeStyle = ch.color; ctx.lineWidth = 6;
-    ctx.beginPath(); ctx.moveTo(-18, -12); ctx.quadraticCurveTo(-30, -20 - Math.sin(now / 300 + f.side) * 3, -26, -34); ctx.stroke();
-    ctx.strokeStyle = ch.dark; ctx.lineWidth = 6;
-    ctx.beginPath(); ctx.moveTo(-27, -27); ctx.quadraticCurveTo(-29, -31, -26, -34); ctx.stroke();
-    /* 体（白）＋ブチ */
-    ctx.fillStyle = ch.color;
-    ctx.beginPath(); ctx.arc(0, -25, 23, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = ch.dark;
-    ctx.beginPath(); ctx.ellipse(-11, -36, 9, 7, -0.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#3a3230';
-    ctx.beginPath(); ctx.ellipse(13, -16, 7, 6, 0.4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = ch.cream;
-    ctx.beginPath(); ctx.ellipse(4, -18, 11, 13, 0, 0, Math.PI * 2); ctx.fill();
-    /* 耳: 左はオレンジ、右は黒 */
-    ctx.fillStyle = ch.dark;
-    ctx.beginPath(); ctx.moveTo(-15, -41); ctx.lineTo(-8, -54); ctx.lineTo(-2, -42); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#3a3230';
-    ctx.beginPath(); ctx.moveTo(5, -43); ctx.lineTo(13, -55); ctx.lineTo(18, -41); ctx.closePath(); ctx.fill();
-    drawEyes(f, 8, 17, -29, 2.4, '#33302c');
-    ctx.fillStyle = '#e26d8d';
-    ctx.beginPath(); ctx.ellipse(12.5, -23.5, 2.3, 1.7, 0, 0, Math.PI * 2); ctx.fill();
-    /* 赤い首輪と金の鈴 */
-    ctx.strokeStyle = '#e2483d'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.arc(0, -25, 19.5, 0.6, Math.PI - 0.6); ctx.stroke();
-    ctx.fillStyle = '#ffd23e';
-    ctx.beginPath(); ctx.arc(5, -7.5, 4.2, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.arc(5, -7.5, 4.2, 0, Math.PI * 2); ctx.stroke();
-    drawWindSlash(f);
-    drawArm(f, 6, -33, (f.atkDef ? f.atkDef.range : 46) * 0.72, 7.5, 7);
-  } else { /* クロウ: 黒い鳥。翼とくちばし、空中では翼を広げる */
-    const flap = airPose ? Math.sin(now / 90 + f.side * 2) * 0.35 : 0;
-    ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(-3, -6); ctx.lineTo(-4, 0); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(7, -6); ctx.lineTo(8, 0); ctx.stroke();
-    /* 尾羽 */
-    ctx.fillStyle = ch.dark;
-    ctx.beginPath(); ctx.moveTo(-14, -16); ctx.lineTo(-26, -6 + flap * 6); ctx.lineTo(-12, -8); ctx.closePath(); ctx.fill();
-    /* 体 */
-    ctx.fillStyle = ch.color;
-    ctx.beginPath(); ctx.ellipse(0, -28, 17, 27, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = ch.cream;
-    ctx.beginPath(); ctx.ellipse(3, -20, 9.5, 14, 0, 0, Math.PI * 2); ctx.fill();
-    /* 翼（後ろ側）: 空中では羽ばたく */
-    ctx.fillStyle = ch.dark;
-    ctx.beginPath();
-    ctx.moveTo(-8, -38);
-    ctx.quadraticCurveTo(-26, -34 + flap * 14, -30, -20 + flap * 18);
-    ctx.quadraticCurveTo(-18, -22 + flap * 8, -9, -26);
-    ctx.closePath(); ctx.fill();
-    /* 頭とくちばし */
-    ctx.fillStyle = ch.color;
-    ctx.beginPath(); ctx.arc(4, -52, 12.5, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 1.8; ctx.stroke();
-    ctx.fillStyle = '#f0b429';
-    ctx.beginPath(); ctx.moveTo(13, -55); ctx.lineTo(26, -50); ctx.lineTo(13, -46); ctx.closePath(); ctx.fill();
-    drawEyes(f, 6, 6, -55, 2.4, '#14101f');
-    /* 頭の冠羽と胸の白い房 */
-    ctx.fillStyle = ch.color;
-    ctx.beginPath(); ctx.moveTo(0, -62); ctx.lineTo(3, -73); ctx.lineTo(8, -63); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = ch.cream;
-    ctx.beginPath(); ctx.moveTo(-2, -38); ctx.lineTo(3, -31); ctx.lineTo(8, -38); ctx.lineTo(6, -42); ctx.lineTo(3, -37); ctx.lineTo(0, -42); ctx.closePath(); ctx.fill();
-    drawWindSlash(f);
-    /* 前の翼は腕の動きで振る（攻撃の軌跡に合わせる） */
-    const wa = armAngle(f);
-    ctx.strokeStyle = ch.color; ctx.lineWidth = 9;
-    ctx.beginPath(); ctx.moveTo(6, -38);
-    ctx.lineTo(6 + Math.cos(wa) * (f.atkDef ? f.atkDef.range : 46) * 0.62, -38 + Math.sin(wa) * (f.atkDef ? f.atkDef.range : 46) * 0.62); ctx.stroke();
-    ctx.fillStyle = ch.dark;
-    ctx.beginPath(); ctx.arc(6 + Math.cos(wa) * (f.atkDef ? f.atkDef.range : 46) * 0.62, -38 + Math.sin(wa) * (f.atkDef ? f.atkDef.range : 46) * 0.62, 5.5, 0, Math.PI * 2); ctx.fill();
-  }
-  /* 07 ヒットフラッシュ: 白（明）と濃色（暗）を高速で交互に（#221） */
-  if (hitFlash[f.side] > 0) {
-    ctx.globalAlpha = 0.62;
-    ctx.fillStyle = (Math.floor(now / 42) % 2 === 0) ? '#ffffff' : '#2a1420';
-    ctx.beginPath(); ctx.arc(0, -ch.h / 2, ch.h * 0.62, 0, Math.PI * 2); ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-  /* 溜めのオーラ */
-  if (f.state === 'charge') {
-    ctx.globalAlpha = 0.16 + f.charge * 0.3;
-    ctx.fillStyle = f.charge >= 1 ? '#ffd76e' : '#ff9a3c';
-    ctx.beginPath(); ctx.arc(0, -ch.h / 2, ch.h * (0.62 + f.charge * 0.22), 0, Math.PI * 2); ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-  /* シールド: サイド色の泡。残量で小さくなり、減るとヒビが入る */
-  if (f.state === 'shield') {
-    const r = 25 + (f.shieldHP / SHIELD_MAX) * 23;
-    ctx.fillStyle = 'rgba(160,220,255,0.20)';
-    ctx.beginPath(); ctx.arc(0, -ch.h * 0.5, r, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = SIDE_COLORS[f.side]; ctx.lineWidth = 2.4; ctx.globalAlpha = 0.85;
-    ctx.beginPath(); ctx.arc(0, -ch.h * 0.5, r, 0, Math.PI * 2); ctx.stroke();
-    ctx.globalAlpha = 1;
-    if (f.shieldHP < SHIELD_MAX * 0.45) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.3;
-      ctx.beginPath();
-      ctx.moveTo(-r * 0.3, -ch.h * 0.5 - r * 0.6); ctx.lineTo(-r * 0.08, -ch.h * 0.5 - r * 0.18); ctx.lineTo(-r * 0.34, -ch.h * 0.5 + r * 0.16);
-      ctx.moveTo(r * 0.46, -ch.h * 0.5 - r * 0.38); ctx.lineTo(r * 0.24, -ch.h * 0.5 + r * 0.02); ctx.lineTo(r * 0.5, -ch.h * 0.5 + r * 0.32);
-      ctx.stroke();
-    }
-  }
-  /* つかまれ中は星が頭の周りを回る */
-  if (f.state === 'grabbed') {
-    ctx.fillStyle = '#ffe066';
-    for (let i = 0; i < 3; i++) {
-      const a = now / 130 + i * (Math.PI * 2 / 3);
-      ctx.beginPath(); ctx.arc(Math.cos(a) * 15, -ch.h - 3 + Math.sin(a) * 4, 2.6, 0, Math.PI * 2); ctx.fill();
-    }
-  }
-  ctx.restore();
-
-  /* 吹っ飛び中のスピード線（判定は動かさず見た目だけ） */
-  if (f.state === 'hitstun' && Math.abs(f.vx) > 480) {
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2;
-    for (let i = 0; i < 3; i++) {
-      const ly = f.y - 12 - i * 16;
-      ctx.beginPath(); ctx.moveTo(f.x - Math.sign(f.vx) * 8, ly);
-      ctx.lineTo(f.x - Math.sign(f.vx) * (34 + Math.abs(f.vx) * 0.03), ly); ctx.stroke();
-    }
-  }
-}
-
 /* ---------- 画面描画 ---------- */
 let previewStage = 0;
 function stageDef() { return G ? G.stage : STAGES[previewStage]; }
-function drawBG() {
-  const th = stageDef().theme;
-  const g = ctx.createLinearGradient(0, 0, 0, VIEW.h);
-  g.addColorStop(0, th.sky[0]); g.addColorStop(0.55, th.sky[1]); g.addColorStop(1, th.sky[2]);
-  ctx.fillStyle = g; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  if (th.stars) {
-    ctx.fillStyle = 'rgba(255,255,255,0.7)';
-    for (let i = 0; i < 42; i++) {
-      const sx = (i * 173.3) % VIEW.w, sy = (i * 97.7) % 210;
-      ctx.fillRect(sx, sy, i % 3 === 0 ? 2.2 : 1.3, i % 3 === 0 ? 2.2 : 1.3);
-    }
-  }
-  /* 空気遠近: 奥の物ほど薄く（#010 #172）。天体は判定のない背景として控えめに */
-  ctx.fillStyle = th.orb;
-  ctx.globalAlpha = 0.85;
-  ctx.beginPath(); ctx.arc(th.orbX, th.orbY, 40, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 0.22;
-  ctx.beginPath(); ctx.arc(th.orbX, th.orbY, 62, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 1;
-  /* 流れる雲（空気の流れを感じさせる #203） */
-  const now = performance.now() / 1000;
-  ctx.fillStyle = th.cloud;
-  for (let i = 0; i < 4; i++) {
-    const cx = ((i * 260 + now * (6 + i * 2)) % (VIEW.w + 240)) - 120;
-    const cy = 52 + i * 34;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, 52, 13, 0, 0, Math.PI * 2);
-    ctx.ellipse(cx + 34, cy + 4, 36, 10, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.fillStyle = th.hill;
-  ctx.beginPath();
-  ctx.moveTo(0, 415); ctx.lineTo(90, 300); ctx.lineTo(190, 415); ctx.lineTo(300, 330); ctx.lineTo(430, 415);
-  ctx.lineTo(560, 318); ctx.lineTo(690, 415); ctx.lineTo(790, 336); ctx.lineTo(880, 415); ctx.lineTo(880, 540); ctx.lineTo(0, 540);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = th.tower;
-  ctx.fillRect(60, 250, 26, 165); ctx.fillRect(796, 232, 30, 183);
-  /* 手前の稜線をもう1枚重ねて奥行きを出す（キャラより後ろなので埋もれさせない） */
-  ctx.fillStyle = th.hill; ctx.globalAlpha = 0.5;
-  ctx.beginPath();
-  ctx.moveTo(0, 478); ctx.lineTo(150, 412); ctx.lineTo(330, 478); ctx.lineTo(520, 406); ctx.lineTo(710, 478); ctx.lineTo(880, 424);
-  ctx.lineTo(880, 540); ctx.lineTo(0, 540); ctx.closePath(); ctx.fill();
-  ctx.globalAlpha = 1;
-}
-function drawPlatforms() {
-  const st = stageDef();
-  for (const p of st.plats) {
-    if (p.main) {
-      ctx.fillStyle = '#4a3049';
-      ctx.fillRect(p.x, p.y, p.w, st.mainBottom - p.y);
-      ctx.fillStyle = 'rgba(0,0,0,0.22)';
-      for (let i = 0; i < 5; i++) ctx.fillRect(p.x + 40 + i * 105, p.y + 26 + (i % 2) * 22, 46, 7);
-      ctx.fillStyle = '#8a6a4e'; ctx.fillRect(p.x, p.y, p.w, 13);
-      ctx.fillStyle = '#ffd9a0'; ctx.fillRect(p.x, p.y, p.w, 4);
-      ctx.fillStyle = '#ffb340';
-      ctx.fillRect(p.x - 3, p.y, 7, 16); ctx.fillRect(p.x + p.w - 4, p.y, 7, 16);
-      /* 上面の草むらと下面の影で足場に厚みを持たせる */
-      ctx.strokeStyle = 'rgba(127,174,90,0.85)'; ctx.lineWidth = 2;
-      for (let i = 0; i < 9; i++) {
-        const gx = p.x + 30 + i * ((p.w - 60) / 8);
-        ctx.beginPath(); ctx.moveTo(gx, p.y + 1); ctx.lineTo(gx - 3, p.y - 6); ctx.moveTo(gx + 3, p.y + 1); ctx.lineTo(gx + 4, p.y - 7); ctx.stroke();
-      }
-      ctx.fillStyle = 'rgba(0,0,0,0.30)';
-      ctx.fillRect(p.x, st.mainBottom - 14, p.w, 14);
-    } else {
-      ctx.fillStyle = '#5d4054';
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + p.w, p.y); ctx.lineTo(p.x + p.w - 12, p.y + 17); ctx.lineTo(p.x + 12, p.y + 17);
-      ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#9a7858'; ctx.fillRect(p.x, p.y, p.w, 10);
-      ctx.fillStyle = '#ffd9a0'; ctx.fillRect(p.x, p.y, p.w, 3.5);
-    }
-  }
-  if (G && G.f.some(f => f.state === 'respawn')) {
-    ctx.fillStyle = 'rgba(140,220,255,0.30)';
-    ctx.fillRect(st.respawn.x - 48, st.respawn.y, 96, 7);
-    ctx.fillStyle = 'rgba(220,250,255,0.85)';
-    ctx.fillRect(st.respawn.x - 48, st.respawn.y, 96, 2.5);
-  }
-}
-function drawFX() {
-  for (let i = FX.length - 1; i >= 0; i--) {
-    const p = FX[i];
-    if (p.delay > 0) continue;
-    const k = Math.min(1, p.t / p.life);
-    if (p.kind === 'flash') {
-      /* 閃光: 純白でなく黒を混ぜ、明るい背景でも見えるように（#056 #221） */
-      ctx.globalAlpha = (1 - k) * 0.95;
-      ctx.fillStyle = '#fffbe8';
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + k * 0.7), 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = (1 - k) * 0.5;
-      ctx.fillStyle = '#2a1a10';
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * 0.3 * (1 - k), 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = 1;
-    } else if (p.kind === 'ringin') {
-      ctx.globalAlpha = (1 - k) * 0.9; ctx.strokeStyle = p.color; ctx.lineWidth = 3.4 * (1 - k) + 0.6;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (1 - k) + 8, 0, Math.PI * 2); ctx.stroke();
-      ctx.globalAlpha = 1;
-    } else if (p.kind === 'arrow') {
-      ctx.save(); ctx.translate(p.x, p.y);
-      ctx.globalAlpha = (1 - k) * 0.95;
-      ctx.strokeStyle = '#fff3c4'; ctx.lineWidth = 4.4; ctx.lineCap = 'round';
-      const L = p.size;
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(p.dx * L, p.dy * L); ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(p.dx * L, p.dy * L);
-      ctx.lineTo(p.dx * L - (p.dx * 11 - p.dy * 7), p.dy * L - (p.dy * 11 + p.dx * 7));
-      ctx.moveTo(p.dx * L, p.dy * L);
-      ctx.lineTo(p.dx * L - (p.dx * 11 + p.dy * 7), p.dy * L - (p.dy * 11 - p.dx * 7));
-      ctx.stroke();
-      ctx.restore(); ctx.globalAlpha = 1;
-    } else if (p.kind === 'spark') {
-      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
-      ctx.globalAlpha = 1 - k; ctx.fillStyle = p.color;
-      const s = p.size * (1 - k * 0.5);
-      ctx.beginPath();
-      ctx.moveTo(-s, 0); ctx.lineTo(-s * 0.25, -s * 0.25); ctx.lineTo(0, -s * 0.42); ctx.lineTo(s * 0.25, -s * 0.25);
-      ctx.lineTo(s, 0); ctx.lineTo(s * 0.25, s * 0.25); ctx.lineTo(0, s * 0.42); ctx.lineTo(-s * 0.25, s * 0.25);
-      ctx.closePath(); ctx.fill(); ctx.restore();
-    } else if (p.kind === 'chip') {
-      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
-      ctx.globalAlpha = 1 - k; ctx.fillStyle = p.color;
-      ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.7); ctx.restore();
-    } else if (p.kind === 'smoke') {
-      ctx.globalAlpha = (1 - k) * 0.8; ctx.fillStyle = p.color;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.7 + k * 0.9), 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = 1;
-    } else if (p.kind === 'ring') {
-      ctx.globalAlpha = (1 - k) * 0.9; ctx.strokeStyle = p.color; ctx.lineWidth = 3 * (1 - k) + 0.6;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size + k * 46, 0, Math.PI * 2); ctx.stroke();
-      ctx.globalAlpha = 1;
-    } else if (p.kind === 'text') {
-      ctx.globalAlpha = 1 - k * k;
-      ctx.font = '900 ' + p.size + 'px sans-serif'; ctx.textAlign = 'center';
-      ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(60,20,0,0.8)';
-      const yy = p.y - k * 34;
-      ctx.strokeText(p.text, p.x, yy); ctx.fillStyle = p.color; ctx.fillText(p.text, p.x, yy);
-      ctx.globalAlpha = 1;
-    }
-  }
-}
-function drawOffscreenIndicator(f) {
-  const out = f.x < -4 || f.x > VIEW.w + 4 || (f.y - f.ch.h) < -4;
-  if (!out || f.state === 'dead' || f.state === 'respawn') return;
-  const cx = clamp(f.x, 32, VIEW.w - 32), cyy = clamp(f.y - f.ch.h / 2, 32, VIEW.h - 32);
-  /* 吹き出しにも必ずサイド色と P 番号を出す（誰が場外にいるか一目で分かるように） */
-  ctx.fillStyle = SIDE_COLORS[f.side];
-  ctx.beginPath(); ctx.arc(cx, cyy, 20, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 2.2; ctx.stroke();
-  ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
-  ctx.font = '900 10px sans-serif';
-  ctx.fillText('P' + (f.side + 1), cx, cyy - 1);
-  ctx.font = '900 12px sans-serif';
-  ctx.fillText(Math.floor(f.pct) + '%', cx, cyy + 12);
-}
-/* 頭上マーカー: 「P1 ポコ ▼」のピルを常時表示。自キャラはサイド色で塗り、相手は枠色で示す */
-function drawHeadMarker(f) {
-  if (f.state === 'dead' || f.state === 'respawn') return;
-  const col = SIDE_COLORS[f.side];
-  const label = 'P' + (f.side + 1) + ' ' + f.ch.name;
-  const my = f.y - f.ch.h - 30;
-  ctx.font = '900 11px sans-serif'; ctx.textAlign = 'center';
-  const w = ctx.measureText(label).width + 14;
-  const mine = f.side === mySide();
-  ctx.beginPath();
-  if (ctx.roundRect) ctx.roundRect(f.x - w / 2, my - 10, w, 16, 8); else ctx.rect(f.x - w / 2, my - 10, w, 16);
-  ctx.fillStyle = mine ? col : 'rgba(18,12,20,0.80)';
-  ctx.fill();
-  ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.stroke();
-  ctx.fillStyle = mine ? '#ffffff' : col;
-  ctx.fillText(label, f.x, my + 2);
-  ctx.fillStyle = col;
-  ctx.beginPath(); ctx.moveTo(f.x - 5, my + 8); ctx.lineTo(f.x + 5, my + 8); ctx.lineTo(f.x, my + 14); ctx.closePath(); ctx.fill();
-}
-/* 飛び道具（ゲスト側はスナップショットの座標列から描く） */
-function drawProjectiles() {
-  const list = (mode === 'guest') ? (NET.guestPr || []) : G.projectiles;
-  for (const p of list) {
-    const px = Array.isArray(p) ? p[0] : p.x, py = Array.isArray(p) ? p[1] : p.y;
-    const col = Array.isArray(p) ? p[2] : p.def.color;
-    const sz = Array.isArray(p) ? 8 : p.def.size;
-    ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(px, py, sz, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1.6; ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.beginPath(); ctx.arc(px - sz * 0.3, py - sz * 0.3, sz * 0.32, 0, Math.PI * 2); ctx.fill();
-  }
-}
 function draw() {
-  if (kbPixi) { kbPixi.draw(performance.now()); return; }
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, cv.width, cv.height);
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  ctx.scale(dpr, dpr);
-  ctx.fillStyle = '#170a10'; ctx.fillRect(0, 0, viewW, viewH);
-  ctx.save();
-  ctx.translate(viewOX, viewOY);
-  ctx.scale(viewS, viewS);
-  if (shakeT > 0) {
-    const p = Math.max(0, shakeT / shakeDur);   /* 1→0 */
-    let dx = 0, dy = 0;
-    if (shakeKind === 'ko') {          /* 大: 最初に強く一発→減衰振動で収束 */
-      const a = shakeAmp * p * p;
-      const s = Math.sin((1 - p) * 26) * a;
-      dx = s; dy = Math.cos((1 - p) * 21) * a * 0.7;
-    } else if (shakeKind === 'smash') { /* 中: ランダムだが振幅は ease-out */
-      const a = shakeAmp * p;
-      dx = (Math.random() - 0.5) * 2 * a; dy = (Math.random() - 0.5) * 2 * a * 0.8;
-    } else {                            /* 小: 細かく短く、縦はほぼ揺らさない */
-      const a = shakeAmp * p;
-      dx = (Math.random() - 0.5) * 2 * a; dy = (Math.random() - 0.5) * a * 0.5;
-    }
-    ctx.translate(dx, dy);
+  /* 3D描画層へ、シミュレーションと同じ状態スナップショットを渡す（独自タイマーなし）。
+     3Dが使えない環境では明示メッセージを出し、無言の2Dフォールバックはしない。 */
+  const overlay = ['titleOv', 'selectOv', 'ladderOv', 'howtoOv', 'onlineOv', 'resultOv']
+    .find(id => $(id).style.display === 'flex') || null;
+  if (window.__kb3dDraw) {
+    window.__kb3dDraw({
+      G, FX, Juice, hitFlash, CHARS,
+      shake: { amp: shakeAmp, t: shakeT, dur: shakeDur, kind: shakeKind },
+      stage: stageDef(), previewStage,
+      overlay: overlay ? overlay.replace('Ov', '') : null,
+      selChar: selCharSolo, mySide: mySide(), armAngle,
+      sideColors: SIDE_COLORS,
+      projectiles: G ? (mode === 'guest' ? (NET.guestPr || []) : G.projectiles) : [],
+      viewW, viewH,
+      now: performance.now()
+    });
   }
-  drawBG();
-  drawPlatforms();
-  if (G) {
-    /* 足元の影とサイド色リング: 接地中は色リングで「誰が誰か」を足元でも示す */
-    for (const f of G.f) {
-      if (f.state === 'dead' || f.state === 'respawn') continue;
-      ctx.fillStyle = 'rgba(0,0,0,0.25)';
-      ctx.beginPath(); ctx.ellipse(f.x, f.y + 3, f.ch.w * 0.55, 5, 0, 0, Math.PI * 2); ctx.fill();
-      if (f.grounded) {
-        ctx.strokeStyle = SIDE_COLORS[f.side]; ctx.lineWidth = 3; ctx.globalAlpha = 0.85;
-        ctx.beginPath(); ctx.ellipse(f.x, f.y + 2, f.ch.w * 0.62, 6.5, 0, 0, Math.PI * 2); ctx.stroke();
-        ctx.globalAlpha = 1;
+}
+window.__kbBackToTitle = function () {
+  if (mode === 'host' || mode === 'guest') cleanupNet();
+  G = null; mode = 'title';
+  $('hud').classList.remove('show');
+  renderLadderList();
+  showOv('titleOv');
+};
+/* 3Dモジュールが一定時間内に立ち上がらなければ非対応として明示する */
+setTimeout(function () {
+  if (!window.__kb3dStats || !window.__kb3dStats.ready) {
+    if (!window.__kb3dUnsupported) {
+      const note = $('kb3dNote');
+      if (note) {
+        note.querySelector('.kb3dNoteMsg').textContent =
+          '3D非対応：この端末・ブラウザでは3D表示ができません（WebGL2／importmap対応、iPhoneはiOS 16.4以上が必要です）。';
+        note.classList.add('show');
       }
     }
-    /* 10 残像: 本体より先に薄く描く（シルエットのゴースト） */
-    for (const tr of Juice.trails) {
-      const a = 0.30 * (tr.t / tr.life);
-      ctx.globalAlpha = a;
-      ctx.fillStyle = tr.color;
-      ctx.beginPath(); ctx.ellipse(tr.x, tr.y - tr.h / 2, tr.w * 0.52, tr.h * 0.52, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-    for (const f of G.f) drawFighter(f, performance.now());
-    drawProjectiles();
-    for (const f of G.f) drawHeadMarker(f);
-    for (const f of G.f) drawOffscreenIndicator(f);
   }
-  drawFX();
-  ctx.restore();
-}
+}, 9000);
 /* エフェクトの時間進行はフレーム側で（drawFX は描画のみに使うため dt=0 で呼ぶ） */
 function stepFX(dt) {
   const keep = [];
@@ -2720,350 +2209,6 @@ function stepFX(dt) {
     }
   }
 }
-
-/* ══════════════ PixiJS 描画層（フェーズ3 移行） ══════════════
-   対象はメインステージ（#cv の draw() 系）のみ。キャラ選択画面の小 Canvas
-   （顔グラ・ステージ画像）は静的なので従来どおり 2D のまま。
-   状態・物理・セーブ・PeerJS 同期には触らず、既存 draw() が呼ばれるのと
-   全く同じタイミング・同じ状態スナップショットから描く（独自 rAF/Ticker
-   は足さない）。ゲスト描画も同じ状態変数（NET.guestPr 等）から導出する。
-   ファイター本体は既存 drawFighter をオフスクリーンへ毎フレーム焼いて
-   テクスチャ化する方式（ポーズ・アニメ・表情まで 2D 版と完全一致させる
-   ため）。背景・足場・飛び道具・FX・マーカーは Graphics/Text で再描画。
-   lib/pixi_loader.js の読込失敗時やソフトウェア GL では kbPixi が null の
-   ままとなり、従来の Canvas2D 描画にフォールバックする。 */
-function KbPixi(stage, view) {
-  var P = window.PIXI, PW = window.PWPixi;
-  this.stage = stage; this.view = view;
-  var root = stage.root;
-  function layer() { var c = new P.Container(); root.addChild(c); return c; }
-  function gfx(parent) { var g = new P.Graphics(); (parent || root).addChild(g); return g; }
-  this.bgSprite = new P.Sprite(); root.addChild(this.bgSprite);
-  this.bgG = gfx(root);
-  this.platG = gfx(root);
-  this.underG = gfx(root);
-  this.fighterLayer = layer();
-  this.fighters = [];
-  for (var i = 0; i < 2; i++) {
-    var FW = 260, FH = 280, SS = 2;
-    var c2 = document.createElement('canvas'); c2.width = FW * SS; c2.height = FH * SS;
-    var tex = P.Texture.from(c2);
-    var sp = new P.Sprite(tex); sp.anchor.set(0.5, 180 / FH); sp.width = FW; sp.height = FH; sp.visible = false;
-    this.fighterLayer.addChild(sp);
-    this.fighters.push({ cv: c2, g: c2.getContext('2d'), tex: tex, sp: sp, FW: FW, FH: FH, SS: SS, OX: 130, OY: 180 });
-  }
-  this.projG = gfx(root);
-  this.markerLayer = layer();
-  /* 頭上マーカー／画面外表示も PIXI.Text は使わず、既存 2D 描画関数を
-     オフスクリーンへ焼く方式で統一する（小さい文字の潰れ・色ずれを避け、
-     2D 版とピクセル単位で一致させるため） */
-  this.markers = []; this.offs = [];
-  for (var m = 0; m < 2; m++) {
-    var mc = document.createElement('canvas'); mc.width = 176 * 2; mc.height = 40 * 2;
-    var mtex = P.Texture.from(mc);
-    var msp = new P.Sprite(mtex); msp.anchor.set(0.5, 4 / 40); msp.width = 176; msp.height = 40; msp.visible = false;
-    this.markerLayer.addChild(msp);
-    this.markers.push({ cv: mc, g: mc.getContext('2d'), tex: mtex, sp: msp });
-    var oc = document.createElement('canvas'); oc.width = 48 * 2; oc.height = 48 * 2;
-    var otex = P.Texture.from(oc);
-    var osp = new P.Sprite(otex); osp.anchor.set(0.5, 0.5); osp.width = 48; osp.height = 48; osp.visible = false;
-    this.markerLayer.addChild(osp);
-    this.offs.push({ cv: oc, g: oc.getContext('2d'), tex: otex, sp: osp });
-  }
-  this.fxG = gfx(root);
-  this.fxLayer = layer();
-  this.fxTextPool = []; this._fti = 0;
-  for (var ft = 0; ft < 10; ft++) {
-    var fc = document.createElement('canvas'); fc.width = 220 * 2; fc.height = 48 * 2;
-    var ftex = P.Texture.from(fc);
-    var fsp = new P.Sprite(ftex); fsp.anchor.set(0.5, 0.5); fsp.width = 220; fsp.height = 48; fsp.visible = false;
-    this.fxLayer.addChild(fsp);
-    this.fxTextPool.push({ cv: fc, g: fc.getContext('2d'), tex: ftex, sp: fsp, key: '' });
-  }
-}
-function kbFill(g, css, alphaMul) {
-  var PW = window.PWPixi; var cc = PW.color(css);
-  g.beginFill(cc.c, Math.max(0, Math.min(1, cc.a * (alphaMul == null ? 1 : alphaMul))));
-}
-function kbStroke(g, css, width, alphaMul) {
-  var PW = window.PWPixi; var cc = PW.color(css);
-  g.lineStyle(width, cc.c, Math.max(0, Math.min(1, cc.a * (alphaMul == null ? 1 : alphaMul))));
-}
-KbPixi.prototype.onResize = function () {
-  if (!viewW || !viewH) return;
-  this.stage.resize(viewW, viewH);
-  this.view.style.width = viewW + 'px'; this.view.style.height = viewH + 'px';
-};
-KbPixi.prototype.render = function () { this.stage.render(); };
-/* FX の浮き文字も 2D 焼きスプライトで描く（文字列+サイズ+色が変わった時だけ焼き直す） */
-KbPixi.prototype._fxText = function () {
-  var slot = this.fxTextPool[this._fti];
-  this._fti++;
-  if (slot) slot.sp.visible = true;
-  return slot;
-};
-KbPixi.prototype._paintFxText = function (slot, text, size, color) {
-  var key = text + '|' + size + '|' + color;
-  if (slot.key === key) return;
-  slot.key = key;
-  var g = slot.g;
-  g.setTransform(1, 0, 0, 1, 0, 0);
-  g.clearRect(0, 0, slot.cv.width, slot.cv.height);
-  g.setTransform(2, 0, 0, 2, 0, 0);
-  g.font = '900 ' + size + 'px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.lineWidth = 5; g.strokeStyle = 'rgba(60,20,0,0.8)';
-  g.strokeText(text, 110, 24); g.fillStyle = color; g.fillText(text, 110, 24);
-  if (slot.tex.baseTexture) slot.tex.baseTexture.update();
-};
-/* 頭上マーカーを既存 drawHeadMarker のまま焼く */
-KbPixi.prototype._bakeMarker = function (idx, f) {
-  var b = this.markers[idx];
-  if (f.state === 'dead' || f.state === 'respawn') { b.sp.visible = false; return; }
-  var my = f.y - f.ch.h - 30;
-  var g2 = b.g;
-  g2.setTransform(1, 0, 0, 1, 0, 0);
-  g2.globalAlpha = 1;
-  g2.clearRect(0, 0, b.cv.width, b.cv.height);
-  g2.setTransform(2, 0, 0, 2, 0, 0);
-  g2.translate(88 - f.x, 4 - (my - 10));
-  var oldCtx = ctx; ctx = g2;
-  try { drawHeadMarker(f); } catch (e) {}
-  ctx = oldCtx;
-  if (b.tex.baseTexture) b.tex.baseTexture.update();
-  b.sp.visible = true;
-  b.sp.position.set(f.x, my - 10);
-};
-/* 画面外インジケーターを既存 drawOffscreenIndicator のまま焼く */
-KbPixi.prototype._bakeOff = function (idx, f) {
-  var b = this.offs[idx];
-  var out = f.x < -4 || f.x > VIEW.w + 4 || (f.y - f.ch.h) < -4;
-  if (!out || f.state === 'dead' || f.state === 'respawn') { b.sp.visible = false; return; }
-  var cx = clamp(f.x, 32, VIEW.w - 32), cy = clamp(f.y - f.ch.h / 2, 32, VIEW.h - 32);
-  var g2 = b.g;
-  g2.setTransform(1, 0, 0, 1, 0, 0);
-  g2.globalAlpha = 1;
-  g2.clearRect(0, 0, b.cv.width, b.cv.height);
-  g2.setTransform(2, 0, 0, 2, 0, 0);
-  g2.translate(24 - cx, 24 - cy);
-  var oldCtx = ctx; ctx = g2;
-  try { drawOffscreenIndicator(f); } catch (e) {}
-  ctx = oldCtx;
-  if (b.tex.baseTexture) b.tex.baseTexture.update();
-  b.sp.visible = true;
-  b.sp.position.set(cx, cy);
-};
-/* 既存 drawFighter をオフスクリーン ctx へ差し替えてテクスチャに焼く（2倍解像度） */
-KbPixi.prototype._bakeFighter = function (idx, f, now) {
-  var b = this.fighters[idx];
-  if (f.state === 'dead') { b.sp.visible = false; return; }
-  var g2 = b.g;
-  g2.setTransform(1, 0, 0, 1, 0, 0);
-  g2.globalAlpha = 1;
-  g2.clearRect(0, 0, b.cv.width, b.cv.height);
-  g2.setTransform(b.SS, 0, 0, b.SS, 0, 0);
-  g2.translate(b.OX - f.x, b.OY - f.y);
-  var oldCtx = ctx; ctx = g2;
-  try { drawFighter(f, now); } catch (e) {}
-  ctx = oldCtx;
-  if (b.tex.baseTexture) b.tex.baseTexture.update();
-  b.sp.visible = true;
-  b.sp.position.set(f.x, f.y);
-};
-KbPixi.prototype._drawBG = function (now) {
-  var PW = window.PWPixi;
-  var th = stageDef().theme;
-  var tex = PW.vGradTexture(2, 256, [[0, th.sky[0]], [0.55, th.sky[1]], [1, th.sky[2]]]);
-  if (this.bgSprite.texture !== tex) this.bgSprite.texture = tex;
-  this.bgSprite.position.set(0, 0); this.bgSprite.width = VIEW.w; this.bgSprite.height = VIEW.h;
-  var g = this.bgG; g.clear();
-  if (th.stars) {
-    kbFill(g, 'rgba(255,255,255,0.7)');
-    for (var i = 0; i < 42; i++) {
-      var sx = (i * 173.3) % VIEW.w, sy = (i * 97.7) % 210, s = i % 3 === 0 ? 2.2 : 1.3;
-      g.drawRect(sx, sy, s, s);
-    }
-    g.endFill();
-  }
-  kbFill(g, th.orb, 0.85); g.drawCircle(th.orbX, th.orbY, 40); g.endFill();
-  kbFill(g, th.orb, 0.22); g.drawCircle(th.orbX, th.orbY, 62); g.endFill();
-  var tsec = now / 1000;
-  kbFill(g, th.cloud);
-  for (var c = 0; c < 4; c++) {
-    var cx = ((c * 260 + tsec * (6 + c * 2)) % (VIEW.w + 240)) - 120, cy = 52 + c * 34;
-    g.drawEllipse(cx, cy, 52, 13); g.drawEllipse(cx + 34, cy + 4, 36, 10);
-  }
-  g.endFill();
-  kbFill(g, th.hill);
-  g.drawPolygon([0, 415, 90, 300, 190, 415, 300, 330, 430, 415, 560, 318, 690, 415, 790, 336, 880, 415, 880, 540, 0, 540]);
-  g.endFill();
-  kbFill(g, th.tower); g.drawRect(60, 250, 26, 165); g.drawRect(796, 232, 30, 183); g.endFill();
-  kbFill(g, th.hill, 0.5);
-  g.drawPolygon([0, 478, 150, 412, 330, 478, 520, 406, 710, 478, 880, 424, 880, 540, 0, 540]);
-  g.endFill();
-};
-KbPixi.prototype._drawPlatforms = function () {
-  var st = stageDef();
-  var g = this.platG; g.clear();
-  for (var pi = 0; pi < st.plats.length; pi++) {
-    var p = st.plats[pi];
-    if (p.main) {
-      kbFill(g, '#4a3049'); g.drawRect(p.x, p.y, p.w, st.mainBottom - p.y); g.endFill();
-      kbFill(g, 'rgba(0,0,0,0.22)');
-      for (var i = 0; i < 5; i++) g.drawRect(p.x + 40 + i * 105, p.y + 26 + (i % 2) * 22, 46, 7);
-      g.endFill();
-      kbFill(g, '#8a6a4e'); g.drawRect(p.x, p.y, p.w, 13); g.endFill();
-      kbFill(g, '#ffd9a0'); g.drawRect(p.x, p.y, p.w, 4); g.endFill();
-      kbFill(g, '#ffb340'); g.drawRect(p.x - 3, p.y, 7, 16); g.drawRect(p.x + p.w - 4, p.y, 7, 16); g.endFill();
-      kbStroke(g, 'rgba(127,174,90,0.85)', 2);
-      for (var j = 0; j < 9; j++) {
-        var gx = p.x + 30 + j * ((p.w - 60) / 8);
-        g.moveTo(gx, p.y + 1); g.lineTo(gx - 3, p.y - 6); g.moveTo(gx + 3, p.y + 1); g.lineTo(gx + 4, p.y - 7);
-      }
-      g.lineStyle(0);
-      kbFill(g, 'rgba(0,0,0,0.30)'); g.drawRect(p.x, st.mainBottom - 14, p.w, 14); g.endFill();
-    } else {
-      kbFill(g, '#5d4054');
-      g.drawPolygon([p.x, p.y, p.x + p.w, p.y, p.x + p.w - 12, p.y + 17, p.x + 12, p.y + 17]);
-      g.endFill();
-      kbFill(g, '#9a7858'); g.drawRect(p.x, p.y, p.w, 10); g.endFill();
-      kbFill(g, '#ffd9a0'); g.drawRect(p.x, p.y, p.w, 3.5); g.endFill();
-    }
-  }
-  if (G && G.f.some(function (f) { return f.state === 'respawn'; })) {
-    kbFill(g, 'rgba(140,220,255,0.30)'); g.drawRect(st.respawn.x - 48, st.respawn.y, 96, 7); g.endFill();
-    kbFill(g, 'rgba(220,250,255,0.85)'); g.drawRect(st.respawn.x - 48, st.respawn.y, 96, 2.5); g.endFill();
-  }
-};
-KbPixi.prototype._drawFX = function () {
-  var PW = window.PWPixi;
-  var g = this.fxG; g.clear();
-  this._fti = 0;
-  for (var i = FX.length - 1; i >= 0; i--) {
-    var p = FX[i];
-    if (p.delay > 0) continue;
-    var k = Math.min(1, p.t / p.life);
-    if (p.kind === 'flash') {
-      kbFill(g, '#fffbe8', (1 - k) * 0.95); g.drawCircle(p.x, p.y, p.size * (0.5 + k * 0.7)); g.endFill();
-      kbFill(g, '#2a1a10', (1 - k) * 0.5); g.drawCircle(p.x, p.y, p.size * 0.3 * (1 - k)); g.endFill();
-    } else if (p.kind === 'ringin') {
-      kbStroke(g, p.color, 3.4 * (1 - k) + 0.6, (1 - k) * 0.9);
-      g.drawCircle(p.x, p.y, Math.max(0.1, p.size * (1 - k) + 8)); g.lineStyle(0);
-    } else if (p.kind === 'arrow') {
-      kbStroke(g, '#fff3c4', 4.4, (1 - k) * 0.95);
-      var L = p.size;
-      g.moveTo(p.x, p.y); g.lineTo(p.x + p.dx * L, p.y + p.dy * L);
-      g.moveTo(p.x + p.dx * L, p.y + p.dy * L);
-      g.lineTo(p.x + p.dx * L - (p.dx * 11 - p.dy * 7), p.y + p.dy * L - (p.dy * 11 + p.dx * 7));
-      g.moveTo(p.x + p.dx * L, p.y + p.dy * L);
-      g.lineTo(p.x + p.dx * L - (p.dx * 11 + p.dy * 7), p.y + p.dy * L - (p.dy * 11 - p.dx * 7));
-      g.lineStyle(0);
-    } else if (p.kind === 'spark') {
-      var s = p.size * (1 - k * 0.5), cs = Math.cos(p.rot), sn = Math.sin(p.rot);
-      var pts = [];
-      var corners = [[-1, 0], [-0.25, -0.25], [0, -0.42], [0.25, -0.25], [1, 0], [0.25, 0.25], [0, 0.42], [-0.25, 0.25]];
-      for (var ci = 0; ci < corners.length; ci++) {
-        var px = corners[ci][0] * s, py = corners[ci][1] * s;
-        pts.push(p.x + px * cs - py * sn, p.y + px * sn + py * cs);
-      }
-      kbFill(g, p.color, 1 - k); g.drawPolygon(pts); g.endFill();
-    } else if (p.kind === 'chip') {
-      var cs2 = Math.cos(p.rot), sn2 = Math.sin(p.rot), hw = p.size / 2, hh = p.size * 0.35, pts2 = [];
-      var cc2 = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
-      for (var cj = 0; cj < 4; cj++) pts2.push(p.x + cc2[cj][0] * cs2 - cc2[cj][1] * sn2, p.y + cc2[cj][0] * sn2 + cc2[cj][1] * cs2);
-      kbFill(g, p.color, 1 - k); g.drawPolygon(pts2); g.endFill();
-    } else if (p.kind === 'smoke') {
-      kbFill(g, p.color, (1 - k) * 0.8);
-      g.drawCircle(p.x, p.y, p.size * (0.7 + k * 0.9)); g.endFill();
-    } else if (p.kind === 'ring') {
-      kbStroke(g, p.color, 3 * (1 - k) + 0.6, (1 - k) * 0.9);
-      g.drawCircle(p.x, p.y, p.size + k * 46); g.lineStyle(0);
-    } else if (p.kind === 'text') {
-      var slot = this._fxText();
-      if (slot) {
-        this._paintFxText(slot, p.text, p.size, p.color);
-        slot.sp.position.set(p.x, p.y - k * 34);
-        slot.sp.alpha = 1 - k * k;
-      }
-    }
-  }
-  for (var t = this._fti; t < this.fxTextPool.length; t++) this.fxTextPool[t].sp.visible = false;
-};
-KbPixi.prototype.draw = function (now) {
-  var PW = window.PWPixi;
-  var root = this.stage.root;
-  /* シェイクは 2D 版 draw() と同式・同タイミング（状態は共有変数から読むだけ） */
-  var dx = 0, dy = 0;
-  if (shakeT > 0) {
-    var pr = Math.max(0, shakeT / shakeDur);
-    if (shakeKind === 'ko') {
-      var a = shakeAmp * pr * pr;
-      dx = Math.sin((1 - pr) * 26) * a; dy = Math.cos((1 - pr) * 21) * a * 0.7;
-    } else if (shakeKind === 'smash') {
-      var a2 = shakeAmp * pr;
-      dx = (Math.random() - 0.5) * 2 * a2; dy = (Math.random() - 0.5) * 2 * a2 * 0.8;
-    } else {
-      var a3 = shakeAmp * pr;
-      dx = (Math.random() - 0.5) * 2 * a3; dy = (Math.random() - 0.5) * a3 * 0.5;
-    }
-  }
-  root.position.set(viewOX + dx * viewS, viewOY + dy * viewS);
-  root.scale.set(viewS, viewS);
-  this._drawBG(now);
-  this._drawPlatforms();
-  var ug = this.underG; ug.clear();
-  var pg = this.projG; pg.clear();
-  var fi;
-  if (G) {
-    for (fi = 0; fi < G.f.length; fi++) {
-      var f = G.f[fi];
-      if (f.state === 'dead' || f.state === 'respawn') continue;
-      kbFill(ug, 'rgba(0,0,0,0.25)'); ug.drawEllipse(f.x, f.y + 3, f.ch.w * 0.55, 5); ug.endFill();
-      if (f.grounded) {
-        kbStroke(ug, SIDE_COLORS[f.side], 3, 0.85);
-        ug.drawEllipse(f.x, f.y + 2, f.ch.w * 0.62, 6.5); ug.lineStyle(0);
-      }
-    }
-    for (var ti = 0; ti < Juice.trails.length; ti++) {
-      var tr = Juice.trails[ti];
-      kbFill(ug, tr.color, 0.30 * (tr.t / tr.life));
-      ug.drawEllipse(tr.x, tr.y - tr.h / 2, tr.w * 0.52, tr.h * 0.52); ug.endFill();
-    }
-    for (fi = 0; fi < G.f.length; fi++) this._bakeFighter(fi, G.f[fi], now);
-    /* 飛び道具（ゲスト側はスナップショットの座標列から描く。2D版と同条件） */
-    var list = (mode === 'guest') ? (NET.guestPr || []) : G.projectiles;
-    for (var pj = 0; pj < list.length; pj++) {
-      var pp = list[pj];
-      var px = Array.isArray(pp) ? pp[0] : pp.x, py = Array.isArray(pp) ? pp[1] : pp.y;
-      var col = Array.isArray(pp) ? pp[2] : pp.def.color;
-      var sz = Array.isArray(pp) ? 8 : pp.def.size;
-      kbFill(pg, col); pg.drawCircle(px, py, sz); pg.endFill();
-      kbStroke(pg, 'rgba(0,0,0,0.35)', 1.6); pg.drawCircle(px, py, sz); pg.lineStyle(0);
-      kbFill(pg, 'rgba(255,255,255,0.75)'); pg.drawCircle(px - sz * 0.3, py - sz * 0.3, sz * 0.32); pg.endFill();
-    }
-    /* 頭上マーカー／画面外インジケーター（既存 2D 関数の焼きテクスチャ） */
-    for (fi = 0; fi < G.f.length; fi++) { this._bakeMarker(fi, G.f[fi]); this._bakeOff(fi, G.f[fi]); }
-  } else {
-    for (fi = 0; fi < this.fighters.length; fi++) this.fighters[fi].sp.visible = false;
-    for (fi = 0; fi < this.markers.length; fi++) { this.markers[fi].sp.visible = false; this.offs[fi].sp.visible = false; }
-  }
-  this._drawFX();
-  this.render();
-};
-/* Pixi 読込（失敗時は kbPixi = null のまま 2D フォールバック） */
-(function kbBootPixi() {
-  if (!window.PWLoadPixi || !window.PWPixi) return;
-  window.PWLoadPixi().then(function () {
-    try {
-      var pcv = document.getElementById('pixiCanvas');
-      var st = window.PWPixi.createStage(pcv, { background: 0x170a10, maxDpr: 2, force: !!window.__kbForcePixi });
-      if (!st) return;
-      kbPixi = new KbPixi(st, pcv);
-      window.kbPixi = kbPixi;
-      kbPixi.onResize();
-      pcv.style.display = 'block';
-    } catch (e) { kbPixi = null; window.kbPixi = null; }
-  }).catch(function () { /* Canvas2D のまま */ });
-})();
 
 /* ---------- HUD ---------- */
 function pctColor(p) {
@@ -3676,6 +2821,1181 @@ initUI();
 showOv('titleOv');
 requestAnimationFrame(frame);
 </script>
+<script type="module">
+/* ══════════════ ふっとばしアリーナ 3D描画層（Three.js r185） ══════════════
+   Design Read: 夕焼けの興行リングが立体化した対戦ポスターの世界。
+   斜めカットのプレートUIはDOMのまま、足場は厚みのある浮島、キャラは
+   墨線トゥーンの立体フィギュアが殴り合う（Experience画面）。
+   署名要素は金縁の浮島ステージとサイド色リング。
+   シミュレーション・入力・同期には一切触れず、既存 draw() と同じ
+   タイミング・同じ状態スナップショットから描く（独自タイマーなし）。
+   技法: MeshToonMaterial+3段gradientMap+リムライト（モンスターライズ基盤）、
+   反転ハル墨線は主役パーツ限定、空ドーム+InstancedMesh雲、
+   スマブラ方式の寄り引きカメラ＋画面外インジケータ。 */
+const kbNote = document.getElementById('kb3dNote');
+function kbUnsupported(msg) {
+  window.__kb3dUnsupported = true;
+  if (kbNote) {
+    kbNote.querySelector('.kb3dNoteMsg').textContent = msg;
+    kbNote.classList.add('show');
+  }
+}
+let THREE = null;
+try {
+  if (!window.WebGL2RenderingContext) throw new Error('no-webgl2');
+  THREE = await import('three');
+} catch (e) {
+  kbUnsupported('3D非対応：この端末・ブラウザでは3D表示ができません（WebGL2／importmap対応、iPhoneはiOS 16.4以上が必要です）。');
+}
+if (THREE) {
+const S = 1 / 50;                       /* ゲームunit → ワールド */
+const W2 = x => (x - 440) * S;
+const H2 = y => (420 - y) * S;
+const clampN = (v, a, b) => v < a ? a : (v > b ? b : v);
+const lerpN = (a, b, t) => a + (b - a) * t;
+let seed = 1234567;
+const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+
+const canvas = document.getElementById('glCanvas');
+let renderer = null;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+} catch (e) { kbUnsupported('3D非対応：WebGLを初期化できませんでした。'); }
+if (renderer) {
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+/* ソフトウェアGL（QA環境）では影を切ってフレーム落ちを防ぐ。実機GPUでは影あり */
+try {
+  const gl0 = renderer.getContext();
+  const ext = gl0.getExtension('WEBGL_debug_renderer_info');
+  const rname = ext ? String(gl0.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+  if (/swiftshader|software|llvmpipe/i.test(rname)) {
+    renderer.setPixelRatio(window.__kbForceHiQ ? 1 : 0.45);
+    renderer.shadowMap.enabled = false;
+    window.__kb3dSoftwareGL = true;
+  } else renderer.shadowMap.enabled = true;
+} catch (e) { renderer.shadowMap.enabled = true; }
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.22;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 160);
+camera.position.set(0, 2, 16);
+
+const hemi = new THREE.HemisphereLight(0xffe0c0, 0x503040, 1.35);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffe2b0, 2.7);
+sun.position.set(6, 12, 8);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -15; sun.shadow.camera.right = 15;
+sun.shadow.camera.top = 12; sun.shadow.camera.bottom = -8;
+sun.shadow.camera.near = 2; sun.shadow.camera.far = 40;
+sun.shadow.bias = -0.0008;
+scene.add(sun);
+const koLight = new THREE.PointLight(0xffd76e, 0, 30, 1.6);
+scene.add(koLight);
+
+/* ---------- マテリアル（トゥーン＋リム。暗部は黒にせず残す） ---------- */
+let gradientMap = null;
+function getGradientMap() {
+  if (gradientMap) return gradientMap;
+  const data = new Uint8Array([108, 172, 255]);
+  gradientMap = new THREE.DataTexture(data, 3, 1, THREE.RedFormat);
+  gradientMap.minFilter = THREE.NearestFilter; gradientMap.magFilter = THREE.NearestFilter;
+  gradientMap.generateMipmaps = false; gradientMap.needsUpdate = true;
+  return gradientMap;
+}
+function addRim(material, rimColor, rimStrength) {
+  material.onBeforeCompile = shader => {
+    shader.uniforms.uRimColor = { value: new THREE.Color(rimColor) };
+    shader.uniforms.uRimStrength = { value: rimStrength };
+    shader.fragmentShader = ('uniform vec3 uRimColor;\nuniform float uRimStrength;\n' + shader.fragmentShader)
+      .replace('#include <opaque_fragment>',
+        'float kbRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 3.0);\n' +
+        'outgoingLight += uRimColor * kbRim * uRimStrength;\n#include <opaque_fragment>');
+  };
+  material.customProgramCacheKey = () => 'kb-toon-rim';
+  return material;
+}
+const matCache = new Map();
+function M(color, opts) {
+  opts = opts || {};
+  const key = [color, opts.e || 0, opts.ei || 0, opts.op === undefined ? 1 : opts.op, opts.basic ? 1 : 0, opts.flat ? 1 : 0].join('|');
+  if (matCache.has(key)) return matCache.get(key);
+  let m;
+  if (opts.basic) {
+    m = new THREE.MeshBasicMaterial({ color, transparent: (opts.op === undefined ? 1 : opts.op) < 1, opacity: opts.op === undefined ? 1 : opts.op });
+  } else {
+    m = new THREE.MeshToonMaterial({
+      color, gradientMap: getGradientMap(),
+      emissive: opts.e || 0x000000, emissiveIntensity: opts.ei || 0,
+      transparent: (opts.op === undefined ? 1 : opts.op) < 1, opacity: opts.op === undefined ? 1 : opts.op
+    });
+    addRim(m, opts.rimColor || 0xffd9b0, opts.rim === undefined ? 0.14 : opts.rim);
+  }
+  matCache.set(key, m);
+  return m;
+}
+const outlineMat = new THREE.MeshBasicMaterial({ color: 0x2a1410, side: THREE.BackSide });
+/* パーツ生成。outline=true で反転ハル墨線を付ける（主役パーツ限定） */
+function P(parent, geo, mat, x, y, z, sx, sy, sz, outline) {
+  const g = new THREE.Group();
+  g.position.set(x || 0, y || 0, z || 0);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.scale.set(sx || 1, sy || 1, sz || 1);
+  mesh.castShadow = !!outline; mesh.receiveShadow = true;
+  g.add(mesh);
+  if (outline) {
+    const o = new THREE.Mesh(geo, outlineMat);
+    o.scale.set((sx || 1) * 1.055, (sy || 1) * 1.055, (sz || 1) * 1.055);
+    g.add(o);
+  }
+  parent.add(g);
+  g.userData.mesh = mesh;
+  return g;
+}
+const sphG = (r, w, h) => new THREE.SphereGeometry(r, w || 20, h || 14);
+const boxG = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const coneG = (r, h, s) => new THREE.ConeGeometry(r, h, s || 14);
+const cylG = (r1, r2, h, s) => new THREE.CylinderGeometry(r1, r2, h, s || 14);
+function capsule(parent, mat, r, len, x, y, z, outline) {
+  /* +X方向へ伸びるカプセル（腕用） */
+  const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g);
+  const geo = new THREE.CapsuleGeometry(r, len, 4, 10);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.z = -Math.PI / 2; mesh.position.x = len / 2;
+  mesh.castShadow = !!outline;
+  g.add(mesh);
+  if (outline) {
+    const o = new THREE.Mesh(geo, outlineMat);
+    o.rotation.z = -Math.PI / 2; o.position.x = len / 2; o.scale.setScalar(1.09);
+    g.add(o);
+  }
+  return g;
+}
+function glowTexture(inner, outer) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(64, 64, 4, 64, 64, 64);
+  g.addColorStop(0, inner); g.addColorStop(1, outer);
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const glowTex = glowTexture('rgba(255,240,210,0.95)', 'rgba(255,180,80,0)');
+
+/* ---------- 空ドーム ---------- */
+const skyUni = {
+  top: { value: new THREE.Color(0x2b1030) },
+  mid: { value: new THREE.Color(0x57252d) },
+  bot: { value: new THREE.Color(0x8a4632) }
+};
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(75, 24, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: skyUni,
+    vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+    fragmentShader: 'uniform vec3 top; uniform vec3 mid; uniform vec3 bot; varying vec3 vP;' +
+      'void main(){ float h = normalize(vP).y * 0.5 + 0.5;' +
+      ' vec3 c = h > 0.55 ? mix(mid, top, smoothstep(0.55, 0.95, h)) : mix(bot, mid, smoothstep(0.08, 0.55, h));' +
+      ' gl_FragColor = vec4(c, 1.0); }'
+  })
+);
+scene.add(sky);
+
+/* ---------- ステージ構築 ---------- */
+let stageGroup = null, stageIdxBuilt = -1, cloudMesh = null, motePts = null, respawnDisc = null, bgBob = [];
+const THEME3D = [
+  { /* ゆうやけアリーナ */
+    sky: [0x2b1030, 0x7a3440, 0xe08a52], fog: 0x57252d, hemiSky: 0xffd9b0, hemiGnd: 0x402030, sun: 0xffc98a, sunI: 2.3,
+    orb: 0xffc46e, orbPos: [11, 5.2, -30], orbR: 2.6, mount: 0x3a1c30, mount2: 0x2a1224,
+    rock: 0x4a3049, rockDark: 0x38223a, top: 0x8a6a4e, topEdge: 0xffd9a0, grass: 0x7fae5a, accent: 0xffb340, cloud: 0xffc4a0, cloudOp: 0.5, mote: 0xffb340
+  },
+  { /* そらのとう */
+    sky: [0x5ea8e8, 0xa8d4f2, 0xeaf7ff], fog: 0xa8d4f2, hemiSky: 0xeaf6ff, hemiGnd: 0x7a9a7a, sun: 0xfff2d8, sunI: 2.4,
+    orb: 0xfff6d8, orbPos: [-13, 6.5, -30], orbR: 2.2, mount: 0x7aa8d8, mount2: 0x5d8fc4,
+    rock: 0x8a7a68, rockDark: 0x6b5d4e, top: 0xa8845e, topEdge: 0xffe9c0, grass: 0x5dbb6a, accent: 0xffd76e, cloud: 0xffffff, cloudOp: 0.92, mote: 0xffffff
+  },
+  { /* つきよの平原 */
+    sky: [0x070b26, 0x1c2450, 0x3a3a6e], fog: 0x1c2450, hemiSky: 0xaebfff, hemiGnd: 0x1a1c38, sun: 0xcdd8ff, sunI: 1.7,
+    orb: 0xf4f6ff, orbPos: [12, 6.2, -30], orbR: 2.0, mount: 0x141a3c, mount2: 0x0c1028,
+    rock: 0x2e3350, rockDark: 0x22263e, top: 0x4a5070, topEdge: 0xcdd8ff, grass: 0x3f7a5e, accent: 0x9fd8ff, cloud: 0x8aa0e8, cloudOp: 0.35, mote: 0xbfe8ff
+  }
+];
+function disposeGroup(g) {
+  g.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+}
+function buildStage(stage, idx) {
+  if (stageGroup) { scene.remove(stageGroup); disposeGroup(stageGroup); }
+  bgBob = [];
+  const th = THEME3D[idx];
+  stageGroup = new THREE.Group();
+  scene.add(stageGroup);
+  skyUni.top.value.setHex(th.sky[0]); skyUni.mid.value.setHex(th.sky[1]); skyUni.bot.value.setHex(th.sky[2]);
+  scene.fog = new THREE.Fog(th.fog, 26, 72);
+  hemi.color.setHex(th.hemiSky); hemi.groundColor.setHex(th.hemiGnd);
+  sun.color.setHex(th.sun); sun.intensity = th.sunI;
+
+  /* 天体＋グロー */
+  const orb = P(stageGroup, sphG(th.orbR, 24, 18), M(th.orb, { basic: true }), th.orbPos[0], th.orbPos[1], th.orbPos[2]);
+  orb.userData.mesh.castShadow = false;
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, opacity: idx === 2 ? 0.55 : 0.9, depthWrite: false }));
+  glow.scale.setScalar(th.orbR * 5.2); glow.position.set(th.orbPos[0], th.orbPos[1], th.orbPos[2] + 0.5);
+  stageGroup.add(glow);
+  if (idx === 2) { /* 月のクレーター */
+    for (let i = 0; i < 5; i++) {
+      const cr = P(stageGroup, sphG(0.28 + rnd() * 0.3, 12, 8), M(0xd8deee, { basic: true }),
+        th.orbPos[0] + (rnd() - 0.5) * 2.4, th.orbPos[1] + (rnd() - 0.5) * 2.4, th.orbPos[2] + th.orbR * 0.92, 1, 1, 0.25);
+      cr.userData.mesh.castShadow = false;
+    }
+    /* 星空 */
+    const n = 340, pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const a = rnd() * Math.PI * 2, e = rnd() * 0.9 + 0.08, r = 68;
+      pos[i * 3] = Math.cos(a) * Math.cos(e) * r;
+      pos[i * 3 + 1] = Math.sin(e) * r * 0.7;
+      pos[i * 3 + 2] = -Math.abs(Math.sin(a)) * Math.cos(e) * r - 6;
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xffffff, size: 0.55, sizeAttenuation: true, fog: false, transparent: true, opacity: 0.9 }));
+    stageGroup.add(stars);
+  }
+
+  /* 遠景の山並み（2層、InstancedMeshで2ドローコール） */
+  {
+    const dummyM = new THREE.Object3D();
+    for (let layer = 0; layer < 2; layer++) {
+      const z = layer === 0 ? -26 : -19, col = layer === 0 ? th.mount : th.mount2;
+      const inst = new THREE.InstancedMesh(coneG(1, 1, 6), M(col, { rim: 0 }), 7);
+      inst.castShadow = false; inst.receiveShadow = false;
+      const caps = idx !== 1 ? new THREE.InstancedMesh(coneG(1, 1, 6), M(idx === 0 ? 0xffd9a0 : 0xe8eeff, { rim: 0 }), 7) : null;
+      if (caps) { caps.castShadow = false; caps.receiveShadow = false; }
+      for (let i = 0; i < 7; i++) {
+        const mx = -26 + i * 8.6 + (layer ? 3.4 : 0) + rnd() * 2;
+        const mh = 5.5 + rnd() * 4.5 - layer * 1.2;
+        const mr = 4.6 + rnd() * 2;
+        dummyM.position.set(mx, mh / 2 - 3.4, z);
+        dummyM.scale.set(mr, mh, mr * 0.55);
+        dummyM.rotation.set(0, rnd() * 3, 0);
+        dummyM.updateMatrix(); inst.setMatrixAt(i, dummyM.matrix);
+        if (caps) {
+          dummyM.position.set(mx, mh - 3.4 - mh * 0.15, z);
+          dummyM.scale.set(mr * 0.34, mh * 0.3, mr * 0.2);
+          dummyM.updateMatrix(); caps.setMatrixAt(i, dummyM.matrix);
+        }
+      }
+      stageGroup.add(inst);
+      if (caps) stageGroup.add(caps);
+    }
+  }
+  if (idx === 0) { /* 興行の塔（窓明かり） */
+    for (const tx of [-13.5, 13.8]) {
+      const tower = P(stageGroup, boxG(2.2, 9, 2.2), M(0x2a1224, { rim: 0 }), tx, 0.6, -14);
+      tower.userData.mesh.castShadow = false;
+      P(stageGroup, coneG(1.9, 2.2, 4), M(0x1c0c18, { rim: 0 }), tx, 6.2, -14).rotation.y = Math.PI / 4;
+      const wins = new THREE.InstancedMesh(boxG(0.34, 0.44, 0.06), M(0xffc46e, { basic: true }), 12);
+      wins.castShadow = false;
+      const wd = new THREE.Object3D();
+      for (let i = 0; i < 12; i++) {
+        wd.position.set(tx + (rnd() - 0.5) * 1.5, -2.6 + rnd() * 6.4, -12.85);
+        wd.updateMatrix(); wins.setMatrixAt(i, wd.matrix);
+      }
+      stageGroup.add(wins);
+      /* 旗 */
+      const flag = P(stageGroup, boxG(1.3, 0.5, 0.05), M(0xff5470, { rim: 0.05 }), tx + 0.75, 6.9, -14);
+      bgBob.push({ o: flag, base: 6.9, amp: 0.06, sp: 2.2, ph: tx });
+    }
+  }
+  /* 背景の浮島＋木 */
+  const isletAt = (x, y, z, s) => {
+    const g = new THREE.Group(); g.position.set(x, y, z); g.scale.setScalar(s); stageGroup.add(g);
+    P(g, cylG(1.55, 1.3, 0.55, 9), M(th.grass), 0, 0.1, 0);
+    const under = P(g, coneG(1.25, 2.0, 9), M(th.rockDark), 0, -1.2, 0);
+    under.rotation.x = Math.PI;
+    /* 木 */
+    P(g, cylG(0.09, 0.13, 0.8, 7), M(0x6b4a2a), 0.3, 0.8, 0);
+    P(g, sphG(0.68, 12, 9), M(th.grass), 0.22, 1.5, 0, 1.15, 1.1, 1);
+    bgBob.push({ o: g, base: y, amp: 0.16, sp: 0.5 + rnd() * 0.4, ph: rnd() * 6 });
+    return g;
+  };
+  isletAt(-11.5, 1.8, -11, 1.15); isletAt(12, 2.6, -12, 0.95);
+  isletAt(-8, 4.6, -15, 0.7); isletAt(9.5, 5.2, -16, 0.8);
+  if (idx === 1) { isletAt(-14, -1.5, -9, 1.3); isletAt(14.5, -0.8, -10, 1.2); isletAt(0, 7.5, -18, 0.9); }
+  if (idx === 2) { /* 鳥居のシルエット */
+    const torii = new THREE.Group(); torii.position.set(-12.5, -0.5, -12); stageGroup.add(torii);
+    const tm = M(0x8a2432, { rim: 0.04 });
+    P(torii, cylG(0.22, 0.26, 5.4, 10), tm, -1.7, 2.7, 0);
+    P(torii, cylG(0.22, 0.26, 5.4, 10), tm, 1.7, 2.7, 0);
+    const top1 = P(torii, boxG(5.6, 0.5, 0.6), tm, 0, 5.6, 0); top1.rotation.z = 0.0;
+    P(torii, boxG(4.4, 0.4, 0.5), tm, 0, 4.5, 0);
+  }
+
+  /* 雲（InstancedMesh 1ドローコール） */
+  const cloudGeo = sphG(1, 12, 9);
+  cloudMesh = new THREE.InstancedMesh(cloudGeo, new THREE.MeshBasicMaterial({ color: th.cloud, transparent: true, opacity: th.cloudOp, fog: false }), 42);
+  cloudMesh.castShadow = false; cloudMesh.receiveShadow = false;
+  const dummy = new THREE.Object3D();
+  seed = 987654;
+  for (let i = 0; i < 42; i++) {
+    const cx = -30 + rnd() * 60, cy = idx === 1 ? -4.5 + rnd() * 9 : 3.5 + rnd() * 7, cz = -13 - rnd() * 14;
+    dummy.position.set(cx, cy, cz);
+    dummy.scale.set(1.7 + rnd() * 2.4, 0.42 + rnd() * 0.4, 0.9 + rnd() * 0.8);
+    dummy.rotation.set(0, rnd() * 3, 0);
+    dummy.updateMatrix();
+    cloudMesh.setMatrixAt(i, dummy.matrix);
+  }
+  stageGroup.add(cloudMesh);
+
+  /* 足元下の雲海（縦画面の下半分の空白を埋める奥行き） */
+  {
+    const sea = new THREE.InstancedMesh(sphG(1, 10, 7),
+      new THREE.MeshBasicMaterial({ color: th.cloud, transparent: true, opacity: 0.32 }), 30);
+    sea.castShadow = false; sea.receiveShadow = false;
+    const dm = new THREE.Object3D();
+    for (let i = 0; i < 30; i++) {
+      dm.position.set(-22 + rnd() * 44, -6.6 - rnd() * 2.6, -9 - rnd() * 10);
+      dm.scale.set(2.4 + rnd() * 3.4, 0.55 + rnd() * 0.5, 1.4 + rnd() * 1.4);
+      dm.rotation.set(0, rnd() * 3, 0); dm.updateMatrix();
+      sea.setMatrixAt(i, dm.matrix);
+    }
+    stageGroup.add(sea);
+  }
+  /* 浮遊粒子（火の粉／花びら／蛍） */
+  {
+    const n = 130, pos = new Float32Array(n * 3);
+    seed = 24680;
+    for (let i = 0; i < n; i++) {
+      pos[i * 3] = -13 + rnd() * 26; pos[i * 3 + 1] = -3 + rnd() * 9; pos[i * 3 + 2] = -6 + rnd() * 8;
+    }
+    const mg = new THREE.BufferGeometry();
+    mg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    motePts = new THREE.Points(mg, new THREE.PointsMaterial({
+      color: th.mote, size: 0.11, transparent: true, opacity: 0.75,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    stageGroup.add(motePts);
+  }
+
+  /* 足場（判定のある物は強調する） */
+  for (const p of stage.plats) {
+    const w = p.w * S, cx = W2(p.x + p.w / 2), topY = H2(p.y);
+    if (p.main) {
+      const depth = 1.9, thick = (stage.mainBottom - p.y) * S;
+      P(stageGroup, boxG(w, thick, depth), M(th.rock), cx, topY - thick / 2, 0, 1, 1, 1, true);
+      P(stageGroup, boxG(w + 0.06, 0.3, depth + 0.14), M(th.top), cx, topY - 0.13, 0);
+      P(stageGroup, boxG(w + 0.1, 0.1, depth + 0.2), M(th.topEdge, { e: th.accent, ei: 0.25 }), cx, topY - 0.02, 0);
+      P(stageGroup, boxG(w * 0.94, 0.14, depth + 0.06), M(th.grass), cx, topY - 0.04, 0);
+      /* 前面パネルと金縁キャップ */
+      for (let i = 0; i < 5; i++) {
+        P(stageGroup, boxG(w / 6.4, thick * 0.42, 0.06), M(th.rockDark), cx - w / 2 + w * (0.14 + i * 0.18), topY - thick * 0.55, depth / 2 + 0.02);
+      }
+      for (const sx of [-1, 1]) {
+        P(stageGroup, boxG(0.2, 0.55, depth + 0.24), M(th.accent, { e: th.accent, ei: 0.35 }), cx + sx * (w / 2 - 0.02), topY - 0.18, 0);
+      }
+      /* 浮島の底＋結晶 */
+      const under = P(stageGroup, coneG(w * 0.42, 1.8, 7), M(th.rockDark), cx, topY - thick - 0.85, 0, 1, 1, 0.42);
+      under.rotation.x = Math.PI;
+      for (let i = 0; i < 4; i++) {
+        const cr = P(stageGroup, new THREE.OctahedronGeometry(0.17), M(th.accent, { e: th.accent, ei: 0.9, basic: false }),
+          cx + (rnd() - 0.5) * w * 0.6, topY - thick - 0.7 - rnd() * 1.1, (rnd() - 0.5) * 0.8, 1, 1.7, 1);
+        cr.userData.mesh.castShadow = false;
+        bgBob.push({ o: cr, base: cr.position.y, amp: 0.09, sp: 1.4, ph: i * 1.7 });
+      }
+      /* 草むら（前後縁に寄せて足元を隠さない） */
+      const grass = new THREE.InstancedMesh(coneG(0.055, 0.3, 5), M(th.grass, { rim: 0 }), 130);
+      grass.castShadow = false; grass.receiveShadow = false;
+      seed = 13579;
+      for (let i = 0; i < 130; i++) {
+        const gx = cx - w / 2 + rnd() * w;
+        const gz = (rnd() < 0.5 ? -1 : 1) * (0.62 + rnd() * 0.3);
+        dummy.position.set(gx, topY + 0.2, gz);
+        dummy.scale.set(1, 0.7 + rnd() * 0.9, 1);
+        dummy.rotation.set((rnd() - 0.5) * 0.5, 0, (rnd() - 0.5) * 0.5);
+        dummy.updateMatrix();
+        grass.setMatrixAt(i, dummy.matrix);
+      }
+      stageGroup.add(grass);
+      /* 小花 */
+      const flowers = new THREE.InstancedMesh(sphG(0.05, 8, 6), M(idx === 2 ? 0x9fd8ff : 0xff8fb0, { e: 0xff8fb0, ei: 0.25 }), 26);
+      flowers.castShadow = false;
+      for (let i = 0; i < 26; i++) {
+        dummy.position.set(cx - w / 2 + rnd() * w, topY + 0.17, (rnd() < 0.5 ? -1 : 1) * (0.66 + rnd() * 0.26));
+        dummy.scale.setScalar(0.8 + rnd() * 0.7);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        flowers.setMatrixAt(i, dummy.matrix);
+      }
+      stageGroup.add(flowers);
+    } else {
+      const depth = 1.35;
+      P(stageGroup, boxG(w, 0.34, depth), M(th.rock), cx, topY - 0.17, 0, 1, 1, 1, true);
+      P(stageGroup, boxG(w + 0.08, 0.1, depth + 0.16), M(th.topEdge, { e: th.accent, ei: 0.3 }), cx, topY - 0.03, 0);
+      P(stageGroup, boxG(w * 0.92, 0.12, depth * 0.9), M(th.grass), cx, topY - 0.03, 0);
+      const under = P(stageGroup, coneG(w * 0.4, 1.1, 7), M(th.rockDark), cx, topY - 0.85, 0, 1, 1, 0.5);
+      under.rotation.x = Math.PI;
+    }
+  }
+  /* 復活台 */
+  respawnDisc = new THREE.Group();
+  const rd = P(respawnDisc, cylG(0.95, 0.95, 0.09, 24), M(0x8cdcff, { op: 0.4, e: 0x8cdcff, ei: 0.5 }), 0, 0, 0);
+  rd.userData.mesh.castShadow = false;
+  const rr = P(respawnDisc, new THREE.TorusGeometry(0.95, 0.045, 8, 36), M(0xdcfaff, { basic: true }), 0, 0.05, 0);
+  rr.rotation.x = Math.PI / 2; rr.userData.mesh.castShadow = false;
+  respawnDisc.position.set(W2(stage.respawn.x), H2(stage.respawn.y), 0);
+  respawnDisc.visible = false;
+  stageGroup.add(respawnDisc);
+  stageIdxBuilt = idx;
+}
+
+/* ---------- キャラ造形（既存の色・シルエットを正とする） ---------- */
+function buildFighter(ci, CH) {
+  const ch = CH[ci];
+  const root = new THREE.Group();
+  const body = new THREE.Group(); root.add(body);
+  const mats = [];
+  const cm = (color, opts) => { const m = M(color, opts).clone(); addRim(m, 0xffd9b0, 0.16); mats.push(m); return m; };
+  const col = cm(ch.color), dark = cm(ch.dark), cream = cm(ch.cream);
+  const black = cm(0x241a14), pink = cm(0xf2a7bb), white = cm(0xffffff), gold = cm(0xffd23e, { e: 0xffd23e, ei: 0.25 });
+  const parts = { root, body, mats, ci, ears: [], eyes: [], eyesX: [], eyesO: [] };
+  const eyeAt = (x, y, z, r) => {
+    const e = P(body, sphG(r, 10, 8), black, x, y, z, 0.55, 1, 1);
+    e.userData.mesh.castShadow = false;
+    parts.eyes.push(e);
+    /* ×目（被弾） */
+    const xg = new THREE.Group(); xg.position.set(x + 0.015, y, z); xg.visible = false; body.add(xg);
+    for (const s of [-1, 1]) {
+      const bar = P(xg, boxG(0.02, r * 2.6, r * 0.62), black, 0, 0, 0);
+      bar.rotation.x = s * 0.78; bar.userData.mesh.castShadow = false;
+    }
+    parts.eyesX.push(xg);
+    /* ◎目（気絶） */
+    const og = new THREE.Group(); og.position.set(x + 0.015, y, z); og.visible = false; body.add(og);
+    const ring = P(og, new THREE.TorusGeometry(r * 1.25, r * 0.34, 6, 14), black, 0, 0, 0);
+    ring.rotation.y = Math.PI / 2; ring.userData.mesh.castShadow = false;
+    parts.eyesO.push(og);
+    return e;
+  };
+  const arm = (sx, sy, sz, mat, r, len, gloveMat, gloveR) => {
+    const g = capsule(body, mat, r, len, sx, sy, sz, true);
+    const glove = P(g, sphG(gloveR, 14, 10), gloveMat, len + gloveR * 0.55, 0, 0, 1, 1, 1, true);
+    return g;
+  };
+  const leg = (hx, hy, hz, mat, footMat, fw) => {
+    const g = new THREE.Group(); g.position.set(hx, hy, hz); body.add(g);
+    P(g, sphG(fw, 12, 9), footMat, 0.07, -hy + fw * 0.55, 0, 1.45, 0.62, 1, true);
+    return g;
+  };
+
+  if (ci === 0) { /* ポコ: 丸い体・三角耳・赤いスカーフ・縞・しっぽ */
+    P(body, sphG(0.30, 14, 10), dark, -0.42, 0.30, 0, 1, 1, 1, true);            /* しっぽ */
+    parts.legL = leg(0, 0.20, 0.20, dark, dark, 0.15);
+    parts.legR = leg(0, 0.20, -0.20, dark, dark, 0.15);
+    P(body, sphG(0.50, 24, 18), col, 0, 0.56, 0, 1, 1.02, 0.92, true);          /* 体 */
+    P(body, sphG(0.34, 18, 14), cream, 0.24, 0.44, 0, 0.78, 1.05, 0.82);        /* お腹 */
+    for (const s of [-1, 1]) {                                                    /* 耳 */
+      const ear = P(body, coneG(0.16, 0.34, 10), col, -0.02, 1.08, s * 0.26, 1, 1, 0.62, true);
+      ear.rotation.x = s * 0.18;
+      P(ear, coneG(0.09, 0.2, 8), pink, 0.045, -0.02, 0, 1, 1, 0.5);
+      parts.ears.push(ear);
+    }
+    for (let i = 0; i < 2; i++) {                                                 /* 背中の縞 */
+      const st = P(body, new THREE.TorusGeometry(0.47 - i * 0.05, 0.035, 6, 20, 1.15), dark, -0.05 - i * 0.04, 0.60, 0);
+      st.rotation.set(0, Math.PI / 2, 2.25);
+    }
+    const scarf = P(body, new THREE.TorusGeometry(0.34, 0.105, 10, 22), cm(0xe2483d), 0.02, 0.70, 0, 1, 1, 1, true);
+    scarf.rotation.set(Math.PI / 2 - 0.25, 0, 0.15);
+    parts.scarfTail = P(body, boxG(0.34, 0.2, 0.05), cm(0xe2483d), -0.34, 0.74, 0.22, 1, 1, 1, true);
+    parts.scarfTail.rotation.z = 0.7;
+    eyeAt(0.43, 0.70, 0.17, 0.05); eyeAt(0.43, 0.70, -0.17, 0.05);
+    P(body, sphG(0.055, 10, 8), cm(0xb9542e), 0.50, 0.60, 0, 0.7, 0.8, 1.1);     /* 鼻 */
+    parts.armL = arm(0.10, 0.72, -0.42, dark, 0.085, 0.34, col, 0.16);
+    parts.armR = arm(0.10, 0.72, 0.42, dark, 0.085, 0.34, col, 0.16);
+  } else if (ci === 1) { /* ピョン: 長い耳・細長い体・リボン・ニンジン刺繍 */
+    for (const s of [-1, 1]) {
+      const ear = new THREE.Group(); ear.position.set(-0.02, 1.24, s * 0.15); body.add(ear);
+      const e1 = capsule(ear, col, 0.085, 0.52, 0, 0, 0, true);
+      e1.rotation.z = Math.PI / 2 - 0.12; e1.position.y = 0.05;
+      const inner = capsule(ear, pink, 0.045, 0.4, 0.05, 0.02, 0, false);
+      inner.rotation.z = Math.PI / 2 - 0.12;
+      parts.ears.push(ear);
+    }
+    const ribbon = P(body, sphG(0.13, 12, 9), cm(0xff5d7e), 0.05, 1.26, 0, 1.25, 0.75, 1.5, true);
+    P(body, sphG(0.14, 12, 9), white, -0.40, 0.34, 0, 1, 1, 1, true);           /* しっぽ */
+    parts.legL = leg(0, 0.24, 0.17, dark, dark, 0.16);
+    parts.legR = leg(0, 0.24, -0.17, dark, dark, 0.16);
+    P(body, sphG(0.44, 24, 18), col, 0, 0.66, 0, 0.88, 1.28, 0.82, true);       /* 体 */
+    P(body, sphG(0.30, 18, 14), cream, 0.20, 0.54, 0, 0.72, 1.2, 0.78);
+    const carrot = P(body, coneG(0.085, 0.24, 10), cm(0xff8c42), 0.42, 0.56, 0, 1, 1, 0.55);
+    carrot.rotation.z = Math.PI;
+    P(body, coneG(0.05, 0.14, 7), cm(0x57a75a), 0.42, 0.74, 0);
+    eyeAt(0.34, 0.94, 0.15, 0.048); eyeAt(0.34, 0.94, -0.15, 0.048);
+    P(body, sphG(0.05, 10, 8), cm(0xe26d8d), 0.40, 0.84, 0, 0.7, 0.8, 1.1);
+    parts.armL = arm(0.06, 0.88, -0.34, dark, 0.07, 0.32, col, 0.13);
+    parts.armR = arm(0.06, 0.88, 0.34, dark, 0.07, 0.32, col, 0.13);
+  } else if (ci === 2) { /* ゴロン: 岩の台形・小さい頭・苔・革ベルト */
+    parts.legL = leg(0, 0.16, 0.24, dark, dark, 0.19);
+    parts.legR = leg(0, 0.16, -0.24, dark, dark, 0.19);
+    const torso = P(body, cylG(0.52, 0.68, 1.18, 4), col, 0, 0.66, 0, 1, 1, 0.82, true);
+    torso.rotation.y = Math.PI / 4;
+    /* ひび */
+    const crack = (x, y, z, rz, len) => {
+      const c = P(body, boxG(0.035, len, 0.03), cm(0x39434f), x, y, z);
+      c.rotation.z = rz; c.userData.mesh.castShadow = false;
+    };
+    crack(0.40, 0.78, 0.30, 0.5, 0.42); crack(0.34, 0.52, 0.34, -0.4, 0.3); crack(0.42, 0.98, -0.24, 0.3, 0.34);
+    P(body, sphG(0.20, 12, 9), cm(0x5d7052), -0.34, 1.14, 0.30, 1.3, 0.55, 1);   /* 苔 */
+    P(body, sphG(0.15, 10, 8), cm(0x5d7052), 0.30, 0.86, -0.42, 1.2, 0.5, 1);
+    const belt = P(body, cylG(0.66, 0.70, 0.17, 4), cm(0x6b4a2a), 0, 0.30, 0, 1, 1, 0.84, true);
+    belt.rotation.y = Math.PI / 4;
+    P(body, boxG(0.2, 0.15, 0.06), gold, 0.52, 0.30, 0);                        /* バックル */
+    P(body, sphG(0.27, 20, 15), cm(0x7c8b9f), 0.08, 1.42, 0, 1, 0.95, 0.9, true); /* 頭 */
+    P(body, boxG(0.34, 0.11, 0.42), cm(0x5d6a7a), 0.16, 1.60, 0, 1, 1, 1, true);  /* 眉の岩 */
+    eyeAt(0.32, 1.40, 0.11, 0.04); eyeAt(0.32, 1.40, -0.11, 0.04);
+    P(body, boxG(0.05, 0.05, 0.2), black, 0.34, 1.28, 0);                       /* 口 */
+    parts.armL = arm(0.12, 1.02, -0.56, dark, 0.13, 0.4, col, 0.23);
+    parts.armR = arm(0.12, 1.02, 0.56, dark, 0.13, 0.4, col, 0.23);
+  } else if (ci === 3) { /* ミケ: 三毛・片耳ずつ色違い・首輪と鈴 */
+    const tailSegs = [];
+    let tp = new THREE.Group(); tp.position.set(-0.40, 0.34, 0); body.add(tp);
+    for (let i = 0; i < 3; i++) {
+      const seg = capsule(tp, i === 2 ? dark : col, 0.07, 0.2, 0, 0, 0, true);
+      seg.rotation.z = 2.5 - i * 0.35;
+      const next = new THREE.Group();
+      next.position.set(-0.16, 0.15, 0); tp.add(next); tp = next;
+      tailSegs.push(seg);
+    }
+    parts.tail = tailSegs;
+    parts.legL = leg(0, 0.19, 0.19, dark, dark, 0.145);
+    parts.legR = leg(0, 0.19, -0.19, cm(0x3a3230), cm(0x3a3230), 0.145);
+    P(body, sphG(0.48, 24, 18), col, 0, 0.54, 0, 1, 1.02, 0.92, true);
+    P(body, sphG(0.30, 16, 12), dark, -0.16, 0.78, 0.22, 0.9, 0.75, 0.8);       /* ブチ（オレンジ） */
+    P(body, sphG(0.24, 16, 12), cm(0x3a3230), 0.22, 0.34, -0.26, 0.85, 0.8, 0.75); /* ブチ（黒） */
+    P(body, sphG(0.32, 18, 14), cream, 0.23, 0.42, 0, 0.78, 1.05, 0.82);
+    const earL = P(body, coneG(0.15, 0.32, 10), dark, -0.02, 1.04, 0.25, 1, 1, 0.62, true);
+    earL.rotation.x = 0.18;
+    const earR = P(body, coneG(0.15, 0.32, 10), cm(0x3a3230), -0.02, 1.04, -0.25, 1, 1, 0.62, true);
+    earR.rotation.x = -0.18;
+    parts.ears.push(earL, earR);
+    const collar = P(body, new THREE.TorusGeometry(0.36, 0.055, 8, 22), cm(0xe2483d), 0.05, 0.80, 0, 1, 1, 1, true);
+    collar.rotation.set(Math.PI / 2 - 0.35, 0, 0.1);
+    parts.bell = P(body, sphG(0.095, 14, 10), gold, 0.38, 0.62, 0, 1, 1, 1, true);
+    eyeAt(0.41, 0.68, 0.16, 0.048); eyeAt(0.41, 0.68, -0.16, 0.048);
+    P(body, sphG(0.052, 10, 8), cm(0xe26d8d), 0.48, 0.58, 0, 0.7, 0.8, 1.1);
+    parts.armL = arm(0.09, 0.70, -0.40, col, 0.08, 0.33, col, 0.15);
+    parts.armR = arm(0.09, 0.70, 0.40, col, 0.08, 0.33, col, 0.15);
+  } else { /* クロウ: 黒い鳥・翼・くちばし・冠羽 */
+    parts.legL = leg(0, 0.20, 0.14, cm(0xf0b429), cm(0xf0b429), 0.11);
+    parts.legR = leg(0, 0.20, -0.14, cm(0xf0b429), cm(0xf0b429), 0.11);
+    const tailF = P(body, boxG(0.5, 0.09, 0.34), dark, -0.46, 0.36, 0, 1, 1, 1, true);
+    tailF.rotation.z = -0.5; parts.tail = [tailF];
+    P(body, sphG(0.44, 24, 18), col, 0, 0.62, 0, 0.9, 1.22, 0.84, true);
+    P(body, sphG(0.28, 18, 14), cream, 0.20, 0.50, 0, 0.72, 1.15, 0.76);
+    P(body, sphG(0.30, 20, 15), col, 0.10, 1.16, 0, 1, 0.96, 0.9, true);        /* 頭 */
+    const beak = P(body, coneG(0.13, 0.36, 10), cm(0xf0b429), 0.48, 1.12, 0, 1, 1, 0.72, true);
+    beak.rotation.z = -Math.PI / 2;
+    const crest = P(body, coneG(0.11, 0.34, 8), col, 0.02, 1.52, 0, 1, 1, 0.55, true);
+    crest.rotation.z = 0.35; parts.ears.push(crest);
+    P(body, coneG(0.16, 0.3, 8), cream, 0.30, 0.86, 0, 1, 1, 0.6).rotation.z = Math.PI; /* 胸の房 */
+    eyeAt(0.34, 1.22, 0.15, 0.05); eyeAt(0.34, 1.22, -0.15, 0.05);
+    /* 翼（腕として振る） */
+    const wing = (sz) => {
+      const g = new THREE.Group(); g.position.set(0.02, 0.88, sz); body.add(g);
+      const w1 = P(g, sphG(0.34, 16, 12), dark, 0.16, -0.06, 0, 1.5, 0.62, 0.30, true);
+      w1.rotation.z = -0.25;
+      const w2 = P(g, sphG(0.26, 14, 10), col, 0.42, -0.16, 0, 1.5, 0.5, 0.26, true);
+      w2.rotation.z = -0.45;
+      return g;
+    };
+    parts.armL = wing(-0.34);
+    parts.armR = wing(0.34);
+    parts.wings = [parts.armL, parts.armR];
+  }
+
+  /* 共通: 風切りスラッシュ／シールド／オーラ／フラッシュ／星 */
+  const slashMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+  parts.slash = new THREE.Mesh(new THREE.TorusGeometry(1, 0.055, 8, 28, 2.1), slashMat);
+  parts.slash.position.set(0.25, 0.66, 0);
+  parts.slash.visible = false;
+  body.add(parts.slash);
+  parts.shield = new THREE.Mesh(sphG(1, 24, 18),
+    new THREE.MeshBasicMaterial({ color: 0xa0dcff, transparent: true, opacity: 0.20, depthWrite: false, side: THREE.DoubleSide }));
+  parts.shield.position.y = 0.66; parts.shield.visible = false;
+  body.add(parts.shield);
+  parts.shieldWire = new THREE.Mesh(sphG(1.01, 12, 9),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, wireframe: true, depthWrite: false }));
+  parts.shieldWire.position.y = 0.66; parts.shieldWire.visible = false;
+  body.add(parts.shieldWire);
+  parts.aura = new THREE.Mesh(sphG(0.78, 20, 14),
+    new THREE.MeshBasicMaterial({ color: 0xff9a3c, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide }));
+  parts.aura.position.y = 0.62; parts.aura.visible = false;
+  body.add(parts.aura);
+  parts.flash = new THREE.Mesh(sphG(0.72, 18, 13),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false }));
+  parts.flash.position.y = 0.62; parts.flash.visible = false;
+  body.add(parts.flash);
+  parts.stars = new THREE.Group(); parts.stars.visible = false; body.add(parts.stars);
+  for (let i = 0; i < 3; i++) {
+    const st = P(parts.stars, new THREE.OctahedronGeometry(0.075), M(0xffe066, { e: 0xffe066, ei: 0.7 }), 0, 0, 0, 1, 1.6, 1);
+    st.userData.mesh.castShadow = false;
+  }
+  /* 足元リング（サイド色）＋影ブロブはルート直下（体の回転に追従しない） */
+  parts.ring = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.075, 8, 36),
+    new THREE.MeshBasicMaterial({ color: 0x35c4ff, transparent: true, opacity: 0.95, toneMapped: false }));
+  parts.ring.rotation.x = Math.PI / 2; parts.ring.position.y = 0.04;
+  root.add(parts.ring);
+  parts.blob = new THREE.Mesh(new THREE.CircleGeometry(0.5, 24),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }));
+  parts.blob.rotation.x = -Math.PI / 2; parts.blob.position.y = 0.025;
+  root.add(parts.blob);
+  root.traverse(o => { if (o.isMesh && o.material && o.material.transparent) o.castShadow = false; });
+  return parts;
+}
+function disposeFighter(parts) {
+  parts.root.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  for (const m of parts.mats) m.dispose();
+  scene.remove(parts.root);
+}
+
+/* ---------- FXプール（既存FX配列をそのまま3D化。寿命・生成は従来どおり） ---------- */
+const fxGroup = new THREE.Group(); scene.add(fxGroup);
+function makePool(n, geo, matOpts) {
+  const arr = [];
+  for (let i = 0; i < n; i++) {
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial(Object.assign({ transparent: true, depthWrite: false }, matOpts || {})));
+    m.visible = false; m.castShadow = false; m.receiveShadow = false;
+    fxGroup.add(m); arr.push(m);
+  }
+  return arr;
+}
+const sparkPool = makePool(90, new THREE.OctahedronGeometry(1));
+const smokePool = makePool(60, sphG(1, 12, 9));
+const chipPool = makePool(40, boxG(1, 0.7, 0.7));
+const ringPool = makePool(24, new THREE.TorusGeometry(1, 0.07, 8, 36));
+const flashPool = makePool(6, sphG(1, 18, 13), { blending: THREE.AdditiveBlending });
+const arrowPool = [];
+for (let i = 0; i < 8; i++) {
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(cylG(0.045, 0.045, 1, 8), new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, depthWrite: false }));
+  shaft.rotation.z = -Math.PI / 2; shaft.position.x = 0.5;
+  const head = new THREE.Mesh(coneG(0.14, 0.34, 10), shaft.material);
+  head.rotation.z = -Math.PI / 2; head.position.x = 1.12;
+  g.add(shaft, head); g.visible = false; fxGroup.add(g); arrowPool.push(g);
+}
+const trailPool = makePool(28, sphG(1, 14, 10));
+/* テキストスプライト（ダメージ・コンボ・撃墜） */
+const textTexCache = new Map();
+function textTexture(text, color) {
+  const key = text + '|' + color;
+  if (textTexCache.has(key)) return textTexCache.get(key);
+  const c = document.createElement('canvas'); c.width = 256; c.height = 80;
+  const x = c.getContext('2d');
+  x.font = '900 44px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.lineWidth = 9; x.strokeStyle = 'rgba(60,20,0,0.85)';
+  x.strokeText(text, 128, 42);
+  x.fillStyle = color; x.fillText(text, 128, 42);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  if (textTexCache.size > 60) { const k0 = textTexCache.keys().next().value; textTexCache.get(k0).dispose(); textTexCache.delete(k0); }
+  textTexCache.set(key, t);
+  return t;
+}
+const textPool = [];
+for (let i = 0; i < 14; i++) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false }));
+  sp.visible = false; fxGroup.add(sp); textPool.push(sp);
+}
+/* 飛び道具 */
+const projPool = [];
+for (let i = 0; i < 10; i++) {
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(sphG(1, 16, 12), new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: getGradientMap() }));
+  core.castShadow = true;
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending }));
+  glow.scale.setScalar(3.2);
+  g.add(core, glow); g.visible = false; fxGroup.add(g);
+  projPool.push({ g, core, glow, trail: [] });
+}
+/* 頭上マーカー */
+function markerTexture(label, colCss, mine) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 72;
+  const x = c.getContext('2d');
+  x.beginPath();
+  if (x.roundRect) x.roundRect(28, 6, 200, 44, 22); else x.rect(28, 6, 200, 44);
+  x.fillStyle = mine ? colCss : 'rgba(18,12,20,0.85)'; x.fill();
+  x.lineWidth = 4; x.strokeStyle = colCss; x.stroke();
+  x.fillStyle = mine ? '#ffffff' : colCss;
+  x.font = '900 30px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(label, 128, 30);
+  x.fillStyle = colCss;
+  x.beginPath(); x.moveTo(114, 52); x.lineTo(142, 52); x.lineTo(128, 68); x.closePath(); x.fill();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const markers = [0, 1].map(() => {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false }));
+  sp.scale.set(1.95, 0.55, 1); sp.renderOrder = 20; sp.visible = false;
+  scene.add(sp);
+  return { sp, key: '' };
+});
+/* 画面外インジケータ（虫眼鏡方式） */
+function indicatorTexture(side, pct, colCss) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.beginPath(); x.arc(64, 64, 52, 0, Math.PI * 2);
+  x.fillStyle = colCss; x.fill();
+  x.lineWidth = 6; x.strokeStyle = 'rgba(255,255,255,0.92)'; x.stroke();
+  x.fillStyle = '#fff'; x.textAlign = 'center';
+  x.font = '900 30px sans-serif'; x.fillText('P' + (side + 1), 64, 56);
+  x.font = '900 34px sans-serif'; x.fillText(pct + '%', 64, 92);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const indicators = [0, 1].map(() => {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false }));
+  sp.scale.setScalar(1.05); sp.renderOrder = 21; sp.visible = false;
+  scene.add(sp);
+  return { sp, key: '' };
+});
+
+/* ---------- ファイター状態→ポーズ ---------- */
+let fighters = [null, null];
+let lineup = null;
+function setOpacity(parts, op) {
+  for (const m of parts.mats) {
+    m.transparent = op < 1;
+    m.opacity = op;
+  }
+}
+function updateFighter(parts, f, snap, now) {
+  const ch = f.ch;
+  const t = now / 1000;
+  parts.root.visible = f.state !== 'dead';
+  if (!parts.root.visible) return;
+  /* 被弾シェイク（判定座標は動かさない） */
+  let shX = 0, shY = 0;
+  if (f.dmgShakeT > 0) {
+    const a = f.dmgShakeAmp * (f.dmgShakeT / 0.13) * S;
+    shX = (Math.random() - 0.5) * 2 * a; shY = (Math.random() - 0.5) * 2 * a * 0.6;
+  }
+  parts.root.position.set(W2(f.x) + shX, H2(f.y) + shY, 0);
+  parts.root.rotation.y = f.face > 0 ? -0.64 : Math.PI + 0.64;
+  /* スクワッシュ＆ストレッチ */
+  let sqX = 1, sqY = 1;
+  const Juice = snap.Juice;
+  if (Juice.jumpSq[f.side] > 0) { const p = Juice.jumpSq[f.side] / 0.14; sqY = 1 + 0.16 * p; sqX = 1 - 0.11 * p; }
+  else if (f.landT > 0) { const p = f.landT / 0.10; sqY = 0.78 + 0.22 * (1 - p); sqX = 1.2 - 0.2 * (1 - p); }
+  else if (f.state === 'charge') { sqY = 0.86; sqX = 1.13; }
+  else if (!f.grounded && f.vy < -240) { sqY = 1.09; sqX = 0.93; }
+  else if (!f.grounded && f.vy > 620) { sqY = 1.06; sqX = 0.95; }
+  const idleBob = (f.state === 'stand' && Math.abs(f.vx) <= 20) ? Math.sin(t * 3.2 + f.side * 2.1) * 0.035 : 0;
+  parts.body.position.y = idleBob;
+  parts.body.scale.set(sqX, sqY, sqX);
+  /* 傾き・回転 */
+  let rot = 0;
+  if (f.state === 'hitstun' && f.tumble) rot = -(now / 55) % (Math.PI * 2) * (f.vx >= 0 ? 1 : -1);
+  else if (f.state === 'hitstun') rot = clampN(f.vx * 0.00045, -0.55, 0.55) * Math.min(1, f.hitT / 0.066);
+  else if (f.state === 'dodge' && f.grounded) rot = -f.face * (f.t / Math.max(0.01, f.dodgeDur)) * Math.PI * 2 * (f.dodgeRollDir || f.face) * f.face;
+  else if (f.grounded) rot = -clampN(f.vx * 0.00022, -0.14, 0.14);
+  else rot = -clampN(f.vx * 0.00016, -0.2, 0.2);
+  parts.body.rotation.z = rot;
+  parts.body.rotation.y = (f.state === 'attack') ? -0.22 : 0;
+  /* 腕（既存 armAngle をそのまま使う） */
+  const aa = snap.armAngle(f);
+  parts.armR.rotation.z = -aa;
+  const runSwing = (f.grounded && Math.abs(f.vx) > 20) ? Math.sin(f.walkCycle) * 0.75 : 0;
+  if (f.state === 'attack' || f.state === 'charge' || f.state === 'grab' || f.state === 'holding') {
+    parts.armL.rotation.z = aa * 0.55 + 0.5;
+  } else if (!f.grounded && f.state !== 'ledge') {
+    parts.armL.rotation.z = 0.9 + Math.sin(t * 6 + f.side) * 0.18;
+    if (f.state !== 'hitstun') parts.armR.rotation.z = Math.max(parts.armR.rotation.z, 0.55);
+  } else {
+    parts.armL.rotation.z = 0.25 - runSwing * 0.7;
+    if (f.state === 'stand') parts.armR.rotation.z = 0.25 + runSwing * 0.7 + Math.sin(t * 3.2 + f.side * 2.1) * 0.07;
+  }
+  if (f.state === 'ledge') { parts.armR.rotation.z = 2.6; parts.armL.rotation.z = 2.4; }
+  if (f.helpless) { parts.armR.rotation.z = -0.9; parts.armL.rotation.z = -0.7; }
+  /* 脚 */
+  if (f.grounded && Math.abs(f.vx) > 20) {
+    parts.legL.rotation.z = Math.sin(f.walkCycle) * 0.85;
+    parts.legR.rotation.z = -Math.sin(f.walkCycle) * 0.85;
+  } else if (!f.grounded) {
+    parts.legL.rotation.z = 0.45; parts.legR.rotation.z = -0.3;
+  } else { parts.legL.rotation.z = 0; parts.legR.rotation.z = 0; }
+  /* 耳・しっぽ・翼の二次モーション */
+  const earSway = clampN(-f.vx * 0.0007, -0.35, 0.35) + Math.sin(t * 4 + f.side * 3) * 0.05;
+  parts.ears.forEach((e, i) => { e.rotation.z = earSway * (i === 0 ? 1 : 0.8); });
+  if (parts.scarfTail) parts.scarfTail.rotation.z = 0.7 + clampN(-f.vx * 0.0012, -0.5, 0.5) + Math.sin(t * 7) * 0.12;
+  if (parts.bell) parts.bell.position.y = 0.62 + Math.sin(t * 6 + f.side) * 0.02;
+  if (parts.wings) {
+    const flap = !f.grounded ? Math.sin(t * 16 + f.side * 2) * 0.55 : Math.sin(t * 3 + f.side) * 0.08;
+    parts.wings[0].rotation.x = -flap; parts.wings[1].rotation.x = flap;
+  }
+  /* 表情 */
+  const xEyes = f.state === 'hitstun';
+  const oEyes = f.state === 'shieldbreak';
+  parts.eyes.forEach(e => { e.visible = !xEyes && !oEyes; });
+  parts.eyesX.forEach(e => { e.visible = xEyes; });
+  parts.eyesO.forEach(e => { e.visible = oEyes; });
+  /* 風切りスラッシュ */
+  const showSlash = f.state === 'attack' && f.atkDef && !f.atkDef.noBox &&
+    f.atkT >= f.atkDef.startup - 1 && f.atkT <= f.atkDef.startup + f.atkDef.active + 2;
+  parts.slash.visible = !!showSlash;
+  if (showSlash) {
+    const d = f.atkDef;
+    const r = d.range * S * 1.05;
+    parts.slash.scale.setScalar(r);
+    parts.slash.material.opacity = 0.55;
+    parts.slash.rotation.z = d.arc === 'up' ? 0.6 : d.arc === 'down' ? -2.2 : d.arc === 'all' ? t * 22 : -0.5;
+    parts.slash.position.set(d.arc === 'all' ? 0 : 0.3, d.arc === 'up' ? 1.05 : d.arc === 'down' ? 0.15 : 0.66, 0.1);
+  }
+  /* シールド */
+  const shielding = f.state === 'shield';
+  parts.shield.visible = shielding;
+  parts.shieldWire.visible = shielding && f.shieldHP < 50 * 0.45;
+  if (shielding) {
+    const r = (25 + (f.shieldHP / 50) * 23) * S;
+    parts.shield.scale.setScalar(r);
+    parts.shieldWire.scale.setScalar(r);
+    parts.shield.material.color.set(snap.sideColors[f.side]);
+    parts.shieldWire.rotation.y = t * 0.8;
+  }
+  /* 溜めオーラ */
+  parts.aura.visible = f.state === 'charge';
+  if (parts.aura.visible) {
+    parts.aura.material.opacity = 0.16 + f.charge * 0.3;
+    parts.aura.material.color.set(f.charge >= 1 ? 0xffd76e : 0xff9a3c);
+    parts.aura.scale.setScalar(0.85 + f.charge * 0.35 + Math.sin(t * 18) * 0.05);
+  }
+  /* ヒットフラッシュ（明暗交互） */
+  const flashing = snap.hitFlash[f.side] > 0;
+  parts.flash.visible = flashing;
+  if (flashing) {
+    parts.flash.material.color.set(Math.floor(now / 42) % 2 === 0 ? 0xffffff : 0x2a1420);
+    parts.flash.material.opacity = 0.55;
+  }
+  /* つかまれ・気絶の星 */
+  parts.stars.visible = f.state === 'grabbed' || f.state === 'shieldbreak';
+  if (parts.stars.visible) {
+    parts.stars.children.forEach((st, i) => {
+      const a = t * 7 + i * (Math.PI * 2 / 3);
+      st.position.set(Math.cos(a) * 0.34, ch.h * S + 0.22 + Math.sin(a) * 0.09, Math.sin(a) * 0.34);
+      st.rotation.y = a * 2;
+    });
+  }
+  /* 無敵点滅・回避の半透明 */
+  let op = 1;
+  if (f.invulnT > 0 && f.state !== 'respawn') op = (Math.floor(now / 90) % 2 === 0) ? 0.38 : 0.92;
+  else if (f.state === 'dodge') op = 0.62;
+  if (parts._op !== op) { setOpacity(parts, op); parts._op = op; }
+  /* 足元リング・影（接地時のみリング、影は高さで薄く小さく） */
+  parts.ring.visible = !!f.grounded;
+  parts.ring.material.color.set(snap.sideColors[f.side]);
+  const groundY = groundBelow(snap.stage, f);
+  const hgt = groundY === null ? 6 : Math.max(0, groundY - f.y);
+  parts.blob.visible = groundY !== null;
+  if (groundY !== null) {
+    parts.blob.position.y = H2(groundY) - parts.root.position.y + 0.03;
+    const bs = clampN(1 - hgt * 0.0016, 0.35, 1);
+    parts.blob.scale.setScalar(bs);
+    parts.blob.material.opacity = 0.28 * bs;
+    parts.ring.position.y = parts.blob.position.y + 0.015;
+  }
+}
+function groundBelow(stage, f) {
+  let best = null;
+  for (const p of stage.plats) {
+    if (f.x >= p.x - 6 && f.x <= p.x + p.w + 6 && p.y >= f.y - 4) {
+      if (best === null || p.y < best) best = p.y;
+    }
+  }
+  return best;
+}
+
+/* ---------- カメラ（スマブラ方式の寄り引き） ---------- */
+const camState = { cx: 0, cy: 0.6, dist: 15, init: false, lastNow: 0 };
+function updateCamera(snap, now, dt) {
+  const aspect = camera.aspect || 1;
+  let tx = 0, ty = 0.7, dist = 15;
+  if (snap.G && !snap.overlay) {
+    const pts = [];
+    for (const f of snap.G.f) {
+      if (f.state === 'dead') continue;
+      pts.push([f.x, f.y - f.ch.h / 2]);
+    }
+    if (pts.length) {
+      let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+      for (const p of pts) {
+        minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+        minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]);
+      }
+      const padX = 150, padTop = 165, padBot = 120;
+      const needW = Math.max(560, (maxX - minX) + padX * 2);
+      const needH = Math.max(430, (maxY - minY) + padTop + padBot);
+      const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      dist = Math.max((needH * S / 2) / tanH, (needW * S / 2) / (tanH * aspect));
+      dist = clampN(dist, aspect < 0.8 ? 11 : 9.5, 27);
+      tx = W2((minX + maxX) / 2);
+      ty = H2((minY + maxY) / 2 - 30);
+      /* ステージから離れすぎないよう中心を寄せる */
+      tx = clampN(tx, -7.5, 7.5); ty = clampN(ty, -2.6, 5.2);
+    }
+  } else {
+    /* タイトル/セレクト: ステージ全体＋ラインナップ */
+    dist = aspect < 0.8 ? 19 : 14.5;
+    tx = 0; ty = 0.55;
+  }
+  if (!camState.init) { camState.cx = tx; camState.cy = ty; camState.dist = dist; camState.init = true; }
+  const kPos = 1 - Math.exp(-5.5 * dt);
+  const kDist = 1 - Math.exp(-(dist > camState.dist ? 4.2 : 2.6) * dt);
+  camState.cx = lerpN(camState.cx, tx, kPos);
+  camState.cy = lerpN(camState.cy, ty, kPos);
+  camState.dist = lerpN(camState.dist, dist, kDist);
+  let shX = 0, shY = 0;
+  if (snap.shake.t > 0) {
+    const p = Math.max(0, snap.shake.t / snap.shake.dur);
+    const a = snap.shake.amp * p * p * 0.012;
+    if (snap.shake.kind === 'ko') { shX = Math.sin((1 - p) * 26) * a; shY = Math.cos((1 - p) * 21) * a * 0.7; }
+    else if (snap.shake.kind === 'smash') { shX = (Math.random() - 0.5) * 2 * a; shY = (Math.random() - 0.5) * 2 * a * 0.8; }
+    else { shX = (Math.random() - 0.5) * 2 * a; shY = (Math.random() - 0.5) * a * 0.5; }
+  }
+  const portraitLift = aspect < 0.8 ? camState.dist * 0.10 : 0;
+  camera.position.set(camState.cx + shX, camState.cy + camState.dist * 0.17 + shY, camState.dist);
+  camera.lookAt(camState.cx + shX, camState.cy - portraitLift + shY, 0);
+  return dist;
+}
+
+/* ---------- メイン描画（既存 draw() から呼ばれる） ---------- */
+let viewWpx = 0, viewHpx = 0;
+window.__kb3dResize = function (w, h) {
+  viewWpx = w; viewHpx = h;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
+};
+
+/* QA用ピクセルプローブ: ゲーム座標周辺に指定色が何ピクセルあるか数える */
+window.__kb3dProbe = function (gx, gy, hw, hh, rgb) {
+  renderer.render(scene, camera);
+  const gl = renderer.getContext();
+  const v = new THREE.Vector3(W2(gx), H2(gy), 0).project(camera);
+  const cw = gl.drawingBufferWidth, chh = gl.drawingBufferHeight;
+  const cx = (v.x * 0.5 + 0.5) * cw, cy = (v.y * 0.5 + 0.5) * chh;
+  const pxPerUnit = cw / (2 * camState.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect) * S;
+  const w = Math.max(2, Math.round(hw * 2 * pxPerUnit)), h = Math.max(2, Math.round(hh * 2 * pxPerUnit));
+  const x0 = clampN(Math.round(cx - w / 2), 0, cw - 1), y0 = clampN(Math.round(cy - h / 2), 0, chh - 1);
+  const ww = Math.min(w, cw - x0), hh2 = Math.min(h, chh - y0);
+  if (ww <= 0 || hh2 <= 0) return 0;
+  const buf = new Uint8Array(ww * hh2 * 4);
+  gl.readPixels(x0, y0, ww, hh2, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let n = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    if (Math.abs(buf[i] - rgb[0]) < 85 && Math.abs(buf[i + 1] - rgb[1]) < 85 && Math.abs(buf[i + 2] - rgb[2]) < 85) n++;
+  }
+  return n;
+};
+
+window.__kb3dStats = { ready: false, unsupported: false, drawCalls: 0, triangles: 0, camDist: 0, fighterPx: 0 };
+let kbLastRender = 0;
+window.__kb3dDraw = function (snap) {
+  if (snap.viewW && (snap.viewW !== viewWpx || snap.viewH !== viewHpx)) window.__kb3dResize(snap.viewW, snap.viewH);
+  /* ソフトウェアGLでは30fpsに間引いてシミュレーション側の時間を守る（実機GPUは毎フレーム） */
+  if (window.__kb3dSoftwareGL && !window.__kbForceHiQ && snap.now - kbLastRender < 50) return;
+  kbLastRender = snap.now;
+  const now = snap.now;
+  const dt = camState.lastNow ? clampN((now - camState.lastNow) / 1000, 0.001, 0.1) : 0.016;
+  camState.lastNow = now;
+  const t = now / 1000;
+  const stageIdx = snap.G ? snap.G.stageIdx : snap.previewStage;
+  if (stageIdx !== stageIdxBuilt) buildStage(snap.stage, stageIdx);
+  /* 背景アニメ */
+  if (cloudMesh) cloudMesh.position.x = Math.sin(t * 0.03) * 1.6;
+  if (motePts) { motePts.rotation.y = t * 0.016; motePts.position.y = Math.sin(t * 0.5) * 0.25; }
+  for (const b of bgBob) b.o.position.y = b.base + Math.sin(t * b.sp + b.ph) * b.amp;
+  if (respawnDisc) {
+    respawnDisc.visible = !!(snap.G && snap.G.f.some(f => f.state === 'respawn'));
+    if (respawnDisc.visible) respawnDisc.rotation.y = t * 1.6;
+  }
+
+  const inMatch = !!snap.G && !snap.overlay;
+  /* ラインナップ（タイトル/セレクト背景） */
+  if (!inMatch) {
+    if (!lineup) {
+      lineup = snap.CHARS.map((c, i) => { const p = buildFighter(i, snap.CHARS); scene.add(p.root); return p; });
+    }
+    const main = snap.stage.plats[0];
+    lineup.forEach((p, i) => {
+      p.root.visible = true;
+      const lx = main.x + main.w * (0.14 + i * 0.18);
+      const fake = {
+        ci: i, ch: snap.CHARS[i], side: i % 2, x: lx, y: main.y, vx: 0, vy: 0, face: 1,
+        state: 'stand', grounded: true, t: 0, walkCycle: 0, landT: 0, charge: 0,
+        atkDef: null, atkKind: null, atkT: 0, invulnT: 0, shieldHP: 50, helpless: false,
+        dmgShakeT: 0, dmgShakeAmp: 0, hitT: 9, tumble: false, dodgeDur: 0.4, dodgeRollDir: 0
+      };
+      const sel = snap.overlay === 'select' && snap.selChar === i;
+      updateFighter(p, fake, snap, now + i * 370);
+      if (sel) p.root.position.y += Math.abs(Math.sin(t * 5)) * 0.22;
+      p.ring.visible = sel;
+      p.ring.material.color.set(0xffd76e);
+    });
+    fighters.forEach(p => { if (p) p.root.visible = false; });
+    markers.forEach(m => { m.sp.visible = false; });
+    indicators.forEach(m => { m.sp.visible = false; });
+  } else {
+    if (lineup) lineup.forEach(p => { p.root.visible = false; });
+    snap.G.f.forEach((f, i) => {
+      if (!fighters[i] || fighters[i].ci !== f.ci) {
+        if (fighters[i]) disposeFighter(fighters[i]);
+        fighters[i] = buildFighter(f.ci, snap.CHARS);
+        scene.add(fighters[i].root);
+      }
+      updateFighter(fighters[i], f, snap, now);
+    });
+    /* 頭上マーカー＋画面外インジケータ */
+    snap.G.f.forEach((f, i) => {
+      const mk = markers[i], ind = indicators[i];
+      if (f.state === 'dead' || f.state === 'respawn') { mk.sp.visible = false; ind.sp.visible = false; return; }
+      const label = 'P' + (f.side + 1) + ' ' + f.ch.name;
+      const mine = f.side === snap.mySide;
+      const key = label + '|' + mine;
+      if (mk.key !== key) {
+        if (mk.sp.material.map) mk.sp.material.map.dispose();
+        mk.sp.material.map = markerTexture(label, snap.sideColors[f.side], mine);
+        mk.sp.material.needsUpdate = true;
+        mk.key = key;
+      }
+      mk.sp.position.set(W2(f.x), H2(f.y - f.ch.h - 34), 0.4);
+      mk.sp.visible = true;
+      /* 画面外判定 */
+      const v = new THREE.Vector3(W2(f.x), H2(f.y - f.ch.h / 2), 0).project(camera);
+      const off = v.x < -0.96 || v.x > 0.96 || v.y < -0.94 || v.y > 0.94;
+      ind.sp.visible = off;
+      if (off) {
+        const pct = Math.floor(f.pct);
+        const ikey = f.side + '|' + pct;
+        if (ind.key !== ikey) {
+          if (ind.sp.material.map) ind.sp.material.map.dispose();
+          ind.sp.material.map = indicatorTexture(f.side, pct, snap.sideColors[f.side]);
+          ind.sp.material.needsUpdate = true;
+          ind.key = ikey;
+        }
+        const cx = clampN(v.x, -0.88, 0.88), cy = clampN(v.y, -0.82, 0.82);
+        const pos = new THREE.Vector3(cx, cy, 0.5).unproject(camera);
+        ind.sp.position.copy(pos);
+        const danger = Math.abs(v.x) > 1.25 || Math.abs(v.y) > 1.25;
+        ind.sp.scale.setScalar(danger ? 1.05 + Math.sin(t * 14) * 0.12 : 1.05);
+      }
+    });
+  }
+
+  /* FX */
+  const pools = { spark: [sparkPool, 0], smoke: [smokePool, 0], chip: [chipPool, 0], ring: [ringPool, 0], ringin: [ringPool, 0], flash: [flashPool, 0], arrow: [arrowPool, 0], text: [textPool, 0] };
+  let koFlashPower = 0;
+  for (const p of snap.FX) {
+    if (p.delay > 0) continue;
+    const slot = pools[p.kind];
+    if (!slot) continue;
+    const mesh = slot[0][slot[1]++];
+    if (!mesh) continue;
+    const k = Math.min(1, p.t / p.life);
+    const px = W2(p.x), py = H2(p.y);
+    mesh.visible = true;
+    if (p.kind === 'spark') {
+      mesh.position.set(px, py, 0.25);
+      mesh.rotation.z = -(p.rot || 0);
+      const s = p.size * S * (1 - k * 0.5);
+      mesh.scale.set(s * 1.9, s * 0.75, s * 0.75);
+      mesh.material.color.set(p.color);
+      mesh.material.opacity = 1 - k;
+    } else if (p.kind === 'smoke') {
+      mesh.position.set(px, py, 0.15);
+      const s = p.size * S * (0.7 + k * 0.9);
+      mesh.scale.set(s, s * 0.8, s * 0.8);
+      mesh.material.color.set(0xd8c4aa);
+      mesh.material.opacity = (1 - k) * 0.5;
+    } else if (p.kind === 'chip') {
+      mesh.position.set(px, py, 0.25);
+      mesh.rotation.set(p.rot || 0, (p.rot || 0) * 0.7, 0);
+      mesh.scale.setScalar(p.size * S);
+      mesh.material.color.set(p.color);
+      mesh.material.opacity = 1 - k;
+    } else if (p.kind === 'ring' || p.kind === 'ringin') {
+      mesh.position.set(px, py, 0.3);
+      const r = (p.kind === 'ring' ? (p.size + k * 46) : (p.size * (1 - k) + 8)) * S;
+      mesh.scale.set(r, r, 1);
+      mesh.material.color.set(0xffe6aa);
+      mesh.material.opacity = (1 - k) * 0.9;
+    } else if (p.kind === 'flash') {
+      mesh.position.set(px, py, 0.35);
+      mesh.scale.setScalar(p.size * S * (0.5 + k * 0.7));
+      mesh.material.color.set(0xfffbe8);
+      mesh.material.opacity = (1 - k) * 0.95;
+      koFlashPower = Math.max(koFlashPower, 1 - k);
+      koLight.position.set(px, py, 2.5);
+    } else if (p.kind === 'arrow') {
+      mesh.position.set(px, py, 0.4);
+      mesh.rotation.z = Math.atan2(-p.dy, p.dx);
+      mesh.scale.setScalar(p.size * S);
+      mesh.children.forEach(c => { c.material.opacity = (1 - k) * 0.95; });
+    } else if (p.kind === 'text') {
+      mesh.position.set(px, py + k * 0.68, 0.6);
+      mesh.material.map = textTexture(p.text, p.color);
+      mesh.material.opacity = 1 - k * k;
+      const w = p.size * S * 3.4;
+      mesh.scale.set(w, w * 0.3125, 1);
+    }
+  }
+  for (const key in pools) {
+    const [arr, used] = pools[key];
+    for (let i = used; i < arr.length; i++) arr[i].visible = false;
+  }
+  koLight.intensity = koFlashPower * 60;
+  /* 残像 */
+  let ti = 0;
+  for (const tr of snap.Juice.trails) {
+    const mesh = trailPool[ti++];
+    if (!mesh) break;
+    mesh.visible = true;
+    mesh.position.set(W2(tr.x), H2(tr.y - tr.h / 2), -0.12);
+    mesh.scale.set(tr.w * S * 0.52, tr.h * S * 0.52, tr.w * S * 0.4);
+    mesh.material.color.set(tr.color);
+    mesh.material.opacity = 0.30 * (tr.t / tr.life);
+  }
+  for (let i = ti; i < trailPool.length; i++) trailPool[i].visible = false;
+  /* 飛び道具 */
+  const projList = snap.projectiles || [];
+  projPool.forEach((slot, i) => {
+    const p = projList[i];
+    slot.g.visible = !!p;
+    if (!p) { slot.trail.length = 0; return; }
+    const px = Array.isArray(p) ? p[0] : p.x, py = Array.isArray(p) ? p[1] : p.y;
+    const col = Array.isArray(p) ? p[2] : p.def.color;
+    const sz = (Array.isArray(p) ? 8 : p.def.size) * S;
+    slot.g.position.set(W2(px), H2(py), 0.2);
+    slot.core.scale.setScalar(sz);
+    slot.core.material.color.set(col);
+    slot.core.rotation.y = t * 9; slot.core.rotation.x = t * 5;
+    slot.glow.material.color.set(col);
+    slot.glow.scale.setScalar(sz * 5.2);
+  });
+
+  const dist = updateCamera(snap, now, dt);
+  renderer.render(scene, camera);
+  if (!window.__kb3dStats.ready && kbNote) kbNote.classList.remove('show');
+  window.__kb3dStats.ready = true;
+  window.__kb3dStats.drawCalls = renderer.info.render.calls;
+  window.__kb3dStats.triangles = renderer.info.render.triangles;
+  window.__kb3dStats.camDist = Math.round(camState.dist * 10) / 10;
+  const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  window.__kb3dStats.fighterPx = Math.round((58 * S) / (2 * camState.dist * tanH) * viewHpx);
+};
+}
+}
+</script>
+
 <script>window.PW_GAME = 'knockback'; window.PW_JOIN_CFG = { openers: [{ click: '#onlineBtn' }], input: '#joinCode', joinBtn: '#joinBtn', hostBtn: '#hostBtn' };</script>
 <script src="friends.js"></script>
 </body>
