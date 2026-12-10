@@ -772,7 +772,7 @@ body{background:
 <style>
 /* ===== プレイ画面UI（2026-12-10 本家実測へ作り直し）=====
    Design Read: 譜面の読みやすさ絶対優先・完全マット。暗色ベタのレーン帯を
-   レーン高の約42%ある平坦なドン／カッ（ベタ塗り＋白縁＋黒輪郭＋黒線画の顔）が駆け、
+   直径31pxの平坦なドン／カッ（ベタ塗り＋白縁＋黒輪郭＋黒線画の顔）が駆け、
    判定・魂・コンボが視線を動かさず読める演奏画面。背景・装飾は減光して脇役に。
    署名要素は平面二重円の判定枠◎と顔つきノーツ。判定文字・数字・固定語だけ
    M PLUS Rounded 1c ExtraBold のサブセット（6,540B、data URI）を自己ホストし、
@@ -2557,6 +2557,7 @@ var popups = [], drumPulse = { don: 0, katsu: 0 }, particles = [];
 var comboShown = 0, comboPopT = 0; /* コンボ大表示の弾みアニメ用 */
 var drumWaves = []; /* 大太鼓を叩いた時の波紋（上限つき） */
 var zoneFlash = { don: 0, katsu: 0 }, hitFx = [], bursts = [];
+var flyNotes = [], gaugeFlyRect = null; /* 叩けたノーツが魂ゲージへ飛ぶ演出（固定プール） */
 var lastHitType = null; /* 直近の打撃種別（テスト検証用） */
 var CW = 0, CH = 0, DPR = 1;
 var dprCap = 2; /* 裏解像度の上限。端末が DPR 2 のバッファを保持できない状態が
@@ -4686,7 +4687,7 @@ function startSong() {
   judgeDts = [];
   lastHitType = null;
   vocalHits = 0;
-  popups = []; hitFx = []; bursts = []; drumWaves = []; comboShown = 0; particles = initParticles(curSong.theme);
+  popups = []; hitFx = []; bursts = []; flyNotes = []; drumWaves = []; comboShown = 0; particles = initParticles(curSong.theme);
   mascotHopT = mascotSadT = mascotJoyT = -1e9; /* マスコットのリアクション状態も曲ごとにリセット */
   playing = true;
   wrapEl.classList.add('playing');
@@ -4790,7 +4791,7 @@ function stopSong(toMenu) {
   if (toMenu) { wrapEl.classList.remove('ingame'); unlockStageSize(); $('resultPanel').classList.add('hidden'); resetStage(); }
 }
 function resetStage() {
-  chart = []; popups = []; score = 0; combo = 0; gauge = 0;
+  chart = []; popups = []; hitFx = []; bursts = []; flyNotes = []; score = 0; combo = 0; gauge = 0;
   counts = { good: 0, ok: 0, bad: 0 };
   $('hudSong').textContent = '';
   $('vsRow').classList.add('hidden');
@@ -5062,7 +5063,7 @@ function applyJudge(nt, res) {
     counts[res]++;
     gauge = clamp(gauge + gaugeDelta(res, chart.length), 0, 100);
     spawnPopup(nt, res);
-    spawnHitFx(nt);
+    spawnHitFx(nt, res);
     /* マスコット「にゃん太」のリアクション（updateMascotAnim が拾う） */
     mascotHopT = performance.now();
     if (combo > 0 && combo % 50 === 0) mascotJoyT = mascotHopT; /* 50コンボごとの喜びモーション */
@@ -5161,14 +5162,54 @@ function spawnPopup(nt, res) {
   popups.push({ txt: res === 'good' ? '良' : (res === 'ok' ? '可' : '不可'), col: res === 'good' ? '#ffb03a' : (res === 'ok' ? '#ffffff' : '#9db8d8'), t0: performance.now(), res: res });
   if (popups.length > 8) popups.shift();
 }
-function spawnHitFx(nt) {
+/* 魂ゲージの現在充填位置を Canvas 座標へ写す。DOM の rect 読みは
+   寸法変化時と2秒ごとの更新だけに抑え、ヒットごとのレイアウト計測を避ける。
+   ゲージ自体は Canvas の上にあるため終点 y は負になり、飛翔ノーツは
+   上端を抜ける直前に縮小・フェードして消える */
+function gaugeFlyTarget(nowMs) {
+  var key = CW + 'x' + CH;
+  if (!gaugeFlyRect || gaugeFlyRect.key !== key || nowMs - gaugeFlyRect.at > 2000) {
+    try {
+      var gw = $('gaugeWrap'), sw = $('stageWrap');
+      if (gw && sw) {
+        var gr = gw.getBoundingClientRect(), sr = sw.getBoundingClientRect();
+        if (gr.width > 0 && sr.width > 0) {
+          gaugeFlyRect = {
+            key: key, at: nowMs,
+            left: gr.left - sr.left, width: gr.width,
+            y: gr.top + gr.height / 2 - sr.top
+          };
+        }
+      }
+    } catch (e) { /* 取得できなければ下の既定位置を使う */ }
+  }
+  if (!gaugeFlyRect) return { x: CW * 0.45, y: -14 };
+  return {
+    x: clamp(gaugeFlyRect.left + gaugeFlyRect.width * clamp(gauge, 0, 100) / 100, 18, Math.max(18, CW - 18)),
+    y: gaugeFlyRect.y
+  };
+}
+function spawnHitFx(nt, res) {
   var lg = laneGeom();
-  hitFx.push({ x: lg.judgeX, y: lg.y, t0: performance.now(), col: nt.type === 'don' ? '229,56,26' : '75,204,190' });
+  var nowMs = performance.now();
+  hitFx.push({ x: lg.judgeX, y: lg.y, t0: nowMs, col: nt.type === 'don' ? '229,56,26' : '75,204,190' });
   if (hitFx.length > 6) hitFx.shift();
+  /* 本家再現：良／可で叩けたノーツだけが判定枠から魂ゲージへ飛ぶ。
+     不可では飛ばない。固定プール上限24で、描画は焼き込みスプライトのみ */
+  if (res === 'good' || res === 'ok') {
+    var target = gaugeFlyTarget(nowMs);
+    flyNotes.push({
+      don: nt.type === 'don', expr: noteExpr(), t0: nowMs,
+      x0: lg.judgeX, y0: lg.y, x1: target.x, y1: target.y,
+      cx: lg.judgeX + Math.max(18, (target.x - lg.judgeX) * 0.16),
+      cy: lg.y - (lg.y - target.y) * 0.68
+    });
+    if (flyNotes.length > 24) flyNotes.shift();
+  }
   var n = Math.max(3, Math.round(10 * fxScale())); /* v156: 自動軽量化中は破片の生成数を半減 */
   for (var i = 0; i < n; i++) {
     var a = Math.random() * 6.283, sp = 40 + Math.random() * 140;
-    bursts.push({ x: lg.judgeX, y: lg.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30, t0: performance.now(), life: 380 + Math.random() * 240, col: nt.type === 'don' ? '#e5381a' : '#4bccbe', r: 2 + Math.random() * 2.6, ang: a, star: i % 4 === 3 });
+    bursts.push({ x: lg.judgeX, y: lg.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30, t0: nowMs, life: 380 + Math.random() * 240, col: nt.type === 'don' ? '#e5381a' : '#4bccbe', r: 2 + Math.random() * 2.6, ang: a, star: i % 4 === 3 });
   }
   if (bursts.length > 72) bursts.splice(0, bursts.length - 72); /* 固定プール上限 */
 }
@@ -5420,7 +5461,7 @@ var glowSpriteCacheT = {};
    譜面の読みやすさ絶対優先・完全マット：ベタ塗り＋白縁＋黒輪郭のみ。
    ハイライト・光沢グラデーション・内影・ベベル・落ち影・ハロー・
    発光は全要素から除去した。本家実測の目標値:
-   ノーツ直径/レーン高≒0.42、判定枠外径≒ノーツ×1.3（二重円・平面）、
+   ノーツ直径31px・判定枠外径37px（本人の実機指定でv203以前の実寸へ復帰）、
    ドン#E5381A／カッ#4BCCBE、白縁≒直径8%・黒輪郭≒3.5%、顔は直径40%幅の
    黒線画、判定文字は判定枠真上・高さ画面高3.5〜5%。
    毎フレームは drawImage と scale/alpha のみ。shadowBlur・filter・
@@ -5429,11 +5470,11 @@ var glowSpriteCacheT = {};
    キャッシュは全て上限つき（無制限増殖禁止）。
    ============================================================ */
 var DISPLAY_FONT = "'TaikoDisplay','Hiragino Maru Gothic ProN','Hiragino Kaku Gothic ProN',sans-serif";
-/* ノーツ・判定枠の半径はレーン高から決める（固定pxだと縦横で比率が崩れる）。
-   レーン高そのものは変えない: laneGeom の judgeX/laneY と bigDrumGeom の
-   top/R（タップ境界）が連動するため、幾何は現行のまま直径だけを合わせる */
-function noteRadius(laneH) { return laneH * 0.21; }
-function judgeRadius(laneH) { return noteRadius(laneH) * 1.3; }
+/* ノーツ・判定枠の半径は v203 以前の固定実寸へ戻す（本人の実機指定）。
+   laneH 引数は呼び出し側との互換用に残すが、寸法には使わない。
+   レーン高・judgeX/laneY・bigDrumGeom の top/R（タップ境界）は不変 */
+function noteRadius(laneH) { return 15.5; }
+function judgeRadius(laneH) { return 18.5; }
 function judgeTextPx() { return Math.round(clamp((CH || 600) * 0.045, 20, 38)); }
 function comboDigitPx() { return (CH >= CW) ? 42 : 36; }
 var displayFontReady = false, displayFontTried = false;
@@ -5587,7 +5628,7 @@ function getShapeSprite(kind, col) {
   shapeSpriteCache[key] = sp;
   return sp;
 }
-/* 平面二重円の判定枠◎（通常／フィーバー）：外径はノーツ直径の約1.3倍。
+/* 平面二重円の判定枠◎（通常／フィーバー）：外径37px（v203以前の実寸）。
    ハロー・内側淡面・影・三角装飾なし。フィーバーは外円の色替えのみ */
 var frameSpriteCache = {};
 function getFrameSprite(state, laneH) {
@@ -5859,7 +5900,7 @@ function playuiStats() {
     fontReady: displayFontReady, state: lastPlayState,
     spritePx: px, spriteMB: Math.round(px * 4 / 1048576 * 100) / 100,
     mainPx: cv.width * cv.height, mainMB: Math.round(cv.width * cv.height * 4 / 1048576 * 100) / 100,
-    counts: counts, bursts: bursts.length, hitFx: hitFx.length, popups: popups.length
+    counts: counts, bursts: bursts.length, hitFx: hitFx.length, flyNotes: flyNotes.length, popups: popups.length
   };
 }
 function drawScene(t, dt) {
@@ -5983,6 +6024,32 @@ function drawScene(t, dt) {
     } else {
       ctx.fillStyle = b.col;
       ctx.beginPath(); ctx.arc(bx, by, b.r, 0, 6.29); ctx.fill();
+    }
+    ctx.restore();
+  }
+  /* 叩けたノーツの飛翔：判定枠から魂ゲージの現在充填位置へ、約500msの
+     二次ベジェ弧で飛び、直径31pxから約13pxへ縮小して上端付近で消える。
+     焼き込み済みマットスプライトの drawImage＋座標/スケール/alpha のみ */
+  var fw = 0, fj;
+  for (fj = 0; fj < flyNotes.length; fj++) { if (nowMs - flyNotes[fj].t0 < 500) flyNotes[fw++] = flyNotes[fj]; }
+  flyNotes.length = fw;
+  for (fj = 0; fj < flyNotes.length; fj++) {
+    var fn = flyNotes[fj];
+    var fk = (nowMs - fn.t0) / 500;
+    var fe = 1 - Math.pow(1 - fk, 2.2);
+    var fu = 1 - fe;
+    var fx = fu * fu * fn.x0 + 2 * fu * fe * fn.cx + fe * fe * fn.x1;
+    var fy = fu * fu * fn.y0 + 2 * fu * fe * fn.cy + fe * fe * fn.y1;
+    var fScale = fk < 0.12 ? 1 + fk / 0.12 * 0.08 : 1.08 - (fk - 0.12) / 0.88 * 0.66;
+    var fAlpha = fk < 0.72 ? 1 : 1 - (fk - 0.72) / 0.28;
+    var fnSp = getNoteSprite(fn.don, fn.expr, laneH);
+    ctx.save();
+    ctx.globalAlpha = fAlpha;
+    if (fnSp) {
+      var fSize = fnSp.size * fScale;
+      ctx.drawImage(fnSp.c, fx - fSize / 2, fy - fSize / 2, fSize, fSize);
+    } else {
+      paintNote(ctx, fx, fy, noteRadius(laneH) * fScale, fn.don, fn.expr);
     }
     ctx.restore();
   }
@@ -6247,7 +6314,7 @@ function drawBackdrop(theme, t, dt) {
 /* ノーツのスプライト：完全マット。単色ベタ＋白縁（直径の約8%）＋
    黒輪郭（約3.5%）＋小さな黒線画の顔（目と口のみ）。ハイライト・
    球面グラデーション・内影・顔面グラデーション・落ち影・ハロー・
-   ノーツ内文字は全て除去した。直径はレーン高の0.42（本家実測0.41〜0.44）。
+   ノーツ内文字は全て除去した。直径は31px固定（v203以前の実寸）。
    表情3種×2色×半径バケットで焼いて使い回す。作れない環境では
    null → 同じ絵の平坦ベクタ描画に落ちる */
 var noteSprites = {};
