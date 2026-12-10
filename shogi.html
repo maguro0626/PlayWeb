@@ -525,6 +525,249 @@ html,body{overscroll-behavior:none;}
   .pwf-gamebar{position:fixed;left:8px;bottom:8px;z-index:40;margin:0;max-width:300px}
 }
 </style>
+<style>
+/* ===== 将棋UI質感刷新（対局室） =====
+   Design Read: 静かな対局室。榧盤と黄楊駒が主役、周囲は墨と和紙で退く。
+   署名要素は盤面そのもの（木目・駒の陰影・座標）。ガラス/SaaSカードは使わない。 */
+:root{
+  --washi:#f4ecd9; --washi-2:#ece0c4; --sumi:#241a10; --sumi-2:#4a3a26;
+  --shu:#a62b1f; --ai:#33566b; --kaya:#e6bd76; --ink-line:rgba(36,26,16,.55);
+}
+html,body{
+  background:
+    radial-gradient(900px 520px at 50% 34%, rgba(230,189,118,.20) 0%, transparent 62%),
+    repeating-linear-gradient(93deg, rgba(244,236,217,.018) 0 1px, transparent 1px 5px),
+    linear-gradient(180deg,#2e2114 0%,#211710 46%,#150e07 100%);
+  color:var(--washi);
+}
+.glass-header{
+  background:transparent; backdrop-filter:none; -webkit-backdrop-filter:none;
+  border-bottom:1px solid rgba(244,236,217,.14); height:50px; padding:0 12px;
+}
+#status-text{
+  font-family:'Noto Serif JP','Hiragino Mincho ProN',serif;
+  font-size:14px; font-weight:700; letter-spacing:.22em; color:var(--washi);
+  text-transform:none; text-indent:.22em;
+}
+#status-text.check{ color:#ff8a75; }
+.head-btn{ color:var(--washi); border:1px solid rgba(244,236,217,.28); border-radius:999px; min-width:44px; min-height:40px; justify-content:center; }
+.head-btn:hover{ background:rgba(244,236,217,.10); color:#fff; }
+
+/* モード/セグメント: 墨の溝に和紙の札 */
+.seg{ background:rgba(10,6,2,.55); border:1px solid rgba(244,236,217,.16); border-radius:10px; padding:3px; gap:3px; }
+.seg button{ color:rgba(244,236,217,.66); border-radius:7px; font-size:12.5px; min-height:40px; padding:8px 13px; letter-spacing:.04em; }
+.seg button.active{ background:var(--washi); color:var(--sumi); box-shadow:0 2px 8px rgba(0,0,0,.45), inset 0 -2px 0 var(--shu); }
+.mode-bar .seg button{ min-height:44px; font-size:13px; }
+
+/* 対局者札: 和紙、手番は朱の縁 */
+.score-grid{ gap:8px; padding:8px 10px 0; }
+.score-card{
+  background:linear-gradient(165deg,var(--washi) 0%,var(--washi-2) 100%);
+  color:var(--sumi); border:1.5px solid rgba(36,26,16,.35); border-radius:10px;
+  padding:8px 10px; gap:6px; box-shadow:0 4px 14px rgba(0,0,0,.35);
+  position:relative; transition:border-color .25s, box-shadow .25s, opacity .25s;
+}
+.score-card.dim{ opacity:.62; }
+.score-card.active-turn{
+  border-color:var(--shu); transform:none; background:linear-gradient(165deg,#faf3e0,#f0e2c2);
+  box-shadow:0 0 0 1.5px var(--shu), 0 8px 20px rgba(0,0,0,.45);
+}
+.score-card.active-turn::after{
+  content:'手番'; position:absolute; top:-9px; right:10px;
+  background:var(--shu); color:#fff7e8; font-size:10px; font-weight:900; letter-spacing:.18em;
+  padding:2px 8px 2px 10px; border-radius:3px; box-shadow:0 2px 6px rgba(0,0,0,.4);
+}
+.score-label{ font-size:11.5px; letter-spacing:.06em; color:var(--sumi-2); text-transform:none; font-weight:800; }
+.move-count{ font-family:'Noto Serif JP',serif; font-size:20px; color:var(--sumi); }
+.move-count small{ font-size:10px; color:var(--sumi-2); }
+.komadai{
+  min-height:42px; padding:4px 6px; border-radius:6px;
+  background:
+    repeating-linear-gradient(91deg, rgba(60,36,8,.14) 0 2px, transparent 2px 8px),
+    linear-gradient(155deg,#b98a48,#9a6c2e 60%,#7d551f);
+  box-shadow:inset 0 3px 8px rgba(40,22,2,.55), inset 0 -1px 0 rgba(255,240,200,.35);
+}
+.komadai:empty::after{ content:'持ち駒なし'; font-size:10.5px; color:rgba(255,244,214,.75); }
+.hand-count{ background:var(--shu); min-width:17px; height:17px; font-size:10px; top:-4px; right:-6px; }
+.hand-piece.clickable:hover{ filter:drop-shadow(0 0 0 transparent) drop-shadow(0 4px 5px rgba(0,0,0,.5)); transform:translateY(-3px); }
+.hand-piece.selected-drop{ filter:drop-shadow(0 0 7px rgba(255,120,60,.95)) drop-shadow(0 4px 5px rgba(0,0,0,.5)); transform:translateY(-4px) scale(1.08); }
+body.view-flipped .hand-piece.npc.selected-drop{ transform:translateY(-4px) scale(1.08); }
+body.view-flipped .hand-piece.npc.clickable:hover{ transform:translateY(-3px); }
+
+/* 形勢: 細い墨の帯に朱 */
+#eval-wrap{ padding:7px 14px 0; }
+.eval-side{ font-size:10.5px; color:rgba(244,236,217,.72); letter-spacing:.04em; }
+#eval-bar{ height:7px; background:rgba(244,236,217,.20); box-shadow:inset 0 1px 3px rgba(0,0,0,.6); }
+#eval-fill{ background:linear-gradient(90deg,#c8452f,var(--shu)); }
+#eval-label{ font-size:11.5px; color:var(--washi); font-family:'Noto Serif JP',serif; letter-spacing:.08em; }
+
+/* 盤: 署名要素。榧の木目と厚み */
+#board-wrapper{ padding:4px; }
+#board-frame{
+  padding:18px 18px 8px 8px; border-radius:8px;
+  background:
+    repeating-linear-gradient(89deg, rgba(0,0,0,.13) 0 2px, transparent 2px 10px),
+    repeating-linear-gradient(179deg, rgba(255,224,150,.06) 0 3px, transparent 3px 14px),
+    linear-gradient(152deg,#7a4e16 0%,#5c390b 55%,#402605 100%);
+  box-shadow:0 30px 60px rgba(0,0,0,.65), 0 4px 0 #2c1a03, inset 0 1px 0 rgba(255,226,160,.45), inset 0 -3px 8px rgba(0,0,0,.55);
+}
+.coord-label{ color:rgba(255,238,196,.92); font-size:11px; }
+#shogi-board{ gap:1px; background:#4a2c08; border:2px solid #241503; border-radius:2px; box-shadow:inset 0 0 34px rgba(90,50,5,.35); }
+.cell{
+  background:
+    repeating-linear-gradient(94deg, rgba(146,94,32,.07) 0 2px, transparent 2px 7px),
+    linear-gradient(148deg,#f0cd8a 0%,#e4b96e 55%,#d8a856 100%);
+  box-shadow:inset 0 0 9px rgba(120,72,10,.14);
+}
+.cell.valid-move{ background:linear-gradient(148deg,#f0cd8a,#e4b96e 55%,#d8a856); }
+.cell.valid-capture{ background:linear-gradient(148deg,#f2c184,#e3ac60 55%,#d2984c); }
+.cell.last-from{ background:linear-gradient(148deg,#f7dc9e,#eec677 55%,#e0b25c); }
+.cell.last-to{
+  background:linear-gradient(148deg,#f7dc9e,#eec677 55%,#e0b25c);
+  box-shadow:inset 0 0 0 2.5px rgba(166,43,31,.85);
+}
+.cell.king-check,.cell.in-check-king{ background:linear-gradient(148deg,#f4b08c,#e88a5e 55%,#d96a3e); }
+.valid-hint{
+  width:34%; height:34%;
+  background:rgba(51,86,107,.82);
+  box-shadow:0 0 0 2.5px rgba(255,250,235,.75), 0 2px 6px rgba(40,25,2,.35);
+}
+.capture-ring{
+  inset:4%; border:3.5px solid rgba(166,43,31,.92); border-radius:50%;
+  box-shadow:0 0 0 2px rgba(255,250,235,.65), inset 0 0 12px rgba(166,43,31,.28);
+}
+.board-dot{ background:rgba(58,32,2,.85); width:7px; height:7px; }
+
+/* 駒: 黄楊の面と漆文字。選択中は持ち上がる */
+.piece-wrap,.hand-piece,.mini-piece,.promo-piece,.mini-board .mb-piece{
+  background:linear-gradient(168deg,#fff6d8 0%,#f7e3a1 30%,#ecc96e 68%,#d9ae4a 100%);
+}
+.piece-wrap{ width:88%; height:88%; transition:filter .15s, transform .15s cubic-bezier(.22,1,.36,1); }
+.piece-wrap.player{ filter:drop-shadow(0 2px 3px rgba(50,28,2,.5)); }
+.piece-wrap.npc{ filter:drop-shadow(0 2px 3px rgba(50,28,2,.55)); }
+.piece-kanji{ color:#201304; text-shadow:none; letter-spacing:-.04em; }
+.piece-kanji.promoted{ color:var(--shu); }
+.piece-wrap.selected{
+  transform:translateY(-4px) scale(1.07);
+  filter:drop-shadow(0 0 6px rgba(255,140,50,.95)) drop-shadow(0 7px 7px rgba(40,20,0,.55));
+  z-index:5;
+}
+.piece-wrap.npc.selected{
+  transform:rotate(180deg) translateY(-4px) scale(1.07);
+  filter:drop-shadow(0 0 6px rgba(255,140,50,.95)) drop-shadow(0 7px 7px rgba(40,20,0,.55));
+}
+#shogi-board.flipped .piece-wrap.npc.selected{ transform:translateY(-4px) scale(1.07); }
+#shogi-board.flipped .piece-wrap.player.selected{ transform:rotate(180deg) translateY(-4px) scale(1.07); }
+.last-move-marker{ width:11%; height:11%; background:var(--shu); box-shadow:0 0 0 2px rgba(255,250,235,.8); top:auto; bottom:5%; left:auto; right:5%; transform:none; animation:none; }
+
+/* 操作札 */
+.controls{ padding:0 10px 10px; }
+.controls-card{
+  background:linear-gradient(170deg,var(--washi),var(--washi-2));
+  backdrop-filter:none; -webkit-backdrop-filter:none;
+  border:1.5px solid rgba(36,26,16,.4); border-radius:12px;
+  box-shadow:0 10px 26px rgba(0,0,0,.45); padding:10px 12px; gap:8px; color:var(--sumi);
+}
+.ctl-label{ font-family:'Noto Serif JP',serif; font-size:11.5px; letter-spacing:.14em; color:var(--sumi-2); text-transform:none; }
+.controls-card .seg{ background:rgba(36,26,16,.12); border-color:rgba(36,26,16,.18); }
+.controls-card .seg button{ color:var(--sumi-2); min-height:40px; }
+.controls-card .seg button.active{ background:var(--sumi); color:var(--washi); box-shadow:inset 0 -2px 0 var(--shu); }
+#kifu-latest{ font-family:'Noto Serif JP',serif; font-size:13.5px; color:var(--sumi); }
+.btn{ border-radius:9px; }
+.btn-dark{ background:var(--sumi); color:var(--washi); padding:12px 18px; font-size:13.5px; min-height:46px; box-shadow:0 5px 14px rgba(20,12,2,.4), inset 0 -2px 0 var(--shu); }
+.btn-ghost{ background:transparent; border:1.5px solid rgba(36,26,16,.45); color:var(--sumi); padding:12px 14px; font-size:13px; min-height:46px; }
+.btn-ghost.danger{ color:var(--shu); border-color:rgba(166,43,31,.6); background:rgba(166,43,31,.06); }
+.btn-mini{ background:transparent; border:1.5px solid rgba(36,26,16,.4); color:var(--sumi); padding:8px 12px; font-size:12px; min-height:40px; border-radius:8px; }
+.btn:active,.seg button:active{ transform:scale(.96); }
+
+/* オンライン札 */
+.online-card{
+  background:linear-gradient(170deg,var(--washi),var(--washi-2)); backdrop-filter:none; -webkit-backdrop-filter:none;
+  border:1.5px solid rgba(36,26,16,.4); border-radius:12px; color:var(--sumi);
+  box-shadow:0 10px 26px rgba(0,0,0,.45);
+}
+#join-code{ border:1.5px solid rgba(36,26,16,.45); background:#fffaf0; border-radius:8px; font-size:16px; min-height:46px; }
+.online-note{ font-size:11px; color:var(--sumi-2); }
+#online-info{ color:var(--sumi); font-size:12.5px; }
+.online-code-label{ font-size:10.5px; color:var(--sumi-2); letter-spacing:.1em; }
+#online-code{ font-family:'Noto Serif JP',serif; color:var(--sumi); }
+
+/* モーダル: 和紙の札。詰みスタンプが署名 */
+.modal-overlay{ background:rgba(12,7,2,.66); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); }
+.modal-card{
+  background:linear-gradient(168deg,#faf3e0,var(--washi-2)); border:1.5px solid rgba(36,26,16,.45);
+  border-radius:14px; color:var(--sumi); box-shadow:0 28px 64px rgba(0,0,0,.6); padding:24px 20px;
+}
+.modal-card h2{ font-family:'Noto Serif JP',serif; font-size:23px; letter-spacing:.06em; }
+.modal-card .sub{ color:var(--sumi-2); font-size:12px; letter-spacing:.06em; text-transform:none; }
+.kifu-list{ background:rgba(255,250,238,.65); border:1px solid rgba(36,26,16,.25); border-radius:8px; }
+.kifu-row{ font-family:'Noto Serif JP',serif; }
+.promo-choice{ background:#fffaf0; border:1.5px solid rgba(36,26,16,.35); border-radius:12px; min-height:44px; }
+.promo-choice:hover{ border-color:var(--shu); box-shadow:0 10px 22px rgba(60,35,5,.25); }
+.promo-choice .pc-info{ font-size:11px; color:var(--sumi-2); }
+.move-card{ background:#fffaf0; border:1.5px solid rgba(36,26,16,.3); border-radius:10px; }
+.move-card .mc-desc{ font-size:11.5px; color:var(--sumi-2); }
+.big-banner{ color:var(--shu); text-shadow:0 2px 0 rgba(250,243,224,.85), 0 8px 26px rgba(0,0,0,.45); }
+
+/* 盤面最大化: 周囲を詰めて初期画面でも盤を小さくしない */
+.glass-header{ height:46px; }
+.mode-bar{ padding-top:7px; }
+.mode-bar .seg button{ min-height:42px; }
+.score-grid{ padding-top:7px; }
+.score-card{ padding:6px 10px; gap:4px; }
+.komadai{ min-height:37px; }
+#eval-wrap{ padding-top:5px; }
+.controls-card{ padding:8px 12px; gap:6px; }
+.controls-card .seg button{ min-height:38px; }
+.btn-dark,.btn-ghost{ min-height:44px; padding-top:10px; padding-bottom:10px; }
+.btn-mini{ min-height:38px; }
+@media(max-height:760px){
+  .glass-header{ height:46px; }
+  .score-card{ padding:6px 9px; }
+  .komadai{ min-height:36px; }
+  .controls-card{ padding:8px 10px; gap:6px; }
+  .btn-dark,.btn-ghost{ min-height:42px; padding-top:9px; padding-bottom:9px; }
+  .mode-bar .seg button{ min-height:40px; }
+}
+@media(max-height:680px){
+  .glass-header{ height:42px; }
+  #board-frame{ padding:16px 16px 7px 7px; }
+  .komadai{ min-height:30px; }
+  .btn-dark,.btn-ghost{ min-height:40px; padding-top:7px; padding-bottom:7px; }
+  .controls-card .seg button{ min-height:36px; }
+  .btn-mini{ min-height:36px; }
+}
+@media (orientation:landscape) and (min-width:700px){
+  .score-grid{ align-content:start; }
+  .score-card{ flex:none; }
+}
+@media (orientation:landscape) and (min-width:700px) and (max-height:500px){
+  .komadai{ flex:none; height:36px; }
+  .mode-bar .seg button{ min-height:30px; }
+  .btn-dark,.btn-ghost{ min-height:34px; }
+  .score-card{ padding:4px 9px; gap:2px; }
+  .mini-piece{ width:18px; height:18px; }
+  .controls-card{ gap:4px; padding:6px 10px; }
+  .mode-bar{ padding-top:4px; }
+  .mode-bar .seg button{ min-height:30px; padding-top:4px; padding-bottom:4px; }
+  .score-grid{ padding-top:4px; gap:5px; }
+  .score-card{ padding:4px 9px; gap:2px; }
+  .score-card.active-turn::after{ top:3px; right:6px; }
+  .komadai{ min-height:32px; padding:1px 5px; }
+  .hand-piece{ width:30px !important; height:30px !important; font-size:13px !important; padding-top:3px; }
+  .mini-piece{ width:18px; height:18px; }
+  .move-count{ font-size:16px; }
+  .controls{ padding-bottom:5px; }
+  .controls-card{ padding:6px 10px; gap:4px; }
+  .btn-dark,.btn-ghost{ min-height:34px; padding-top:6px; padding-bottom:6px; }
+  .btn-mini{ min-height:34px; }
+  .controls-card .seg button{ min-height:34px; }
+}
+@media (prefers-reduced-motion: reduce){
+  .valid-hint,.capture-ring{ animation:none; }
+  .piece-wrap{ transition:none; }
+}
+</style>
 </head>
 <body>
 
@@ -2754,7 +2997,7 @@ function renderHandMinis(){
     const hand=captured[owner];if(!hand.length){el.innerHTML='';return;}
     const counts={};hand.forEach(t=>counts[t]=(counts[t]||0)+1);
     const main=document.querySelector('main');
-    const handSz=Math.max(24,Math.min(38,Math.floor(main.clientWidth/15)));
+    const handSz=Math.max(30,Math.min(42,Math.floor(main.clientWidth/12)));
     const canClick=canControl(owner)&&turn===owner&&!isAnimating&&gameActive;
     el.innerHTML=Object.entries(counts).map(([type,cnt])=>{
       const isSel=selected&&selected.drop===type&&selected.owner===owner;
