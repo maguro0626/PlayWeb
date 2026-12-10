@@ -528,6 +528,256 @@ html,body{overscroll-behavior:none;}
   .wrap.playing .scoreBox .mini{width:40px;margin-top:0}
 }
 </style>
+<style>
+/* ===== UI刷新（選曲・リザルト等の周辺UIのみ） =====
+   Design Read:「星空のライブ会場の選曲ロビー——曲ジャケットの壁が主役、
+   選択中の曲はスポットライトの金縁で光り、難易度とスタートは舞台袖の
+   操作盤として静かに規律正しく」。Operate（選曲）／Experience（リザルト）。
+   署名要素は選択中曲カードのスポットライト1点のみ。
+   判定・同期・譜面・セーブ・マルチ・入力、レーン／判定ラインの形、
+   プレイ中HUDには一切触れない（CSS追加のみ、JS無変更）。
+   トークン: 夜空 --sr-night:#0a0618 / 星雲面 --sr-nebula:#1d1438 /
+   星の金 --sr-gold:#ffc93c / 主アクセント --sr-pink:#ff5d8f /
+   補助 --sr-cyan:#3fd6ff / 本文 --sr-txt:#fdfaff / 副文 --sr-sub:#c9bdf0 */
+:root{--sr-night:#0a0618;--sr-nebula:#1d1438;--sr-nebula2:#251a47;--sr-gold:#ffc93c;--sr-pink:#ff5d8f;--sr-cyan:#3fd6ff;--sr-txt:#fdfaff;--sr-sub:#c9bdf0;--sr-line:rgba(201,189,240,.28)}
+body{background:
+  radial-gradient(circle,rgba(255,255,255,.85) 1px,transparent 1.6px) 12px 18px/120px 120px,
+  radial-gradient(circle,rgba(255,217,77,.7) 1px,transparent 1.6px) 64px 74px/170px 170px,
+  radial-gradient(circle,rgba(63,214,255,.55) 1px,transparent 1.5px) 38px 108px/210px 210px,
+  radial-gradient(120% 90% at 50% 0%,#241452 0%,#0a0618 55%,#05030f 100%)}
+.wrap{gap:7px}
+.ttl{font-size:22px}
+.ttl small{font-size:9.5px;color:var(--sr-sub)}
+/* 選曲時のミュートは右上の浮動ボタンへ（下段の死に面積を曲一覧へ返す） */
+.wrap:not(.playing) #ctrlRow{position:absolute;top:6px;right:12px;z-index:30}
+.wrap:not(.playing) .ttl{padding-right:56px;padding-left:56px}
+.iconBtn{background:var(--sr-nebula);border:1.5px solid var(--sr-line);border-radius:14px}
+.iconBtn:active{transform:scale(.94)}
+/* モード・難易度などの操作盤はソリッドな星雲面に統一（ガラス・均一グラデ廃止） */
+#modeSeg,#diffSeg{background:var(--sr-nebula);border:1.5px solid var(--sr-line);padding:4px;gap:4px}
+#modeSeg button{min-height:48px;font-size:15px;color:var(--sr-sub)}
+#modeSeg button.on{background:linear-gradient(92deg,var(--sr-pink),#7c5cff);color:#fff;box-shadow:0 3px 14px rgba(255,93,143,.45)}
+#infoRow{gap:8px}
+#ratingInfo{color:var(--sr-sub);font-size:12px}
+#dailyBanner{min-height:40px;background:linear-gradient(92deg,rgba(255,201,60,.24),rgba(255,93,143,.16));border:1.5px solid rgba(255,201,60,.65);border-radius:14px;font-size:12.5px;padding:8px 12px}
+#genreTabs{gap:7px;padding:2px 1px 5px}
+#genreTabs button{min-height:44px;background:var(--sr-nebula);border:1.5px solid var(--sr-line);color:var(--sr-sub);padding:6px 16px;line-height:1.25}
+#genreTabs button.on{background:linear-gradient(92deg,var(--sr-pink),#7c5cff);border-color:rgba(255,255,255,.4);color:#fff}
+#filterSeg{gap:6px;margin-top:6px}
+#filterSeg button{min-height:40px;background:rgba(29,20,56,.72);border:1.5px solid var(--sr-line);color:var(--sr-sub);padding:5px 13px;font-size:12.5px;line-height:1.25}
+#filterSeg button.on{background:var(--sr-gold);color:#2a1500;border-color:#ffe08a}
+/* 曲タイル：静かな星雲面、選択中だけ金縁で浮く。曲名は読める大きさに */
+.songGrid{gap:8px;margin-top:6px;padding:3px 2px}
+.songTile{flex-basis:78px;background:var(--sr-nebula);border:2px solid rgba(201,189,240,.18);border-radius:15px;padding:5px 5px 6px}
+.songTile.on{border-color:var(--sr-gold);background:var(--sr-nebula2);box-shadow:0 0 0 1px rgba(255,201,60,.55),0 6px 18px rgba(255,201,60,.22);transform:translateY(-2px)}
+.songTile .jacket{height:54px;border-radius:11px;font-size:28px}
+.songTile .tNm{font-size:11px;margin-top:4px;line-height:1.3}
+.songTile .tRk{font-size:10.5px;min-height:13px;line-height:1.25}
+/* 署名要素：選択中曲のスポットライトカード */
+#songDetail{position:relative;background:
+  radial-gradient(90% 130% at 18% -30%,rgba(255,217,77,.30),transparent 55%),
+  radial-gradient(circle,rgba(255,255,255,.75) 1px,transparent 1.5px) 26px 10px/92px 92px,
+  linear-gradient(180deg,#2a1d52,#1d1438);
+  border:2px solid var(--sr-gold);border-radius:18px;padding:10px 12px;gap:6px;
+  box-shadow:0 0 0 1px rgba(255,201,60,.35),0 10px 28px rgba(0,0,0,.45),0 0 34px rgba(255,201,60,.16)}
+#songDetail .dTitle{font-size:20px}
+#songDetail .dArtist{font-size:13px}
+#songDetail .dMeta{font-size:11.5px;color:var(--sr-sub)}
+#songDetail .dDesc{font-size:11.5px;color:var(--sr-sub)}
+#songDetail .dCredit{font-size:9px;line-height:1.45;color:rgba(201,189,240,.85);padding-top:5px}
+#favBtn{min-width:48px;min-height:48px;background:rgba(10,6,24,.45);border:1.5px solid var(--sr-line)}
+/* 難易度は色で判別（EASY緑／NORMAL金／HARD紅）。表記は不変 */
+#diffSeg{margin-top:7px}
+#diffSeg button{min-height:48px;font-size:15px;letter-spacing:.04em;padding:4px;line-height:1.25}
+#diffSeg button[data-d="easy"]{color:#6ee7b7}
+#diffSeg button[data-d="normal"]{color:#ffd94d}
+#diffSeg button[data-d="hard"]{color:#fda4af}
+#diffSeg button[data-d="easy"].on{background:linear-gradient(92deg,#10b981,#34d399);color:#04241a;box-shadow:0 3px 14px rgba(52,211,153,.45)}
+#diffSeg button[data-d="normal"].on{background:linear-gradient(92deg,var(--sr-gold),#ff9d5c);color:#2a1500;box-shadow:0 3px 14px rgba(255,201,60,.45)}
+#diffSeg button[data-d="hard"].on{background:linear-gradient(92deg,#e11d48,#fb4d6d);color:#fff;box-shadow:0 3px 14px rgba(251,77,109,.5)}
+#diffSeg button .lv{font-size:11px}
+#diffSeg button[data-d="easy"].on .lv{background:rgba(4,36,26,.3);color:#04241a}
+#diffSeg button[data-d="hard"].on .lv{background:rgba(0,0,0,.3);color:#fff}
+.subBtnRow{gap:8px;margin-top:7px}
+.subBtnRow .btn{min-height:48px;font-size:13.5px;border-radius:14px;padding:6px;line-height:1.25}
+.btn.sub{background:var(--sr-nebula);border:1.5px solid var(--sr-line);color:var(--sr-txt)}
+#startBtn{min-height:60px;font-size:18px;border-radius:16px;box-shadow:0 5px 0 #8e2a63,0 10px 26px rgba(255,93,143,.4)}
+#startBtn:active{transform:translateY(3px);box-shadow:0 2px 0 #8e2a63,0 6px 18px rgba(255,93,143,.4)}
+#optBtn{min-height:60px;border-radius:16px;font-size:13.5px}
+.btn:focus-visible,#genreTabs button:focus-visible,#filterSeg button:focus-visible,#diffSeg button:focus-visible,#modeSeg button:focus-visible,.songTile:focus-visible{outline:3px solid var(--sr-cyan);outline-offset:2px}
+/* オプションシート・モーダル・ポーズ：ソリッド面＋金の髪線、操作は44px以上 */
+#optSheet{background:#1d1438;border:1.5px solid rgba(255,201,60,.4);border-radius:20px;padding:14px 14px 12px;box-shadow:0 -16px 48px rgba(0,0,0,.65)}
+#optSheet .optHead button{min-width:44px;min-height:44px;border-radius:12px}
+.tglBtn{min-height:48px;background:rgba(255,255,255,.05);border:1.5px solid var(--sr-line);color:var(--sr-sub);border-radius:14px;font-size:13.5px}
+#optSheet #calibBtn{min-height:48px}
+#speedSeg,#seSeg,#seVolSeg,#musicVolSeg,#sizeSeg,#offsetSeg{background:rgba(255,255,255,.05);border:1.5px solid var(--sr-line);margin-top:7px;padding:4px}
+#speedSeg button,#seSeg button,#sizeSeg button,#offsetSeg button{min-height:44px;font-size:13px}
+#musicVolSeg input[type=range],#seVolSeg input[type=range]{height:44px}
+#offsetVal{padding:10px 0;font-variant-numeric:tabular-nums}
+.modalCard,.dlCard{background:#1d1438;border:1.5px solid rgba(255,201,60,.35);border-radius:20px}
+.modalCard h3{font-size:17px}
+#pausePanel{background:rgba(6,3,18,.9)}
+#pausePanel .btn{min-height:54px;border-radius:15px}
+/* リザルト：星空の表彰台。数値は桁ずれしない */
+#resultPanel{background:radial-gradient(90% 70% at 50% 18%,rgba(124,92,255,.4),transparent 60%),rgba(6,3,18,.92);gap:8px}
+#resultPanel .rank{font-size:68px}
+#resultPanel .rscore{font-size:28px;font-variant-numeric:tabular-nums}
+#resultPanel .rdetail{font-size:14px;color:var(--sr-sub);font-variant-numeric:tabular-nums}
+#resultPanel .rbtns{max-width:340px;gap:10px;margin-top:8px}
+#resultPanel .rbtns .btn{min-height:54px;border-radius:15px;font-size:16px}
+/* オンライン対戦パネル */
+.card{background:var(--sr-nebula);border:1.5px solid var(--sr-line);border-radius:18px}
+.joinRow input{background:rgba(10,6,24,.55);border:1.5px solid var(--sr-line);min-height:52px}
+@media (max-height:900px){
+  .ttl{font-size:20px}
+  #modeSeg button{min-height:44px}
+  #dailyBanner{min-height:36px;padding:6px 11px}
+  #genreTabs button{min-height:40px;padding:6px 15px}
+  #filterSeg button{min-height:36px;padding:5px 12px}
+  #diffSeg button{min-height:44px}
+  .subBtnRow .btn{min-height:44px}
+  #startBtn{min-height:56px}
+  #optBtn{min-height:56px}
+  #songDetail{padding:8px 11px}
+  #songDetail .jacketBig{width:64px;height:64px;font-size:34px}
+  #songDetail .dDesc{display:none}
+}
+@media (max-height:740px){
+  .ttl{font-size:17px}
+  #modeSeg button{min-height:40px}
+  #dailyBanner{min-height:32px;font-size:11.5px}
+  #genreTabs button{min-height:36px}
+  #filterSeg button{min-height:32px}
+  #diffSeg button{min-height:40px}
+  .subBtnRow .btn{min-height:40px}
+  #startBtn{min-height:52px;font-size:16px}
+  #optBtn{min-height:52px}
+  #songDetail .jacketBig{width:48px;height:48px;font-size:25px}
+  #songDetail .dTitle{font-size:16px}
+  .songTile .jacket{height:48px;font-size:25px}
+}
+@media (max-height:600px){
+  /* 極低丈ではスタート到達を優先しつつ、従来24px級から底上げする */
+  #modeSeg button{min-height:36px}
+  #genreTabs button{min-height:34px}
+  #filterSeg button{min-height:30px}
+  #diffSeg button{min-height:36px}
+  .subBtnRow .btn{min-height:36px}
+  #startBtn{min-height:48px}
+  #optBtn{min-height:48px}
+  #dailyBanner{min-height:30px}
+  #songDetail .jacketBig{width:36px;height:36px;font-size:19px}
+}
+/* 横画面：右カラムの死に空白を消し、操作盤は44pxを維持（演奏画面は不変） */
+@media (orientation: landscape) and (min-width: 700px){
+  .wrap:not(.playing){gap:5px 12px}
+  .wrap:not(.playing) .ttl{font-size:17px;padding-right:64px;line-height:1.25}
+  .wrap:not(.playing) .ttl small{display:none}
+  .wrap:not(.playing) #modeSeg button{min-height:40px}
+  .wrap:not(.playing) #dailyBanner{min-height:32px;padding:4px 10px}
+  .wrap:not(.playing) #genreTabs button{min-height:38px}
+  .wrap:not(.playing) #filterSeg button{min-height:34px}
+  .wrap:not(.playing) #diffSeg button{min-height:42px}
+  .wrap:not(.playing) .subBtnRow .btn{min-height:42px}
+  .wrap:not(.playing) #startBtn{min-height:52px}
+  .wrap:not(.playing) #optBtn{min-height:52px}
+  .wrap:not(.playing) #songDetail{padding:7px 11px}
+  .wrap:not(.playing) #songDetail .jacketBig{width:44px;height:44px;font-size:23px}
+  .wrap:not(.playing) #songDetail .dTitle{font-size:17px}
+  .wrap:not(.playing) #songDetail .dMeta{display:none}
+  .wrap:not(.playing) #songDetail .dCredit{display:none}
+  .wrap:not(.playing) #favBtn{min-width:44px;min-height:44px}
+}
+@media (orientation: landscape) and (min-width: 700px) and (max-height: 500px){
+  /* 低い横画面だけ、選択中カードを残り高さへ伸ばして死に空白を消す */
+  .wrap:not(.playing) #songDetail{align-self:stretch;justify-content:center}
+}
+@media (min-width:900px) and (min-height:741px){
+  .songTile{flex-basis:92px}
+  .songTile .jacket{height:64px;font-size:33px}
+  .songTile .tNm{font-size:11.5px}
+}
+/* 絵文字の行ボックスで内容高が膨らむため、操作盤の高さは明示固定する */
+#modeSeg button{height:48px}
+#genreTabs button{height:44px}
+#filterSeg button{height:40px}
+#diffSeg button{height:48px}
+.subBtnRow .btn{height:48px}
+#dailyBanner{height:40px}
+@media (max-height:900px){
+  #modeSeg button{height:44px}
+  #genreTabs button{height:40px}
+  #filterSeg button{height:36px}
+  #diffSeg button{height:44px}
+  .subBtnRow .btn{height:44px}
+  #dailyBanner{height:36px}
+}
+@media (max-height:740px){
+  #modeSeg button{height:40px}
+  #genreTabs button{height:36px}
+  #filterSeg button{height:32px}
+  #diffSeg button{height:40px}
+  .subBtnRow .btn{height:40px}
+  #dailyBanner{height:32px}
+}
+@media (max-height:600px){
+  #modeSeg button{height:34px}
+  #genreTabs button{height:32px}
+  #filterSeg button{height:28px}
+  #diffSeg button{height:34px}
+  .subBtnRow .btn{height:34px}
+  #dailyBanner{height:28px}
+}
+@media (orientation: landscape) and (min-width: 700px){
+  .wrap:not(.playing) .ttl{font-size:16px}
+  .wrap:not(.playing) #modeSeg button{height:38px;min-height:0}
+  .wrap:not(.playing) #dailyBanner{height:30px;min-height:0}
+  .wrap:not(.playing) #genreTabs button{height:38px;min-height:0}
+  .wrap:not(.playing) #filterSeg button{height:34px;min-height:0}
+  .wrap:not(.playing) #diffSeg button{height:40px;min-height:0}
+  .wrap:not(.playing) .subBtnRow .btn{height:40px;min-height:0}
+  .wrap:not(.playing) #startBtn{min-height:50px}
+  .wrap:not(.playing) #optBtn{min-height:50px}
+}
+@media (orientation: landscape) and (min-width: 700px) and (max-height: 500px){
+  /* 低い横画面ではタイトル行（アカウントヘッダーと重複）を畳み、
+     曲一覧と選択中カードへ面積を返す */
+  .wrap:not(.playing) .ttl{display:none}
+  .wrap:not(.playing){grid-template-rows:0 auto auto minmax(0,1fr) auto auto auto}
+  .wrap:not(.playing) #modeSeg{margin-right:56px}
+}
+@media (orientation: landscape) and (min-width: 700px) and (min-height: 501px){
+  /* 高さに余裕のある横画面（PC等）は操作盤を44px級へ戻す */
+  .wrap:not(.playing) #modeSeg button{height:44px}
+  .wrap:not(.playing) #dailyBanner{height:36px}
+  .wrap:not(.playing) #genreTabs button{height:40px}
+  .wrap:not(.playing) #filterSeg button{height:36px}
+  .wrap:not(.playing) #diffSeg button{height:44px}
+  .wrap:not(.playing) .subBtnRow .btn{height:44px}
+  .wrap:not(.playing) #startBtn{min-height:56px}
+  .wrap:not(.playing) #optBtn{min-height:56px}
+  .wrap:not(.playing) #songDetail .jacketBig{width:64px;height:64px;font-size:34px}
+  .wrap:not(.playing) #songDetail .dMeta{display:block}
+  .wrap:not(.playing) #songDetail .dCredit{display:block}
+}
+/* 難易度・サブボタンは1行に収める（Lvチップの折り返し防止） */
+#diffSeg button{font-size:14px;white-space:nowrap}
+#diffSeg button .lv{margin-left:2px;padding:0 5px;font-size:10.5px}
+.subBtnRow .btn{font-size:12.5px;white-space:nowrap}
+.songTile .tNm{font-size:10.5px}
+@media (max-height:600px){
+  #modeSeg button{height:34px;min-height:0}
+  #genreTabs button{height:32px;min-height:0}
+  #filterSeg button{height:28px;min-height:0}
+  #diffSeg button{height:34px;min-height:0}
+  .subBtnRow .btn{height:34px;min-height:0}
+  #dailyBanner{height:28px;min-height:0}
+}
+@media (prefers-reduced-motion: reduce){
+  .songCard .jacket::after,#songDetail .jacketBig::after{animation:none}
+  #resultPanel .rank,#resultPanel .stamp,#resultPanel .fcBig{animation:none}
+}
+</style>
 </head>
 <body>
 <div class="wrap" id="wrapEl">
