@@ -15,9 +15,29 @@
        スロット: { kind:'slot', reels:[...], credit, note }
        ターン制: { kind:'turn', note, turn }
        その他:   { kind:'score', score, note }
+       盤面系:   { kind:'board', game:'reversi' 等, ... }（下記スキーマ）
    - PWLive.result(score, note): スコアを台戦績（DO SQLite）に記録し、
      観戦フィードへ最終結果を流して finished を立てる（乱入キューの発火点）
    - PWLive.finish(): スコア無しで「今のゲーム終了」だけを知らせる
+   - PWLive.mount({game, label, canvases, getState, fps}):
+     観戦キャプチャの明示登録（任意）。canvases はセレクタ配列、
+     getState は公開状態 payload を返す関数（DOM系ゲーム用）。
+     登録しなくても machineId から自動判定する。
+
+   観戦「画面共有」:
+   - サーバーから {t:'spec_count', n} が届き、実プレイヤーの観戦者が
+     いる間だけキャプチャする（n=0 で完全停止し、負荷ゼロに戻る）。
+   - canvas 系: 表示中 canvas 群を相対位置で合成 → 長辺480px →
+     JPEG(0.6) → {t:'frame', img} 送信。アクション/音ゲーは7fps、
+     その他4fps。前フレームと同一なら送らない。
+     WebGL canvas は preserveDrawingBuffer 未設定だと drawImage が
+     真っ白になるため、全 canvas を captureStream + <video> 経由で
+     取得する（2D canvas でも同じ経路で問題ない）。
+   - DOM 系8本（minesweeper/reversi/shogi/majan/daihugou/hanahuda/
+     uno/caring）: 1秒ポーリングで「公開情報だけ」を DOM から抽出し
+     {kind:'board', game, ...} を送る。手牌など隠し情報の要素は
+     一切読まない（枚数だけは公開情報として送る）。
+   - ASMR は観戦OFF（キャプチャも状態送信もしない）。
 
    対戦マッチング経由の起動では URL に ?pw_room=<session>&pw_role=
    host|guest が付く。window.PW_ROOM_CODE / window.PW_MATCH に
@@ -39,6 +59,7 @@
   var stub = {
     active: false,
     state: function () {}, result: function () {}, finish: function () {},
+    mount: function () {},
   };
   window.PWLive = stub;
 
@@ -70,13 +91,23 @@
       send({ t: 'sit', machineId: sess.machineId, recruiting: !!sess.recruiting });
       if (pendingFinish) { pendingFinish = false; api.finish(); }
     };
-    ws.onclose = function () { open = false; schedule(); };
+    ws.onclose = function () { open = false; stopCapture(); schedule(); };
     ws.onerror = function () { try { ws.close(); } catch (e) {} };
     ws.onmessage = function (ev) {
       var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
       /* プレイ中に届いた対戦・乱入の申込は、最小限のトーストで受ける/断る。
          受諾した乱入は、このゲームの result()/finish() で発火する。 */
       if (msg.t === 'match_req') { showReqToast(msg); return; }
+      if (msg.t === 'spec_count' && msg.machineId === sess.machineId) {
+        setSpecCount(msg.n | 0); return;
+      }
+      if (msg.t === 'frame_denied' && msg.machineId === sess.machineId) {
+        /* フロアの同時ストリーム枠が満杯。少し待って再試行する */
+        deniedUntil = Date.now() + 5000;
+        stopFrameTimer();
+        setTimeout(function () { if (specN > 0 && open) startCapture(); }, 5100);
+        return;
+      }
       if (msg.t === 'match_go' || msg.t === 'match_cancelled') {
         try { window.dispatchEvent(new CustomEvent('pw-match', { detail: msg })); } catch (e) {}
       }
@@ -89,6 +120,7 @@
   /* 遷移時は BFCache 残存で接続が二重化しないよう明示的に閉じる */
   window.addEventListener('pagehide', function () {
     tries = 99;
+    stopCapture();
     try { if (ws) ws.close(); } catch (e) {}
   });
 
@@ -116,9 +148,451 @@
     setTimeout(function () { if (box.parentNode) box.remove(); }, 30000);
   }
 
+  /* ============================================================
+     観戦キャプチャ基盤
+     ============================================================ */
+  var FAST_FPS = { taiko: 1, starrhythm: 1, survivors: 1, jump: 1, knockback: 1, mofusen: 1 };
+  /* machineId -> canvas セレクタ群（優先順のグループ。最初に表示中が
+     見つかったグループだけを合成する。空グループは「最大の表示中
+     canvas を自動選択」を意味する） */
+  var CANVAS_TABLE = {
+    tetris:     [['.tt-pixi'], ['#board', '#hold', '#next', '#oppBoard']],
+    suica:      [['#pixiCanvas', '#nextPixiCanvas'], ['#game', '#nextCanvas']],
+    blockblast: [['#cv', '#oppCv']],
+    rpg:        [['[id^="mr3d-"] canvas'], []],
+    taiko:      [['#cv']],
+    starrhythm: [['#cv']],
+    bandstudio: [['#stagePixiCv', '#scorePixiCv'], ['#stageCv', '#scoreCv']],
+    survivors:  [['#pixiCanvas'], ['#game']],
+    blockzushi: [['#pixiCanvas'], ['#gameCanvas']],
+    jump:       [['#pixiCanvas'], ['#gameCanvas']],
+    snake:      [['#pixiCanvas'], ['#cv']],
+    mofusen:    [['#pixiCanvas'], ['#cv']],
+    knockback:  [['#glCanvas', '#cv']],
+    slot:       [[]],
+    breakout:   [[]],
+  };
+  var BOARD_GAMES = { minesweeper: 1, reversi: 1, shogi: 1, majan: 1, daihugou: 1, hanahuda: 1, uno: 1, caring: 1 };
+
+  var mountOpts = null;      // PWLive.mount() の登録内容
+  var specN = 0;             // 実プレイヤー観戦者数
+  var deniedUntil = 0;       // frame_denied 後の再試行待ち
+  var frameTimer = null, boardTimer = null;
+  var lastFrameHash = '', lastBoardJson = '';
+  var videoMap = new Map();  // canvas -> {video, stream, track}
+  var offCanvas = null;
+
+  function gameId() { return (mountOpts && mountOpts.game) || sess.machineId; }
+  function isBoardGame() {
+    if (mountOpts && typeof mountOpts.getState === 'function') return true;
+    return !!BOARD_GAMES[gameId()];
+  }
+  function isFrameGame() {
+    if (gameId() === 'asmr') return false;          // ASMR は観戦OFF
+    if (mountOpts && mountOpts.canvases) return true;
+    return !!CANVAS_TABLE[gameId()];
+  }
+
+  function setSpecCount(n) {
+    specN = n;
+    api.specCount = n;
+    if (n > 0) startCapture(); else stopCapture();
+  }
+
+  function startCapture() {
+    if (gameId() === 'asmr') return;
+    if (isFrameGame() && !frameTimer) {
+      lastFrameHash = '';
+      var fps = (mountOpts && mountOpts.fps) || (FAST_FPS[gameId()] ? 7 : 4);
+      frameTimer = setInterval(captureFrame, Math.round(1000 / fps));
+      captureFrame();
+    }
+    if (isBoardGame() && !boardTimer) {
+      lastBoardJson = '';
+      boardTimer = setInterval(pollBoard, 1000);
+      pollBoard();
+    }
+  }
+  function stopFrameTimer() {
+    if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
+  }
+  function stopCapture() {
+    stopFrameTimer();
+    if (boardTimer) { clearInterval(boardTimer); boardTimer = null; }
+    videoMap.forEach(function (entry) {
+      try { if (entry.track) entry.track.stop(); } catch (e) {}
+      try { entry.video.pause(); entry.video.srcObject = null; } catch (e) {}
+    });
+    videoMap.clear();
+    lastFrameHash = ''; lastBoardJson = '';
+  }
+
+  /* 表示中の canvas 群を集める */
+  function visibleCanvases() {
+    var groups;
+    if (mountOpts && mountOpts.canvases) groups = [mountOpts.canvases];
+    else groups = CANVAS_TABLE[gameId()] || [[]];
+    for (var gi = 0; gi < groups.length; gi++) {
+      var sels = groups[gi], found = [];
+      if (!sels.length) {
+        /* 自動選択: 表示中で最大面積の canvas 1枚 */
+        var best = null, bestArea = 0;
+        document.querySelectorAll('canvas').forEach(function (c) {
+          var r = c.getBoundingClientRect();
+          var area = r.width * r.height;
+          if (r.width >= 80 && r.height >= 80 && area > bestArea) { best = c; bestArea = area; }
+        });
+        if (best) found = [best];
+      } else {
+        var seen = new Set();
+        sels.forEach(function (sel) {
+          document.querySelectorAll(sel).forEach(function (c) {
+            if (c.tagName !== 'CANVAS' || seen.has(c)) return;
+            var r = c.getBoundingClientRect();
+            if (r.width >= 24 && r.height >= 24) { seen.add(c); found.push(c); }
+          });
+        });
+      }
+      if (found.length) return found;
+    }
+    return [];
+  }
+
+  /* canvas -> 描画可能な video（captureStream 経由）。
+     WebGL の preserveDrawingBuffer 未設定でも現在の絵が取れる。 */
+  function videoFor(canvas) {
+    var entry = videoMap.get(canvas);
+    if (entry) return entry;
+    if (typeof canvas.captureStream !== 'function') return null;
+    var stream;
+    try { stream = canvas.captureStream(0); }
+    catch (e) { try { stream = canvas.captureStream(); } catch (e2) { return null; } }
+    var track = stream.getVideoTracks()[0] || null;
+    var video = document.createElement('video');
+    video.muted = true; video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.srcObject = stream;
+    var p = video.play();
+    if (p && p.catch) p.catch(function () {});
+    entry = { video: video, stream: stream, track: track };
+    videoMap.set(canvas, entry);
+    return entry;
+  }
+
+  function hashStr(s) {
+    var h = 5381;
+    for (var i = 0; i < s.length; i += 997) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return s.length + ':' + h;
+  }
+
+  function captureFrame() {
+    if (!open || specN <= 0) return;
+    if (Date.now() < deniedUntil) return;
+    var canvases = visibleCanvases();
+    if (!canvases.length) return;
+    /* 消えた canvas の stream を片付ける */
+    videoMap.forEach(function (entry, c) {
+      if (canvases.indexOf(c) < 0 || !c.isConnected) {
+        try { if (entry.track) entry.track.stop(); } catch (e) {}
+        try { entry.video.pause(); entry.video.srcObject = null; } catch (e) {}
+        videoMap.delete(c);
+      }
+    });
+    var rects = canvases.map(function (c) { return c.getBoundingClientRect(); });
+    var minX = Math.min.apply(null, rects.map(function (r) { return r.left; }));
+    var minY = Math.min.apply(null, rects.map(function (r) { return r.top; }));
+    var maxX = Math.max.apply(null, rects.map(function (r) { return r.right; }));
+    var maxY = Math.max.apply(null, rects.map(function (r) { return r.bottom; }));
+    var bw = maxX - minX, bh = maxY - minY;
+    if (bw < 24 || bh < 24) return;
+    var scale = Math.min(1, 480 / Math.max(bw, bh));
+    if (!offCanvas) offCanvas = document.createElement('canvas');
+    offCanvas.width = Math.max(2, Math.round(bw * scale));
+    offCanvas.height = Math.max(2, Math.round(bh * scale));
+    var ctx = offCanvas.getContext('2d');
+    ctx.fillStyle = '#10101c';
+    ctx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+    var drew = 0;
+    canvases.forEach(function (c, i) {
+      var entry = videoFor(c);
+      if (!entry) return;
+      /* captureStream(0) は requestFrame で最新フレームを押し出す */
+      try { if (entry.track && entry.track.requestFrame) entry.track.requestFrame(); } catch (e) {}
+      var v = entry.video;
+      if (v.readyState < 2 || !v.videoWidth) return;
+      var r = rects[i];
+      try {
+        ctx.drawImage(v, (r.left - minX) * scale, (r.top - minY) * scale, r.width * scale, r.height * scale);
+        drew++;
+      } catch (e) {}
+    });
+    if (!drew) return;
+    var img = offCanvas.toDataURL('image/jpeg', 0.6);
+    if (img.length > 115 * 1024) img = offCanvas.toDataURL('image/jpeg', 0.42);
+    if (img.length > 120 * 1024) return;      // サーバー上限を超えるものは送らない
+    var h = hashStr(img);
+    if (h === lastFrameHash) return;          // 変化なし
+    lastFrameHash = h;
+    send({ t: 'frame', machineId: sess.machineId, img: img });
+  }
+
+  /* ============================================================
+     DOM系ゲームの公開状態抽出
+     スキーマ（PWSpecView.showBoard と一致）:
+     共通: { kind:'board', game, note? }
+     reversi:     { cells:64文字 'B'|'W'|'.'（最後手は小文字 b/w）, black, white, status }
+     minesweeper: { w, h, cells:文字列（'#'未開 'F'旗 '0'-'8'数字 'X'地雷）, mines, time, msg }
+     shogi:       { cells:81要素（null | {o:'player'|'npc', k:漢字, p:成}）,
+                    captured:{player:[{k,n}], npc:[{k,n}]}, labels:{player,npc}, last:[r,c]|null }
+     majan:       { discards:{s:[牌コード],n:[],e:[],w:[]}, melds:{s:[牌コード],...},
+                    dora:[牌コード], players:{s:{name,score,wind,turn,riichi},...},
+                    handCounts:{s,n,e,w}, round, wall }
+                    牌コード: '3m'|'5p'|'7s'|'1z'（z:1東2南3西4北5白6發7中）+ 赤は 'r' 接尾
+     daihugou:    { field:['♠3','JOKER',...], last, status, round,
+                    players:[{name,count,turn,finished}] }
+     hanahuda:    { field:[札id], fieldNames:[名前], caps:{player:[光,種,短,カス],cpu:[...]},
+                    scores:{player,cpu}, totals:{player,cpu}, deck, cpuHand }
+     uno:         { top:{color,value}|null, activeColor, draw, dir,
+                    players:[{name,count,turn}] }
+     caring:      { name, stage, age, weight, hunger:0-100, happy:0-100, status }
+     ============================================================ */
+  function txt(sel) {
+    var el = document.querySelector(sel);
+    return el ? (el.textContent || '').trim() : '';
+  }
+  function num(sel) {
+    var n = parseInt(txt(sel).replace(/[^0-9-]/g, ''), 10);
+    return isNaN(n) ? 0 : n;
+  }
+
+  var EXTRACTORS = {
+    reversi: function () {
+      var cells = document.querySelectorAll('#board .cell');
+      if (cells.length !== 64) return null;
+      var s = '';
+      cells.forEach(function (cell) {
+        var disc = cell.querySelector('.disc');
+        if (!disc || !disc.classList.contains('show')) { s += '.'; return; }
+        var w = disc.classList.contains('white');
+        var last = cell.classList.contains('last');
+        s += w ? (last ? 'w' : 'W') : (last ? 'b' : 'B');
+      });
+      return { kind: 'board', game: 'reversi', cells: s,
+               black: num('#blackCount'), white: num('#whiteCount'), status: txt('#statusMsg') };
+    },
+
+    minesweeper: function () {
+      var cells = document.querySelectorAll('#board .cell');
+      if (!cells.length) return null;
+      var board = document.getElementById('board');
+      var cols = 0;
+      try { cols = getComputedStyle(board).gridTemplateColumns.split(' ').filter(Boolean).length; } catch (e) {}
+      if (!cols || cells.length % cols) cols = Math.round(Math.sqrt(cells.length));
+      var s = '';
+      cells.forEach(function (c) {
+        var t = (c.textContent || '').trim();
+        if (c.classList.contains('boom') || c.classList.contains('mine')) s += 'X';
+        else if (c.classList.contains('flag') || t === '🚩') s += 'F';
+        else if (c.classList.contains('open')) s += /^[1-8]$/.test(t) ? t : '0';
+        else s += '#';
+      });
+      return { kind: 'board', game: 'minesweeper', w: cols, h: cells.length / cols, cells: s,
+               mines: txt('#mineCount'), time: txt('#timer'), msg: txt('#msg') };
+    },
+
+    shogi: function () {
+      var cellEls = document.querySelectorAll('#shogi-board .cell');
+      if (cellEls.length !== 81) return null;
+      var cells = new Array(81).fill(null), last = null;
+      cellEls.forEach(function (cell) {
+        var r = +cell.dataset.r, c = +cell.dataset.c;
+        if (isNaN(r) || isNaN(c)) return;
+        if (cell.classList.contains('last-to')) last = [r, c];
+        var pw = cell.querySelector('.piece-wrap');
+        if (!pw) return;
+        var k = pw.querySelector('.piece-kanji');
+        cells[r * 9 + c] = {
+          o: pw.classList.contains('npc') ? 'npc' : 'player',
+          k: k ? k.textContent.trim() : '?',
+          p: !!(k && k.classList.contains('promoted')),
+        };
+      });
+      function caps(sel) {
+        var out = [];
+        document.querySelectorAll(sel + ' .hand-piece').forEach(function (hp) {
+          var k = hp.querySelector('.hk'), n = hp.querySelector('.hand-count');
+          out.push({ k: k ? k.textContent.trim() : '?', n: n ? (parseInt(n.textContent, 10) || 1) : 1 });
+        });
+        return out;
+      }
+      return { kind: 'board', game: 'shogi', cells: cells, last: last,
+               captured: { player: caps('#player-hand-mini'), npc: caps('#npc-hand-mini') },
+               labels: { player: txt('#label-player-text'), npc: txt('#label-npc-text') } };
+    },
+
+    majan: function () {
+      if (!document.getElementById('disc-s')) return null;
+      var KANJI_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+      var HONOR = { '東': 1, '南': 2, '西': 3, '北': 4, '白': 5, '發': 6, '発': 6, '中': 7 };
+      function tileCode(el) {
+        /* data-tile があればそれが正（副露・ドラ表示）。捨て牌は suit クラスと
+           SVG の文字/ピップ数から復元する */
+        var dt = el.getAttribute('data-tile');
+        if (dt) return dt + (el.classList.contains('aka') ? 'r' : '');
+        var suit = el.classList.contains('t-m') ? 'm' : el.classList.contains('t-p') ? 'p'
+                 : el.classList.contains('t-s') ? 's' : 'z';
+        var text = (el.textContent || '').trim();
+        var n = 0;
+        if (suit === 'm') n = KANJI_NUM[text.charAt(0)] || 0;
+        else if (suit === 'z') n = HONOR[text.charAt(0)] || 0;
+        else if (el.querySelector('ellipse')) n = 1;                    // 一索（鳥）
+        else {
+          var groups = el.querySelectorAll('svg > g').length;
+          n = groups > 0 ? groups : 1;                                  // 一筒はピップ群なし
+        }
+        return (n || '?') + suit + (el.classList.contains('aka') ? 'r' : '');
+      }
+      var discards = {}, melds = {}, players = {}, handCounts = {};
+      ['s', 'n', 'e', 'w'].forEach(function (pos) {
+        discards[pos] = [];
+        document.querySelectorAll('#disc-' + pos + ' .dtile').forEach(function (el) {
+          discards[pos].push(tileCode(el));
+        });
+        melds[pos] = [];
+        document.querySelectorAll('#melds-' + pos + ' .mtile, #melds-' + pos + ' .tile-back').forEach(function (el) {
+          melds[pos].push(el.classList.contains('tile-back') ? 'back' : tileCode(el));
+        });
+        var panel = document.querySelector('#panel-' + pos + ' .ppanel');
+        players[pos] = panel ? {
+          name: (panel.querySelector('.nm') || {}).textContent || '',
+          score: (panel.querySelector('.sc') || {}).textContent || '',
+          wind: (panel.querySelector('.wb') || {}).textContent || '',
+          turn: panel.classList.contains('turn'),
+          riichi: !!panel.querySelector('.rb'),
+        } : null;
+        /* 手牌は枚数だけ（中身の要素は読まない） */
+        var handEl = document.getElementById(pos === 's' ? 'hand-south' : 'hand-' + pos);
+        handCounts[pos] = handEl ? handEl.children.length : 0;
+      });
+      var dora = [];
+      document.querySelectorAll('#dora-display [data-tile]').forEach(function (el) { dora.push(tileCode(el)); });
+      return { kind: 'board', game: 'majan', discards: discards, melds: melds, dora: dora,
+               players: players, handCounts: handCounts,
+               round: txt('#round-label'), wall: txt('#wall-count') };
+    },
+
+    daihugou: function () {
+      var table = document.getElementById('table-cards');
+      if (!table) return null;
+      var field = [];
+      table.querySelectorAll('.pcard').forEach(function (c) {
+        if (c.querySelector('.jtxt')) { field.push('JOKER'); return; }
+        var r = c.querySelector('.corner.tl .r'), s = c.querySelector('.corner.tl .s');
+        field.push(((s && s.textContent) || '') + ((r && r.textContent) || ''));
+      });
+      var players = [{ name: 'あなた', count: num('#my-left'), turn: false, finished: false }];
+      document.querySelectorAll('#cpu-row .cpu').forEach(function (cpu) {
+        players.push({
+          name: ((cpu.querySelector('.nm') || {}).textContent || 'CPU').trim(),
+          count: parseInt(((cpu.querySelector('.cnt') || {}).textContent || '').replace(/[^0-9]/g, ''), 10) || 0,
+          turn: cpu.classList.contains('turn'),
+          finished: cpu.classList.contains('dim'),
+        });
+      });
+      return { kind: 'board', game: 'daihugou', field: field, players: players,
+               last: txt('#last-player'), status: txt('#status-bar'), round: txt('#round-label') };
+    },
+
+    hanahuda: function () {
+      var fieldEl = document.getElementById('field-cards');
+      if (!fieldEl) return null;
+      var NAMES = ['松に鶴','松に赤短','松のカス','松のカス','梅に鶯','梅に赤短','梅のカス','梅のカス','桜に幕','桜に赤短','桜のカス','桜のカス','藤に不如帰','藤に短冊','藤のカス','藤のカス','菖蒲に八橋','菖蒲に短冊','菖蒲のカス','菖蒲のカス','牡丹に蝶','牡丹に青短','牡丹のカス','牡丹のカス','萩に猪','萩に短冊','萩のカス','萩のカス','芒に月','芒に雁','芒のカス','芒のカス','菊に盃','菊に青短','菊のカス','菊のカス','紅葉に鹿','紅葉に青短','紅葉のカス','紅葉のカス','柳に小野道風','柳に燕','柳に短冊','柳のカス','桐に鳳凰','桐のカス','桐のカス','桐のカス'];
+      var field = [], fieldNames = [];
+      fieldEl.querySelectorAll('.hana-card[data-id]').forEach(function (c) {
+        var id = parseInt(c.getAttribute('data-id'), 10);
+        if (isNaN(id)) return;
+        field.push(id);
+        fieldNames.push(NAMES[id] || ('札' + id));
+      });
+      function caps(sel) {
+        var out = [];
+        document.querySelectorAll(sel + ' .cap-group .n').forEach(function (n) {
+          out.push(parseInt(n.textContent, 10) || 0);
+        });
+        return out;
+      }
+      return { kind: 'board', game: 'hanahuda', field: field, fieldNames: fieldNames,
+               caps: { player: caps('#player-caps'), cpu: caps('#cpu-caps') },
+               scores: { player: txt('#score-player'), cpu: txt('#score-cpu') },
+               totals: { player: txt('#total-player'), cpu: txt('#total-cpu') },
+               deck: txt('#deck-label'), cpuHand: txt('#cpu-hand-count') };
+    },
+
+    uno: function () {
+      var wrap = document.getElementById('discard-wrap');
+      if (!wrap) return null;
+      var top = null;
+      var card = wrap.querySelector('.uno-card');
+      if (card) {
+        var color = 'wild';
+        ['red', 'blue', 'green', 'yellow'].forEach(function (c) {
+          if (card.classList.contains('card-' + c)) color = c;
+        });
+        var val = card.querySelector('.card-value');
+        top = { color: color, value: val ? val.textContent.trim() : (color === 'wild' ? 'WILD' : '?') };
+      }
+      var activeColor = '';
+      ['red', 'blue', 'green', 'yellow'].forEach(function (c) {
+        if (wrap.classList.contains('discard-glow-' + c)) activeColor = c;
+      });
+      var players = [{ name: 'あなた', count: num('#p-count'), turn: false }];
+      document.querySelectorAll('#npc-area .npc-slot').forEach(function (slot) {
+        players.push({
+          name: ((slot.querySelector('.npc-name') || {}).textContent || 'CPU').trim(),
+          count: parseInt(((slot.querySelector('.npc-card-count-txt') || {}).textContent || '').replace(/[^0-9]/g, ''), 10) || 0,
+          turn: slot.classList.contains('active-turn'),
+        });
+      });
+      return { kind: 'board', game: 'uno', top: top, activeColor: activeColor,
+               draw: txt('#draw-count'), dir: txt('#dir-badge'), players: players };
+    },
+
+    caring: function () {
+      if (!document.getElementById('mon-name-disp')) return null;
+      function gauge(sel) {
+        var bar = document.querySelector(sel + ' i');
+        var w = bar ? parseFloat(bar.style.width) : NaN;
+        return isNaN(w) ? null : Math.round(w);
+      }
+      return { kind: 'board', game: 'caring',
+               name: txt('#mon-name-disp'), stage: txt('#stage-disp'),
+               age: txt('#age-display'), weight: txt('#weight-display'),
+               hunger: gauge('#hunger-bar'), happy: gauge('#happy-bar'),
+               status: txt('#status-text') };
+    },
+  };
+
+  function pollBoard() {
+    if (!open || specN <= 0 || gameId() === 'asmr') return;
+    var payload = null;
+    try {
+      if (mountOpts && typeof mountOpts.getState === 'function') payload = mountOpts.getState();
+      else if (EXTRACTORS[gameId()]) payload = EXTRACTORS[gameId()]();
+    } catch (e) { payload = null; }
+    if (!payload || typeof payload !== 'object') return;
+    if (!payload.kind) payload.kind = 'board';
+    if (!payload.game) payload.game = gameId();
+    var json;
+    try { json = JSON.stringify(payload); } catch (e) { return; }
+    if (json === lastBoardJson) return;         // 変化時のみ
+    lastBoardJson = json;
+    api.state(payload);
+  }
+
   var api = {
     active: true,
     machineId: sess.machineId,
+    specCount: 0,
     state: function (payload) {
       var now = Date.now();
       if (now - lastStateAt < 150) return;   // 中継スロットル
@@ -132,6 +606,12 @@
     finish: function () {
       if (!open) { pendingFinish = true; return; }
       send({ t: 'game_state', machineId: sess.machineId, payload: { kind: 'score', score: 0, note: 'ゲーム終了', finished: true } });
+    },
+    /* 観戦キャプチャの明示登録。ゲームページ側が canvas セレクタや
+       公開状態の取得関数を渡せる（未登録でも machineId で自動判定）。 */
+    mount: function (opts) {
+      mountOpts = opts || {};
+      if (specN > 0) { stopCapture(); startCapture(); }
     },
   };
   window.PWLive = api;

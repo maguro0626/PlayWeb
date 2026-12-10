@@ -16,9 +16,11 @@
            'record_score'|'get_stats'|'ping'}
      受信 {t:'snapshot'|'pos'|'seat'|'stamp'|'stats'|'full'|'pong'}
 
-   観戦は「映像」ではなく操作・状態の中継が原則。spectate イベントは
+   観戦は操作・状態の中継が原則。spectate イベントは
    {machineId, kind, payload} を運ぶ。payload に隠し情報（手牌など
    プレイ本人にも見えていない情報）は絶対に含めない（マスク前提）。
+   canvas 系ゲームは低fps JPEG フレームも中継され、'frame' イベント
+   {machineId, img(data URL), from} で届く（表示は PWSpecView 担当）。
 
    台戦績はこのアダプタ越しに読み書きする。フェーズ1の保存先は
    localStorage（pw_arcade_stats_v1）。フェーズ2で DO の SQLite に
@@ -159,6 +161,7 @@
           else if (msg.t === 'seat') { if (seats[msg.machineId]) { seats[msg.machineId].status = msg.status; seats[msg.machineId].occupants = convOccupants(msg.seats); } emit('seat', { machineId: msg.machineId, status: msg.status, occupants: seats[msg.machineId] ? seats[msg.machineId].occupants.slice() : [] }); }
           else if (msg.t === 'stamp') { if (msg.id !== myServerId) emit('stamp', { id: msg.id, stamp: msg.stamp }); }
           else if (msg.t === 'spectate') emit('spectate', msg);
+          else if (msg.t === 'frame') emit('frame', { machineId: msg.machineId, img: msg.img, from: msg.from });
           else if (msg.t === 'stats') {
             serverStats[msg.machineId] = {
               plays: msg.plays || 0,
@@ -222,6 +225,7 @@
         if (mode === 'ws') wsSend({ t: 'move', x: Math.round(x), y: Math.round(y), state: state });
       },
       sendStamp: function (stamp) { emit('stamp', { id: 'me', stamp: stamp }); if (mode === 'ws') wsSend({ t: 'stamp', stamp: stamp }); },
+      updateAvatar: function (avatar) { if (me) me.avatar = avatar; if (mode === 'ws') wsSend({ t: 'avatar', avatar: avatar }); },
       sit: function (machineId) { if (me) me.machineId = machineId; updateSeat(machineId, 'me', true); if (mode === 'ws') wsSend({ t: 'sit', machineId: machineId, recruiting: !!recruitWanted[machineId] }); },
       stand: function () { if (me && me.machineId) { updateSeat(me.machineId, 'me', false); me.machineId = null; } if (mode === 'ws') wsSend({ t: 'stand' }); },
       setRecruiting: function (machineId, onFlag) {

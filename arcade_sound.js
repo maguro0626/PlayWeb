@@ -1,8 +1,9 @@
 /* ============================================================
    arcade_sound.js — ゲーセン用サウンドモジュール
-   音源ファイル不使用、WebAudio シンセ生成のみ。
-   BGM 3ムード（pop / jazz / calm、クロスフェード切替）＋
-   環境音（ざわめき＋遠くの筐体電子音）＋効果音。
+   BGM: 草沢聖愛の楽曲を店内BGMとしてシャッフル再生
+        （audio/bgm/<id>.pNN.js の base64 分割AACを遅延ロード、
+          店内スピーカー音質に変換済み・控えめ音量・曲間クロスフェード）
+   環境音（ざわめき＋遠くの筐体電子音）と効果音は WebAudio シンセ生成。
    公開 API: window.PWArcadeSound
    ============================================================ */
 (function () {
@@ -25,21 +26,24 @@
   } catch (e) { /* localStorage 不可でも動作継続 */ }
 
   var MASTER_LEVEL = 0.8;
-  var BGM_LEVEL = 0.32;    /* マスター比で控えめ（目安 -18dB 前後） */
-  var AMB_LEVEL = 0.5;     /* setAmbience(1) 時の上限 */
-  var SFX_LEVEL = 0.9;
+  /* 曲は -21LUFS 正規化済み。店内BGMとして会話の邪魔にならない控えめ音量 */
+  var BGM_LEVEL = 0.16;
+  var AMB_LEVEL = 0.32;    /* setAmbience(1) 時の上限 */
+  var SFX_LEVEL = 0.65;
+  var CROSSFADE = 2.0;     /* 曲間クロスフェード秒 */
 
   /* ---------------- ユーティリティ ---------------- */
   function midiHz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
   function now() { return ctx ? ctx.currentTime : 0; }
-  /* 決定的な擬似乱数（メロディ生成を毎ループ同じにする） */
-  function rng(seed) {
-    var s = seed >>> 0;
-    return function () {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
-  }
+
+  /* BGM部品の置き場所（このスクリプトのURLから逆算、無理なら相対パス） */
+  var BGM_BASE = 'audio/bgm/';
+  try {
+    var cs = document.currentScript;
+    if (cs && cs.src && /arcade_sound\.js/.test(cs.src)) {
+      BGM_BASE = cs.src.replace(/arcade_sound\.js.*$/, '') + 'audio/bgm/';
+    }
+  } catch (e) { /* 相対パスのまま */ }
 
   /* ---------------- 初期化 ---------------- */
   function init() {
@@ -60,7 +64,12 @@
     master.gain.value = muted ? 0 : MASTER_LEVEL;
     master.connect(comp);
 
-    bgmBus = ctx.createGain(); bgmBus.gain.value = BGM_LEVEL; bgmBus.connect(master);
+    /* BGMバス: 店内スピーカーの柔らかさを少し足すローパス経由 */
+    bgmBus = ctx.createGain(); bgmBus.gain.value = BGM_LEVEL;
+    var bgmLp = ctx.createBiquadFilter();
+    bgmLp.type = 'lowpass'; bgmLp.frequency.value = 5200; bgmLp.Q.value = 0.3;
+    bgmBus.connect(bgmLp); bgmLp.connect(master);
+
     ambBus = ctx.createGain(); ambBus.gain.value = 0; ambBus.connect(master);
     sfxBus = ctx.createGain(); sfxBus.gain.value = SFX_LEVEL; sfxBus.connect(master);
 
@@ -72,15 +81,16 @@
 
     if (ctx.state === 'suspended') ctx.resume();
 
+    /* タブ非表示で全体停止（BGMの曲送り判定は ctx 時計基準なので
+       suspend 中は進まず、復帰後にそのまま続きから鳴る） */
     document.addEventListener('visibilitychange', function () {
       if (!ctx) return;
       if (document.hidden) { ctx.suspend(); }
       else { ctx.resume(); }
     });
 
-    startScheduler();
     /* init 前に startBgm / setAmbience が呼ばれていたらここで開始 */
-    if (pendingMood && bgmEnabled) startBgm(pendingMood);
+    if (bgmWanted && bgmEnabled) playNextTrack(CROSSFADE);
     if (ambLevel > 0) startAmbienceNodes();
   }
 
@@ -118,219 +128,255 @@
   }
 
   /* ============================================================
-     BGM
-     2デッキ方式でクロスフェード。スケジューラは lookahead
-     （25ms 間隔で 0.12 秒先まで予約）。
+     BGM: 草沢聖愛 店内BGM（シャッフル再生）
+     部品ファイル audio/bgm/<id>.p00.js, p01.js, ... を順に読み、
+     読み込み失敗（404）で打ち切って結合する実行時プローブ方式。
+     次曲は再生中に先読み（プリフェッチ）しておく。
      ============================================================ */
-  var MOODS = {
-    /* pop: C - Am - F - G 系（Aメロ）→ F - G - Em - Am（Bメロ）。明るいチップチューン */
-    pop: {
-      bpm: 132, swing: 0,
-      bars: [
-        { root: 48, tones: [60, 64, 67, 71] },  /* Cmaj7 */
-        { root: 45, tones: [57, 60, 64, 67] },  /* Am7   */
-        { root: 41, tones: [53, 57, 60, 64] },  /* Fmaj7 */
-        { root: 43, tones: [55, 59, 62, 65] },  /* G7    */
-        { root: 41, tones: [53, 57, 60, 64] },  /* Fmaj7 */
-        { root: 43, tones: [55, 59, 62, 65] },  /* G7    */
-        { root: 40, tones: [52, 55, 59, 62] },  /* Em7   */
-        { root: 45, tones: [57, 60, 64, 67] }   /* Am7   */
-      ],
-      leadWave: 'square', leadVol: 0.11, leadDensity: 0.62,
-      bassWave: 'triangle', bassVol: 0.30,
-      bassSteps: [0, 4, 8, 12], bassAlt: [0, 7, 12, 7],
-      kickSteps: [0, 8], snareSteps: [4, 12], hatSteps: [2, 6, 10, 14], hatVol: 0.05,
-      padVol: 0.028, compSteps: null, seed: 12345
-    },
-    /* jazz: Dm7 - G7 - Cmaj7 - A7（2-5-1）スウィング。スロットコーナー向け */
-    jazz: {
-      bpm: 112, swing: 0.32,
-      bars: [
-        { root: 38, tones: [50, 53, 57, 60] },  /* Dm7   */
-        { root: 43, tones: [53, 55, 59, 62] },  /* G7    */
-        { root: 48, tones: [52, 55, 59, 62] },  /* Cmaj7 */
-        { root: 45, tones: [52, 55, 57, 61] },  /* A7    */
-        { root: 38, tones: [50, 53, 57, 60] },  /* Dm7   */
-        { root: 43, tones: [53, 55, 59, 62] },  /* G7    */
-        { root: 48, tones: [52, 55, 59, 64] },  /* Cmaj9 */
-        { root: 43, tones: [53, 59, 62, 65] }   /* G7sus */
-      ],
-      leadWave: 'triangle', leadVol: 0.15, leadDensity: 0.5,
-      bassWave: 'sine', bassVol: 0.42,
-      bassSteps: [0, 4, 8, 12], bassAlt: [0, 4, 7, 11], /* ウォーキング風 */
-      kickSteps: [0], snareSteps: [], hatSteps: [0, 4, 8, 12], hatVol: 0.035,
-      padVol: 0.0, compSteps: [4, 10], seed: 777
-    },
-    /* calm: 4度堆積（C-F-Bb-Eb 系）の浮遊感。まったりコーナー向け */
-    calm: {
-      bpm: 72, swing: 0,
-      bars: [
-        { root: 36, tones: [48, 53, 58, 63] },  /* C-F-Bb-Eb */
-        { root: 41, tones: [53, 58, 63, 68] },  /* F-Bb-Eb-Ab */
-        { root: 39, tones: [51, 56, 61, 66] },  /* Eb-Ab-Db-Gb */
-        { root: 43, tones: [55, 60, 65, 70] },  /* G-C-F-Bb */
-        { root: 36, tones: [48, 53, 58, 63] },
-        { root: 34, tones: [46, 51, 56, 61] },  /* Bb-Eb-Ab-Db */
-        { root: 41, tones: [53, 58, 63, 68] },
-        { root: 38, tones: [50, 55, 60, 65] }   /* D-G-C-F */
-      ],
-      leadWave: 'sine', leadVol: 0.13, leadDensity: 0.3,
-      bassWave: 'sine', bassVol: 0.34,
-      bassSteps: [0, 8], bassAlt: [0, 7],
-      kickSteps: [], snareSteps: [], hatSteps: [], hatVol: 0,
-      padVol: 0.05, compSteps: null, seed: 4242
+  var TRACKS = [
+    { id: 'torikago',      title: '犠牲' },
+    { id: 'sora',          title: 'constipation' },
+    { id: 'trick',         title: 'トリックオアートリート' },
+    { id: 'kenka',         title: '喧嘩' },
+    { id: 'suiuta',        title: 'すいちゃんのうた' },
+    { id: 'nyaan',         title: 'にゃーん' },
+    { id: 'lovezaru',      title: 'Love斬る' },
+    { id: 'obari',         title: 'オバリ♡' },
+    { id: 'yamanobori',    title: '山登りの詩' },
+    { id: 'yumenohanashi', title: 'ゆめのはなし' },
+    { id: 'oppaiko',       title: 'おっぱい子ちゃん' },
+    { id: 'shinryaku',     title: '地球侵略' }
+  ];
+
+  var bgmWanted = false;   /* startBgm 済み（init前・無効化中も記憶） */
+  var queue = [];          /* シャッフル済み再生待ち */
+  var lastPlayedId = null;
+  var failedIds = {};      /* ロード失敗した曲（このセッションでは飛ばす） */
+  var current = null;      /* {track, source, gain, endAt} 再生中 */
+  var prefetched = null;   /* {track, buffer} 先読み済み次曲 */
+  var prefetching = false;
+  var prefetchToken = 0;
+  var loading = false;     /* 曲ロード中（多重起動防止） */
+  var loadToken = 0;       /* 世代番号（stop/next で無効化） */
+  var pollTimer = null;
+  var trackChangeCbs = [];
+
+  function shuffle(arr) {
+    for (var i = arr.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
     }
-  };
-
-  var decks = [];          /* 再生中デッキ（クロスフェード中は2つ） */
-  var currentMood = null;  /* 現在（または遷移先）の mood */
-  var pendingMood = null;  /* init 前に要求された mood */
-  var schedulerTimer = null;
-
-  function makeDeck(mood) {
-    var g = ctx.createGain();
-    g.gain.value = 0;
-    g.connect(bgmBus);
-    return {
-      mood: mood, def: MOODS[mood], gain: g,
-      step: 0,               /* 通算16分ステップ */
-      nextTime: now() + 0.06,
-      dying: false
-    };
+    return arr;
   }
 
-  function startBgm(mood) {
-    if (!MOODS[mood]) mood = 'pop';
-    if (mood === currentMood && decks.length) return;
-    currentMood = mood;
-    pendingMood = mood;
-    if (!ctx || !bgmEnabled) return;
-    var t = now();
-    /* 旧デッキをフェードアウトして止める */
-    decks.forEach(function (d) {
-      d.dying = true;
-      d.gain.gain.cancelScheduledValues(t);
-      d.gain.gain.setValueAtTime(d.gain.gain.value, t);
-      d.gain.gain.linearRampToValueAtTime(0, t + 1.5);
+  /* 次に鳴らす曲を取り出す（失敗済みは飛ばす。全部失敗なら null） */
+  function takeNextTrack() {
+    var guard = 0;
+    while (guard++ < TRACKS.length * 2 + 2) {
+      if (!queue.length) {
+        queue = shuffle(TRACKS.slice());
+        /* 一巡目の頭が直前の曲と被ったら後ろと入れ替え */
+        if (queue.length > 1 && queue[0].id === lastPlayedId) {
+          var tmp = queue[0]; queue[0] = queue[1]; queue[1] = tmp;
+        }
+      }
+      var t = queue.shift();
+      if (!failedIds[t.id]) return t;
+    }
+    return null;
+  }
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.onload = function () { s.remove(); resolve(); };
+      s.onerror = function () { s.remove(); reject(new Error('load fail: ' + src)); };
+      document.head.appendChild(s);
     });
-    var deck = makeDeck(mood);
-    deck.gain.gain.linearRampToValueAtTime(1, t + 1.5);
-    decks.push(deck);
+  }
+
+  function base64ToArrayBuffer(b64) {
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  function decodeAudio(arrayBuffer) {
+    return new Promise(function (resolve, reject) {
+      var p = ctx.decodeAudioData(arrayBuffer, resolve, reject);
+      if (p && p.catch) p.catch(reject);
+    });
+  }
+
+  /* 曲の部品を順に読み込んで AudioBuffer にする。
+     p00 が読めなければ曲自体が無いものとして失敗。
+     p01 以降の失敗は「部品の終わり」とみなす。 */
+  function loadTrackBuffer(track) {
+    var idx = 0;
+    function step() {
+      var name = track.id + '.p' + (idx < 10 ? '0' + idx : '' + idx) + '.js';
+      return loadScript(BGM_BASE + name).then(function () {
+        idx++;
+        if (idx > 16) throw new Error('too many parts: ' + track.id);
+        return step();
+      }, function (err) {
+        if (idx === 0) throw err; /* 先頭部品なし＝曲なし */
+        return null;              /* ここまでが全パート */
+      });
+    }
+    return step().then(function () {
+      var parts = (window.PW_BGM_PARTS || {})[track.id] || [];
+      var b64 = parts.filter(function (p) { return typeof p === 'string'; }).join('');
+      if (window.PW_BGM_PARTS) delete window.PW_BGM_PARTS[track.id]; /* メモリ解放 */
+      if (!b64) throw new Error('empty track: ' + track.id);
+      return decodeAudio(base64ToArrayBuffer(b64));
+    });
+  }
+
+  function notifyTrackChange() {
+    var info = current ? { id: current.track.id, title: current.track.title } : null;
+    trackChangeCbs.slice().forEach(function (cb) {
+      try { cb(info); } catch (e) { /* UI側の例外で止めない */ }
+    });
+  }
+
+  function fadeOutCurrent(sec) {
+    if (!current) return;
+    var old = current;
+    current = null;
+    var t = now();
+    old.gain.gain.cancelScheduledValues(t);
+    old.gain.gain.setValueAtTime(old.gain.gain.value, t);
+    old.gain.gain.linearRampToValueAtTime(0, t + sec);
+    try { old.source.stop(t + sec + 0.1); } catch (e) {}
+    setTimeout(function () { try { old.gain.disconnect(); } catch (e) {} }, (sec + 0.3) * 1000);
+  }
+
+  function startBuffer(track, buffer, fadeSec) {
+    var src = ctx.createBufferSource();
+    src.buffer = buffer;
+    var g = ctx.createGain();
+    var t = now();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(1, t + fadeSec);
+    src.connect(g); g.connect(bgmBus);
+    src.start(t);
+    current = { track: track, source: src, gain: g, endAt: t + buffer.duration };
+    lastPlayedId = track.id;
+    notifyTrackChange();
+    prefetchNext();
+  }
+
+  /* 次曲を先読みしておく（失敗したらその曲を飛ばして次を先読み） */
+  function prefetchNext() {
+    if (prefetched || prefetching || !bgmWanted) return;
+    var track = takeNextTrack();
+    if (!track) return;
+    prefetching = true;
+    var token = ++prefetchToken;
+    var gen = loadToken;
+    loadTrackBuffer(track).then(function (buffer) {
+      if (token !== prefetchToken) return; /* 後続の先読みが管理中 */
+      prefetching = false;
+      if (gen !== loadToken) return; /* stop/next で無効化された */
+      prefetched = { track: track, buffer: buffer };
+    }, function () {
+      if (token !== prefetchToken) return;
+      prefetching = false;
+      failedIds[track.id] = true;
+      if (gen === loadToken) prefetchNext();
+    });
+  }
+
+  /* 次の曲へ進む（クロスフェード付き）。失敗した曲は飛ばし続け、
+     全曲失敗したら無音で諦める（環境音・SEは維持）。 */
+  function playNextTrack(fadeSec) {
+    if (!ctx || !bgmWanted || !bgmEnabled || loading) return;
+    if (prefetched) {
+      var p = prefetched;
+      prefetched = null;
+      fadeOutCurrent(fadeSec);
+      startBuffer(p.track, p.buffer, fadeSec);
+      return;
+    }
+    var track = takeNextTrack();
+    if (!track) return; /* 全曲ロード失敗 */
+    loading = true;
+    var token = ++loadToken;
+    loadTrackBuffer(track).then(function (buffer) {
+      if (token !== loadToken) return; /* 打ち切り済み（loading は後続が管理） */
+      loading = false;
+      if (!bgmWanted || !bgmEnabled) return;
+      fadeOutCurrent(fadeSec);
+      startBuffer(track, buffer, fadeSec);
+    }, function () {
+      if (token !== loadToken) return;
+      loading = false;
+      failedIds[track.id] = true;
+      if (bgmWanted && bgmEnabled) playNextTrack(fadeSec);
+    });
+  }
+
+  /* 曲の終わり際（クロスフェード分手前）で次曲へ。
+     ctx 時計基準なのでタブ非表示（suspend）中は進まない。 */
+  function startPoll() {
+    if (pollTimer) return;
+    pollTimer = setInterval(function () {
+      if (!ctx || !bgmWanted || !bgmEnabled || !current || loading) return;
+      if (ctx.state !== 'running') return;
+      if (now() >= current.endAt - CROSSFADE) playNextTrack(CROSSFADE);
+    }, 400);
+  }
+
+  /* mood 引数は旧API互換のため受けるだけ（店内BGMは曲シャッフル） */
+  function startBgm(mood) {
+    bgmWanted = true;
+    if (!ctx || !bgmEnabled) return;
+    startPoll();
+    if (current || loading) return; /* 既に鳴っている／読み込み中 */
+    playNextTrack(CROSSFADE);
   }
 
   function stopBgm() {
-    currentMood = null;
-    pendingMood = null;
+    bgmWanted = false;
+    loadToken++;          /* 読み込み中の曲を無効化 */
+    prefetched = null;
     if (!ctx) return;
-    var t = now();
-    decks.forEach(function (d) {
-      d.dying = true;
-      d.gain.gain.cancelScheduledValues(t);
-      d.gain.gain.setValueAtTime(d.gain.gain.value, t);
-      d.gain.gain.linearRampToValueAtTime(0, t + 0.8);
-    });
+    fadeOutCurrent(0.8);
+    notifyTrackChange();
   }
 
-  function startScheduler() {
-    if (schedulerTimer) return;
-    schedulerTimer = setInterval(function () {
-      if (!ctx || ctx.state !== 'running') return;
-      var horizon = now() + 0.12;
-      decks = decks.filter(function (d) {
-        if (d.dying && d.nextTime < now() - 0.2) {
-          try { d.gain.disconnect(); } catch (e) {}
-          return false;
-        }
-        return true;
-      });
-      decks.forEach(function (deck) {
-        var spb = 60 / deck.def.bpm / 4; /* 16分音符の秒数 */
-        var guard = 0;
-        while (deck.nextTime < horizon && guard++ < 64) {
-          scheduleStep(deck, deck.step, deck.nextTime, spb);
-          deck.step++;
-          deck.nextTime += spb;
-        }
-        if (deck.nextTime < now() - 0.5) deck.nextTime = now() + 0.05; /* 復帰時の暴走防止 */
-      });
-    }, 25);
+  /* ジュークボックス用: 次曲へクロスフェード */
+  function nextTrack() {
+    if (!ctx || !bgmEnabled) return;
+    if (!bgmWanted) { startBgm(); return; }
+    startPoll();
+    if (loading) { loadToken++; loading = false; } /* 読み込み中なら打ち切って次へ */
+    if (!current && !prefetched && !takeNextAvailable()) {
+      failedIds = {}; /* 全曲失敗状態からの明示リトライ */
+    }
+    playNextTrack(CROSSFADE);
+  }
+  function takeNextAvailable() {
+    return TRACKS.some(function (t) { return !failedIds[t.id]; });
   }
 
-  function scheduleStep(deck, step, t, spb) {
-    var def = deck.def;
-    var bar = Math.floor(step / 16) % 8;
-    var s16 = step % 16;
-    var chord = def.bars[bar];
-    /* スウィング: 奇数16分を遅らせる */
-    if (def.swing && s16 % 2 === 1) t += spb * def.swing;
-    var dest = deck.gain;
+  function nowPlaying() {
+    return current ? { id: current.track.id, title: current.track.title } : null;
+  }
 
-    /* パッド: 小節頭でコードトーンを長く */
-    if (s16 === 0 && def.padVol > 0) {
-      chord.tones.forEach(function (m) {
-        var o = ctx.createOscillator();
-        var g = ctx.createGain();
-        o.type = 'triangle';
-        o.frequency.value = midiHz(m);
-        var dur = spb * 16;
-        g.gain.setValueAtTime(0, t);
-        g.gain.linearRampToValueAtTime(def.padVol, t + dur * 0.3);
-        g.gain.linearRampToValueAtTime(0.0001, t + dur);
-        o.connect(g); g.connect(dest);
-        o.start(t); o.stop(t + dur + 0.05);
-      });
-    }
-
-    /* コンピング（jazz のコード刻み） */
-    if (def.compSteps && def.compSteps.indexOf(s16) >= 0) {
-      chord.tones.slice(0, 3).forEach(function (m) {
-        tone('triangle', midiHz(m + 12), t, spb * 1.8, 0.045, dest);
-      });
-    }
-
-    /* ベース */
-    var bi = def.bassSteps.indexOf(s16);
-    if (bi >= 0) {
-      var semis = def.bassAlt[bi % def.bassAlt.length];
-      tone(def.bassWave, midiHz(chord.root + semis), t, spb * 3.4, def.bassVol, dest);
-    }
-
-    /* ドラム */
-    if (def.kickSteps.indexOf(s16) >= 0) {
-      var ko = ctx.createOscillator();
-      var kg = ctx.createGain();
-      ko.type = 'sine';
-      ko.frequency.setValueAtTime(130, t);
-      ko.frequency.exponentialRampToValueAtTime(45, t + 0.11);
-      kg.gain.setValueAtTime(0.5, t);
-      kg.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
-      ko.connect(kg); kg.connect(dest);
-      ko.start(t); ko.stop(t + 0.16);
-    }
-    if (def.snareSteps.indexOf(s16) >= 0) {
-      noiseHit(t, 0.09, 0.13, dest, 'bandpass', 1900, 0.8);
-    }
-    if (def.hatSteps.indexOf(s16) >= 0) {
-      noiseHit(t, 0.035, def.hatVol, dest, 'highpass', 7500, 0.7);
-    }
-
-    /* リード: コードトーン＋オクターブから決定的に選ぶ。
-       8小節で同じフレーズに戻るので「曲」として聞こえる。 */
-    var r = rng(def.seed + bar * 131 + s16 * 17)();
-    var onBeat = (s16 % 2 === 0);
-    var density = onBeat ? def.leadDensity : def.leadDensity * 0.45;
-    if (r < density) {
-      var r2 = rng(def.seed * 3 + bar * 57 + s16 * 29)();
-      var toneIdx = Math.floor(r2 * chord.tones.length) % chord.tones.length;
-      var oct = r2 > 0.82 ? 12 : 0;
-      var m = chord.tones[toneIdx] + 12 + oct;
-      var len = (s16 % 4 === 0) ? spb * 3.2 : spb * 1.7;
-      tone(def.leadWave, midiHz(m), t, len, def.leadVol, dest);
-      /* pop は薄くハモる（完全5度上を小さく） */
-      if (deck.mood === 'pop' && s16 % 8 === 0) {
-        tone('square', midiHz(m + 7), t, len, def.leadVol * 0.35, dest);
-      }
-    }
+  /* 曲が変わったら cb({id,title}|null)。登録直後に現在曲も一度通知する。
+     戻り値は解除関数。 */
+  function onTrackChange(cb) {
+    if (typeof cb !== 'function') return function () {};
+    trackChangeCbs.push(cb);
+    try { cb(nowPlaying()); } catch (e) {}
+    return function () {
+      var i = trackChangeCbs.indexOf(cb);
+      if (i >= 0) trackChangeCbs.splice(i, 1);
+    };
   }
 
   /* ============================================================
@@ -526,14 +572,13 @@
     bgmEnabled = !!on;
     try { localStorage.setItem('pw_arcade_bgm', bgmEnabled ? '1' : '0'); } catch (e) {}
     if (!bgmEnabled) {
-      var keep = currentMood;
-      stopBgm();
-      currentMood = null;
-      pendingMood = keep; /* 再度ONにした時に戻す */
-    } else if (pendingMood) {
-      var m = pendingMood;
-      currentMood = null;
-      startBgm(m);
+      /* 再生だけ止める（bgmWanted は残し、再度ONで再開） */
+      loadToken++;
+      prefetched = null;
+      if (ctx) { fadeOutCurrent(0.8); notifyTrackChange(); }
+    } else if (bgmWanted && ctx) {
+      startPoll();
+      if (!current && !loading) playNextTrack(CROSSFADE);
     }
   }
   function isBgmEnabled() { return bgmEnabled; }
@@ -546,6 +591,9 @@
     isBgmEnabled: isBgmEnabled,
     startBgm: startBgm,
     stopBgm: stopBgm,
+    nextTrack: nextTrack,
+    nowPlaying: nowPlaying,
+    onTrackChange: onTrackChange,
     sfx: sfx,
     setAmbience: setAmbience,
     startAmbience: startAmbience,
