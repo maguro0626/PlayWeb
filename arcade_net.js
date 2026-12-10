@@ -89,6 +89,9 @@
       } catch (e) { return undefined; }
     }
     var serverLive = false;      // サーバーから snapshot を受信済みか（実接続の証拠）
+    var wantConnected = false;   // 自動再接続の意思（pagehideで落とす）
+    var reconnectTimer = null;
+    var reconnectDelay = 1000;
     var serverStats = {};        // ws モードの台戦績キャッシュ（DO SQLite から受信）
     var recruitWanted = {};      // machineId -> bool（sit の recruiting フラグ用）
 
@@ -136,12 +139,16 @@
         catch (e) { mode = 'local'; startLocal(); return resolve(api); }
         ws.onopen = function () {
           wsSend({ t: 'join', id: clientId(), name: me.name, avatar: me.avatar, x: Math.round(me.x), y: Math.round(me.y) });
+          // 再接続時は着席・観戦の希望状態を復元する
+          if (me.machineId) wsSend({ t: 'sit', machineId: me.machineId, recruiting: !!recruitWanted[me.machineId] });
+          if (spectating) wsSend({ t: 'spectate', machineId: spectating });
           resolve(api);
         };
         ws.onmessage = function (ev) {
           var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
           if (msg.t === 'snapshot') {
             serverLive = true;
+            reconnectDelay = 1000;
             myServerId = msg.you || myServerId;
             var keep = { me: me };
             (msg.players || []).forEach(function (sp) { if (sp.id !== myServerId) keep[sp.id] = convPlayer(sp, players[sp.id]); });
@@ -174,11 +181,33 @@
           else if (msg.t.indexOf('match_') === 0) emit(msg.t, msg);
           else if (msg.t === 'log') emit('log', { entries: msg.entries || [] });
         };
-        ws.onclose = function () { /* フェーズ1: 再接続は手動（画面の再読み込み） */ };
+        ws.onclose = function () {
+          serverLive = false;
+          emit('conn', { live: false });
+          // 自動再接続（サーバー更新・回線切替・スリープ復帰で切れても戻る）
+          if (wantConnected && !reconnectTimer) {
+            reconnectTimer = setTimeout(function () {
+              reconnectTimer = null;
+              if (wantConnected) connectWS();
+            }, reconnectDelay);
+            reconnectDelay = Math.min(8000, reconnectDelay * 2);
+          }
+        };
         ws.onerror = function () { try { ws.close(); } catch (e) {} };
         /* ページ遷移時に BFCache へ残ると接続が生き続けて二重化するため、
-           pagehide で明示的に閉じる（サーバー側でも同一IDは後継が畳む） */
-        window.addEventListener('pagehide', function () { try { ws.close(); } catch (e) {} });
+           pagehide で明示的に閉じる（サーバー側でも同一IDは後継が畳む）。
+           BFCacheから戻ったら再接続する。 */
+        window.addEventListener('pagehide', function () {
+          wantConnected = false;
+          if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+          try { ws.close(); } catch (e) {}
+        });
+        window.addEventListener('pageshow', function (e) {
+          if (e.persisted && mode === 'ws' && !wantConnected) {
+            wantConnected = true;
+            connectWS();
+          }
+        });
       });
     }
     function startLocal() { /* NPCなし: 自分のみでフロアが動作する */ }
@@ -195,12 +224,12 @@
         me = { id: 'me', name: opts.name || 'ゲスト', avatar: opts.avatar || { hair: 0, body: 1, style: 0 },
                x: 1275, y: 1300, state: 'idle', machineId: null, npc: false };
         players.me = me;
-        if (mode === 'ws') return connectWS().then(function () { emit('snapshot', snapshot()); return api; });
+        if (mode === 'ws') { wantConnected = true; return connectWS().then(function () { emit('snapshot', snapshot()); return api; }); }
         startLocal();
         emit('snapshot', snapshot());
         return Promise.resolve(api);
       },
-      disconnect: function () { if (simTimer) clearInterval(simTimer); if (ws) try { ws.close(); } catch (e) {} },
+      disconnect: function () { wantConnected = false; if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; } if (simTimer) clearInterval(simTimer); if (ws) try { ws.close(); } catch (e) {} },
       snapshot: snapshot,
       players: function () { return players; },
       /* フロアメンバー一覧（メンバーパネル用データ境界）。

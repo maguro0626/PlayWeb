@@ -114,8 +114,9 @@
     };
   }
   function schedule() {
-    if (tries++ >= 5) return;               // 諦め上限（ページ滞在中のみ）
-    setTimeout(connect, Math.min(1000 * tries, 5000));
+    if (tries >= 99) return;                // pagehide 後のみ停止
+    tries++;
+    setTimeout(connect, Math.min(1000 * tries, 8000));
   }
   /* 遷移時は BFCache 残存で接続が二重化しないよう明示的に閉じる */
   window.addEventListener('pagehide', function () {

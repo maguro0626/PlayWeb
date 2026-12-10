@@ -14,6 +14,9 @@
 <script src="arcade_gacha.js"></script>
 <script src="arcade_specview.js"></script>
 <script src="lib/pixi_loader.js"></script>
+<script src="lib/three_loader.js"></script>
+<script src="arcade_3d.js"></script>
+<script src="arcade_npcplay.js"></script>
 <style>
   /* ════════════════════════════════════════════════════════════
      深夜のネオンゲーセン ― デザイントークン
@@ -392,11 +395,37 @@
   <button class="closeX" id="specClose">✕</button>
   <h2>👀 観戦中：<span id="specTitle">台</span></h2>
   <div class="sub">プレイ画面をほぼそのまま中継しています。手牌などの隠し情報は表示されません。</div>
+  <div id="specNpc"></div>
   <div id="specView"></div>
   <div id="specReels"></div>
   <div id="specFeed"></div>
   <div class="btnrow" id="specIntrudeRow" style="display:none;margin-top:10px">
     <button class="bigbtn" id="specIntrudeBtn">⚔️ 乱入する（次のゲームから）</button>
+  </div>
+</div>
+
+<!-- 掲示板 -->
+<div class="sheet" id="bulletinSheet">
+  <button class="closeX" id="bulletinClose">✕</button>
+  <h2>📌 ゲーセン掲示板</h2>
+  <div class="sub">常連さんたちの書き込み。あなたの書き込みはこの端末に残ります。</div>
+  <div id="bulletinList" style="display:flex;flex-direction:column;gap:8px;margin-top:10px;max-height:46vh;overflow:auto"></div>
+  <div style="display:flex;gap:8px;margin-top:12px">
+    <input id="bulletinInput" maxlength="40" placeholder="ひとこと書く（40字まで）"
+      style="flex:1;min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:0 12px;font-size:15px">
+    <button class="bigbtn" id="bulletinPost" style="flex:0 0 auto;padding:0 18px">書く</button>
+  </div>
+</div>
+
+<!-- プリクラ -->
+<div class="sheet" id="purikuraSheet">
+  <button class="closeX" id="purikuraClose">✕</button>
+  <h2>💖 プリクラ</h2>
+  <div class="sub">記念カードを作って保存できるよ。</div>
+  <canvas id="purikuraCv" width="480" height="600" style="width:min(300px,80vw);display:block;margin:12px auto;border-radius:16px"></canvas>
+  <div class="btnrow">
+    <button class="subbtn" id="purikuraRedo">🔀 デザイン変更</button>
+    <a class="bigbtn" id="purikuraSave" download="purikura.png" style="text-align:center;text-decoration:none;line-height:48px">💾 保存する</a>
   </div>
 </div>
 
@@ -595,7 +624,13 @@ function viewScale() {
   return Math.max(VW / 1380, VH / 880);
 }
 function fs(px) { return px / viewScale(); }
-function toWorld(sx, sy) { const s = viewScale(); return { x: cam.x + (sx - VW / 2) / s, y: cam.y + (sy - VH / 2) / s }; }
+function toWorld(sx, sy) {
+  if (window.PWArcade3D && window.PWArcade3D.active) {
+    const w = window.PWArcade3D.screenToWorld(sx, sy);
+    if (w) return w;
+  }
+  const s = viewScale(); return { x: cam.x + (sx - VW / 2) / s, y: cam.y + (sy - VH / 2) / s };
+}
 
 /* ── 自分 ── */
 const savedAvatar = JSON.parse(localStorage.getItem('pw_arcade_avatar') || 'null') || { hair: 1, body: 1, style: 0 };
@@ -690,6 +725,9 @@ net.on('seat', s => {
   updateProx(true);
   if (window.PWPixiFx) window.PWPixiFx.seatBurst(s.machineId);
 });
+net.on('conn', c => {
+  if (!c.live) document.getElementById('modePill').textContent = '🔄 再接続中…';
+});
 net.on('stamp', s => {
   stampFx[s.id] = { stamp: s.stamp, until: Date.now() + 2400, born: Date.now() };
   if (window.PWPixiFx) window.PWPixiFx.stampBurst(s.id);
@@ -697,6 +735,7 @@ net.on('stamp', s => {
 net.on('stats', s => { refreshPanelIf(s.machineId); });
 net.on('spectate', ev => {
   if (!specMachine || ev.machineId !== specMachine.id) return;
+  if (npcPlayStop) return;
   const p = ev.payload || {};
   if (p.kind === 'board') {
     if (window.PWSpecView) window.PWSpecView.showBoard(p);
@@ -766,11 +805,8 @@ cv.addEventListener('pointermove', e => {
   let dx = e.clientX - joy.ox, dy = e.clientY - joy.oy;
   const d = Math.hypot(dx, dy);
   if (d > JOY_MAX) {
-    // ベースが指を追う（semi-mode）
-    joy.ox += dx - dx / d * JOY_MAX;
-    joy.oy += dy - dy / d * JOY_MAX;
+    // ベースはタップした場所に固定（ノブだけ半径内に収める）
     dx = dx / d * JOY_MAX; dy = dy / d * JOY_MAX;
-    stickBaseEl.style.left = joy.ox + 'px'; stickBaseEl.style.top = joy.oy + 'px';
   }
   joy.dx = dx / JOY_MAX; joy.dy = dy / JOY_MAX;
   knobEl.style.left = (joy.ox + dx) + 'px'; knobEl.style.top = (joy.oy + dy) + 'px';
@@ -789,6 +825,10 @@ cv.addEventListener('pointerup', joyEnd);
 cv.addEventListener('pointercancel', joyEnd);
 function tapSelect(wx, wy) {
   if (window.PWPixiFx) window.PWPixiFx.ripple(wx, wy);
+  for (const id of Object.keys(others)) {
+    const o = others[id];
+    if (Math.abs(wx - o.x) < 56 && wy > o.y - 155 && wy < o.y + 50) { openPlayerPop(id, o); return; }
+  }
   for (const m of MACHINES) {
     if (Math.abs(wx - m.x) < 86 && wy > m.y - 118 && wy < m.y + 100) {
       if (window.PWPixiFx) window.PWPixiFx.cabBounce(m.id);
@@ -798,10 +838,6 @@ function tapSelect(wx, wy) {
   const shelf = newShelfItems();
   for (const it of shelf) {
     if (Math.abs(wx - it.x) < 68 && Math.abs(wy - it.y) < 98) { openPanel(it.m); return; }
-  }
-  for (const id of Object.keys(others)) {
-    const o = others[id];
-    if (Math.abs(wx - o.x) < 48 && wy > o.y - 72 && wy < o.y + 44) { openPlayerPop(id, o); return; }
   }
   // 店内猫の翠
   if (Math.hypot(wx - cat.x, wy - (cat.y - 14)) < 56) { petCat(); return; }
@@ -858,6 +894,9 @@ const DECOR = {
   vending: { x: 905, y: 1306 },
   crane: { x: 2280, y: 1318 },
   photo: { x: 430, y: 1006 },
+  dance: { x: 1275, y: 1030 },
+  bulletin: { x: 700, y: 1310 },
+  purikura: { x: 2280, y: 480 },
 };
 
 /* ── コイン経済・小ネタ（ガチャモジュール連携） ── */
@@ -955,6 +994,122 @@ function openPrizeCounter() {
 }
 
 /* フォトスポット */
+
+/* ── ダンスフロア ── */
+let danceUntil = 0;
+function startDance() {
+  startSound(); sfx('match');
+  danceUntil = Date.now() + 20000;
+  if (window.PWPixiFx) window.PWPixiFx.confetti();
+  showMatchToast('🪩 ダンスタイム！20秒間ノリノリ', false);
+  const today = new Date().toDateString();
+  if (localStorage.getItem('pw_arcade_dance_day') !== today) {
+    localStorage.setItem('pw_arcade_dance_day', today);
+    setTimeout(() => earnCoins(20, 'ダンスフロア'), 1500);
+  }
+  mission('dance');
+}
+
+/* ── 掲示板 ── */
+const BULLETIN_NPC = [
+  ['タロウ', 'スロットのリーチ演出、今日は熱い気がする🎰'],
+  ['ハナコ', '太鼓の超人、新曲の譜面たのしい〜！'],
+  ['ジロウ', '将棋の台で待ってます。誰か一局どうですか'],
+  ['タロウ', 'ガチャで王冠出た人いる？俺はまだ…'],
+  ['ハナコ', '翠ちゃん撫でるとついてくるよ🐱'],
+  ['ジロウ', '麻雀の観戦、手牌が見えないのが本物っぽくて良い'],
+  ['タロウ', 'クレーンのレアぬい、300コインだったぞ'],
+  ['ハナコ', 'ダンスフロアで踊るとコインもらえるらしい🪩'],
+];
+function openBulletin() {
+  sfx('open');
+  const list = document.getElementById('bulletinList');
+  list.innerHTML = '';
+  const mine = JSON.parse(localStorage.getItem('pw_arcade_bulletin') || '[]');
+  const day = Math.floor(Date.now() / 86400000);
+  const npcPosts = [0, 1, 2, 3].map(i => {
+    const p = BULLETIN_NPC[(day + i * 3) % BULLETIN_NPC.length];
+    return { name: '🤖 ' + p[0], text: p[1], ts: null };
+  });
+  const all = mine.slice().reverse().concat(npcPosts);
+  all.forEach(p => {
+    const row = document.createElement('div');
+    row.style.cssText = 'background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px 12px';
+    const head = document.createElement('div');
+    head.style.cssText = 'font-size:12px;font-weight:800;color:var(--amber)';
+    head.textContent = p.name + (p.ts ? ' ・ ' + new Date(p.ts).toLocaleDateString('ja-JP') : '');
+    const body = document.createElement('div');
+    body.style.cssText = 'font-size:14.5px;font-weight:600;margin-top:2px;word-break:break-word';
+    body.textContent = p.text;
+    row.append(head, body);
+    list.appendChild(row);
+  });
+  document.getElementById('bulletinSheet').classList.add('open');
+}
+document.getElementById('bulletinClose').onclick = () => {
+  document.getElementById('bulletinSheet').classList.remove('open'); sfx('close');
+};
+document.getElementById('bulletinPost').onclick = () => {
+  const inp = document.getElementById('bulletinInput');
+  const text = inp.value.trim();
+  if (!text) return;
+  const mine = JSON.parse(localStorage.getItem('pw_arcade_bulletin') || '[]');
+  mine.push({ name: myName(), text, ts: Date.now() });
+  localStorage.setItem('pw_arcade_bulletin', JSON.stringify(mine.slice(-30)));
+  inp.value = '';
+  sfx('notify');
+  openBulletin();
+};
+
+/* ── プリクラ ── */
+let purikuraSeed = 0;
+function drawPurikura() {
+  const cv = document.getElementById('purikuraCv');
+  const g = cv.getContext('2d');
+  const themes = [
+    ['#f9a8d4', '#a78bfa', '💖'], ['#67e8f9', '#818cf8', '⭐'],
+    ['#fcd34d', '#fb923c', '🌻'], ['#6ee7b7', '#22d3ee', '🍀'],
+  ];
+  const th = themes[purikuraSeed % themes.length];
+  const gr = g.createLinearGradient(0, 0, 480, 600);
+  gr.addColorStop(0, th[0]); gr.addColorStop(1, th[1]);
+  g.fillStyle = gr; g.fillRect(0, 0, 480, 600);
+  g.fillStyle = 'rgba(255,255,255,.92)';
+  g.beginPath(); g.roundRect(28, 28, 424, 544, 28); g.fill();
+  const inner = g.createLinearGradient(0, 48, 0, 470);
+  inner.addColorStop(0, '#1e1b4b'); inner.addColorStop(1, '#312e81');
+  g.fillStyle = inner;
+  g.beginPath(); g.roundRect(48, 48, 384, 420, 22); g.fill();
+  // アバター（2D描画流用）
+  if (typeof drawAvatarShape === 'function') {
+    drawAvatarShape(g, 240, 430, 3.1, { avatar: savedAvatar, name: myName() }, performance.now());
+  }
+  g.font = '54px sans-serif'; g.textAlign = 'center';
+  const deco = [th[2], '✨', '🎀', '🐱', '🌈', '💫'];
+  deco.forEach((d, i) => {
+    const a = (i / deco.length) * Math.PI * 2 + purikuraSeed;
+    g.fillText(d, 240 + Math.cos(a) * 168, 250 + Math.sin(a) * 185);
+  });
+  g.fillStyle = '#312e81';
+  g.font = '900 40px sans-serif';
+  g.fillText('PlayWeb ゲーセン', 240, 522);
+  g.font = '700 26px sans-serif'; g.fillStyle = '#6d28d9';
+  const d = new Date();
+  g.fillText(myName() + ' ・ ' + d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate(), 240, 556);
+  document.getElementById('purikuraSave').href = cv.toDataURL('image/png');
+}
+function openPurikura() {
+  startSound(); sfx('notify');
+  purikuraSeed = Math.floor(Math.random() * 100);
+  drawPurikura();
+  document.getElementById('purikuraSheet').classList.add('open');
+  mission('photo');
+}
+document.getElementById('purikuraClose').onclick = () => {
+  document.getElementById('purikuraSheet').classList.remove('open'); sfx('close');
+};
+document.getElementById('purikuraRedo').onclick = () => { purikuraSeed++; sfx('tap'); drawPurikura(); };
+
 function usePhotoSpot() {
   startSound(); sfx('notify');
   const fade = document.getElementById('fade');
@@ -999,6 +1154,9 @@ const INTERACTS = [
   { id: 'photo', x: DECOR.photo.x, y: DECOR.photo.y, r: 95, label: '📸 フォトスポット', sub: '記念撮影', action: '📸 撮る', fn: usePhotoSpot },
   { id: 'jukebox', x: DECOR.jukebox.x, y: DECOR.jukebox.y, r: 85, label: '🎵 ジュークボックス', sub: '草沢聖愛 店内BGM', action: '⏭️ 次の曲', fn: () => cycleBgm() },
   { id: 'rank', x: DECOR.rankBoard.x, y: DECOR.rankBoard.y, r: 95, label: '🏆 ランキング', sub: '今日の台別トップ', action: '🏆 見る', fn: openRankBoard },
+  { id: 'dance', x: DECOR.dance.x, y: DECOR.dance.y, r: 130, label: '🪩 ダンスフロア', sub: '踊るとコインがもらえるかも', action: '🪩 踊る', fn: startDance },
+  { id: 'bulletin', x: DECOR.bulletin.x, y: DECOR.bulletin.y, r: 95, label: '📌 掲示板', sub: 'みんなの書き込み', action: '📌 読む', fn: openBulletin },
+  { id: 'purikura', x: DECOR.purikura.x, y: DECOR.purikura.y, r: 95, label: '💖 プリクラ', sub: '記念カードを作れる', action: '💖 撮る', fn: openPurikura },
 ];
 
 /* ── 店内猫の翠（クライアント側だけのマスコット） ── */
@@ -1468,14 +1626,37 @@ document.getElementById('recruitBtn').onclick = () => {
   sfx(on ? 'notify' : 'close');
   openPanel(m); refreshMembers();
 };
+let npcPlayStop = null;
+function stopNpcPlay() {
+  if (npcPlayStop) { try { npcPlayStop(); } catch (e) {} npcPlayStop = null; }
+  document.getElementById('specNpc').innerHTML = '';
+}
 function spectateMachine(m) {
   if (!m || !m.spectate) return;
   specMachine = m; net.spectate(m.id);
   mission('spectate');
   if (window.PWSpecView) window.PWSpecView.clear();
+  stopNpcPlay();
   document.getElementById('specTitle').textContent = m.title;
   document.getElementById('specFeed').innerHTML = '';
   document.getElementById('specReels').textContent = '';
+  // NPCが座っている台は、NPCの実プレイ画面を観戦する
+  const seatOcc = (net.seats()[m.id] || { occupants: [] }).occupants;
+  const realOcc = seatOcc.some(id => id !== 'me' && !String(id).startsWith('npc-'))
+    || Object.values(others).some(p => !p.npc && p.machineId === m.id);
+  const npcOcc = realOcc ? null : Object.values(others).find(p => p.npc && p.machineId === m.id);
+  const specViewEl = document.getElementById('specView');
+  if (npcOcc && window.PWNPcPlay) {
+    specViewEl.style.display = 'none';
+    document.getElementById('specReels').style.display = 'none';
+    npcPlayStop = window.PWNPcPlay.start(
+      document.getElementById('specNpc'), m, npcOcc.name,
+      text => pushFeed('🤖 ' + npcOcc.name + '：' + text));
+    pushFeed('🤖 ' + npcOcc.name + ' のプレイを観戦中');
+  } else {
+    specViewEl.style.display = '';
+    document.getElementById('specReels').style.display = '';
+  }
   panel.classList.remove('open');
   document.getElementById('specSheet').classList.add('open');
   sfx('open');
@@ -1485,6 +1666,7 @@ function spectateMachine(m) {
 document.getElementById('specBtn').onclick = () => spectateMachine(panelMachine);
 document.getElementById('specClose').onclick = () => {
   specMachine = null; net.spectate(null);
+  stopNpcPlay();
   document.getElementById('specSheet').classList.remove('open');
   sfx('close');
   refreshMembers();
@@ -2129,6 +2311,17 @@ function drawAvatarShape(g, x, y, scale, p, now) {
 
 /* ── 描画共通 ── */
 function draw() {
+  if (window.PWArcade3D && window.PWArcade3D.active) {
+    window.PWArcade3D.frame({
+      folks: folksList(), seats: net.seats(),
+      proxId: proxMachine ? proxMachine.id : null,
+      panelId: panelMachine ? panelMachine.id : null,
+      cat, stampFx, benchSit, titleNames: TITLE_NAMES, danceUntil,
+      dt: frameDt, shake: shakeOffset(),
+    });
+    drawMini();
+    return;
+  }
   if (pixiApp) { drawPixi(); drawMini(); return; }
   draw2D();
 }
@@ -3676,23 +3869,46 @@ function initPixi(PIXI) {
   burstP(me.x, me.y - 40, 0x22d3ee, 22, 170);
   burstP(me.x, me.y - 40, 0xfde68a, 14, 120);
 }
-if (window.PWLoadPixi) {
+/* 描画エンジン: Three.js 3D が本命。失敗したら Pixi → Canvas2D */
+function loadPixiFallback() {
+  if (!window.PWLoadPixi) return;
   window.PWLoadPixi().then(PIXI => {
     if (!PIXI || !PIXI.utils || !PIXI.utils.isWebGLSupported()) return;
     try { initPixi(PIXI); } catch (e) { pixiApp = null; }
   }).catch(() => { /* 読込失敗時は Canvas2D フォールバック */ });
+}
+if (window.PWLoadThree && window.PWArcade3D) {
+  window.PWLoadThree().then(THREE => {
+    try {
+      window.PWArcade3D.init(THREE, {
+        world: WORLD, corners: CORNERS, machines: MACHINES,
+        decor: DECOR, avatarDef: AV, newShelf: window.PW_ARCADE_NEW_SHELF,
+        getMe: () => me,
+      });
+      window.PWPixiFx = window.PWArcade3D.fx;
+      window.PWPixiFx.seatBurst(me.x, me.y);
+      window.PWPixiFx.joinBurst(me.x, me.y);
+    } catch (e) { loadPixiFallback(); }
+  }).catch(loadPixiFallback);
+} else loadPixiFallback();
+/* SW更新チェック（古いキャッシュのまま開き続ける事故防止） */
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistration().then(reg => { if (reg) reg.update(); }).catch(() => {});
 }
 
 window.PW_ARCADE_DEBUG = {
   me, net, openPanel, byId, others, joy, keys,
   setStick(x, y, mag) { const m = (mag === undefined ? 1 : mag); joy.active = true; joy.ox = VW / 2; joy.oy = VH / 2; joy.dx = x * m; joy.dy = y * m; joyShow(joy.ox, joy.oy); knobEl.style.left = (joy.ox + joy.dx * JOY_MAX) + 'px'; knobEl.style.top = (joy.oy + joy.dy * JOY_MAX) + 'px'; },
   releaseStick() { joy.active = false; joy.dx = joy.dy = 0; joyHide(); },
-  rendererMode() { return pixiApp ? 'pixi' : 'canvas2d'; },
+  rendererMode() { return (window.PWArcade3D && window.PWArcade3D.active) ? 'three' : pixiApp ? 'pixi' : 'canvas2d'; },
   pixiStage() { return pixiApp ? pixiApp.stage : null; },
   pixiAvatarCount() { return pixiAvatars.size; },
   focusMember, refreshMembers,
   camState() { return { x: cam.x, y: cam.y, focus: focus ? { x: focus.x, y: focus.y } : null }; },
-  screenOf(x, y) { const s = viewScale(); return { x: VW / 2 + (x - cam.x) * s, y: VH / 2 + (y - cam.y) * s }; },
+  screenOf(x, y) {
+    if (window.PWArcade3D && window.PWArcade3D.active) return window.PWArcade3D.worldToScreen(x, y);
+    const s = viewScale(); return { x: VW / 2 + (x - cam.x) * s, y: VH / 2 + (y - cam.y) * s };
+  },
   memberPanelEl: memberPanel,
 };
 requestAnimationFrame(loop);
