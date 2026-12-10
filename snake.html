@@ -11,7 +11,18 @@
 <script src="lib/pw_pixi.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html, body { width:100%; height:100%; overflow:hidden; background:#070b16; }
+  :root {
+    --bog:#05130d;            /* 夜の湿原（盤面の地） */
+    --moss:#0a2a1c;           /* 苔のパネル面 */
+    --moss-deep:#05170f;      /* パネルの影側 */
+    --scale:#3ed97e;          /* 蛇の鱗グリーン（主アクセント） */
+    --firefly:#ffe97a;        /* 蛍の金（自分・ベスト・注目） */
+    --thorn:#ff5f73;          /* 茨の境界＝危険の赤 */
+    --mist:#eafff2;           /* 本文 */
+    --mist-dim:#a9e8c8;       /* 補助文 */
+    --rim:rgba(140,255,190,.28);
+  }
+  html, body { width:100%; height:100%; overflow:hidden; background:var(--bog); }
   body { font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",system-ui,sans-serif; color:#eafff2;
          touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; }
   #cv { position:fixed; inset:0; display:block; }
@@ -20,70 +31,123 @@
   /* ── HUD ── */
   #hud { position:fixed; top:var(--pw-header-h,46px); left:0; right:0; z-index:20; pointer-events:none; display:none; }
   #myStats { position:absolute; top:6px; left:8px; display:flex; flex-direction:column; gap:5px; align-items:flex-start; }
-  .chip { background:rgba(8,26,20,.78); border:1px solid rgba(110,255,180,.35); border-radius:999px; padding:4px 11px;
-          font-size:13.5px; font-weight:800; letter-spacing:.02em; backdrop-filter:blur(3px); white-space:nowrap;
-          display:inline-block; transition:transform .15s ease; }
+  .chip { background:rgba(4,20,13,.82); border:1px solid var(--rim); border-radius:999px; padding:6px 13px;
+          font-size:14px; font-weight:800; letter-spacing:.02em; white-space:nowrap; font-variant-numeric:tabular-nums;
+          display:inline-block; transition:transform .15s cubic-bezier(.34,1.56,.64,1);
+          box-shadow:inset 0 1px 0 rgba(255,255,255,.09), 0 4px 14px rgba(0,0,0,.45); }
   .chip b { color:#8dffbe; }
-  #killFeed { font-size:12px; font-weight:700; color:#ffe1a1; text-shadow:0 1px 4px #000; opacity:0; transition:opacity .4s; max-width:62vw; }
-  #rankPanel { position:absolute; top:6px; right:8px; width:158px; background:rgba(6,18,16,.72); border:1px solid rgba(110,255,180,.28);
-               border-radius:12px; padding:7px 9px; backdrop-filter:blur(3px); font-size:11.5px; line-height:1.5; }
-  #rankPanel .rt { font-size:12px; font-weight:900; color:#8dffbe; letter-spacing:.06em; margin-bottom:2px; }
-  #rankPanel .row { display:flex; gap:5px; white-space:nowrap; overflow:hidden; }
-  #rankPanel .row .no { flex:0 0 17px; color:#9fd8bb; font-weight:800; }
+  #killFeed { font-size:12.5px; font-weight:800; color:#ffe1a1; opacity:0; transition:opacity .4s; max-width:64vw;
+              background:rgba(4,20,13,.78); border:1px solid rgba(255,225,161,.3); border-radius:999px; padding:4px 11px; }
+  #rankPanel { position:absolute; top:6px; right:8px; width:166px; background:rgba(4,20,13,.8); border:1px solid var(--rim);
+               border-radius:14px; padding:8px 9px; font-size:12px; line-height:1.55; font-variant-numeric:tabular-nums;
+               box-shadow:inset 0 1px 0 rgba(255,255,255,.08), 0 6px 18px rgba(0,0,0,.45); }
+  #rankPanel .rt { font-size:12.5px; font-weight:900; color:#8dffbe; letter-spacing:.08em; margin-bottom:3px; }
+  #rankPanel .row { display:flex; gap:5px; white-space:nowrap; overflow:hidden; padding:1px 5px; border-radius:6px; }
+  #rankPanel .row .no { flex:0 0 18px; color:#9fd8bb; font-weight:900; text-align:center; }
+  #rankList .row:nth-child(1) .no { color:#ffd94d; }
+  #rankList .row:nth-child(2) .no { color:#e8f2ff; }
+  #rankList .row:nth-child(3) .no { color:#ffb37a; }
   #rankPanel .row .nm { flex:1; overflow:hidden; text-overflow:ellipsis; }
-  #rankPanel .row .ms { font-weight:800; color:#eafff2; }
-  #rankPanel .row.me { color:#ffe97a; font-weight:900; }
-  #rankPanel .row.me .no, #rankPanel .row.me .ms { color:#ffe97a; }
+  #rankPanel .row .ms { font-weight:800; color:var(--mist); }
+  #rankPanel .row.me { color:var(--firefly); font-weight:900; background:rgba(255,233,122,.15); box-shadow:inset 0 0 0 1px rgba(255,233,122,.4); }
+  #rankPanel .row.me .no, #rankPanel .row.me .ms { color:var(--firefly); }
   #netStatus { position:fixed; top:calc(120px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); z-index:21;
-               font-size:12.5px; font-weight:700; color:#ffd9a1; text-shadow:0 1px 4px #000; pointer-events:none; text-align:center; width:94vw; }
-  #boostBtn { position:fixed; right:16px; bottom:calc(22px + env(safe-area-inset-bottom)); z-index:22; width:88px; height:88px; border-radius:50%;
-              border:2px solid rgba(160,255,205,.55); background:radial-gradient(circle at 35% 30%, rgba(90,255,170,.5), rgba(10,80,50,.72));
-              color:#eafff2; font-size:15px; font-weight:900; font-family:inherit; display:none; align-items:center; justify-content:center;
-              box-shadow:0 6px 18px rgba(0,0,0,.5); touch-action:none; }
-  #boostBtn.on { background:radial-gradient(circle at 35% 30%, rgba(190,255,220,.85), rgba(20,140,80,.85)); transform:scale(.94); }
-  #boostBtn small { display:block; font-size:10px; font-weight:700; opacity:.85; }
-  #pauseBtn { position:fixed; left:8px; bottom:calc(146px + env(safe-area-inset-bottom)); z-index:22; width:44px; height:44px; border-radius:50%;
-              border:1px solid rgba(140,220,180,.4); background:rgba(8,26,20,.72); color:#c9ffe0; font-size:17px; display:none; font-family:inherit; }
+               font-size:13px; font-weight:800; color:#ffd9a1; pointer-events:none; text-align:center; width:max-content; max-width:94vw;
+               background:rgba(30,16,4,.82); border:1px solid rgba(255,217,161,.4); border-radius:999px; padding:6px 14px; }
+  #netStatus:empty { display:none; }
+  #boostBtn { position:fixed; right:16px; bottom:calc(22px + env(safe-area-inset-bottom)); z-index:22; width:92px; height:92px; border-radius:50%;
+              border:2px solid rgba(170,255,210,.65);
+              background:radial-gradient(circle at 34% 28%, rgba(200,255,225,.75), rgba(62,217,126,.55) 42%, rgba(8,70,42,.88) 78%);
+              color:#eafff2; font-size:16px; font-weight:900; font-family:inherit; display:none; align-items:center; justify-content:center;
+              box-shadow:inset 0 2px 3px rgba(255,255,255,.45), inset 0 -10px 18px rgba(0,0,0,.35), 0 8px 22px rgba(0,0,0,.55);
+              touch-action:none; transition:transform .12s cubic-bezier(.34,1.56,.64,1), box-shadow .12s ease; }
+  #boostBtn.on { background:radial-gradient(circle at 34% 28%, #ffffff, rgba(140,255,190,.9) 45%, rgba(16,150,84,.95) 80%);
+                 transform:scale(.93); box-shadow:inset 0 2px 3px rgba(255,255,255,.6), 0 0 26px rgba(62,217,126,.75), 0 6px 18px rgba(0,0,0,.5); }
+  #boostBtn small { display:block; font-size:11px; font-weight:800; opacity:.92; letter-spacing:.06em; }
+  #pauseBtn { position:fixed; left:8px; bottom:calc(152px + env(safe-area-inset-bottom)); z-index:22; width:48px; height:48px; border-radius:50%;
+              border:1px solid var(--rim); background:rgba(4,20,13,.82); color:#c9ffe0; font-size:18px; display:none; font-family:inherit;
+              box-shadow:inset 0 1px 0 rgba(255,255,255,.1), 0 4px 14px rgba(0,0,0,.45); }
   /* ── フローティングスティック（まじょねこサバイバーズと同寸法・同方式） ── */
-  #stickBase { position:fixed; width:110px; height:110px; border-radius:50%; border:2px solid rgba(140,255,190,.55);
-               background:rgba(30,160,90,.13); display:none; z-index:23; pointer-events:none; transform:translate(-50%,-50%); }
-  #stickKnob { position:fixed; width:48px; height:48px; border-radius:50%; display:none; z-index:23; pointer-events:none;
-               background:radial-gradient(circle at 35% 32%, #c9ffe0, #17a35c); transform:translate(-50%,-50%);
-               box-shadow:0 4px 14px rgba(0,0,0,.5); }
+  #stickBase { position:fixed; width:112px; height:112px; border-radius:50%; border:2px solid rgba(140,255,190,.6);
+               background:radial-gradient(circle, rgba(62,217,126,.05) 55%, rgba(62,217,126,.16));
+               box-shadow:inset 0 0 0 6px rgba(140,255,190,.08);
+               display:none; z-index:23; pointer-events:none; transform:translate(-50%,-50%); }
+  #stickKnob { position:fixed; width:50px; height:50px; border-radius:50%; display:none; z-index:23; pointer-events:none;
+               background:radial-gradient(circle at 34% 30%, #eafff2, #3ed97e 55%, #0d7a44); transform:translate(-50%,-50%);
+               box-shadow:inset 0 2px 3px rgba(255,255,255,.55), 0 5px 16px rgba(0,0,0,.55); }
   /* ── 画面（タイトル等） ── */
   .scr { position:fixed; inset:0; z-index:40; display:none; align-items:center; justify-content:center; padding:18px;
-         background:radial-gradient(ellipse at 50% 30%, rgba(16,84,54,.88), rgba(3,10,8,.96)); overflow-y:auto; }
+         background:radial-gradient(ellipse at 50% 26%, rgba(18,92,58,.72), rgba(2,10,6,.94) 78%); overflow-y:auto; }
   .scr.show { display:flex; }
-  .card { width:min(430px,94vw); background:rgba(8,26,20,.93); border:1px solid rgba(110,255,180,.35); border-radius:20px;
-          padding:24px 20px; box-shadow:0 18px 50px rgba(0,0,0,.55); text-align:center; max-height:92vh; overflow-y:auto; }
-  .gameTitle { font-size:36px; font-weight:900; letter-spacing:.05em; color:#eafff2;
-               text-shadow:0 0 18px rgba(80,255,160,.6), 0 3px 0 #0d5c36; }
-  .gameSub { font-size:13px; color:#a9e8c8; margin:6px 0 4px; line-height:1.65; }
-  .bigBtn { display:block; width:100%; margin:10px 0 0; padding:14px; border:none; border-radius:13px; cursor:pointer;
-            font-size:16.5px; font-weight:900; font-family:inherit; color:#fff; background:linear-gradient(90deg,#17a35c,#3ed97e);
-            box-shadow:0 5px 0 #0d6e3c; }
-  .bigBtn:active { transform:translateY(2px); box-shadow:0 3px 0 #0d6e3c; }
+  .card { position:relative; width:min(440px,94vw);
+          background:
+            radial-gradient(circle at 12% 0%, rgba(62,217,126,.16), transparent 42%),
+            radial-gradient(circle at 92% 108%, rgba(255,233,122,.07), transparent 40%),
+            linear-gradient(168deg, var(--moss), var(--moss-deep) 72%);
+          border:1px solid var(--rim); border-radius:24px;
+          padding:22px 20px 20px; text-align:center; max-height:94dvh; overflow-y:auto;
+          box-shadow:inset 0 1px 0 rgba(255,255,255,.1), inset 0 -18px 34px rgba(0,0,0,.35), 0 22px 56px rgba(0,0,0,.6); }
+  .emblem { display:block; margin:0 auto 2px; width:min(240px,64vw); height:auto; }
+  .gameTitle { font-size:37px; font-weight:900; letter-spacing:.04em; line-height:1.15;
+               background:linear-gradient(180deg,#f2fff6 18%,#9dffc4 58%,#3ed97e);
+               -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; color:transparent;
+               filter:drop-shadow(0 3px 0 rgba(6,60,34,.9)) drop-shadow(0 0 16px rgba(62,217,126,.35)); }
+  .scrTitle { font-size:23px; font-weight:900; letter-spacing:.03em; color:var(--mist); }
+  .gameSub { font-size:13.5px; color:var(--mist-dim); margin:8px 0 4px; line-height:1.7; }
+  .bigBtn { display:block; width:100%; min-height:56px; margin:12px 0 0; padding:14px; border:none; border-radius:16px; cursor:pointer;
+            font-size:17px; font-weight:900; font-family:inherit; letter-spacing:.02em; color:#05351c;
+            background:linear-gradient(180deg,#7bf0a8,#3ed97e 55%,#22b866);
+            box-shadow:inset 0 1px 0 rgba(255,255,255,.55), 0 5px 0 #0b6b3a, 0 12px 24px rgba(0,0,0,.4);
+            transition:transform .1s ease, box-shadow .1s ease, filter .15s ease; }
+  .bigBtn:active { transform:translateY(3px); box-shadow:inset 0 1px 0 rgba(255,255,255,.4), 0 2px 0 #0b6b3a, 0 6px 14px rgba(0,0,0,.4); }
   .bigBtn:disabled { opacity:.4; box-shadow:none; }
-  .subBtn { display:block; width:100%; margin:9px 0 0; padding:12px; border-radius:12px; cursor:pointer; font-family:inherit;
-            font-size:14.5px; font-weight:800; color:#dcffea; background:rgba(70,220,150,.14); border:1px solid rgba(120,255,185,.4); }
-  .subBtn:active { transform:translateY(1px); }
+  .subBtn { display:block; width:100%; min-height:50px; margin:9px 0 0; padding:12px; border-radius:14px; cursor:pointer; font-family:inherit;
+            font-size:15px; font-weight:800; color:#dcffea; background:rgba(255,255,255,.05); border:1px solid rgba(140,255,190,.38);
+            box-shadow:inset 0 1px 0 rgba(255,255,255,.07); transition:transform .1s ease, background .15s ease; }
+  .subBtn:active { transform:translateY(1px) scale(.995); background:rgba(62,217,126,.16); }
   .rowBtns { display:flex; gap:9px; } .rowBtns > * { flex:1; }
-  .note { font-size:12px; color:#8fd8ae; line-height:1.7; margin-top:12px; text-align:left; }
+  .note { font-size:12.5px; color:#9fd8b8; line-height:1.75; margin-top:12px; text-align:left; }
   .note.center { text-align:center; }
+  #bestBox:not(:empty) { display:inline-block; margin-top:14px; padding:6px 14px; border-radius:999px;
+                          background:rgba(255,233,122,.1); border:1px solid rgba(255,233,122,.35); color:#ffeeb0;
+                          font-weight:800; font-variant-numeric:tabular-nums; }
   .err { color:#ff9d8f; }
   .ok { color:#9fe8b1; }
   #roomCodeWrap { display:none; margin:12px 0 2px; }
   #roomCodeText { font-size:31px; font-weight:900; letter-spacing:.32em; color:#ffe9a8; text-shadow:0 0 14px rgba(255,190,60,.5); }
-  .codeInput { width:130px; padding:11px; font-size:19px; font-weight:900; letter-spacing:.24em; text-align:center; text-transform:uppercase;
-               border-radius:11px; border:1px solid rgba(120,255,185,.5); background:rgba(255,255,255,.07); color:#fff; font-family:inherit; }
+  .codeInput { width:130px; min-height:50px; padding:11px; font-size:20px; font-weight:900; letter-spacing:.24em; text-align:center; text-transform:uppercase;
+               border-radius:14px; border:1px solid rgba(140,255,190,.5); background:rgba(0,0,0,.3); color:#fff; font-family:inherit;
+               box-shadow:inset 0 2px 6px rgba(0,0,0,.45); }
   #lobbyStatus { font-size:13px; line-height:1.7; color:#d2ffe4; margin-top:12px; min-height:22px; }
   .statGrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:14px 0 4px; }
-  .statBox { background:rgba(70,220,150,.1); border:1px solid rgba(120,255,185,.25); border-radius:12px; padding:9px 6px; }
-  .statBox .v { font-size:21px; font-weight:900; color:#8dffbe; }
-  .statBox .k { font-size:11px; color:#a9e8c8; font-weight:700; margin-top:1px; }
-  #newBest { display:none; font-size:15px; font-weight:900; color:#ffe97a; text-shadow:0 0 12px rgba(255,210,60,.6); margin-top:8px; }
-  #muteBtn { float:right; border:none; background:none; font-size:19px; cursor:pointer; min-width:28px; min-height:28px; }
-  @media (max-width:430px) { #rankPanel { width:138px; font-size:10.5px; } .gameTitle { font-size:31px; } }
+  .statBox { background:rgba(0,0,0,.28); border:1px solid rgba(140,255,190,.22); border-radius:14px; padding:10px 6px;
+             box-shadow:inset 0 1px 0 rgba(255,255,255,.05); }
+  .statBox .v { font-size:22px; font-weight:900; color:#8dffbe; font-variant-numeric:tabular-nums; }
+  .statBox .k { font-size:11.5px; color:var(--mist-dim); font-weight:700; margin-top:1px; }
+  #overScr .statBox:first-child { background:rgba(255,233,122,.09); border-color:rgba(255,233,122,.4); }
+  #overScr .statBox:first-child .v { font-size:30px; color:var(--firefly); }
+  #newBest { display:none; font-size:16px; font-weight:900; color:var(--firefly); text-shadow:0 0 14px rgba(255,210,60,.55); margin-top:10px; }
+  #muteBtn { float:right; width:44px; height:44px; border-radius:50%; border:1px solid var(--rim);
+             background:rgba(255,255,255,.05); font-size:19px; cursor:pointer; margin:-4px -4px 0 0; }
+  @media (max-width:430px) { #rankPanel { width:146px; font-size:11px; } .gameTitle { font-size:32px; } }
+  /* 横画面（低い画面）：カードを圧縮して一画面に収める */
+  @media (max-height:500px) {
+    .scr { padding:10px; }
+    .card { padding:13px 18px 14px; border-radius:20px; max-height:96dvh; }
+    .emblem { width:150px; }
+    .gameTitle { font-size:26px; }
+    .scrTitle { font-size:19px; }
+    .gameSub { font-size:12px; margin:4px 0 2px; line-height:1.55; }
+    .bigBtn { min-height:48px; margin-top:8px; padding:10px; font-size:15.5px; }
+    .subBtn { min-height:44px; margin-top:7px; padding:9px; font-size:14px; }
+    .note { margin-top:8px; font-size:11.5px; line-height:1.6; }
+    #bestBox:not(:empty) { margin-top:9px; }
+    .statGrid { margin-top:9px; }
+    #boostBtn { width:80px; height:80px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chip, .bigBtn, .subBtn, #boostBtn { transition:none; }
+  }
 </style>
 </head>
 <body>
@@ -105,8 +169,22 @@
 <!-- タイトル -->
 <div class="scr show" id="titleScr">
   <div class="card">
-    <button id="muteBtn">🔊</button>
-    <div style="font-size:42px">🐍</div>
+    <button id="muteBtn" aria-label="サウンド切替">🔊</button>
+    <svg class="emblem" viewBox="0 0 260 74" aria-hidden="true">
+      <defs>
+        <linearGradient id="embG" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#0d7a44"/><stop offset=".55" stop-color="#3ed97e"/><stop offset="1" stop-color="#9dffc4"/>
+        </linearGradient>
+      </defs>
+      <path d="M14 58 C 52 58, 58 22, 96 22 S 140 58, 176 58 S 216 30, 232 26" fill="none" stroke="#06351c" stroke-width="21" stroke-linecap="round"/>
+      <path d="M14 58 C 52 58, 58 22, 96 22 S 140 58, 176 58 S 216 30, 232 26" fill="none" stroke="url(#embG)" stroke-width="16" stroke-linecap="round"/>
+      <path d="M14 52 C 52 52, 58 17, 96 17 S 140 52, 176 52 S 214 25, 230 21" fill="none" stroke="rgba(234,255,242,.55)" stroke-width="3.5" stroke-linecap="round"/>
+      <circle cx="236" cy="25" r="13" fill="#3ed97e" stroke="#06351c" stroke-width="2.5"/>
+      <circle cx="240" cy="20" r="4.4" fill="#fff"/><circle cx="241.6" cy="20" r="2.3" fill="#101418"/>
+      <path d="M248 29 l10 2 M258 31 l5 -3 M258 31 l5 4" stroke="#ff5f73" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+      <circle cx="52" cy="38" r="3" fill="#ffe97a" opacity=".9"/><circle cx="138" cy="40" r="2.4" fill="#ffe97a" opacity=".75"/>
+      <circle cx="196" cy="44" r="2.8" fill="#ffe97a" opacity=".85"/>
+    </svg>
     <div class="gameTitle">スネークアリーナ</div>
     <div class="gameSub">広大なアリーナにヘビが蔓延る、生存競争バトル！<br>オーブを食べて長く太く育ち、ライバルの体に頭をぶつけさせて倒そう。<br>自分の頭が他のヘビの体や壁に触れるとアウトだよ。</div>
     <button class="bigBtn" id="soloBtn">▶ ソロプレイ</button>
@@ -120,7 +198,7 @@
 <!-- ロビー -->
 <div class="scr" id="lobbyScr">
   <div class="card">
-    <div style="font-size:21px;font-weight:900">🤝 フレンドと対戦</div>
+    <div class="scrTitle">🤝 フレンドと対戦</div>
     <div class="gameSub">ホストがアリーナを管理し、ゲストは自分のヘビで参加します。<br>同じアリーナでNPCヘビたちと一緒に戦うよ。死んでもその場でリスポーンできる。</div>
     <div id="roomCodeWrap">部屋コード<div id="roomCodeText">------</div></div>
     <button class="bigBtn" id="hostBtn">🏠 部屋を作る</button>
@@ -138,7 +216,7 @@
 <!-- ヘルプ -->
 <div class="scr" id="helpScr">
   <div class="card" style="text-align:left">
-    <div style="font-size:20px;font-weight:900;text-align:center">📖 あそびかた</div>
+    <div class="scrTitle" style="text-align:center">📖 あそびかた</div>
     <div class="note" style="font-size:13px;color:#d2ffe4">
       ・画面をドラッグすると、触った場所にスティックが出て、ドラッグした方向へヘビが進みます（マウスでも同じ）。スティックを離すと、そのままの向きで直進します。<br>
       ・🚀ブーストボタン（またはスペースキー）を押している間は加速しますが、長さが少しずつ減ってオーブを落とします。<br>
@@ -157,7 +235,7 @@
 <!-- ポーズ -->
 <div class="scr" id="pauseScr">
   <div class="card">
-    <div style="font-size:21px;font-weight:900">⏸ ポーズ</div>
+    <div class="scrTitle">⏸ ポーズ</div>
     <button class="bigBtn" id="resumeBtn">▶ つづける</button>
     <button class="subBtn" id="pauseMuteBtn">🔊 サウンド ON/OFF</button>
     <button class="subBtn" id="quitBtn">🏳 タイトルへ</button>
@@ -167,8 +245,8 @@
 <!-- ゲームオーバー -->
 <div class="scr" id="overScr">
   <div class="card">
-    <div style="font-size:42px">💀</div>
-    <div style="font-size:24px;font-weight:900;margin-top:4px">やられた…！</div>
+    <div style="font-size:40px;line-height:1.1">💀</div>
+    <div class="scrTitle" style="font-size:26px;margin-top:2px">やられた…！</div>
     <div class="gameSub" id="overSub"></div>
     <div id="newBest">🎉 ベスト更新！</div>
     <div class="statGrid">
@@ -910,6 +988,12 @@ function orbSprite(hue, big) {
   g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
   orbSprites[key] = c; return c;
 }
+/* 地面の苔むら・斑点の決定的ハッシュ（2D/Pixiで同じ配置にする） */
+function cellHash(cx, cy) {
+  let h = (cx * 374761393 + cy * 668265263) ^ 0x5bf03635;
+  h = Math.imul(h ^ (h >> 13), 1274126177);
+  return ((h ^ (h >> 16)) >>> 0) / 4294967295;
+}
 const cam = { x: 0, y: 0, zoom: 0.55 };
 let playerSnake = null;      /* 自分のヘビ（S内 or ゲストビュー内） */
 let guestView = null;        /* ゲスト時の描画状態（ネット側が作る） */
@@ -921,9 +1005,10 @@ function drawSnake(s) {
   const hue = s.hue, r = s.radius;
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   const passes = [
-    { w: r * 2 + 5, col: shade(hue, 55, 24), alpha: 0.9 },
-    { w: r * 2, col: shade(hue, 72, 50), alpha: 1 },
-    { w: r * 1.55, col: shade(hue, 78, 58), alpha: 0.85 },
+    { w: r * 2 + 6, col: shade(hue, 58, 20), alpha: 0.95 },
+    { w: r * 2, col: shade(hue, 72, 48), alpha: 1 },
+    { w: r * 1.5, col: shade(hue, 80, 58), alpha: 0.9 },
+    { w: Math.max(3, r * 0.38), col: shade(hue, 92, 78), alpha: 0.8 },   /* 背線の光 */
   ];
   for (const ps of passes) {
     ctx.globalAlpha = ps.alpha; ctx.strokeStyle = ps.col; ctx.lineWidth = ps.w;
@@ -937,6 +1022,16 @@ function drawSnake(s) {
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
+  /* 鱗の節：体を横切る暗い帯 */
+  ctx.strokeStyle = shade(hue, 55, 25); ctx.lineWidth = Math.max(2, r * 0.17); ctx.globalAlpha = 0.42;
+  ctx.beginPath();
+  for (let i = 3; i < pts.length - 1; i += 3) {
+    const p = pts[i], q = pts[i + 1];
+    let dx = q.x - p.x, dy = q.y - p.y; const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+    ctx.moveTo(p.x + dy * r * 0.8, p.y - dx * r * 0.8);
+    ctx.lineTo(p.x - dy * r * 0.8, p.y + dx * r * 0.8);
+  }
+  ctx.stroke(); ctx.globalAlpha = 1;
   /* 模様 */
   if (s.pattern === 1) {
     ctx.fillStyle = shade(hue, 85, 72);
@@ -955,36 +1050,60 @@ function drawSnake(s) {
   ctx.beginPath(); ctx.arc(0, 0, r * 1.04, 0, TAU); ctx.fill(); ctx.restore();
   const ex = Math.cos(a + Math.PI / 2), ey = Math.sin(a + Math.PI / 2);
   const fx = Math.cos(a), fy = Math.sin(a);
+  const tNow = performance.now() / 1000;
+  /* 舌：たまにチロッと出して進行方向を示す */
+  if (((tNow * 0.55 + hue * 0.013) % 2.6) < 0.32) {
+    ctx.strokeStyle = '#ff7d92'; ctx.lineWidth = Math.max(2, r * 0.14); ctx.lineCap = 'round';
+    const tx0 = hx + fx * r * 0.95, ty0 = hy + fy * r * 0.95;
+    const tx1 = hx + fx * r * 1.75, ty1 = hy + fy * r * 1.75;
+    ctx.beginPath(); ctx.moveTo(tx0, ty0); ctx.lineTo(tx1, ty1);
+    ctx.moveTo(tx1, ty1); ctx.lineTo(tx1 + fx * r * 0.4 + ex * r * 0.3, ty1 + fy * r * 0.4 + ey * r * 0.3);
+    ctx.moveTo(tx1, ty1); ctx.lineTo(tx1 + fx * r * 0.4 - ex * r * 0.3, ty1 + fy * r * 0.4 - ey * r * 0.3);
+    ctx.stroke();
+  }
   for (const sgn of [-1, 1]) {
     const cxp = hx + ex * r * 0.48 * sgn + fx * r * 0.34, cyp = hy + ey * r * 0.48 * sgn + fy * r * 0.34;
+    ctx.fillStyle = 'rgba(8,20,14,0.85)'; ctx.beginPath(); ctx.arc(cxp, cyp, r * 0.34, 0, TAU); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(cxp, cyp, r * 0.3, 0, TAU); ctx.fill();
-    ctx.fillStyle = '#101418'; ctx.beginPath(); ctx.arc(cxp + fx * r * 0.13, cyp + fy * r * 0.13, r * 0.16, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#101418'; ctx.beginPath(); ctx.arc(cxp + fx * r * 0.14, cyp + fy * r * 0.14, r * 0.165, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.beginPath(); ctx.arc(cxp + fx * r * 0.2 - ex * r * 0.05, cyp + fy * r * 0.2 - ey * r * 0.05, r * 0.055, 0, TAU); ctx.fill();
   }
   if (s.boost) {
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2.5;
-    for (const sgn of [-1, 1]) {
+    ctx.strokeStyle = 'rgba(220,255,235,0.55)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    for (const off of [-0.62, 0, 0.62]) {
       ctx.beginPath();
-      ctx.moveTo(hx - fx * r * 1.1 + ex * r * 0.5 * sgn, hy - fy * r * 1.1 + ey * r * 0.5 * sgn);
-      ctx.lineTo(hx - fx * r * 2.1 + ex * r * 0.5 * sgn, hy - fy * r * 2.1 + ey * r * 0.5 * sgn);
+      ctx.moveTo(hx - fx * r * 1.15 + ex * r * off, hy - fy * r * 1.15 + ey * r * off);
+      ctx.lineTo(hx - fx * r * (off === 0 ? 2.9 : 2.4) + ex * r * off, hy - fy * r * (off === 0 ? 2.9 : 2.4) + ey * r * off);
       ctx.stroke();
     }
+  }
+  /* 自分のヘビ：金の輪＋▼マーカーで一目で分かるように */
+  if (s.isPlayer || s.isGuest) {
+    ctx.strokeStyle = 'rgba(255,233,122,0.92)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(hx, hy, r * 1.34, 0, TAU); ctx.stroke();
+    const bob = Math.sin(tNow * 4.2) * 3;
+    const my = hy - r * 1.34 - 13 + bob;
+    ctx.fillStyle = '#ffe97a';
+    ctx.beginPath(); ctx.moveTo(hx - 8.5, my - 9); ctx.lineTo(hx + 8.5, my - 9); ctx.lineTo(hx, my + 3); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(70,48,0,0.6)'; ctx.lineWidth = 1.6; ctx.stroke();
   }
   /* 名前 */
   const showName = s.isPlayer || s.isGuest || s.mass >= 60;
   if (showName) {
     ctx.font = '900 ' + Math.round(13.5 / cam.zoom + 4) + 'px sans-serif';
     ctx.textAlign = 'center';
+    const nameY = hy - r - ((s.isPlayer || s.isGuest) ? 40 : 9);
     ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillText(s.name, hx + 1.5, hy - r - 9 + 1.5);
+    ctx.fillText(s.name, hx + 1.5, nameY + 1.5);
     ctx.fillStyle = s.isPlayer ? '#ffe97a' : s.isGuest ? '#aee6ff' : 'rgba(255,255,255,0.88)';
-    ctx.fillText(s.name, hx, hy - r - 9);
+    ctx.fillText(s.name, hx, nameY);
   }
 }
 function render(dt) {
   if (snPixi) { snPixi.draw(dt); return; }
   const w = viewWorld();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  ctx.fillStyle = '#070b16';
+  ctx.fillStyle = '#05130d';
   ctx.fillRect(0, 0, viewW, viewH);
   if (!w) return;
   /* カメラ：進行方向へ少し先読みした点を、フレームレート非依存の
@@ -1018,18 +1137,58 @@ function render(dt) {
   ctx.beginPath();
   ctx.rect(vx0, vy0, vx1 - vx0, vy1 - vy0);
   ctx.arc(0, 0, WORLD_R, 0, TAU, true);
-  ctx.fillStyle = 'rgba(140,12,30,0.28)'; ctx.fill('evenodd');
-  /* グリッド */
-  ctx.strokeStyle = 'rgba(120,255,180,0.055)'; ctx.lineWidth = 1.4;
+  ctx.fillStyle = 'rgba(140,12,30,0.34)'; ctx.fill('evenodd');
+  /* 苔むら：大きな柔らかい緑の斑で地面に奥行きを出す */
+  const CELL = 460;
+  for (let cx = Math.floor(vx0 / CELL); cx <= Math.floor(vx1 / CELL); cx++) {
+    for (let cy = Math.floor(vy0 / CELL); cy <= Math.floor(vy1 / CELL); cy++) {
+      const h1 = cellHash(cx, cy);
+      if (h1 < 0.22) continue;
+      const px = cx * CELL + h1 * 240, py = cy * CELL + cellHash(cy, cx) * 240;
+      const pr = 160 + cellHash(cx + 9, cy - 4) * 200;
+      const tone = h1 > 0.72 ? 'rgba(64,170,112,' : 'rgba(26,110,74,';
+      const g = ctx.createRadialGradient(px, py, 8, px, py, pr);
+      g.addColorStop(0, tone + '0.27)'); g.addColorStop(0.55, tone + '0.13)'); g.addColorStop(1, tone + '0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(px, py, pr, 0, TAU); ctx.fill();
+    }
+  }
+  /* 落ち葉の斑点 */
+  const SCELL = 150;
+  for (let cx = Math.floor(vx0 / SCELL); cx <= Math.floor(vx1 / SCELL); cx++) {
+    for (let cy = Math.floor(vy0 / SCELL); cy <= Math.floor(vy1 / SCELL); cy++) {
+      for (let k = 0; k < 2; k++) {
+        const h1 = cellHash(cx * 3 + k, cy * 5 - k);
+        ctx.fillStyle = h1 > 0.82 ? 'rgba(255,233,122,0.18)' : 'rgba(160,255,200,0.13)';
+        ctx.beginPath();
+        ctx.arc(cx * SCELL + h1 * SCELL, cy * SCELL + cellHash(cy + k, cx - k) * SCELL, 2.8, 0, TAU);
+        ctx.fill();
+      }
+    }
+  }
+  /* グリッド（移動感の手がかり。控えめに） */
+  ctx.strokeStyle = 'rgba(140,255,190,0.045)'; ctx.lineWidth = 1.3;
   ctx.beginPath();
   for (let gx = Math.floor(vx0 / 120) * 120; gx <= vx1; gx += 120) { ctx.moveTo(gx, vy0); ctx.lineTo(gx, vy1); }
   for (let gy = Math.floor(vy0 / 120) * 120; gy <= vy1; gy += 120) { ctx.moveTo(vx0, gy); ctx.lineTo(vx1, gy); }
   ctx.stroke();
-  /* 境界 */
+  /* 境界：内側の警告帯＋茨の棘＋赤い輪 */
+  ctx.beginPath(); ctx.arc(0, 0, WORLD_R - 46, 0, TAU);
+  ctx.strokeStyle = 'rgba(255,95,115,0.13)'; ctx.lineWidth = 14; ctx.stroke();
   ctx.beginPath(); ctx.arc(0, 0, WORLD_R, 0, TAU);
-  ctx.strokeStyle = 'rgba(255,60,85,0.16)'; ctx.lineWidth = 30; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,60,85,0.18)'; ctx.lineWidth = 32; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,95,115,0.85)'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.beginPath();
+  const thornStep = 95 / WORLD_R;
+  for (let a = 0; a < TAU; a += thornStep) {
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const bx = ca * WORLD_R, by = sa * WORLD_R;
+    if (bx < vx0 - 50 || bx > vx1 + 50 || by < vy0 - 50 || by > vy1 + 50) continue;
+    ctx.moveTo(ca * (WORLD_R - 32), sa * (WORLD_R - 32));
+    ctx.lineTo(ca * (WORLD_R + 9), sa * (WORLD_R + 9));
+  }
+  ctx.stroke();
   ctx.beginPath(); ctx.arc(0, 0, WORLD_R, 0, TAU);
-  ctx.strokeStyle = 'rgba(255,95,115,0.95)'; ctx.lineWidth = 4; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,120,140,0.98)'; ctx.lineWidth = 4.5; ctx.stroke();
   /* オーブ */
   const now = performance.now() / 1000;
   for (const o of w.orbs) {
@@ -1038,6 +1197,11 @@ function render(dt) {
     const pulse = 1 + Math.sin(now * 3 + o.ph) * 0.13;
     const rr = o.r * (big ? 3.1 : 2.6) * pulse;
     ctx.drawImage(orbSprite(o.hue, big), o.x - rr, o.y - rr, rr * 2, rr * 2);
+    if (big) {   /* 大きなオーブ（残骸）は輪で価値が分かるように */
+      ctx.strokeStyle = shade(o.hue, 95, 74); ctx.globalAlpha = 0.85; ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 1.85 * pulse, 0, TAU); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
   }
   drawJuiceGhosts();   /* 10 残像は本体の下に敷く */
   /* ヘビ（小さい順に描いて大物を上へ） */
@@ -1054,6 +1218,10 @@ function render(dt) {
   }
   drawJuiceWorld();
   ctx.restore();
+  /* 周辺減光：湿原の闇に沈む縁 */
+  const vg = ctx.createRadialGradient(viewW / 2, viewH / 2, Math.min(viewW, viewH) * 0.42, viewW / 2, viewH / 2, Math.max(viewW, viewH) * 0.78);
+  vg.addColorStop(0, 'rgba(2,8,5,0)'); vg.addColorStop(1, 'rgba(2,8,5,0.38)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, viewW, viewH);
   drawJuiceScreen();
   drawMinimap(w);
 }
@@ -1061,22 +1229,37 @@ function drawMinimap(w) {
   const R = 52, cx = R + 12, cy = viewH - R - 12 - (window.innerHeight - viewH);
   const my = viewH - R - 14;
   ctx.save();
+  ctx.beginPath(); ctx.arc(cx, my, R + 3, 0, TAU);
+  ctx.fillStyle = 'rgba(2,10,6,0.55)'; ctx.fill();
   ctx.beginPath(); ctx.arc(cx, my, R, 0, TAU);
-  ctx.fillStyle = 'rgba(6,18,16,0.72)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(255,95,115,0.6)'; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.fillStyle = 'rgba(4,20,13,0.82)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,95,115,0.75)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, my, R - 5, 0, TAU);
+  ctx.strokeStyle = 'rgba(140,255,190,0.18)'; ctx.lineWidth = 1; ctx.stroke();
   ctx.clip();
   const sc = R / WORLD_R;
   const rank = rankingOf(w).slice(0, 9);
-  for (const s of rank) {
-    if (s === playerSnake) continue;
+  rank.forEach((s, i) => {
+    if (s === playerSnake) return;
     ctx.fillStyle = shade(s.hue, 80, 62);
     ctx.beginPath(); ctx.arc(cx + s.x * sc, my + s.y * sc, clamp(1.6 + s.radius * 0.06, 2, 4.2), 0, TAU); ctx.fill();
-  }
+    if (i === 0) {   /* 首位は金の輪 */
+      ctx.strokeStyle = 'rgba(255,217,77,0.9)'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(cx + s.x * sc, my + s.y * sc, 6, 0, TAU); ctx.stroke();
+    }
+  });
   if (playerSnake && playerSnake.alive) {
+    const px = cx + playerSnake.x * sc, py = my + playerSnake.y * sc, pa = playerSnake.ang;
+    ctx.fillStyle = 'rgba(255,233,122,0.85)';   /* 進行方向の楔 */
+    ctx.beginPath();
+    ctx.moveTo(px + Math.cos(pa) * 11, py + Math.sin(pa) * 11);
+    ctx.lineTo(px + Math.cos(pa + 2.5) * 6, py + Math.sin(pa + 2.5) * 6);
+    ctx.lineTo(px + Math.cos(pa - 2.5) * 6, py + Math.sin(pa - 2.5) * 6);
+    ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(cx + playerSnake.x * sc, my + playerSnake.y * sc, 3.4, 0, TAU); ctx.fill();
-    ctx.strokeStyle = '#ffe97a'; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.arc(cx + playerSnake.x * sc, my + playerSnake.y * sc, 5.4, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.arc(px, py, 3.4, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#ffe97a'; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.arc(px, py, 5.6, 0, TAU); ctx.stroke();
   }
   ctx.restore();
 }
@@ -1109,6 +1292,7 @@ function SnPixi(stage, view) {
   this.bgG = gfx(this.worldInner);
   this.orbLayer = layer(this.worldInner);
   this.orbPool = [];
+  this.orbRingG = gfx(this.worldInner);
   this.ghostG = gfx(this.worldInner);
   this.snakeG = gfx(this.worldInner);
   this.nameLayer = layer(this.worldInner);
@@ -1118,6 +1302,13 @@ function SnPixi(stage, view) {
   this.popPool = [];
   /* 画面空間（ミニマップ・吸い込み玉・マイルストーン） */
   this.screenLayer = layer(root);
+  this.vignette = new P.Sprite(PW.canvasTex('snvig', 256, 256, g => {
+    const gr = g.createRadialGradient(128, 128, 70, 128, 128, 178);
+    gr.addColorStop(0, 'rgba(2,8,5,0)'); gr.addColorStop(1, 'rgba(2,8,5,0.38)');
+    g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  }));
+  this.vignette.anchor.set(0.5, 0.5);
+  this.screenLayer.addChild(this.vignette);
   this.flyG = gfx(this.screenLayer);
   this.mmBgG = gfx(this.screenLayer);
   this.mmContent = layer(this.screenLayer);
@@ -1143,6 +1334,11 @@ SnPixi.prototype._orbTexture = function (hue, big) {
 SnPixi.prototype.onResize = function () {
   this.stage.resize(viewW, viewH);
   this.view.style.width = viewW + 'px'; this.view.style.height = viewH + 'px';
+  if (this.vignette) {
+    this.vignette.position.set(viewW / 2, viewH / 2);
+    this.vignette.width = Math.max(viewW, viewH) * 1.5;
+    this.vignette.height = Math.max(viewW, viewH) * 1.5;
+  }
 };
 SnPixi.prototype.render = function () { this.stage.render(); };
 SnPixi.prototype._nameText = function (i) {
@@ -1166,9 +1362,10 @@ SnPixi.prototype.drawSnake = function (s, nameIdx) {
   if (!pts || pts.length < 2 || !s.alive) return nameIdx;
   const hue = s.hue, r = s.radius;
   const passes = [
-    { w: r * 2 + 5, col: shadeInt(hue, 55, 24), alpha: 0.9 },
-    { w: r * 2, col: shadeInt(hue, 72, 50), alpha: 1 },
-    { w: r * 1.55, col: shadeInt(hue, 78, 58), alpha: 0.85 },
+    { w: r * 2 + 6, col: shadeInt(hue, 58, 20), alpha: 0.95 },
+    { w: r * 2, col: shadeInt(hue, 72, 48), alpha: 1 },
+    { w: r * 1.5, col: shadeInt(hue, 80, 58), alpha: 0.9 },
+    { w: Math.max(3, r * 0.38), col: shadeInt(hue, 92, 78), alpha: 0.8 },
   ];
   for (const ps of passes) {
     g.lineStyle({ width: ps.w, color: ps.col, alpha: ps.alpha, join: 'round', cap: 'round' });
@@ -1178,6 +1375,14 @@ SnPixi.prototype.drawSnake = function (s, nameIdx) {
       g.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
     }
     g.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+  }
+  /* 鱗の節 */
+  g.lineStyle({ width: Math.max(2, r * 0.17), color: shadeInt(hue, 55, 25), alpha: 0.42, cap: 'round' });
+  for (let i = 3; i < pts.length - 1; i += 3) {
+    const p = pts[i], q = pts[i + 1];
+    let dx = q.x - p.x, dy = q.y - p.y; const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+    g.moveTo(p.x + dy * r * 0.8, p.y - dx * r * 0.8);
+    g.lineTo(p.x - dy * r * 0.8, p.y + dx * r * 0.8);
   }
   g.lineStyle(0);
   if (s.pattern === 1) {
@@ -1197,17 +1402,40 @@ SnPixi.prototype.drawSnake = function (s, nameIdx) {
   g.endFill();
   const ex = Math.cos(a + Math.PI / 2), ey = Math.sin(a + Math.PI / 2);
   const fx = Math.cos(a), fy = Math.sin(a);
+  const tNow = performance.now() / 1000;
+  if (((tNow * 0.55 + hue * 0.013) % 2.6) < 0.32) {
+    g.lineStyle({ width: Math.max(2, r * 0.14), color: 0xff7d92, alpha: 1, cap: 'round' });
+    const tx0 = hx + fx * r * 0.95, ty0 = hy + fy * r * 0.95;
+    const tx1 = hx + fx * r * 1.75, ty1 = hy + fy * r * 1.75;
+    g.moveTo(tx0, ty0); g.lineTo(tx1, ty1);
+    g.moveTo(tx1, ty1); g.lineTo(tx1 + fx * r * 0.4 + ex * r * 0.3, ty1 + fy * r * 0.4 + ey * r * 0.3);
+    g.moveTo(tx1, ty1); g.lineTo(tx1 + fx * r * 0.4 - ex * r * 0.3, ty1 + fy * r * 0.4 - ey * r * 0.3);
+    g.lineStyle(0);
+  }
   for (const sgn of [-1, 1]) {
     const cxp = hx + ex * r * 0.48 * sgn + fx * r * 0.34, cyp = hy + ey * r * 0.48 * sgn + fy * r * 0.34;
+    g.beginFill(0x08140e, 0.85); g.drawCircle(cxp, cyp, r * 0.34); g.endFill();
     g.beginFill(0xffffff, 1); g.drawCircle(cxp, cyp, r * 0.3); g.endFill();
-    g.beginFill(0x101418, 1); g.drawCircle(cxp + fx * r * 0.13, cyp + fy * r * 0.13, r * 0.16); g.endFill();
+    g.beginFill(0x101418, 1); g.drawCircle(cxp + fx * r * 0.14, cyp + fy * r * 0.14, r * 0.165); g.endFill();
+    g.beginFill(0xffffff, 0.9); g.drawCircle(cxp + fx * r * 0.2 - ex * r * 0.05, cyp + fy * r * 0.2 - ey * r * 0.05, r * 0.055); g.endFill();
   }
   if (s.boost) {
-    g.lineStyle(2.5, 0xffffff, 0.35);
-    for (const sgn of [-1, 1]) {
-      g.moveTo(hx - fx * r * 1.1 + ex * r * 0.5 * sgn, hy - fy * r * 1.1 + ey * r * 0.5 * sgn);
-      g.lineTo(hx - fx * r * 2.1 + ex * r * 0.5 * sgn, hy - fy * r * 2.1 + ey * r * 0.5 * sgn);
+    g.lineStyle({ width: 3, color: 0xdcffeb, alpha: 0.55, cap: 'round' });
+    for (const off of [-0.62, 0, 0.62]) {
+      g.moveTo(hx - fx * r * 1.15 + ex * r * off, hy - fy * r * 1.15 + ey * r * off);
+      g.lineTo(hx - fx * r * (off === 0 ? 2.9 : 2.4) + ex * r * off, hy - fy * r * (off === 0 ? 2.9 : 2.4) + ey * r * off);
     }
+    g.lineStyle(0);
+  }
+  if (s.isPlayer || s.isGuest) {
+    g.lineStyle(3, 0xffe97a, 0.92); g.drawCircle(hx, hy, r * 1.34); g.lineStyle(0);
+    const bob = Math.sin(tNow * 4.2) * 3;
+    const my = hy - r * 1.34 - 13 + bob;
+    g.beginFill(0xffe97a, 1);
+    g.moveTo(hx - 8.5, my - 9); g.lineTo(hx + 8.5, my - 9); g.lineTo(hx, my + 3); g.closePath();
+    g.endFill();
+    g.lineStyle(1.6, 0x463000, 0.6);
+    g.moveTo(hx - 8.5, my - 9); g.lineTo(hx + 8.5, my - 9); g.lineTo(hx, my + 3); g.closePath();
     g.lineStyle(0);
   }
   const showName = s.isPlayer || s.isGuest || s.mass >= 60;
@@ -1218,7 +1446,7 @@ SnPixi.prototype.drawSnake = function (s, nameIdx) {
     if (tx.style.fontSize !== fs) tx.style.fontSize = fs;
     tx.style.fill = s.isPlayer ? 0xffe97a : s.isGuest ? 0xaee6ff : 0xffffff;
     tx.alpha = s.isPlayer || s.isGuest ? 1 : 0.88;
-    tx.position.set(hx, hy - r - 9 - fs * 0.4);
+    tx.position.set(hx, hy - r - ((s.isPlayer || s.isGuest) ? 40 : 9) - fs * 0.4);
   }
   return nameIdx;
 };
@@ -1254,7 +1482,7 @@ SnPixi.prototype.draw = function (dt) {
   const bg = this.bgG; bg.clear();
   /* 危険エリア：Pixi の穴あき塗り（beginHole）はこの構成では効かないため、
      円の外接正方形の外側を矩形ストリップで、四隅を弧ポリゴンで塗る */
-  bg.beginFill(0x8c0c1e, 0.28);
+  bg.beginFill(0x8c0c1e, 0.34);
   bg.drawRect(vx0, vy0, -WORLD_R - vx0, vy1 - vy0);
   bg.drawRect(WORLD_R, vy0, vx1 - WORLD_R, vy1 - vy0);
   bg.drawRect(-WORLD_R, vy0, WORLD_R * 2, -WORLD_R - vy0);
@@ -1271,15 +1499,51 @@ SnPixi.prototype.draw = function (dt) {
     bg.closePath();
   }
   bg.endFill();
-  bg.lineStyle(1.4, 0x78ffb4, 0.055);
+  /* 苔むら（2D版の放射グラデーションを重ね楕円で近似） */
+  const CELL = 460;
+  for (let cx = Math.floor(vx0 / CELL); cx <= Math.floor(vx1 / CELL); cx++) {
+    for (let cy = Math.floor(vy0 / CELL); cy <= Math.floor(vy1 / CELL); cy++) {
+      const h1 = cellHash(cx, cy);
+      if (h1 < 0.22) continue;
+      const px = cx * CELL + h1 * 240, py = cy * CELL + cellHash(cy, cx) * 240;
+      const pr = 160 + cellHash(cx + 9, cy - 4) * 200;
+      const col = h1 > 0.72 ? 0x40aa70 : 0x1a6e4a;
+      bg.beginFill(col, 0.1); bg.drawCircle(px, py, pr); bg.endFill();
+      bg.beginFill(col, 0.12); bg.drawCircle(px, py, pr * 0.55); bg.endFill();
+      bg.beginFill(col, 0.1); bg.drawCircle(px, py, pr * 0.28); bg.endFill();
+    }
+  }
+  const SCELL = 150;
+  for (let cx = Math.floor(vx0 / SCELL); cx <= Math.floor(vx1 / SCELL); cx++) {
+    for (let cy = Math.floor(vy0 / SCELL); cy <= Math.floor(vy1 / SCELL); cy++) {
+      for (let k = 0; k < 2; k++) {
+        const h1 = cellHash(cx * 3 + k, cy * 5 - k);
+        bg.beginFill(h1 > 0.82 ? 0xffe97a : 0xa0ffc8, h1 > 0.82 ? 0.18 : 0.13);
+        bg.drawCircle(cx * SCELL + h1 * SCELL, cy * SCELL + cellHash(cy + k, cx - k) * SCELL, 2.8);
+        bg.endFill();
+      }
+    }
+  }
+  bg.lineStyle(1.3, 0x8cffbe, 0.045);
   for (let gx = Math.floor(vx0 / 120) * 120; gx <= vx1; gx += 120) { bg.moveTo(gx, vy0); bg.lineTo(gx, vy1); }
   for (let gy = Math.floor(vy0 / 120) * 120; gy <= vy1; gy += 120) { bg.moveTo(vx0, gy); bg.lineTo(vx1, gy); }
-  bg.lineStyle(30, 0xff3c55, 0.16); bg.drawCircle(0, 0, WORLD_R);
-  bg.lineStyle(4, 0xff5f73, 0.95); bg.drawCircle(0, 0, WORLD_R);
+  bg.lineStyle(14, 0xff5f73, 0.13); bg.drawCircle(0, 0, WORLD_R - 46);
+  bg.lineStyle(32, 0xff3c55, 0.18); bg.drawCircle(0, 0, WORLD_R);
+  bg.lineStyle({ width: 6, color: 0xff5f73, alpha: 0.85, cap: 'round' });
+  const thornStep = 95 / WORLD_R;
+  for (let a = 0; a < TAU; a += thornStep) {
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const bx = ca * WORLD_R, by = sa * WORLD_R;
+    if (bx < vx0 - 50 || bx > vx1 + 50 || by < vy0 - 50 || by > vy1 + 50) continue;
+    bg.moveTo(ca * (WORLD_R - 32), sa * (WORLD_R - 32));
+    bg.lineTo(ca * (WORLD_R + 9), sa * (WORLD_R + 9));
+  }
+  bg.lineStyle(4.5, 0xff788c, 0.98); bg.drawCircle(0, 0, WORLD_R);
   bg.lineStyle(0);
   /* オーブ（スプライトプール＋焼きテクスチャ） */
   const now = performance.now() / 1000;
   let oi = 0;
+  const org = this.orbRingG; org.clear();
   for (const o of w.orbs) {
     if (o.x < vx0 || o.x > vx1 || o.y < vy0 || o.y > vy1) continue;
     const big = o.v >= 3;
@@ -1290,8 +1554,13 @@ SnPixi.prototype.draw = function (dt) {
     sp.visible = true;
     sp.texture = this._orbTexture(o.hue, big);
     sp.position.set(o.x, o.y); sp.width = rr * 2; sp.height = rr * 2;
+    if (big) {
+      org.lineStyle(2.6, shadeInt(o.hue, 95, 74), 0.85);
+      org.drawCircle(o.x, o.y, o.r * 1.85 * pulse);
+    }
     oi++;
   }
+  org.lineStyle(0);
   for (let i = oi; i < this.orbPool.length; i++) this.orbPool[i].visible = false;
   /* 10 残像は本体の下に敷く */
   const gg = this.ghostG; gg.clear();
@@ -1368,21 +1637,32 @@ SnPixi.prototype._particleColor = function (p) {
 SnPixi.prototype.drawMinimap = function (w) {
   const R = 52, cx = R + 12, my = viewH - R - 14;
   const bg = this.mmBgG; bg.clear();
-  bg.beginFill(0x061210, 0.72); bg.drawCircle(cx, my, R); bg.endFill();
-  bg.lineStyle(1.6, 0xff5f73, 0.6); bg.drawCircle(cx, my, R); bg.lineStyle(0);
+  bg.beginFill(0x020a06, 0.55); bg.drawCircle(cx, my, R + 3); bg.endFill();
+  bg.beginFill(0x04140d, 0.82); bg.drawCircle(cx, my, R); bg.endFill();
+  bg.lineStyle(2, 0xff5f73, 0.75); bg.drawCircle(cx, my, R); bg.lineStyle(0);
+  bg.lineStyle(1, 0x8cffbe, 0.18); bg.drawCircle(cx, my, R - 5); bg.lineStyle(0);
   const mk = this.mmMaskG; mk.clear();
   mk.beginFill(0xffffff, 1); mk.drawCircle(cx, my, R); mk.endFill();
   const g = this.mmDotsG; g.clear();
   const sc = R / WORLD_R;
   const rank = rankingOf(w).slice(0, 9);
-  for (const s of rank) {
-    if (s === playerSnake) continue;
+  rank.forEach((s, i) => {
+    if (s === playerSnake) return;
     g.beginFill(shadeInt(s.hue, 80, 62), 1);
     g.drawCircle(cx + s.x * sc, my + s.y * sc, clamp(1.6 + s.radius * 0.06, 2, 4.2)); g.endFill();
-  }
+    if (i === 0) {
+      g.lineStyle(1.6, 0xffd94d, 0.9); g.drawCircle(cx + s.x * sc, my + s.y * sc, 6); g.lineStyle(0);
+    }
+  });
   if (playerSnake && playerSnake.alive) {
-    g.beginFill(0xffffff, 1); g.drawCircle(cx + playerSnake.x * sc, my + playerSnake.y * sc, 3.4); g.endFill();
-    g.lineStyle(1.6, 0xffe97a, 1); g.drawCircle(cx + playerSnake.x * sc, my + playerSnake.y * sc, 5.4); g.lineStyle(0);
+    const px = cx + playerSnake.x * sc, py = my + playerSnake.y * sc, pa = playerSnake.ang;
+    g.beginFill(0xffe97a, 0.85);
+    g.moveTo(px + Math.cos(pa) * 11, py + Math.sin(pa) * 11);
+    g.lineTo(px + Math.cos(pa + 2.5) * 6, py + Math.sin(pa + 2.5) * 6);
+    g.lineTo(px + Math.cos(pa - 2.5) * 6, py + Math.sin(pa - 2.5) * 6);
+    g.closePath(); g.endFill();
+    g.beginFill(0xffffff, 1); g.drawCircle(px, py, 3.4); g.endFill();
+    g.lineStyle(1.8, 0xffe97a, 1); g.drawCircle(px, py, 5.6); g.lineStyle(0);
   }
 };
 /* Pixi 読込（失敗時は snPixi = null のまま 2D フォールバック） */
@@ -1391,7 +1671,7 @@ SnPixi.prototype.drawMinimap = function (w) {
   window.PWLoadPixi().then(function () {
     try {
       const pcv = document.getElementById('pixiCanvas');
-      const st = window.PWPixi.createStage(pcv, { background: 0x070b16, maxDpr: 2, force: !!window.__snForcePixi });
+      const st = window.PWPixi.createStage(pcv, { background: 0x05130d, maxDpr: 2, force: !!window.__snForcePixi });
       if (!st) return;
       snPixi = new SnPixi(st, pcv);
       snPixi.onResize();
@@ -1589,7 +1869,7 @@ function quitToTitle() {
 }
 function refreshBestBox() {
   const b = loadBest();
-  $('bestBox').textContent = b.best > 0 ? '🏆 ベスト記録： 最大の長さ ' + b.best + ' ／ キル ' + b.kills + ' ／ 生存 ' + fmtTime(b.time) : '';
+  $('bestBox').textContent = b.best > 0 ? '🏆 ベスト：長さ ' + b.best + ' ／ キル ' + b.kills + ' ／ ' + fmtTime(b.time) : '';
 }
 function togglePause() {
   if (mode !== 'solo') return;
