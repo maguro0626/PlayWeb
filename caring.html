@@ -576,22 +576,10 @@ body.c3d-on #sleep-overlay .moon{font-size:34px}
     <div id="net-lobby">
       <div class="net-label">あなたの表示名</div>
       <input id="net-name" class="net-input" type="text" maxlength="10" placeholder="プレイヤー">
-      <div class="net-row">
-        <button class="btn grad" onclick="hostRoom()">🏠 部屋を作る</button>
-      </div>
-      <div class="net-row">
-        <input id="net-join-code" class="net-input code" type="text" maxlength="6" placeholder="コード">
-        <button class="btn primary" onclick="joinRoom()">参加する</button>
-      </div>
+      <p style="line-height:1.7">対戦・協力はゲーセンで『募集して座る』か、募集中の台に『参加する』で始まります。</p>
+      <div class="net-row"><button class="btn grad" onclick="location.href='arcade.html'">🕹️ ゲーセンへ戻る</button></div>
     </div>
-    <div id="net-code-wrap" class="hidden">
-      <div class="net-label">ルームコード（相手に伝えてね）</div>
-      <div class="net-row">
-        <span id="net-code-text">------</span>
-        <button class="btn soft" style="flex:0 0 auto;padding:10px 16px" onclick="copyRoomCode()">コピー</button>
-      </div>
-    </div>
-    <div id="net-status">ソロで育成中。部屋を作るか、コードで参加すると「いっしょに育成」が始まります（共同育成はソロのセーブとは別です）。</div>
+    <div id="net-status">ソロで育成中。</div>
     <div id="net-partner" class="hidden"></div>
     <button id="net-leave" class="btn soft hidden" onclick="leaveOnline()">オンラインを終了する</button>
   </div>
@@ -2675,7 +2663,7 @@ function onGuestGone() {
   guestConnected = false;
   stopCaHeartbeat();
   updateNetDot();
-  setNetStatus('<span class="net-err">相手が切断中です…</span>育成はそのまま続けられます。相手は同じコードで再接続できます。');
+  setNetStatus('<span class="net-err">相手が切断中です…</span>育成はそのまま続けられます。相手が戻ると再接続します。');
   showToast('相手が切断しました（育成は継続できます）');
 }
 function onCaDisconnected() {
@@ -2764,12 +2752,11 @@ function hostRoom(codeArg) {
   caPeer.on('open', () => {
     hostOpened = true;
     window.PW_ROOM_CODE = caRoomCode;
-    document.getElementById('net-code-text').textContent = caRoomCode;
     /* ルームコードは内部IDとしてのみ使う（フレンド招待制）。#net-code-wrap は表示しない:
        コード文字列は friends.js が #net-code-text の textContent から検出する */
     document.getElementById('net-lobby').classList.add('hidden');
     document.getElementById('net-leave').classList.remove('hidden');
-    setNetStatus('相手の参加を待っています… 招待したフレンドが参加すると共同育成が始まります。');
+    setNetStatus('相手の参加を待っています…');
     updateNetDot();
   });
   caPeer.on('connection', c => {
@@ -2778,7 +2765,7 @@ function hostRoom(codeArg) {
     armCaConnTimer('相手との接続を確立できませんでした。相手にもう一度参加してもらうか、ネットワーク環境を変えてお試しください。');
   });
   caPeer.on('error', err => {
-    if (err && err.type === 'unavailable-id') { if ((hostRoom._pwRetry = (hostRoom._pwRetry || 0) + 1) <= 8) setTimeout(() => hostRoom(codeArg), 800); else setNetStatus('<span class="net-err">コードが重複しました。もう一度「部屋を作る」を押してください。</span>'); }
+    if (err && err.type === 'unavailable-id') { if ((hostRoom._pwRetry = (hostRoom._pwRetry || 0) + 1) <= 8) setTimeout(() => hostRoom(codeArg), 800); else setNetStatus('<span class="net-err">接続できませんでした。ゲーセンからもう一度お試しください。</span>'); }
     else if (!coPlaying) setNetStatus('<span class="net-err">接続エラーが発生しました。</span>');
   });
   caPeer.on('disconnected', () => { try { caPeer.reconnect(); } catch(e) {} });
@@ -2786,8 +2773,8 @@ function hostRoom(codeArg) {
 function joinRoom(codeArg) {
   if (window.PWSolo) return; /* ソロモード時はマルチ無効 */
   if (!caPeerAvailable()) { setNetStatus('<span class="net-err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
-  const code = ((typeof codeArg === 'string' && codeArg) ? codeArg : (document.getElementById('net-join-code').value || '')).trim().toUpperCase();
-  if (code.length !== 6) { setNetStatus('<span class="net-err">6文字のルームコードを入力してください。</span>'); return; }
+  const code = ((typeof codeArg === 'string' && codeArg) ? codeArg : '').trim().toUpperCase();
+  if (code.length !== 6) { setNetStatus('<span class="net-err">接続できませんでした。</span>'); return; }
   teardownCa();
   onlineClosing = false;
   netMode = 'guest'; caIsHost = false;
@@ -2801,7 +2788,7 @@ function joinRoom(codeArg) {
   const joinDeadline = Date.now() + 20000;
   let joinPeerOpen = false, joinConnOpen = false;
   const tryJoinConnect = () => {
-    armCaConnTimer('接続を確立できませんでした。コードが正しいか確認し、ネットワーク環境を変えてもう一度お試しください。');
+    armCaConnTimer('接続を確立できませんでした。ネットワーク環境を変えてもう一度お試しください。');
     const c = caPeer.connect(CA_PEER_PREFIX + code, {reliable: true});
     setupCaConn(c);
     c.on('open', () => {
@@ -2831,7 +2818,7 @@ function joinRoom(codeArg) {
         setTimeout(() => { if (caPeer === joinPeer && !joinConnOpen) tryJoinConnect(); }, 1500);
         return;
       }
-      setNetStatus('<span class="net-err">部屋が見つかりませんでした。コードを確認してください。</span>');
+      setNetStatus('<span class="net-err">相手が見つかりませんでした。</span>');
     }
     else if (!coPlaying) setNetStatus('<span class="net-err">接続エラーが発生しました。</span>');
   });
@@ -2889,7 +2876,6 @@ function endCoOp(msg) {
   document.getElementById('sleep-overlay').classList.toggle('hidden', !G.isSleeping);
   document.getElementById('light-icon').textContent = G.lightOn ? '💡' : '🌙';
   document.getElementById('dead-overlay').classList.toggle('hidden', G.isAlive);
-  document.getElementById('net-code-wrap').classList.add('hidden');
   document.getElementById('net-leave').classList.add('hidden');
   document.getElementById('net-partner').classList.add('hidden');
   document.getElementById('net-lobby').classList.remove('hidden');
@@ -2947,7 +2933,7 @@ window.addEventListener('DOMContentLoaded', function() {
 });
 
 </script>
-<script>window.PW_GAME='caring';window.PW_JOIN_CFG={openers:[],input:'#net-join-code',joinCall:'joinRoom',hostBtn:'[onclick="hostRoom()"]'};</script>
+
 <script src="friends.js"></script>
 <script type="module">
 /* ════════════════════════════════════════════════════════════
