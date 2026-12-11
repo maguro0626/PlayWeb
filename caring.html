@@ -13,6 +13,39 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script>
+/* 2D/3D表示切替（表示層のみ。育成状態・セーブ・マルチには触れない）
+   初期値は3D。選択は localStorage 'pw_view_caring' に保存する */
+(function () {
+  var mode = '3d';
+  try { if (localStorage.getItem('pw_view_caring') === '2d') mode = '2d'; } catch (e) {}
+  window.__pwViewMode = mode;
+  document.documentElement.dataset.pwView = mode;
+  function paint() {
+    var b = document.getElementById('view-toggle');
+    if (!b) return;
+    b.setAttribute('aria-pressed', window.__pwViewMode === '3d' ? 'true' : 'false');
+    b.title = window.__pwViewMode === '3d' ? '2D表示に切り替え' : '3D表示に切り替え';
+    var s3 = b.querySelector('.vt-3'), s2 = b.querySelector('.vt-2');
+    if (s3) s3.classList.toggle('on', window.__pwViewMode === '3d');
+    if (s2) s2.classList.toggle('on', window.__pwViewMode === '2d');
+  }
+  window.pwSetView = function (next) {
+    next = next === '2d' ? '2d' : '3d';
+    window.__pwViewMode = next;
+    document.documentElement.dataset.pwView = next;
+    try { localStorage.setItem('pw_view_caring', next); } catch (e) {}
+    paint();
+    if (window.__C3D && window.__C3D.setView) window.__C3D.setView(next);
+    if (next === '2d' && typeof window.updateUI === 'function') window.updateUI();
+    try { window.dispatchEvent(new CustomEvent('pw-view-change', { detail: next })); } catch (e) {}
+  };
+  window.pwToggleView = function () {
+    window.pwSetView(window.__pwViewMode === '3d' ? '2d' : '3d');
+  };
+  document.addEventListener('DOMContentLoaded', paint);
+})();
+</script>
 <style>
 :root{
   --ink:#3a3340; --sub:#9a8fa8; --card:rgba(255,255,255,.82);
@@ -483,6 +516,35 @@ body.c3d-on #sleep-overlay .moon{font-size:34px}
 #c3d-note .s{font-size:12.5px;font-weight:700;color:#a08b74;line-height:1.7;max-width:300px}
 #evo-svg-wrap{position:relative;width:min(72vw,300px);height:min(72vw,300px);margin:18px auto 20px}
 #evo-svg-wrap #c3d-canvas{border-radius:24px}
+/* 3D/2D切替（44px以上のタップ対象。浮遊クロームとしてガラスはここだけ） */
+#view-toggle{display:inline-flex;align-items:center;gap:2px;min-width:76px;min-height:44px;
+  padding:4px;border-radius:14px;cursor:pointer;font:inherit;
+  background:rgba(255,255,255,.55);border:1px solid rgba(120,80,160,.16);
+  -webkit-backdrop-filter:blur(8px) saturate(160%);backdrop-filter:blur(8px) saturate(160%);
+  box-shadow:inset 0 1px 1px rgba(255,255,255,.6),0 3px 10px rgba(90,60,120,.12);
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#view-toggle span{flex:1;text-align:center;font-size:12.5px;font-weight:800;color:#8a7ba3;
+  padding:8px 0;border-radius:10px;transition:background .18s,color .18s}
+#view-toggle span.on{background:#37304a;color:#fff;box-shadow:0 2px 7px rgba(55,48,74,.35)}
+#view-toggle:active{transform:scale(.96)}
+header.topbar .game-title,header.topbar .hbtn{white-space:nowrap}
+@media (max-width:430px){
+  header.topbar{padding:0 8px}
+  header.topbar .game-title{font-size:13px;letter-spacing:.02em}
+  #status-text{padding:1px 7px}
+  header.topbar .hbtn{padding:8px 5px}
+  #view-toggle{min-width:68px}
+}
+/* 2D選択時は3Dキャンバスを隠し、従来のSVG部屋をそのまま出す */
+html[data-pw-view="2d"] #c3d-canvas{display:none!important}
+html[data-pw-view="2d"] body.c3d-on #stage-bg,
+html[data-pw-view="2d"] body.c3d-on #room-decor,
+html[data-pw-view="2d"] body.c3d-on #tod-tint,
+html[data-pw-view="2d"] body.c3d-on #mon-shadow{display:block!important}
+html[data-pw-view="2d"] body.c3d-on #mon-wrap{display:flex!important}
+html[data-pw-view="2d"] body.c3d-on #sleep-overlay{background:rgba(24,18,58,.88);
+  align-items:center;justify-content:center;padding:0;pointer-events:auto}
+html[data-pw-view="2d"] body.c3d-on #sleep-overlay .moon{font-size:52px}
 </style>
 </head>
 <body>
@@ -492,7 +554,8 @@ body.c3d-on #sleep-overlay .moon{font-size:34px}
     <div class="game-title">モンスター育成</div>
     <div id="status-text">RAISING</div>
   </div>
-  <div style="display:flex;gap:2px">
+  <div style="display:flex;gap:2px;align-items:center">
+    <button id="view-toggle" onclick="pwToggleView()" aria-label="3D/2D表示切替" aria-pressed="true"><span class="vt-3 on">3D</span><span class="vt-2">2D</span></button>
     <button class="hbtn" id="sound-btn" onclick="toggleSound()" title="サウンド ON/OFF"><span class="ic" id="sound-icon">🔊</span></button>
     <button class="hbtn" onclick="showBook()"><span class="ic">📖</span><span>図鑑</span></button>
   </div>
@@ -2943,10 +3006,23 @@ window.addEventListener('DOMContentLoaded', function() {
    技法: Three.js r185 ESM+importmap / MeshToonMaterial+3段
    gradientMap+リムライト / 反転ハル墨線（主役のみ）/
    Canvas手続きテクスチャ / スプライト粒子プール /
-   プロシージャルアニメ（呼吸・瞬き・歩行・反応）
+   プロシージャルアニメ（呼吸・瞬き・歩行・反応）/
+   blob影＋光条（シャドウマップ不使用）/ 距離ベース歩行位相 /
+   弱追従カメラ / 2D・3D切替（pw_view_caring、初期3D）
+   参照（技法のみ）: 大きめ頭のスタイライズド造形
+   https://github.com/raising-heart/character-studio
    ════════════════════════════════════════════════════════════ */
 const stageEl = document.getElementById('monster-stage');
+let unsupportedShown = false;
 function showUnsupported(msg) {
+  if (unsupportedShown) return;
+  /* 2D選択中は従来表示が使えるので、3D非対応の案内は出さない */
+  if (window.__pwViewMode === '2d') {
+    window.__C3D = { unsupported: true, sync(){}, action(){}, react(){}, evo(){}, evoClose(){},
+      setView(m) { if (m === '3d') showUnsupported(msg); } };
+    return;
+  }
+  unsupportedShown = true;
   const note = document.createElement('div');
   note.id = 'c3d-note';
   note.innerHTML = '<div style="font-size:40px">🏠</div>' +
@@ -2960,7 +3036,15 @@ function showUnsupported(msg) {
   const rd = document.getElementById('room-decor'); if (rd) rd.style.display = 'none';
   const sb = document.getElementById('stage-bg'); if (sb) sb.style.display = 'none';
   const ms = document.getElementById('mon-shadow'); if (ms) ms.style.display = 'none';
-  window.__C3D = { unsupported: true, sync(){}, action(){}, react(){}, evo(){}, evoClose(){} };
+  window.__C3D = { unsupported: true, sync(){}, action(){}, react(){}, evo(){}, evoClose(){},
+    setView(m) {
+      if (m !== '2d') return;
+      note.remove(); unsupportedShown = false;
+      ['mon-wrap', 'room-decor', 'stage-bg', 'mon-shadow'].forEach(id => {
+        const e = document.getElementById(id); if (e) e.style.display = '';
+      });
+      document.body.classList.remove('c3d-on');
+    } };
 }
 let THREE = null;
 try {
@@ -2987,14 +3071,15 @@ const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
 renderer.outputColorSpace = T.SRGBColorSpace;
 renderer.toneMapping = T.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = T.PCFShadowMap;
+/* シャドウマップは使わない（共通仕様）。接地感はblob影＋壁際の焼き込みAOで出す */
+renderer.shadowMap.enabled = false;
 const gl = renderer.getContext();
 const dbg = gl.getExtension('WEBGL_debug_renderer_info');
 const glName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
 const softwareGL = /swiftshader|llvmpipe|software/i.test(glName);
 renderer.setPixelRatio(softwareGL ? 1 : Math.min(window.devicePixelRatio || 1, 1.75));
-document.body.classList.add('c3d-on');
+let viewMode = window.__pwViewMode === '2d' ? '2d' : '3d';
+document.body.classList.toggle('c3d-on', viewMode === '3d');
 
 const scene = new T.Scene();
 scene.background = new T.Color(0xf7e3c8);
@@ -3005,11 +3090,6 @@ const hemi = new T.HemisphereLight(0xfff4e0, 0xc9a27a, 0.95);
 scene.add(hemi);
 const sun = new T.DirectionalLight(0xffe8c0, 2.2);
 sun.position.set(3.2, 4.6, 2.4);
-sun.castShadow = !softwareGL;
-sun.shadow.mapSize.set(1024, 1024);
-sun.shadow.camera.left = -4; sun.shadow.camera.right = 4;
-sun.shadow.camera.top = 4; sun.shadow.camera.bottom = -4;
-sun.shadow.camera.far = 16; sun.shadow.bias = -0.0008;
 scene.add(sun);
 const lampLight = new T.PointLight(0xffc98a, 0, 7, 1.6);
 lampLight.position.set(-2.35, 1.75, -1.15);
@@ -3342,6 +3422,46 @@ let lampShadeMat;
     b.rotation.y = r;
   });
 }
+/* ── blob影＋焼き込みAO＋窓の光条（シャドウマップ不使用の接地感） ──
+   技法: ローポリの部屋＋歩き回るペット＋追従カメラ
+   https://wandy3d.ai/prompts/low-poly-pet-goat-island-you-can-walk-and-jump-around-in-2095165578042335442 */
+const blobGeo = new T.CircleGeometry(1, 28);
+function blobShadow(x, z, rx, rz, opacity, parent, y) {
+  const m = new T.Mesh(blobGeo, new T.MeshBasicMaterial({
+    color: 0x4a2c1a, transparent: true, opacity, depthWrite: false }));
+  m.rotation.x = -Math.PI / 2;
+  m.position.set(x, y === undefined ? 0.012 : y, z);
+  m.scale.set(rx, rz, 1);
+  m.renderOrder = 1;
+  (parent || room).add(m);
+  return m;
+}
+blobShadow(-2.45, -1.3, 1.05, 0.72, 0.20);          /* ベッド */
+blobShadow(-3.25, 0.9, 0.42, 0.95, 0.20);           /* 本棚 */
+blobShadow(-2.9, -1.7, 0.34, 0.3, 0.18);            /* ランプ */
+blobShadow(3.05, -1.72, 0.48, 0.42, 0.20);          /* 植木 */
+blobShadow(2.58, 1.2, 0.3, 0.24, 0.18);             /* ボール */
+blobShadow(-2.72, 1.78, 0.55, 0.4, 0.18);           /* 積み木 */
+blobShadow(0, -2.18, 3.7, 0.34, 0.13);              /* 奥壁際AO */
+blobShadow(-3.42, 0.3, 0.3, 2.8, 0.13);             /* 左壁際AO */
+/* 窓から差す光条（交差2枚の加算プレーン）と床の光だまり */
+const shaftMat = new T.MeshBasicMaterial({ color: 0xffe8c0, transparent: true, opacity: 0.12,
+  blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide });
+const shaft = new T.Group(); shaft.position.set(1.62, 1.28, -1.05); room.add(shaft);
+[0, Math.PI / 2.6].forEach(ry => {
+  const p = new T.Mesh(new T.PlaneGeometry(1.35, 3.4), shaftMat);
+  p.rotation.y = ry; p.renderOrder = 3; shaft.add(p);
+});
+shaft.rotation.set(0.58, 0, 0.16);
+const sunPatchMat = new T.MeshBasicMaterial({ color: 0xffdf9e, transparent: true, opacity: 0.16,
+  blending: T.AdditiveBlending, depthWrite: false });
+const sunPatch = new T.Mesh(blobGeo, sunPatchMat);
+sunPatch.rotation.x = -Math.PI / 2; sunPatch.rotation.z = 0.35;
+sunPatch.position.set(1.25, 0.014, -0.25); sunPatch.scale.set(1.15, 0.72, 1);
+sunPatch.renderOrder = 2; room.add(sunPatch);
+/* モンスターのblob影（跳ねる高さで縮み・薄くなる） */
+const monBlob = blobShadow(0.15, 0.55, 0.7, 0.42, 0.26, scene, 0.016);
+
 /* ごはんボウル・うんち（状態で表示切替） */
 const bowl = new T.Group(); bowl.position.set(0.15, 0, 1.55); bowl.visible = false; room.add(bowl);
 {
@@ -3656,7 +3776,7 @@ function buildMonster(key) {
 }
 /* ── 粒子（絵文字スプライトの固定プール＋きらめき） ── */
 const spriteTex = {};
-['💗', '⭐', '✨', '💤', '💢', '💧', '🎵', '🍖', '💊', '⚡', '🫧', '✚'].forEach(e => spriteTex[e] = emojiTex(e));
+['💗', '⭐', '✨', '💤', '💢', '💧', '🎵', '🍖', '💊', '⚡', '🫧', '✚', '💨'].forEach(e => spriteTex[e] = emojiTex(e));
 const pool = [];
 for (let i = 0; i < 42; i++) {
   const sp = new T.Sprite(new T.SpriteMaterial({ transparent: true, depthWrite: false }));
@@ -3754,6 +3874,13 @@ function applyPhase(name, lightOn) {
   const lampOn = !dark && (name === 'night' || name === 'dusk');
   lampLight.intensity = lampOn ? 14 : 0;
   lampShadeMat.emissiveIntensity = lampOn ? 0.85 : 0;
+  /* 光条と光だまりは時間帯で濃さ・色を変える（消灯・夜はほぼ消す） */
+  const shaftK = dark ? 0 : name === 'day' ? 0.11 : name === 'night' ? 0.03 : 0.17;
+  shaftMat.opacity = shaftK;
+  shaftMat.color.setHex(p.sun);
+  sunPatchMat.opacity = shaftK * 1.35;
+  sunPatchMat.color.setHex(p.sun);
+  shaft.visible = sunPatch.visible = shaftK > 0.005;
 }
 
 /* リサイズ・可視性 */
@@ -3771,7 +3898,10 @@ new ResizeObserver(resize).observe(stageEl);
 new IntersectionObserver(en => { stageVisible = en[0].isIntersecting; }).observe(stageEl);
 resize();
 
-/* カメラ：部屋を斜め上から。アスペクトで寄り引き */
+/* カメラ：部屋を斜め上から。アスペクトで寄り引き。
+   注視点はモンスターに貼り付けず、位置の2割だけ弱く追従する
+   （桜井: 3Dカメラの注視点をキャラにくっつけない） */
+let camFocusX = 0, camFocusZ = 0;
 function placeCamera(t) {
   if (evoMode) {
     camera.position.set(Math.sin(t * 0.3) * 0.55, 1.35, 5.7);
@@ -3781,8 +3911,10 @@ function placeCamera(t) {
   const asp = viewW / viewH;
   const dist = asp > 1.5 ? 7.6 : asp > 1.05 ? 8.6 : 9.8;
   const sway = Math.sin(t * 0.16) * 0.14;
-  camera.position.set(sway, dist * 0.52, dist * 0.88);
-  camera.lookAt(0, 0.78, -0.15);
+  camFocusX += (monPos.x * 0.2 - camFocusX) * 0.045;
+  camFocusZ += ((monPos.z - 0.55) * 0.12 - camFocusZ) * 0.045;
+  camera.position.set(sway + camFocusX * 0.7, dist * 0.52, dist * 0.88);
+  camera.lookAt(camFocusX, 0.78, -0.15 + camFocusZ);
 }
 
 /* タップでなでる（ステータス無変更の反応のみ） */
@@ -3809,6 +3941,7 @@ function animate() {
   const t = elapsed;
   const overlayOpen = ['book-overlay', 'slots-overlay', 'mg-overlay', 'dead-overlay', 'reset-dialog']
     .some(id => { const e = document.getElementById(id); return e && !e.classList.contains('hidden'); });
+  if (viewMode !== '3d') return; /* 2D表示中は描画を止める（状態は保持） */
   if (!stageVisible && !evoMode) return;
   if (document.hidden) return;
   if (overlayOpen && !evoMode) return;
@@ -3864,7 +3997,14 @@ function updateMonster(dt, t) {
       if (dist < 0.09) { walkTarget = null; walkWait = 3.2 + Math.random() * 4.5; }
       else {
         const sp = (sick ? 0.45 : 0.95) * (fam === 'C' ? 0.8 : 1);
-        monPos.addScaledVector(d.normalize(), Math.min(dist, sp * dt));
+        const step = Math.min(dist, sp * dt);
+        monPos.addScaledVector(d.normalize(), step);
+        /* 歩行位相は時間でなく移動距離から求める（速度が変わっても足が滑らない）
+           技法: https://gaitkit.com/guides/animated-3d-model-threejs */
+        const prevHop = hopPhase;
+        hopPhase += step / (fam === 'C' ? 0.62 : 0.44) * Math.PI;
+        if (Math.floor(prevHop / Math.PI) !== Math.floor(hopPhase / Math.PI) && fam !== 'C')
+          burst('💨', monPos.clone().add(new T.Vector3(0, 0.08, 0)), 1, 0.25, 0.12, 0.2, 0.55);
         const targetYaw = Math.atan2(d.x, d.z);
         let dy = targetYaw - monYaw;
         while (dy > Math.PI) dy -= Math.PI * 2;
@@ -3908,7 +4048,7 @@ function updateMonster(dt, t) {
     const anim = S.anim;
     const slow = sick ? 0.45 : 1;
     if (moving > 0.05) {
-      hopPhase += dt * (fam === 'C' ? 5 : 9) * slow;
+      /* hopPhase は移動側で距離から進める。ここでは姿勢だけ決める */
       bobY = Math.abs(Math.sin(hopPhase)) * (fam === 'C' ? 0.05 : 0.13);
       squash = 1 - Math.cos(hopPhase * 2) * 0.05;
       tiltX = 0.1;
@@ -3977,6 +4117,12 @@ function updateMonster(dt, t) {
     } else actionT = 0;
   }
   bodyG.position.y = bobY;
+  /* blob影：跳ねるほど小さく薄く、着地で大きく濃く（高さが読める） */
+  const blobK = clamp(1 - bobY * 0.55, 0.45, 1);
+  monBlob.position.set(monPos.x, monPos.y + 0.016, monPos.z + 0.04);
+  monBlob.scale.set(R * 1.32 * blobK, R * 0.8 * blobK, 1);
+  monBlob.material.opacity = 0.22 * blobK;
+  monBlob.visible = S.alive || evoMode;
   bodyG.scale.set(2 - squash > 1.16 ? 1.08 : 1 / Math.sqrt(squash) * (1 + breathe * 0.4),
     squash * (1 + breathe), 1 / Math.sqrt(squash));
   bodyG.rotation.z = tiltZ;
@@ -4061,6 +4207,12 @@ function updateMonster(dt, t) {
 function headPos() { return monPos.clone().add(new T.Vector3(0, (mon ? mon.R : 0.5) * 1.8, 0.25)); }
 window.__C3D = {
   ready: true,
+  /* 2D/3D切替：描画だけ止め/再開し、モンスター位置・状態はそのまま保持 */
+  setView(m) {
+    viewMode = m === '2d' ? '2d' : '3d';
+    document.body.classList.toggle('c3d-on', viewMode === '3d');
+    if (viewMode === '3d') { viewW = 0; resize(); clock.getDelta(); }
+  },
   sync(st) {
     if (!st) return;
     const stageChanged = st.stage !== S.stage;
@@ -4108,6 +4260,7 @@ window.__C3D = {
     }
   },
   evo(stage) {
+    if (viewMode !== '3d') { setMonster(stage); return; } /* 2D時はSVG演出のまま */
     evoMode = true; evoT = 0;
     room.visible = false; bowl.visible = false; poopMesh.visible = false;
     sparks.visible = false;
@@ -4124,6 +4277,7 @@ window.__C3D = {
     burst('✨', new T.Vector3(0, 0.7, 0.3), 12, 1.4, 1.1, 0.32, 1.6);
   },
   evoClose() {
+    if (!evoMode) return; /* 2D進化ではキャンバスを動かしていない */
     evoMode = false;
     room.visible = true; sparks.visible = true;
     curPhase = ''; applyPhase(S.phase, S.lightOn);

@@ -35,6 +35,15 @@ background:
 #cv { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
 /* Three.js 3D描画用（入力は下の2Dキャンバスが受ける） */
 #glCanvas { position:absolute; inset:0; width:100%; height:100%; display:block; pointer-events:none; }
+body.pw2d #glCanvas { display:none; }
+/* 2D/3D切替（いつでも・状態は失わない。左下、タッチボタンと重ならない位置） */
+#viewToggleBtn { position:absolute; left:10px; bottom:calc(10px + env(safe-area-inset-bottom)); z-index:26;
+width:76px; height:48px; min-width:44px; min-height:44px; padding:0 6px;
+border:2px solid rgba(255,215,110,.75); color:#fff4ec; font-size:14px; font-weight:900; letter-spacing:.04em;
+background:linear-gradient(160deg, rgba(58,26,43,.94), rgba(24,10,16,.94));
+clip-path:polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+box-shadow:0 8px 20px rgba(0,0,0,.5); touch-action:manipulation; }
+#viewToggleBtn:active { filter:brightness(1.35); }
 #kb3dNote { position:absolute; left:50%; top:64px; transform:translateX(-50%); z-index:40; display:none;
 width:min(480px,92vw); text-align:center; padding:14px 16px; color:var(--paper);
 background:rgba(24,10,16,.94); border:1px solid rgba(255,183,128,.55); border-left:5px solid var(--hot);
@@ -351,6 +360,7 @@ box-shadow:0 0 0 2px rgba(110,190,255,.35), 0 10px 20px rgba(0,0,0,.45); }
 <body>
 <div id="stage">
 <canvas id="cv"></canvas><canvas id="glCanvas"></canvas>
+<button id="viewToggleBtn" type="button" aria-label="2Dと3D表示を切り替える">3D表示</button>
 <div id="kb3dNote"><div class="kb3dNoteMsg">3D表示を読み込んでいます…</div><button class="miniBtn" onclick="window.__kbBackToTitle&&window.__kbBackToTitle()">タイトルへ戻る</button></div>
 <div id="koFlash"></div>
 
@@ -2070,7 +2080,7 @@ function initTouch() {
   stage.addEventListener('pointerdown', e => {
     ensureAudio();
     if (!touchUsed) { touchUsed = true; $('touchUI').classList.add('show'); }
-    if (e.target.closest('.tBtn') || e.target.closest('.ov') || e.target.closest('#hud')) return;
+    if (e.target.closest('.tBtn') || e.target.closest('.ov') || e.target.closest('#hud') || e.target.closest('#viewToggleBtn')) return;
     const r = stage.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     if (x < r.width * 0.52 && stickId === null) {
@@ -2189,7 +2199,7 @@ let viewS = 1, viewOX = 0, viewOY = 0, viewW = 0, viewH = 0;
 function fitCanvas() {
   const st = $('stage');
   const w = st.clientWidth, h = st.clientHeight;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dpr = Math.min(1.75, window.devicePixelRatio || 1);   /* iPhone発熱対策: pixelRatio上限1.75 */
   cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
   viewW = w; viewH = h;
   viewS = Math.min(w / VIEW.w, h / VIEW.h);
@@ -2367,6 +2377,496 @@ function armAngle(f) {
   if (f.state === 'ledge') return 2.6;
   return -0.25 + Math.sin(performance.now() / 340 + f.side * 2) * 0.07;
 }
+/* ================================================================
+2D/3D切替＋Canvas2D描画層（表示専用）
+技法出典: platform fighter の sim/render 分離とブラストゾーン境界の可視化
+  https://github.com/Bash-Entertainment/bash-fighter （概念のみ採用、コード流用なし）
+既存シミュレーション状態（G / FX / Juice）を読むだけで、ルール・入力・
+セーブ・マルチには触れない。切替しても対戦状態はそのまま続く。
+================================================================ */
+let pwView = '3d';
+try { pwView = localStorage.getItem('pw_view_knockback') === '2d' ? '2d' : '3d'; } catch (e) {}
+function applyPwView() {
+  document.body.classList.toggle('pw2d', pwView === '2d');
+  const btn = $('viewToggleBtn');
+  if (btn) {
+    btn.textContent = pwView === '3d' ? '3D表示' : '2D表示';
+    btn.setAttribute('aria-pressed', pwView === '2d' ? 'true' : 'false');
+    btn.title = pwView === '3d' ? 'タップで2D表示へ' : 'タップで3D表示へ';
+  }
+  const note = $('kb3dNote');
+  if (note) {
+    if (pwView === '2d') note.classList.remove('show');
+    else if (window.__kb3dUnsupported) note.classList.add('show');
+  }
+  if (pwView === '3d' && ctx) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); }
+  window.__kbView = pwView;
+}
+$('viewToggleBtn').addEventListener('click', () => {
+  pwView = pwView === '3d' ? '2d' : '3d';
+  try { localStorage.setItem('pw_view_knockback', pwView); } catch (e) {}
+  applyPwView();
+  try { ensureAudio(); sfx.click(); } catch (e) {}
+});
+applyPwView();
+
+const kb2dCam = { cx: 440, cy: 285, s: 1, init: false, lastG: undefined, lastNow: 0 };
+function kb2dGroundY(stage, f) {
+  let best = null;
+  for (const p of stage.plats) {
+    if (f.x >= p.x - 6 && f.x <= p.x + p.w + 6 && p.y >= f.y - 4 && (best === null || p.y < best)) best = p.y;
+  }
+  return best;
+}
+function kb2dRoundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+  else ctx.rect(x, y, w, h);
+}
+function drawFighter2D(f, now, scale, inMatch) {
+  if (f.state === 'dead') return;
+  const ch = f.ch, w = ch.w, h = ch.h;
+  const sideCol = SIDE_COLORS[f.side];
+  /* ブロブ影＋サイド色リング（誰が誰か・着地点が分かる） */
+  const gy = kb2dGroundY(stageDef(), f);
+  if (gy !== null && f.state !== 'respawn') {
+    const hgt = Math.max(0, gy - f.y), bs = clamp(1 - hgt * 0.0016, 0.35, 1);
+    ctx.save();
+    ctx.globalAlpha = 0.30 * bs; ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.ellipse(f.x, gy + 5, w * 0.52 * bs, 7 * bs, 0, 0, Math.PI * 2); ctx.fill();
+    if (f.grounded) {
+      ctx.globalAlpha = 0.95; ctx.strokeStyle = sideCol; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.ellipse(f.x, gy + 5, w * 0.58, 8, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  /* 速度比例モーショントレイル: 残像＋スピードライン（吹っ飛びの勢いを可視化） */
+  const spd = Math.hypot(f.vx || 0, f.vy || 0);
+  if (inMatch && spd > 400 && f.state !== 'respawn') {
+    const ux = f.vx / spd, uy = f.vy / spd, px = -uy, py = ux;
+    const inten = clamp((spd - 400) / 700, 0, 1);
+    ctx.save();
+    for (let g = 2; g >= 1; g--) {
+      ctx.globalAlpha = 0.10 + 0.10 * inten;
+      ctx.fillStyle = ch.color;
+      ctx.beginPath();
+      ctx.ellipse(f.x - f.vx * 0.038 * g, f.y - h / 2 - f.vy * 0.038 * g, w * 0.46, h * 0.46, Math.atan2(f.vy, f.vx), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 6; i++) {
+      const off = (Math.sin(i * 12.989 + f.side * 7) * 0.5) * h * 0.9;
+      const back = 26 + i * 13 + ((now / 9 + i * 37) % 26);
+      const len = (44 + spd * 0.11) * (0.65 + 0.35 * Math.abs(Math.cos(i * 2.3)));
+      const sx = f.x - ux * back + px * off, sy = f.y - h / 2 - uy * back + py * off;
+      ctx.globalAlpha = (0.25 + 0.55 * inten) * (1 - i / 8);
+      ctx.strokeStyle = i % 2 ? '#ffffff' : sideCol;
+      ctx.lineWidth = 2.5 + inten * 2.5;
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx - ux * len, sy - uy * len); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.translate(f.x, f.y);
+  if (f.invulnT > 0 && f.state !== 'respawn') ctx.globalAlpha = Math.floor(now / 90) % 2 === 0 ? 0.4 : 0.95;
+  if (f.state === 'dodge') ctx.globalAlpha = 0.62;
+  if (f.state === 'hitstun' && f.tumble) ctx.rotate(-(now / 55) % (Math.PI * 2) * (f.vx >= 0 ? 1 : -1));
+  else if (f.state === 'hitstun') ctx.rotate(clamp(f.vx * 0.00045, -0.55, 0.55));
+  else if (f.grounded) ctx.rotate(-clamp((f.vx || 0) * 0.00022, -0.14, 0.14));
+  /* スクワッシュ＆ストレッチ */
+  let sqX = 1, sqY = 1;
+  if (Juice.jumpSq[f.side] > 0) { const p = Juice.jumpSq[f.side] / 0.14; sqY = 1 + 0.16 * p; sqX = 1 - 0.11 * p; }
+  else if (f.landT > 0) { const p = f.landT / 0.10; sqY = 0.78 + 0.22 * (1 - p); sqX = 1.2 - 0.2 * (1 - p); }
+  else if (f.state === 'charge') { sqY = 0.86; sqX = 1.13; }
+  else if (!f.grounded && f.vy < -240) { sqY = 1.09; sqX = 0.93; }
+  const bob = (f.state === 'stand' && Math.abs(f.vx || 0) <= 20) ? Math.sin(now / 320 + f.side * 2.1) * 2 : 0;
+  ctx.translate(0, bob);
+  ctx.scale(f.face * sqX, sqY);
+  const ink = 'rgba(35,14,12,0.65)';
+  /* 攻撃スラッシュ（発生〜持続だけ。向き・技の方向が分かる） */
+  if (f.state === 'attack' && f.atkDef && !f.atkDef.noBox &&
+      f.atkT >= f.atkDef.startup - 1 && f.atkT <= f.atkDef.startup + f.atkDef.active + 2) {
+    const d = f.atkDef, r = d.range + 20;
+    let a0 = -1.15, a1 = 0.75;
+    if (d.arc === 'up') { a0 = -2.45; a1 = -0.7; }
+    else if (d.arc === 'down') { a0 = 0.45; a1 = 2.25; }
+    else if (d.arc === 'all') { a0 = 0; a1 = Math.PI * 2; }
+    ctx.save();
+    ctx.globalAlpha = 0.38; ctx.fillStyle = f.atkKind === 'final' ? '#ffd76e' : '#ffffff';
+    ctx.beginPath(); ctx.moveTo(0, -h / 2); ctx.arc(0, -h / 2, r, a0, a1); ctx.closePath(); ctx.fill();
+    ctx.globalAlpha = 0.85; ctx.strokeStyle = f.atkKind === 'counter' ? '#7df0ff' : '#ffe9a8'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, -h / 2, r, a0, a1); ctx.stroke();
+    ctx.restore();
+  }
+  /* 脚／触手 */
+  ctx.strokeStyle = ch.dark; ctx.lineCap = 'round';
+  if (f.ci === 7) {
+    ctx.lineWidth = 7; ctx.strokeStyle = ch.color;
+    for (let i = 0; i < 4; i++) {
+      const lx = -w * 0.3 + i * w * 0.2, sw = Math.sin(now / 180 + i * 1.7) * 5;
+      ctx.beginPath(); ctx.moveTo(lx, -h * 0.22);
+      ctx.quadraticCurveTo(lx + sw, -h * 0.08, lx - sw, 0); ctx.stroke();
+    }
+  } else {
+    ctx.lineWidth = 9;
+    const run = f.grounded && Math.abs(f.vx || 0) > 20;
+    const sw = run ? Math.sin(f.walkCycle || 0) * 15 : 0;
+    for (const sgn of [-1, 1]) {
+      const fx = sgn * w * 0.20 + (run ? sw * sgn : (!f.grounded ? sgn * 7 : 0));
+      const fy = f.grounded ? 0 : -6 - (sgn > 0 ? 5 : 0);
+      ctx.beginPath(); ctx.moveTo(sgn * w * 0.16, -h * 0.34); ctx.lineTo(fx, fy); ctx.stroke();
+      ctx.fillStyle = ch.dark;
+      ctx.beginPath(); ctx.ellipse(fx + 4, fy - 2, 8, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  /* 後ろ腕 */
+  const aa = armAngle(f);
+  ctx.strokeStyle = ch.dark; ctx.lineWidth = 10;
+  ctx.beginPath(); ctx.moveTo(-4, -h * 0.58);
+  ctx.lineTo(-4 + Math.cos(aa + 2.6) * w * 0.42, -h * 0.58 + Math.sin(aa + 2.6) * w * 0.42); ctx.stroke();
+  /* 体＋腹 */
+  ctx.fillStyle = ch.color; ctx.strokeStyle = ink; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.ellipse(0, -h * 0.46, w * 0.47, h * 0.35, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = ch.cream;
+  ctx.beginPath(); ctx.ellipse(w * 0.10, -h * 0.40, w * 0.27, h * 0.24, 0, 0, Math.PI * 2); ctx.fill();
+  /* 頭＋耳など（キャラのシルエット差） */
+  const hr = Math.min(w, h) * 0.36, hx = w * 0.08, hy = -h * 0.84;
+  ctx.fillStyle = ch.color; ctx.strokeStyle = ink;
+  if (f.ci === 1) {
+    ctx.lineWidth = 9; ctx.strokeStyle = ch.color;
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(hx + sgn * hr * 0.45, hy - hr * 0.7);
+      ctx.lineTo(hx + sgn * hr * 0.7 - clamp(f.vx * 0.01, -8, 8), hy - hr * 2.15); ctx.stroke();
+    }
+    ctx.strokeStyle = ink; ctx.lineWidth = 3;
+  } else if (f.ci === 0 || f.ci === 3) {
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(hx + sgn * hr * 0.85, hy - hr * 0.45);
+      ctx.lineTo(hx + sgn * hr * 0.55, hy - hr * 1.45);
+      ctx.lineTo(hx + sgn * hr * 0.05, hy - hr * 0.8);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  } else if (f.ci === 4) {
+    ctx.fillStyle = ch.dark;
+    ctx.beginPath(); ctx.moveTo(hx - hr * 0.6, hy); ctx.lineTo(hx - hr * 1.7, hy + hr * 0.55);
+    ctx.lineTo(hx - hr * 0.5, hy + hr * 0.75); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = ch.color;
+  } else if (f.ci === 5) {
+    ctx.fillStyle = '#f2c94c';
+    ctx.beginPath(); ctx.arc(hx, hy - hr * 0.25, hr * 1.02, Math.PI, 0); ctx.fill(); ctx.stroke();
+    ctx.fillRect(hx - hr * 1.1, hy - hr * 0.32, hr * 2.2, 5);
+    ctx.fillStyle = '#fff3c4';
+    ctx.beginPath(); ctx.arc(hx, hy - hr * 1.15, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = ch.color;
+  }
+  ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  if (f.ci === 3) { ctx.fillStyle = ch.dark; ctx.beginPath(); ctx.ellipse(hx - hr * 0.45, hy - hr * 0.4, hr * 0.42, hr * 0.3, -0.5, 0, Math.PI * 2); ctx.fill(); }
+  if (f.ci === 6) { ctx.fillStyle = '#d94f4f'; ctx.fillRect(hx - hr * 0.95, hy + hr * 0.55, hr * 1.9, 8); ctx.fillRect(hx + hr * 0.45, hy + hr * 0.6, 8, 18); }
+  /* 顔（向きが分かる） */
+  const ex = hx + hr * 0.38, ey = hy - hr * 0.08;
+  ctx.strokeStyle = '#241418'; ctx.fillStyle = '#241418'; ctx.lineWidth = 2.6;
+  if (f.state === 'hitstun') {
+    ctx.beginPath();
+    ctx.moveTo(ex - 4, ey - 4); ctx.lineTo(ex + 4, ey + 4);
+    ctx.moveTo(ex + 4, ey - 4); ctx.lineTo(ex - 4, ey + 4); ctx.stroke();
+  } else if (f.state === 'shieldbreak') {
+    ctx.beginPath(); ctx.arc(ex, ey, 4.5, 0, Math.PI * 2); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.arc(ex, ey, 3.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex + 1, ey - 1, 1.2, 0, Math.PI * 2); ctx.fill();
+  }
+  if (f.ci === 4) {
+    ctx.fillStyle = '#f0b429';
+    ctx.beginPath(); ctx.moveTo(hx + hr * 0.7, hy + 1); ctx.lineTo(hx + hr * 1.65, hy + hr * 0.3);
+    ctx.lineTo(hx + hr * 0.65, hy + hr * 0.55); ctx.closePath(); ctx.fill();
+  } else if (f.ci === 5) {
+    ctx.fillStyle = '#e58bb0';
+    ctx.beginPath(); ctx.ellipse(hx + hr * 0.55, hy + hr * 0.35, 6, 4.4, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  /* 前腕＋拳（armAngle で構え→振り抜きが見える） */
+  const shx = w * 0.14, shy = -h * 0.60, armLen = w * 0.62;
+  const handX = shx + Math.cos(aa) * armLen, handY = shy + Math.sin(aa) * armLen;
+  ctx.strokeStyle = ch.dark; ctx.lineWidth = 11;
+  ctx.beginPath(); ctx.moveTo(shx, shy); ctx.lineTo(handX, handY); ctx.stroke();
+  ctx.fillStyle = ch.cream; ctx.strokeStyle = ink; ctx.lineWidth = 2.6;
+  ctx.beginPath(); ctx.arc(handX, handY, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  /* シールド／溜め・切り札オーラ／ヒットフラッシュ */
+  if (f.state === 'shield') {
+    const r = 25 + ((f.shieldHP || 0) / 50) * 23;
+    ctx.save(); ctx.globalAlpha = 0.30; ctx.fillStyle = sideCol;
+    ctx.beginPath(); ctx.arc(0, -h / 2, r, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 0.9; ctx.strokeStyle = '#dff4ff'; ctx.lineWidth = 3; ctx.stroke(); ctx.restore();
+  }
+  if (f.state === 'charge' || (f.meter || 0) >= 100) {
+    ctx.save();
+    ctx.globalAlpha = f.state === 'charge' ? 0.35 + f.charge * 0.4 : 0.4 + Math.sin(now / 90) * 0.15;
+    ctx.strokeStyle = '#ffd76e'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, -h / 2, h * 0.62 + Math.sin(now / 60) * 3, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+  if (hitFlash[f.side] > 0) {
+    ctx.save(); ctx.globalAlpha = 0.55; ctx.fillStyle = Math.floor(now / 42) % 2 === 0 ? '#fff' : '#2a1420';
+    ctx.beginPath(); ctx.ellipse(0, -h / 2, w * 0.52, h * 0.54, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  }
+  ctx.restore();
+  /* 頭上マーカー＋%（HUDと対応） */
+  if (inMatch) {
+    const label = 'P' + (f.side + 1) + ' ' + ch.name;
+    const fs = Math.max(15, 15 / Math.max(scale, 0.6));
+    ctx.save();
+    ctx.font = '900 ' + fs + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(label).width + 18, my = f.y - h - 30;
+    ctx.fillStyle = sideCol; kb2dRoundRect(f.x - tw / 2, my - fs * 0.72, tw, fs * 1.44, fs * 0.72); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.fillText(label, f.x, my + 1);
+    ctx.font = '900 ' + (fs * 1.05) + 'px sans-serif';
+    ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,8,10,0.85)';
+    const pctTxt = Math.floor(f.pct) + '%';
+    ctx.strokeText(pctTxt, f.x, my - fs * 1.35);
+    ctx.fillStyle = pctColor(f.pct); ctx.fillText(pctTxt, f.x, my - fs * 1.35);
+    ctx.restore();
+  }
+}
+function draw2D(overlay) {
+  const w = viewW, h = viewH;
+  if (!w || !h) return;
+  const now = performance.now();
+  const stage = stageDef(), th = stage.theme;
+  const inMatch = !!G && !overlay;
+  const dpr = cv.width / Math.max(1, w);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  /* 空・天体・遠景（画面空間） */
+  const sky = ctx.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, th.sky[0]); sky.addColorStop(0.6, th.sky[1]); sky.addColorStop(1, th.sky[2]);
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, w, h);
+  if (th.stars) {
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    for (let i = 0; i < 70; i++) {
+      const sx = (i * 137.5) % w, sy = (i * 89.3) % (h * 0.62);
+      ctx.globalAlpha = 0.35 + 0.65 * Math.abs(Math.sin(i * 3.7 + now / 900));
+      ctx.fillRect(sx, sy, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+  const orbX = th.orbX / VIEW.w * w, orbY = th.orbY / VIEW.h * h;
+  const glow = ctx.createRadialGradient(orbX, orbY, 4, orbX, orbY, 120);
+  glow.addColorStop(0, th.orb); glow.addColorStop(1, 'rgba(255,200,120,0)');
+  ctx.globalAlpha = 0.55; ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(orbX, orbY, 120, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+  ctx.fillStyle = th.orb;
+  ctx.beginPath(); ctx.arc(orbX, orbY, 30, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = th.cloud;
+  for (let i = 0; i < 6; i++) {
+    const cxp = ((i * 211 + now / 90) % (w + 240)) - 120, cyp = 36 + (i % 3) * 42;
+    ctx.beginPath();
+    ctx.ellipse(cxp, cyp, 62, 15, 0, 0, Math.PI * 2);
+    ctx.ellipse(cxp + 38, cyp + 4, 44, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = th.hill;
+  ctx.beginPath(); ctx.moveTo(0, h);
+  ctx.lineTo(w * 0.18, h * 0.72); ctx.lineTo(w * 0.38, h * 0.88);
+  ctx.lineTo(w * 0.62, h * 0.70); ctx.lineTo(w * 0.82, h * 0.86); ctx.lineTo(w, h * 0.76);
+  ctx.lineTo(w, h); ctx.closePath(); ctx.fill();
+  /* カメラ（寄り引き。表示専用でシミュレーションに影響しない） */
+  let fighters;
+  if (inMatch) fighters = G.f;
+  else {
+    const main = stage.plats[0];
+    fighters = CHARS.map((ch, i) => ({
+      ci: i, ch, side: i % 2,
+      x: main.x + main.w * (0.07 + i * (0.86 / Math.max(1, CHARS.length - 1))),
+      y: main.y - (overlay === 'select' && selCharSolo === i ? Math.abs(Math.sin(now / 200)) * 16 : 0),
+      vx: 0, vy: 0, face: 1, pct: 0, state: 'stand', grounded: true, walkCycle: 0,
+      landT: 0, charge: 0, atkDef: null, atkKind: null, atkT: 0, invulnT: 0,
+      shieldHP: 50, meter: 0, tumble: false
+    }));
+  }
+  let tcx = 440, tcy = 285, needW = 980, needH = 560;
+  if (inMatch) {
+    const alive = fighters.filter(f => f.state !== 'dead');
+    if (alive.length) {
+      const xs = alive.map(f => f.x), ys = alive.map(f => f.y - f.ch.h / 2);
+      const minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+      const minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+      needW = clamp((maxX - minX) + 380, 640, 1180);
+      needH = clamp((maxY - minY) + 360, 400, 820);
+      tcx = clamp((minX + maxX) / 2, 190, 690);
+      tcy = clamp(((minY + maxY) / 2) * 0.72 + 270 * 0.28, 80, 430);
+    }
+  }
+  const ts = Math.min(w / needW, h / needH);
+  if (!kb2dCam.init || kb2dCam.lastG !== G) {
+    kb2dCam.cx = tcx; kb2dCam.cy = tcy; kb2dCam.s = ts; kb2dCam.init = true; kb2dCam.lastG = G;
+  } else {
+    const dt = kb2dCam.lastNow ? clamp((now - kb2dCam.lastNow) / 1000, 0.001, 0.1) : 0.016;
+    const k = 1 - Math.exp(-6 * dt), ks = 1 - Math.exp(-4 * dt);
+    kb2dCam.cx = lerp(kb2dCam.cx, tcx, k);
+    kb2dCam.cy = lerp(kb2dCam.cy, tcy, k);
+    kb2dCam.s = lerp(kb2dCam.s, ts, ks);
+  }
+  kb2dCam.lastNow = now;
+  let shX = 0, shY = 0;
+  if (shakeT > 0) {
+    const p = Math.max(0, shakeT / shakeDur), a = shakeAmp * p * p;
+    shX = (Math.random() - 0.5) * 2 * a; shY = (Math.random() - 0.5) * a;
+  }
+  const s = kb2dCam.s;
+  ctx.save();
+  ctx.translate(w / 2, h / 2); ctx.scale(s, s);
+  ctx.translate(-kb2dCam.cx + shX, -kb2dCam.cy + shY);
+  /* ブラストゾーン（KO境界）の可視化＋接近警告 */
+  const bl = stage.blast;
+  const danger = [1e9, 1e9, 1e9, 1e9];   /* l r t b */
+  if (inMatch) for (const f of fighters) {
+    if (f.state === 'dead' || f.state === 'respawn') continue;
+    danger[0] = Math.min(danger[0], f.x - bl.l);
+    danger[1] = Math.min(danger[1], bl.r - f.x);
+    danger[2] = Math.min(danger[2], (f.y - f.ch.h / 2) - bl.t);
+    danger[3] = Math.min(danger[3], bl.b - f.y);
+  }
+  const minDanger = Math.min.apply(null, danger);
+  const pulse = minDanger < 170 ? 0.55 + 0.45 * Math.sin(now / 90) : 0;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(bl.l, bl.t, bl.r - bl.l, bl.b - bl.t); ctx.clip();
+  const strips = [
+    [bl.l, bl.t, 52, bl.b - bl.t, danger[0]], [bl.r - 52, bl.t, 52, bl.b - bl.t, danger[1]],
+    [bl.l, bl.t, bl.r - bl.l, 52, danger[2]], [bl.l, bl.b - 52, bl.r - bl.l, 52, danger[3]]
+  ];
+  for (const stp of strips) {
+    if (stp[4] < 190) {
+      ctx.globalAlpha = clamp(1 - stp[4] / 190, 0, 1) * (0.22 + 0.20 * pulse);
+      ctx.fillStyle = '#ff2d55'; ctx.fillRect(stp[0], stp[1], stp[2], stp[3]);
+    }
+  }
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,70,95,' + (0.45 + 0.5 * pulse).toFixed(3) + ')';
+  ctx.lineWidth = 3.5; ctx.setLineDash([20, 13]); ctx.lineDashOffset = -now / 28;
+  ctx.strokeRect(bl.l, bl.t, bl.r - bl.l, bl.b - bl.t);
+  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(255,255,255,' + (0.5 + 0.5 * pulse).toFixed(3) + ')'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  const cs = 42;
+  for (const cxy of [[bl.l, bl.t, 1, 1], [bl.r, bl.t, -1, 1], [bl.l, bl.b, 1, -1], [bl.r, bl.b, -1, -1]]) {
+    ctx.beginPath();
+    ctx.moveTo(cxy[0] + cxy[2] * cs, cxy[1]); ctx.lineTo(cxy[0], cxy[1]); ctx.lineTo(cxy[0], cxy[1] + cxy[3] * cs);
+    ctx.stroke();
+  }
+  ctx.font = '900 19px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(120,10,30,0.82)';
+  kb2dRoundRect(bl.l + 12, bl.t + 12, 104, 30, 8); ctx.fill();
+  ctx.fillStyle = '#ffd9de'; ctx.fillText('KOライン', bl.l + 24, bl.t + 28);
+  ctx.restore();
+  /* 足場 */
+  for (const p of stage.plats) {
+    if (p.main) {
+      const depth = Math.max(46, stage.mainBottom - p.y);
+      const rock = ctx.createLinearGradient(0, p.y, 0, p.y + depth);
+      rock.addColorStop(0, '#6a4258'); rock.addColorStop(1, '#2c1626');
+      ctx.fillStyle = rock;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + p.w, p.y);
+      ctx.lineTo(p.x + p.w - 70, p.y + depth); ctx.lineTo(p.x + p.w / 2, p.y + depth + 34);
+      ctx.lineTo(p.x + 70, p.y + depth); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(20,8,14,0.6)'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.fillStyle = '#8a6a4e'; ctx.fillRect(p.x - 4, p.y - 10, p.w + 8, 14);
+      ctx.fillStyle = '#ffd9a0'; ctx.fillRect(p.x - 4, p.y - 10, p.w + 8, 4);
+      ctx.strokeStyle = '#7fae5a'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+      for (let gx = p.x + 14; gx < p.x + p.w - 8; gx += 34) {
+        ctx.beginPath(); ctx.moveTo(gx, p.y - 9); ctx.lineTo(gx - 3, p.y - 19);
+        ctx.moveTo(gx + 5, p.y - 9); ctx.lineTo(gx + 8, p.y - 18); ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = '#4a3560';
+      kb2dRoundRect(p.x, p.y - 6, p.w, 17, 8); ctx.fill();
+      ctx.strokeStyle = 'rgba(20,8,14,0.55)'; ctx.lineWidth = 2.6; ctx.stroke();
+      ctx.fillStyle = '#c9a8e8'; ctx.fillRect(p.x + 3, p.y - 6, p.w - 6, 4);
+      ctx.fillStyle = 'rgba(58,38,80,0.9)';
+      ctx.beginPath();
+      ctx.moveTo(p.x + 16, p.y + 11); ctx.lineTo(p.x + p.w - 16, p.y + 11);
+      ctx.lineTo(p.x + p.w / 2, p.y + 34); ctx.closePath(); ctx.fill();
+    }
+  }
+  /* 復帰台 */
+  if (inMatch && fighters.some(f => f.state === 'respawn')) {
+    ctx.save();
+    ctx.strokeStyle = '#dcfaff'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.ellipse(stage.respawn.x, stage.respawn.y + 8, 48, 13, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 0.35; ctx.fillStyle = '#aee6ff';
+    ctx.beginPath(); ctx.ellipse(stage.respawn.x, stage.respawn.y + 8, 48, 13, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  /* 残像（Juice.trails） */
+  for (const tr of Juice.trails) {
+    ctx.save(); ctx.globalAlpha = 0.30 * (tr.t / tr.life); ctx.fillStyle = tr.color;
+    ctx.beginPath(); ctx.ellipse(tr.x, tr.y - tr.h / 2, tr.w * 0.47, tr.h * 0.48, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  for (const f of fighters) drawFighter2D(f, now, s, inMatch);
+  /* 飛び道具 */
+  const projList = G ? (mode === 'guest' ? (NET.guestPr || []) : G.projectiles) : [];
+  for (const p of projList) {
+    const px = Array.isArray(p) ? p[0] : p.x, py = Array.isArray(p) ? p[1] : p.y;
+    const col = Array.isArray(p) ? p[2] : p.def.color, sz = Array.isArray(p) ? 8 : p.def.size;
+    ctx.save();
+    ctx.globalAlpha = 0.45; ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(px, py, sz * 2.1, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(px, py, sz, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(px - sz * 0.3, py - sz * 0.3, sz * 0.38, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  /* FX */
+  for (const p of FX) {
+    if (p.delay > 0) continue;
+    const k = Math.min(1, p.t / p.life);
+    ctx.save(); ctx.globalAlpha = 1 - k;
+    if (p.kind === 'spark') {
+      ctx.strokeStyle = p.color; ctx.lineWidth = Math.max(2, p.size * 0.32); ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x - Math.cos(p.rot || 0) * p.size * 1.7, p.y - Math.sin(p.rot || 0) * p.size * 1.7); ctx.stroke();
+    } else if (p.kind === 'smoke') {
+      ctx.globalAlpha = (1 - k) * 0.5; ctx.fillStyle = p.color || 'rgba(216,196,170,0.6)';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.7 + k * 0.9), 0, Math.PI * 2); ctx.fill();
+    } else if (p.kind === 'chip') {
+      ctx.translate(p.x, p.y); ctx.rotate(p.rot || 0); ctx.fillStyle = p.color;
+      ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.7);
+    } else if (p.kind === 'ring' || p.kind === 'ringin') {
+      ctx.strokeStyle = p.color; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.kind === 'ring' ? p.size + k * 46 : p.size * (1 - k) + 8, 0, Math.PI * 2); ctx.stroke();
+    } else if (p.kind === 'flash') {
+      ctx.globalAlpha = (1 - k) * 0.9; ctx.fillStyle = '#fffbe8';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + k * 0.7), 0, Math.PI * 2); ctx.fill();
+    } else if (p.kind === 'arrow') {
+      ctx.translate(p.x, p.y); ctx.rotate(Math.atan2(p.dy, p.dx));
+      ctx.strokeStyle = '#fff3c4'; ctx.fillStyle = '#fff3c4'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(p.size, 0); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p.size + 12, 0); ctx.lineTo(p.size - 4, -8); ctx.lineTo(p.size - 4, 8); ctx.closePath(); ctx.fill();
+    } else if (p.kind === 'text') {
+      ctx.font = '900 ' + p.size + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(60,20,0,0.85)';
+      ctx.strokeText(p.text, p.x, p.y - k * 34);
+      ctx.fillStyle = p.color; ctx.fillText(p.text, p.x, p.y - k * 34);
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+  /* 画面外インジケータ（%付き吹き出し） */
+  if (inMatch) for (const f of fighters) {
+    if (f.state === 'dead' || f.state === 'respawn') continue;
+    const sx = (f.x - kb2dCam.cx) * s + w / 2, sy = (f.y - f.ch.h / 2 - kb2dCam.cy) * s + h / 2;
+    if (sx > 34 && sx < w - 34 && sy > 34 && sy < h - 34) continue;
+    const cxp = clamp(sx, 38, w - 38), cyp = clamp(sy, 44, h - 38);
+    ctx.save();
+    ctx.fillStyle = SIDE_COLORS[f.side]; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(cxp, cyp, 30, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+    ctx.font = '900 15px sans-serif'; ctx.fillText('P' + (f.side + 1), cxp, cyp - 3);
+    ctx.font = '900 16px sans-serif'; ctx.fillText(Math.floor(f.pct) + '%', cxp, cyp + 15);
+    ctx.restore();
+  }
+  window.__kb2dStats = { camX: Math.round(kb2dCam.cx), camY: Math.round(kb2dCam.cy), scale: Math.round(s * 1000) / 1000, minDanger: Math.round(minDanger) };
+}
+
 /* ---------- 画面描画 ---------- */
 let previewStage = 0;
 function stageDef() { return G ? G.stage : STAGES[previewStage]; }
@@ -2375,6 +2875,7 @@ function draw() {
      3Dが使えない環境では明示メッセージを出し、無言の2Dフォールバックはしない。 */
   const overlay = ['titleOv', 'selectOv', 'ladderOv', 'howtoOv', 'onlineOv', 'resultOv']
     .find(id => $(id).style.display === 'flex') || null;
+  if (pwView === '2d') { draw2D(overlay ? overlay.replace('Ov', '') : null); return; }
   if (window.__kb3dDraw) {
     window.__kb3dDraw({
       G, FX, Juice, hitFlash, CHARS,
@@ -2398,7 +2899,7 @@ window.__kbBackToTitle = function () {
 };
 /* 3Dモジュールが一定時間内に立ち上がらなければ非対応として明示する */
 setTimeout(function () {
-  if (!window.__kb3dStats || !window.__kb3dStats.ready) {
+  if (pwView === '3d' && (!window.__kb3dStats || !window.__kb3dStats.ready)) {
     if (!window.__kb3dUnsupported) {
       const note = $('kb3dNote');
       if (note) {
@@ -3201,17 +3702,18 @@ try {
 } catch (e) { kbUnsupported('3D非対応：WebGLを初期化できませんでした。'); }
 if (renderer) {
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-/* ソフトウェアGL（QA環境）では影を切ってフレーム落ちを防ぐ。実機GPUでは影あり */
+/* シャドウマップは使わない（iPhoneの発熱・フレーム落ち対策）。影は既存のブロブ影で担う。
+   ソフトウェアGL（QA環境）では解像度も落としてシミュレーション側の時間を守る */
+renderer.shadowMap.enabled = false;
 try {
   const gl0 = renderer.getContext();
   const ext = gl0.getExtension('WEBGL_debug_renderer_info');
   const rname = ext ? String(gl0.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
   if (/swiftshader|software|llvmpipe/i.test(rname)) {
     renderer.setPixelRatio(window.__kbForceHiQ ? 1 : 0.45);
-    renderer.shadowMap.enabled = false;
     window.__kb3dSoftwareGL = true;
-  } else renderer.shadowMap.enabled = true;
-} catch (e) { renderer.shadowMap.enabled = true; }
+  }
+} catch (e) {}
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -3225,7 +3727,7 @@ const hemi = new THREE.HemisphereLight(0xffe0c0, 0x503040, 1.35);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffe2b0, 2.7);
 sun.position.set(6, 12, 8);
-sun.castShadow = true;
+sun.castShadow = false;   /* 影はブロブ影のみ（シャドウマップ不使用） */
 sun.shadow.mapSize.set(1024, 1024);
 sun.shadow.camera.left = -15; sun.shadow.camera.right = 15;
 sun.shadow.camera.top = 12; sun.shadow.camera.bottom = -8;
@@ -3958,6 +4460,85 @@ for (let i = 0; i < 8; i++) {
   g.add(shaft, head); g.visible = false; fxGroup.add(g); arrowPool.push(g);
 }
 const trailPool = makePool(28, sphG(1, 14, 10));
+/* ブラストゾーン（KO境界）の可視化＋速度比例スピードライン（3D側の品質向上）。
+   技法出典: https://github.com/Bash-Entertainment/bash-fighter の境界可視化の概念のみ */
+const blastGroup = new THREE.Group(); blastGroup.position.z = -0.9; scene.add(blastGroup);
+const blastLineGeo = new THREE.BufferGeometry();
+blastLineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+const blastLine = new THREE.LineLoop(blastLineGeo, new THREE.LineDashedMaterial({
+  color: 0xff465f, transparent: true, opacity: 0.5, dashSize: 0.42, gapSize: 0.28, depthWrite: false
+}));
+blastLine.frustumCulled = false;
+blastGroup.add(blastLine);
+const blastEdges = [0, 1, 2, 3].map(() => {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+    color: 0xff2d55, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
+  }));
+  m.frustumCulled = false;
+  blastGroup.add(m);
+  return m;
+});
+let blastStageKey = '';
+const streakPool = makePool(24, boxG(1, 1, 1), { blending: THREE.AdditiveBlending });
+function updateBlastFx(snap, t) {
+  const bl = snap.stage.blast;
+  const key = [bl.l, bl.r, bl.t, bl.b].join(',');
+  if (key !== blastStageKey) {
+    blastStageKey = key;
+    const pos = blastLineGeo.attributes.position.array;
+    const corners = [[bl.l, bl.t], [bl.r, bl.t], [bl.r, bl.b], [bl.l, bl.b]];
+    corners.forEach((c, i) => { pos[i * 3] = W2(c[0]); pos[i * 3 + 1] = H2(c[1]); pos[i * 3 + 2] = 0; });
+    blastLineGeo.attributes.position.needsUpdate = true;
+    blastLine.computeLineDistances();
+    const wW = (bl.r - bl.l) * S, hW = (bl.b - bl.t) * S, strip = 52 * S;
+    const cx = W2((bl.l + bl.r) / 2), cy = H2((bl.t + bl.b) / 2);
+    blastEdges[0].scale.set(strip, hW, 1); blastEdges[0].position.set(W2(bl.l) + strip / 2, cy, 0);
+    blastEdges[1].scale.set(strip, hW, 1); blastEdges[1].position.set(W2(bl.r) - strip / 2, cy, 0);
+    blastEdges[2].scale.set(wW, strip, 1); blastEdges[2].position.set(cx, H2(bl.t) - strip / 2, 0);
+    blastEdges[3].scale.set(wW, strip, 1); blastEdges[3].position.set(cx, H2(bl.b) + strip / 2, 0);
+  }
+  const danger = [1e9, 1e9, 1e9, 1e9];
+  if (snap.G && !snap.overlay) for (const f of snap.G.f) {
+    if (f.state === 'dead' || f.state === 'respawn') continue;
+    danger[0] = Math.min(danger[0], f.x - bl.l);
+    danger[1] = Math.min(danger[1], bl.r - f.x);
+    danger[2] = Math.min(danger[2], (f.y - f.ch.h / 2) - bl.t);
+    danger[3] = Math.min(danger[3], bl.b - f.y);
+  }
+  const minDanger = Math.min.apply(null, danger);
+  const pulse = minDanger < 170 ? 0.55 + 0.45 * Math.sin(t * 11) : 0;
+  blastLine.material.opacity = 0.34 + 0.55 * pulse;
+  blastEdges.forEach((m, i) => {
+    m.material.opacity = danger[i] < 190 ? clampN(1 - danger[i] / 190, 0, 1) * (0.16 + 0.22 * pulse) : 0;
+  });
+  /* 吹っ飛び時の速度比例スピードライン */
+  let si = 0;
+  if (snap.G && !snap.overlay) for (const f of snap.G.f) {
+    const spd = Math.hypot(f.vx || 0, f.vy || 0);
+    if (spd <= 430 || f.state === 'dead' || f.state === 'respawn') continue;
+    const inten = clampN((spd - 430) / 700, 0, 1);
+    const ang = Math.atan2(-f.vy, f.vx);   /* ワールドはY上向き */
+    const ux = Math.cos(ang), uy = Math.sin(ang), px = -uy, py = ux;
+    for (let i = 0; i < 7 && si < streakPool.length; i++) {
+      const mesh = streakPool[si++];
+      const off = Math.sin(i * 12.989 + f.side * 7) * 0.5 * f.ch.h * S * 0.9;
+      const back = (30 + i * 15 + ((t * 260 + i * 37) % 30)) * S;
+      const len = (0.9 + spd * 0.0022) * (0.65 + 0.35 * Math.abs(Math.cos(i * 2.3)));
+      mesh.visible = true;
+      mesh.position.set(
+        W2(f.x) - ux * back + px * off,
+        H2(f.y - f.ch.h / 2) - uy * back + py * off,
+        0.28);
+      mesh.rotation.set(0, 0, ang);
+      mesh.scale.set(len, 0.035 + inten * 0.05, 0.035);
+      mesh.material.color.set(i % 2 ? 0xffffff : snap.sideColors[f.side]);
+      mesh.material.opacity = (0.22 + 0.55 * inten) * (1 - i / 9);
+    }
+  }
+  for (let i = si; i < streakPool.length; i++) streakPool[i].visible = false;
+  window.__kb3dStats.blastDanger = Math.round(minDanger);
+  window.__kb3dStats.streaks = si;
+}
 /* テキストスプライト（ダメージ・コンボ・撃墜） */
 const textTexCache = new Map();
 function textTexture(text, color) {
@@ -4475,6 +5056,7 @@ window.__kb3dDraw = function (snap) {
     slot.glow.scale.setScalar(sz * 5.2);
   });
 
+  updateBlastFx(snap, t);
   const dist = updateCamera(snap, now, dt);
   renderer.render(scene, camera);
   if (!window.__kb3dStats.ready && kbNote) kbNote.classList.remove('show');

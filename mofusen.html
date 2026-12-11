@@ -9,6 +9,7 @@
 <script src="arcade_live.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { width:100%; height:100%; overflow:hidden; background:#141021; }
@@ -87,6 +88,16 @@
   #cv { position:absolute; inset:0; width:100%; height:100%; display:block; }
   /* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
   #pixiCanvas { position:absolute; inset:0; width:100%; height:100%; display:none; pointer-events:none; }
+  /* Three.js 3D戦場（基本表示。2Dへ切替時は隠す） */
+  #threeCanvas { position:absolute; inset:0; width:100%; height:100%; display:none; pointer-events:none; }
+  #viewToggleBtn { position:absolute; top:8px; right:8px; z-index:6; min-width:58px; height:44px; padding:0 12px;
+    border-radius:12px; border:2px solid #8a5a28; background:#fff7e6; color:#4b3220; font-weight:900; font-size:15px;
+    box-shadow:0 3px 0 #8a5a28; font-variant-numeric:tabular-nums; }
+  #viewToggleBtn:active { transform:translateY(2px); box-shadow:0 1px 0 #8a5a28; }
+  #mf3dFlash { position:absolute; inset:0; z-index:4; background:#fff; opacity:0; pointer-events:none; }
+  #mf3dCombo { position:absolute; top:56px; left:50%; transform:translateX(-50%); z-index:5; pointer-events:none;
+    font-size:25px; font-weight:900; color:#ffd76e; text-shadow:0 2px 0 rgba(40,26,10,.85), 0 0 14px rgba(255,170,60,.55);
+    opacity:0; white-space:nowrap; }
   #battleMsg { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:5; font-size:clamp(17px,4.6vw,26px); font-weight:900;
                color:#ffd76e; text-shadow:0 2px 0 #8a4b12, 0 0 16px rgba(255,150,50,.7); opacity:0; transition:opacity .25s; pointer-events:none;
                white-space:nowrap; }
@@ -511,7 +522,7 @@ body{color:var(--ink)}
       <div class="hpTrack"><div class="hpGhost" id="myCastleGhost"></div><div class="hpFill" id="myCastleFill"></div></div>
     </div>
   </div>
-  <div id="cvWrap"><canvas id="cv"></canvas><canvas id="pixiCanvas"></canvas><div id="battleMsg"></div></div>
+  <div id="cvWrap"><canvas id="cv"></canvas><canvas id="pixiCanvas"></canvas><canvas id="threeCanvas"></canvas><div id="mf3dFlash"></div><div id="mf3dCombo"></div><button id="viewToggleBtn" type="button" aria-label="3Dと2Dの表示を切り替える">3D</button><div id="battleMsg"></div></div>
   <div id="ctrlBar">
     <div id="moneyRow">
       <div id="moneyDisp"><span>💰</span><span id="moneyNum">0</span><span class="mCap">/ <span id="moneyCap">400</span></span><span id="moneyGauge"><span id="moneyFill"></span></span></div>
@@ -962,6 +973,15 @@ function stepEffects(st, dt) {
 var cv = null, ctx = null, viewW = 0, viewH = 0, DPR = 1;
 /* PixiJS 描画ハンドル（読込成功後に代入。それまでは null で Canvas2D 描画） */
 var mfPixi = null; window.mfPixi = null;
+/* 3D/2D表示切替（基本3D。戦況は battle 状態を共有するので切替で失われない） */
+var mfView = '3d';
+try {
+  var mfViewStored = localStorage.getItem('pw_view_mofusen');
+  mfView = mfViewStored === '2d' ? '2d' : '3d';
+  if (!mfViewStored) localStorage.setItem('pw_view_mofusen', '3d');
+} catch (e) {}
+var mf3d = null, mf3dLoading = false, mf3dFailed = false;
+window.mf3d = null;
 function fitCanvas() {
   if (!cv) return;
   var r = cv.parentElement.getBoundingClientRect();
@@ -969,6 +989,7 @@ function fitCanvas() {
   viewW = Math.max(280, r.width); viewH = Math.max(180, r.height);
   cv.width = Math.round(viewW * DPR); cv.height = Math.round(viewH * DPR);
   if (mfPixi) mfPixi.onResize();
+  if (mf3d) mf3d.onResize();
 }
 function ell(x, y, rx, ry, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill(); }
 function circ(x, y, r, color) { ell(x, y, r, r, color); }
@@ -1246,6 +1267,7 @@ function popTxt(s, x, y, size, color, alpha) {
   ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
 }
 function drawBattle(st, flip) {
+  if (mfView === '3d' && mf3d) { mf3d.draw(st, flip); return; }
   if (mfPixi) { mfPixi.draw(st, flip); return; }
   if (!ctx) return;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -1382,6 +1404,1037 @@ function drawBattle(st, flip) {
   }
 }
 
+/* ══════════════ Three.js 3D戦場（基本表示・2Dと切替可） ══════════════
+   技法の出典（コードは流用せず、考え方のみ採用）:
+   - アイソメトリック寄りの透視カメラで戦場全体を見渡す／コード生成モデル／
+     地形と暖かい光の演出: https://orange.jaytex.org/alkollo-games/cinderwatch
+   - 城・地形・川・橋・村・暖かい光を統一素材で組む:
+     https://raw.githubusercontent.com/rupertgermann/castle-defense/master/work/game/CONTRACT.md
+   ルール・セーブ・マルチ・入力には触れず、battle 状態（位置/HP/資金/砲
+   チャージ/エフェクト）だけを読み取って立体で再現する。板貼りはせず、
+   城・ユニット・地形はすべてコード生成の立体モデル。シャドウマップは
+   使わず blob 影、pixelRatio 上限 1.75。 */
+function mfApplyView() {
+  var btn = document.getElementById('viewToggleBtn');
+  var tcv = document.getElementById('threeCanvas');
+  var pcv = document.getElementById('pixiCanvas');
+  if (btn) {
+    btn.textContent = mfView === '3d' ? (mf3d ? '3D' : (mf3dFailed ? '2D' : '3D…')) : '2D';
+    btn.setAttribute('aria-pressed', mfView === '3d' ? 'true' : 'false');
+    btn.title = mfView === '3d' ? '2D表示に切り替える' : '3D表示に切り替える';
+  }
+  if (tcv) tcv.style.display = (mfView === '3d' && mf3d) ? 'block' : 'none';
+  if (pcv) pcv.style.display = (mfView === '2d' && mfPixi) ? 'block' : 'none';
+  if (mfView !== '3d') {
+    var fl = document.getElementById('mf3dFlash'), cb = document.getElementById('mf3dCombo');
+    if (fl) fl.style.opacity = '0'; if (cb) cb.style.opacity = '0';
+  }
+  if (mfView === '3d' && !mf3d && !mf3dLoading && !mf3dFailed) mfBoot3d();
+}
+function mfBoot3d() {
+  if (!window.PWLoadThree) { mf3dFailed = true; mfView = '2d'; mfApplyView(); return; }
+  mf3dLoading = true;
+  window.PWLoadThree().then(function () {
+    mf3dLoading = false;
+    try {
+      mf3d = new Mf3d(document.getElementById('threeCanvas'));
+      window.mf3d = mf3d;
+      mfApplyView();
+      if (typeof fitCanvas === 'function') fitCanvas();
+    } catch (e) {
+      mf3d = null; window.mf3d = null; mf3dFailed = true; mfView = '2d';
+      try { localStorage.setItem('pw_view_mofusen', '2d'); } catch (e2) {}
+      mfApplyView();
+    }
+  }).catch(function () {
+    mf3dLoading = false; mf3dFailed = true; mfView = '2d';
+    try { localStorage.setItem('pw_view_mofusen', '2d'); } catch (e) {}
+    mfApplyView();
+  });
+}
+var MF_THEMES = [
+  /* sky, ground, patch, road, hill, tree, water, sunI */
+  [0x8ec9ee, 0x6fae4e, 0x84c25e, 0xd9b47e, 0x639c52, 0x357a40, 0x2f9ec4, 1.0],
+  [0x8ec9ee, 0x74b254, 0x8ac464, 0xd9b47e, 0x68a558, 0x357a40, 0x2f9ec4, 1.0],
+  [0x87c5e8, 0x7ab457, 0xdcc488, 0xe0c48e, 0x6da85e, 0x27855c, 0x1f96c4, 1.05],
+  [0x9fd0ee, 0x69a34a, 0x7fb85a, 0xcfa96e, 0x5d8f48, 0x32703a, 0x2f9ec4, 1.0],
+  [0xa8cdea, 0x6f9e58, 0x84b468, 0xcbb28a, 0x7d8f7a, 0x2f6e46, 0x5db8d9, 0.95],
+  [0x9fc4c8, 0x5d8a52, 0x6f9a5e, 0xb9a67e, 0x55794e, 0x2c5e3c, 0x3d8a7a, 0.85],
+  [0xf2b98a, 0x7aa653, 0x8fbc62, 0xd9b47e, 0x6b9455, 0x386e3e, 0x4da8c9, 0.9],
+  [0x7d94b8, 0x5f8a52, 0x719c5e, 0xc4ac82, 0x557a4e, 0x2c5e3c, 0x3d7ab8, 0.75],
+  [0xf7a56b, 0x86a653, 0x9cba62, 0xe0ba82, 0x74945a, 0x40703a, 0x4da8c9, 0.9],
+  [0x2c2a55, 0x3d5c46, 0x4a6e52, 0x8a7458, 0x33473e, 0x24473a, 0x2c5e8a, 0.55]
+];
+function Mf3d(canvas) {
+  var T = window.THREE; this.T = T; this.canvas = canvas;
+  this.renderer = new T.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false });
+  this.renderer.setPixelRatio(Math.min(1.75, window.devicePixelRatio || 1));
+  this.renderer.shadowMap.enabled = false;
+  /* outputEncoding は既定のまま（sRGB変換で色が洗われるため、素材色をそのまま出す） */
+  this.scene = new T.Scene();
+  this.scene.background = new T.Color(0x8ec9ee);
+  this.scene.fog = new T.Fog(0x8ec9ee, 30, 58);
+  this.camera = new T.PerspectiveCamera(50, 1.6, 0.1, 120);
+  this.camDist = 14; this.camX = 0; this.w = 0; this.h = 0; this.themeId = -1;
+  this.mats = {}; this.unitMap = {}; this.pool = {};
+  this.clouds = []; this.riverStripes = []; this.treeTops = [];
+  /* 共有ジオメトリ（単位サイズをスケールで使い回す） */
+  this.geo = {
+    box: new T.BoxGeometry(1, 1, 1),
+    sphere: new T.SphereGeometry(0.5, 11, 8),
+    cone: new T.ConeGeometry(0.5, 1, 10),
+    cone4: new T.ConeGeometry(0.5, 1, 4),
+    cyl: new T.CylinderGeometry(0.5, 0.5, 1, 10),
+    circle: new T.CircleGeometry(0.5, 16),
+    torus: new T.TorusGeometry(0.5, 0.07, 6, 18),
+    octa: new T.OctahedronGeometry(0.5),
+    rock: new T.DodecahedronGeometry(0.5)
+  };
+  /* ライティング：暖かい太陽＋空の環境光＋城の灯り */
+  this.hemi = new T.HemisphereLight(0xcfe8ff, 0x7a9a5a, 0.85); this.scene.add(this.hemi);
+  this.sun = new T.DirectionalLight(0xfff0d0, 1.0); this.sun.position.set(7, 11, 8); this.scene.add(this.sun);
+  this.castleLights = []; /* 城の灯りは emissive 窓＋砲の fxLight で表現（点光源を増やさない） */
+  this.fxLight = new T.PointLight(0xffc46e, 0, 9, 2); this.scene.add(this.fxLight);
+  this._buildWorld();
+  this._mergeStaticWorld();
+  this.castles = [this._buildCastle(0), this._buildCastle(1)];
+  this._buildPools();
+  this.onResize();
+}
+Mf3d.prototype.mat = function (color, emissive, opacity) {
+  var key = color + '|' + (emissive || 0) + '|' + (opacity == null ? 1 : opacity);
+  if (!this.mats[key]) {
+    var m = new this.T.MeshLambertMaterial({ color: color });
+    if (emissive) m.emissive = new this.T.Color(emissive);
+    if (opacity != null && opacity < 1) { m.transparent = true; m.opacity = opacity; m.depthWrite = false; }
+    this.mats[key] = m;
+  }
+  return this.mats[key];
+};
+Mf3d.prototype.mesh = function (parent, geo, mat, x, y, z, sx, sy, sz, rx, ry, rz) {
+  var m = new this.T.Mesh(geo, mat);
+  m.position.set(x || 0, y || 0, z || 0);
+  m.scale.set(sx == null ? 1 : sx, sy == null ? 1 : sy, sz == null ? 1 : sz);
+  if (rx) m.rotation.x = rx; if (ry) m.rotation.y = ry; if (rz) m.rotation.z = rz;
+  if (parent) parent.add(m);
+  return m;
+};
+Mf3d.prototype.blob = function (parent, x, z, w, d, op) {
+  var m = this.mesh(parent, this.geo.circle, this.mat(0x1e3312, 0, op || 0.22), x, 0.045, z, w, d, 1, -Math.PI / 2, 0, 0);
+  m.renderOrder = 1; return m;
+};
+/* 同素材メッシュを1つに焼き込む（draw call削減。見た目・素材は不変） */
+Mf3d.prototype._mergeList = function (list, parent) {
+  var T = this.T, byMat = {};
+  list.forEach(function (m) {
+    var k = m.material.uuid;
+    if (!byMat[k]) byMat[k] = { mat: m.material, items: [] };
+    byMat[k].items.push(m);
+  });
+  Object.keys(byMat).forEach(function (k) {
+    var grp = byMat[k];
+    if (grp.items.length < 2) return;
+    var pos = [], nor = [], total = 0, ro = 0;
+    grp.items.forEach(function (m) {
+      m.updateMatrix();
+      var gg = m.geometry.clone(); gg.applyMatrix4(m.matrix);
+      if (gg.index) gg = gg.toNonIndexed();
+      pos.push(gg.attributes.position.array); nor.push(gg.attributes.normal.array);
+      total += gg.attributes.position.count;
+      if (m.renderOrder > ro) ro = m.renderOrder;
+      if (m.parent) m.parent.remove(m);
+    });
+    var P = new Float32Array(total * 3), N = new Float32Array(total * 3), off = 0;
+    pos.forEach(function (arr, i) { P.set(arr, off); N.set(nor[i], off); off += arr.length; });
+    var geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.BufferAttribute(P, 3));
+    geo.setAttribute('normal', new T.BufferAttribute(N, 3));
+    var merged = new T.Mesh(geo, grp.mat);
+    merged.renderOrder = ro; geo.computeBoundingSphere();
+    parent.add(merged);
+  });
+};
+Mf3d.prototype._mergeChildren = function (group) {
+  if (!group) return;
+  var list = group.children.filter(function (c) { return c.isMesh && !c.userData.keep; });
+  this._mergeList(list, group);
+};
+Mf3d.prototype._mergeStaticWorld = function () {
+  var list = [];
+  var walk = function (obj, keepTree) {
+    var keep = keepTree || obj.userData.keepTree;
+    obj.children.slice().forEach(function (c) {
+      if (c.isMesh && !keep && !c.userData.keep) {
+        /* ワールド変換を焼き込むため、親チェーンの変換を先に確定する */
+        c.updateWorldMatrix(true, false);
+        var holder = { isMesh: true, material: c.material, geometry: c.geometry, renderOrder: c.renderOrder,
+          matrix: c.matrixWorld.clone(), parent: c.parent, mesh: c };
+        list.push(holder);
+      }
+      walk(c, keep);
+    });
+  };
+  walk(this.scene, false);
+  /* _mergeList は matrix を使うので holder でもそのまま処理できる */
+  var T = this.T, byMat = {};
+  list.forEach(function (m) {
+    var k = m.material.uuid;
+    if (!byMat[k]) byMat[k] = { mat: m.material, items: [] };
+    byMat[k].items.push(m);
+  });
+  Object.keys(byMat).forEach(function (k) {
+    var grp = byMat[k];
+    var pos = [], nor = [], total = 0, ro = 0;
+    grp.items.forEach(function (m) {
+      var gg = m.geometry.clone(); gg.applyMatrix4(m.matrix);
+      if (gg.index) gg = gg.toNonIndexed();
+      pos.push(gg.attributes.position.array); nor.push(gg.attributes.normal.array);
+      total += gg.attributes.position.count;
+      if (m.renderOrder > ro) ro = m.renderOrder;
+      if (m.mesh && m.mesh.parent) m.mesh.parent.remove(m.mesh);
+    }, this);
+    var P = new Float32Array(total * 3), N = new Float32Array(total * 3), off = 0;
+    pos.forEach(function (arr, i) { P.set(arr, off); N.set(nor[i], off); off += arr.length; });
+    var geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.BufferAttribute(P, 3));
+    geo.setAttribute('normal', new T.BufferAttribute(N, 3));
+    var merged = new T.Mesh(geo, grp.mat);
+    merged.renderOrder = ro; geo.computeBoundingSphere();
+    this.scene.add(merged);
+  }, this);
+  this.treeTops = [];
+};
+Mf3d.prototype._buildWorld = function () {
+  var T = this.T, g = this.geo, sc = this.scene;
+  var th = MF_THEMES[0];
+  function tmat(c) { return new T.MeshLambertMaterial({ color: c }); }
+  this.tm = { ground: tmat(th[1]), patch: tmat(th[2]), road: tmat(th[3]), hill: tmat(th[4]), tree: tmat(th[5]), water: tmat(th[6]) };
+  this.tm.water.emissive = new T.Color(0x0d3a4a);
+  /* 地面と畑パッチ */
+  this.mesh(sc, g.box, this.tm.ground, 0, -0.11, 3, 110, 0.22, 42);
+  var i, x, z;
+  for (i = 0; i < 9; i++) {
+    x = -14 + i * 3.4 + prand(11, i) * 1.2; z = -4.6 - prand(12, i) * 2.4;
+    this.mesh(sc, g.box, i % 2 ? this.tm.patch : this.tm.ground, x, 0.012, z, 3.1, 0.025, 2.6, 0, (prand(13, i) - 0.5) * 0.14, 0);
+  }
+  this.mesh(sc, g.box, this.tm.hill, 0, 0.01, 6.8, 110, 0.02, 7.6);
+  this.mesh(sc, g.box, this.tm.patch, 0, 0.015, 3.4, 110, 0.02, 1.1);
+  /* 川（中央を縦断）と橋 */
+  this.mesh(sc, g.box, this.tm.water, 0, 0.012, 3, 1.05, 0.03, 38);
+  for (i = 0; i < 10; i++) {
+    var stripe = this.mesh(sc, g.box, this.mat(0xd8f4ff, 0x224455, 0.75), (prand(21, i) - 0.5) * 0.8, 0.035, -7 + i * 1.5, 0.34, 0.012, 0.1);
+    stripe.userData.z0 = stripe.position.z; stripe.userData.keep = true; this.riverStripes.push(stripe);
+  }
+  /* 道（両城を結ぶ進軍路） */
+  this.mesh(sc, g.box, this.tm.road, 0, 0.018, 0, 16.4, 0.036, 1.85);
+  for (i = 0; i < 46; i++) {
+    x = -8 + prand(31, i) * 16; if (Math.abs(x) < 0.9) x += x < 0 ? -1 : 1;
+    this.mesh(sc, g.circle, this.mat(i % 3 ? 0xcbb086 : 0xbfa678), x, 0.04, (prand(32, i) - 0.5) * 1.5, 0.22 + prand(33, i) * 0.2, 0.16 + prand(34, i) * 0.14, 1, -Math.PI / 2, 0, 0);
+  }
+  /* 橋：板と欄干 */
+  var wood = this.mat(0x9a6a3c), woodD = this.mat(0x7a5228);
+  for (i = 0; i < 7; i++) this.mesh(sc, g.box, i % 2 ? wood : woodD, -0.78 + i * 0.26, 0.075, 0, 0.24, 0.05, 1.95);
+  [-0.98, 0.98].forEach(function (zz) {
+    this.mesh(sc, g.cyl, woodD, 0, 0.42, zz, 0.07, 1.85, 0.07, 0, 0, Math.PI / 2);
+    [-0.8, 0, 0.8].forEach(function (xx) { this.mesh(sc, g.cyl, wood, xx, 0.24, zz, 0.09, 0.44, 0.09); }, this);
+  }, this);
+  /* 丘と山（遠景） */
+  for (i = 0; i < 6; i++) {
+    x = -15 + i * 6 + prand(41, i) * 2;
+    this.mesh(sc, g.sphere, this.tm.hill, x, -0.7, -8.6 - prand(42, i) * 1.6, 7.5, 3.4 + prand(43, i) * 1.4, 3.2);
+  }
+  [[-12.5, -15, 4.2], [1.5, -16, 5.0], [13, -15, 4.5]].forEach(function (mt) {
+    this.mesh(sc, g.cone, this.mat(0x93a8c4), mt[0], mt[2] / 2 - 0.4, mt[1], mt[2] * 1.3, mt[2], mt[2] * 0.85);
+    this.mesh(sc, g.cone, this.mat(0xffffff), mt[0], mt[2] - 0.75, mt[1], mt[2] * 0.36, mt[2] * 0.3, mt[2] * 0.28);
+  }, this);
+  /* 太陽と雲 */
+  var sunM = new T.MeshBasicMaterial({ color: 0xffe9a0 });
+  this.mesh(sc, g.sphere, sunM, -9.5, 7.8, -14, 1.7, 1.7, 0.6).userData.keep = true;
+  this.mesh(sc, g.sphere, new T.MeshBasicMaterial({ color: 0xfff6d0, transparent: true, opacity: 0.35, depthWrite: false }), -9.5, 7.8, -14.2, 2.9, 2.9, 0.5).userData.keep = true;
+  for (i = 0; i < 6; i++) {
+    var cl = new T.Group(); cl.position.set(-16 + i * 6.2 + prand(51, i) * 3, 6.4 + prand(52, i) * 2.2, -11 - prand(53, i) * 3);
+    var cm = this.mat(0xffffff, 0x555555, 0.92);
+    this.mesh(cl, g.sphere, cm, 0, 0, 0, 2.6, 0.95, 1.1);
+    this.mesh(cl, g.sphere, cm, 1.1, -0.12, 0.15, 1.8, 0.75, 0.95);
+    this.mesh(cl, g.sphere, cm, -1.15, -0.16, -0.1, 1.6, 0.65, 0.9);
+    cl.userData.x0 = cl.position.x; cl.userData.sp = 0.14 + prand(54, i) * 0.16; cl.userData.keepTree = true;
+    sc.add(cl); this.clouds.push(cl);
+  }
+  /* 木（奥と手前のはし。道と城前は空ける） */
+  var trunk = this.mat(0x7a5228);
+  var treeAt = function (tx, tz, s, pine) {
+    var tr = new T.Group(); tr.position.set(tx, 0, tz); tr.scale.setScalar(s);
+    this.mesh(tr, g.cyl, trunk, 0, 0.34, 0, 0.17, 0.68, 0.17);
+    var top = new T.Group(); top.position.y = 0.62; tr.add(top);
+    if (pine) {
+      this.mesh(top, g.cone, this.tm.tree, 0, 0.55, 0, 1.05, 1.25, 1.05);
+      this.mesh(top, g.cone, this.tm.tree, 0, 1.05, 0, 0.78, 1.0, 0.78);
+    } else {
+      this.mesh(top, g.sphere, this.tm.tree, 0, 0.62, 0, 1.15, 1.0, 1.05);
+      this.mesh(top, g.sphere, this.tm.patch, 0.34, 0.42, 0.24, 0.72, 0.62, 0.66);
+      this.mesh(top, g.sphere, this.tm.tree, -0.36, 0.46, -0.18, 0.66, 0.58, 0.6);
+    }
+    top.userData.ph = prand(61, tx * 7 + tz) * 6.28; this.treeTops.push(top);
+    this.blob(tr, 0, 0.08, 1.25, 0.8, 0.18);
+    sc.add(tr);
+  }.bind(this);
+  for (i = 0; i < 19; i++) {
+    x = -9.6 + prand(71, i) * 19.2; z = -2.9 - prand(72, i) * 2.3;
+    if (Math.abs(x) < 1.15) x += x < 0 ? -1.5 : 1.5;
+    treeAt(x, z, 0.68 + prand(73, i) * 0.5, i % 3 === 0);
+  }
+  for (i = 0; i < 10; i++) {
+    x = (i % 2 ? 1 : -1) * (5.8 + prand(74, i) * 4.2); z = 2.9 + prand(75, i) * 1.7;
+    treeAt(x, z, 0.58 + prand(76, i) * 0.4, i % 4 === 0);
+  }
+  /* 村の家（両城の奥） */
+  var houseAt = function (hx, hz, roofC, s) {
+    var hs = new T.Group(); hs.position.set(hx, 0, hz); hs.scale.setScalar(s); hs.rotation.y = (prand(81, hx) - 0.5) * 0.5;
+    this.mesh(hs, g.box, this.mat(0xfff3da), 0, 0.42, 0, 1.05, 0.84, 0.9);
+    this.mesh(hs, g.cone4, this.mat(roofC), 0, 1.12, 0, 1.65, 0.62, 1.45, 0, Math.PI / 4, 0);
+    this.mesh(hs, g.box, this.mat(0x6b4a2a), 0, 0.3, 0.47, 0.3, 0.6, 0.05);
+    this.mesh(hs, g.box, this.mat(0xffd76e, 0xcc8822), -0.3, 0.55, 0.47, 0.2, 0.2, 0.05);
+    this.mesh(hs, g.box, this.mat(0xffd76e, 0xcc8822), 0.32, 0.55, 0.47, 0.2, 0.2, 0.05);
+    this.blob(hs, 0, 0.1, 1.5, 1.1, 0.16);
+    sc.add(hs);
+  }.bind(this);
+  houseAt(-6.3, -3.1, 0xe86a92, 0.95); houseAt(-5.1, -3.7, 0x5b8fd6, 0.8);
+  houseAt(6.3, -3.1, 0x7a4a8a, 0.95); houseAt(5.1, -3.7, 0xe8935c, 0.8);
+  houseAt(-8.9, -2.6, 0x25b39a, 0.75); houseAt(8.9, -2.6, 0xc9544d, 0.75);
+  /* 柵・花・草・岩・提灯 */
+  for (i = 0; i < 30; i++) {
+    x = -8.2 + i * 0.57; if (Math.abs(x) < 1.05) continue;
+    this.mesh(sc, g.box, wood, x, 0.24, -1.32, 0.07, 0.48, 0.07);
+    if (i % 2 === 0) this.mesh(sc, g.box, woodD, x + 0.28, 0.34, -1.32, 0.58, 0.06, 0.05);
+  }
+  var flowerC = [0xff8fb5, 0xffd76e, 0xffffff, 0xc792ff, 0xff9d5c];
+  for (i = 0; i < 70; i++) {
+    x = -9.4 + prand(91, i) * 18.8; z = (prand(92, i) < 0.55 ? -1 : 1) * (1.25 + prand(93, i) * 1.9);
+    if (Math.abs(x) < 0.85) continue;
+    this.mesh(sc, g.sphere, this.mat(flowerC[i % 5], 0x222222), x, 0.1, z, 0.13, 0.11, 0.13);
+    this.mesh(sc, g.cyl, this.tm.tree, x, 0.045, z, 0.03, 0.09, 0.03);
+  }
+  for (i = 0; i < 56; i++) {
+    x = -9.6 + prand(95, i) * 19.2; z = (prand(96, i) < 0.5 ? -1 : 1) * (1.15 + prand(97, i) * 2.6);
+    if (Math.abs(x) < 0.8) continue;
+    this.mesh(sc, g.cone, this.tm.patch, x, 0.11, z, 0.2, 0.24, 0.2, (prand(98, i) - 0.5) * 0.4, 0, (prand(99, i) - 0.5) * 0.4);
+  }
+  for (i = 0; i < 14; i++) {
+    x = -9.4 + prand(101, i) * 18.8; z = (prand(102, i) < 0.6 ? -1 : 1) * (1.5 + prand(103, i) * 2.4);
+    if (Math.abs(x) < 1.0) continue;
+    this.mesh(sc, g.rock, this.mat(0x9aa0a8), x, 0.12, z, 0.34 + prand(104, i) * 0.3, 0.26 + prand(105, i) * 0.2, 0.3, prand(106, i), prand(107, i) * 3, 0);
+  }
+  [-4.6, -2.3, 2.3, 4.6].forEach(function (lx) {
+    this.mesh(sc, g.cyl, woodD, lx, 0.55, -1.45, 0.08, 1.1, 0.08);
+    this.mesh(sc, g.sphere, this.mat(0xffc46e, 0xdd7711), lx, 1.22, -1.45, 0.3, 0.36, 0.3);
+    this.mesh(sc, g.cone, woodD, lx, 1.46, -1.45, 0.42, 0.2, 0.42);
+  }, this);
+  /* 前景の草原（縦画面で下半分が空白にならないよう花・茂み・小丘を散らす） */
+  for (i = 0; i < 90; i++) {
+    x = -11 + prand(121, i) * 22; z = 2.0 + prand(122, i) * 5.2;
+    if (Math.abs(x) < 0.85) continue;
+    this.mesh(sc, g.sphere, this.mat(flowerC[i % 5], 0x222222), x, 0.1, z, 0.13, 0.11, 0.13);
+    this.mesh(sc, g.cone, this.tm.patch, x + 0.2, 0.11, z + 0.14, 0.2, 0.24, 0.2);
+  }
+  for (i = 0; i < 14; i++) {
+    x = (i % 2 ? 1 : -1) * (2.6 + prand(131, i) * 8.2); z = 3.0 + prand(132, i) * 3.4;
+    this.mesh(sc, g.sphere, this.tm.tree, x, 0.16, z, 0.62 + prand(133, i) * 0.42, 0.4 + prand(134, i) * 0.2, 0.55);
+    this.mesh(sc, g.sphere, this.tm.tree, x + 0.34, 0.24, z + 0.16, 0.44, 0.34, 0.4);
+  }
+  for (i = 0; i < 7; i++) {
+    x = -12 + i * 4 + prand(141, i) * 1.6;
+    this.mesh(sc, g.sphere, this.tm.hill, x, -0.55, 8.6 + prand(142, i) * 1.6, 4.6, 1.7, 2.4);
+  }
+  /* 川岸と道の縁 */
+  [-0.66, 0.66].forEach(function (bx) { this.mesh(sc, g.box, this.mat(0xdcc488), bx, 0.028, 3, 0.24, 0.03, 38); }, this);
+  [-0.98, 0.98].forEach(function (bz) { this.mesh(sc, g.box, this.mat(0xbfa678), 0, 0.04, bz, 16.4, 0.025, 0.12); }, this);
+};
+Mf3d.prototype._buildCastle = function (side) {
+  var T = this.T, g = this.geo;
+  var grp = new T.Group(); grp.scale.setScalar(1.22); this.scene.add(grp);
+  var stone = this.mat(side === 0 ? 0x9aa7c7 : 0x6a5f78);
+  var stoneD = this.mat(side === 0 ? 0x7d8db0 : 0x4c4358);
+  var roof = this.mat(side === 0 ? 0xe86a92 : 0x3a3348);
+  var accent = this.mat(side === 0 ? 0xff8fb5 : 0x9a5fb5);
+  this.blob(grp, 0, 0.12, 3.0, 2.3, 0.24);
+  this.mesh(grp, g.box, this.mat(0x6b5a4a), 0, 0.1, 0, 2.15, 0.2, 2.0);
+  this.mesh(grp, g.box, stone, 0.08, 0.98, 0, 1.6, 1.6, 1.5);
+  this.mesh(grp, g.box, stoneD, 0.08, 1.84, 0, 1.78, 0.2, 1.68);
+  /* 胸壁 */
+  var i;
+  for (i = 0; i < 5; i++) {
+    this.mesh(grp, g.box, stone, -0.72 + i * 0.4, 2.05, 0.78, 0.24, 0.24, 0.14);
+    this.mesh(grp, g.box, stone, -0.72 + i * 0.4, 2.05, -0.78, 0.24, 0.24, 0.14);
+  }
+  for (i = 0; i < 4; i++) this.mesh(grp, g.box, stone, -0.82, 2.05, -0.6 + i * 0.4, 0.14, 0.24, 0.24);
+  /* 前面の双塔＋円錐屋根 */
+  [-0.72, 0.72].forEach(function (zz) {
+    this.mesh(grp, g.cyl, stone, -0.68, 1.12, zz, 0.62, 2.05, 0.62);
+    this.mesh(grp, g.cyl, stoneD, -0.68, 2.18, zz, 0.72, 0.16, 0.72);
+    this.mesh(grp, g.cone, roof, -0.68, 2.68, zz, 0.88, 0.95, 0.88);
+    this.mesh(grp, g.sphere, this.mat(0xffd76e, 0x886611), -0.68, 3.2, zz, 0.14, 0.14, 0.14);
+    this.mesh(grp, g.box, this.mat(0xffe9a0, 0xcc9922), -0.98, 1.55, zz, 0.06, 0.3, 0.2);
+  }, this);
+  /* 主屋根（四角錐）＋自城は猫耳、敵城は葉っぱ */
+  this.mesh(grp, g.cone4, roof, 0.18, 2.42, 0, 2.15, 1.0, 1.95, 0, Math.PI / 4, 0);
+  if (side === 0) {
+    [-0.34, 0.34].forEach(function (zz) {
+      this.mesh(grp, g.cone, roof, 0.18, 3.02, zz, 0.34, 0.5, 0.34, zz > 0 ? 0.18 : -0.18, 0, 0);
+      this.mesh(grp, g.cone, this.mat(0xffc4d6), 0.1, 3.0, zz, 0.18, 0.3, 0.18, zz > 0 ? 0.18 : -0.18, 0, 0);
+    }, this);
+  } else {
+    this.mesh(grp, g.sphere, this.mat(0x57a047), 0.18, 3.05, 0, 0.62, 0.2, 0.4, 0, 0.5, 0.25);
+    for (i = 0; i < 7; i++) this.mesh(grp, g.sphere, this.mat(0x4d8a3d), -0.78 + prand(111 + side, i) * 0.2, 0.5 + prand(112, i) * 1.3, -0.7 + prand(113, i) * 1.4, 0.3, 0.36, 0.3);
+  }
+  /* 門（-x面）と灯り */
+  var gateGlow = new T.MeshLambertMaterial({ color: 0x4a3423, emissive: 0x000000 });
+  this.mesh(grp, g.box, gateGlow, -0.74, 0.52, 0, 0.1, 0.92, 0.62);
+  this.mesh(grp, g.cyl, gateGlow, -0.74, 0.98, 0, 0.62, 0.1, 0.62, 0, 0, Math.PI / 2);
+  this.mesh(grp, g.box, stoneD, -0.76, 1.06, 0, 0.08, 0.14, 0.86);
+  /* 窓・垂れ幕・肉球紋 */
+  [-0.42, 0.42].forEach(function (zz) {
+    this.mesh(grp, g.box, this.mat(0xffe9a0, 0xcc9922), -0.74, 1.42, zz, 0.06, 0.28, 0.24);
+    this.mesh(grp, g.box, accent, -0.75, 1.02, zz * 1.45, 0.05, 0.62, 0.3);
+  }, this);
+  this.mesh(grp, g.sphere, accent, -0.76, 1.78, 0, 0.08, 0.3, 0.36);
+  [-0.2, 0, 0.2].forEach(function (zz) { this.mesh(grp, g.sphere, accent, -0.76, 2.02, zz, 0.07, 0.15, 0.15); }, this);
+  /* もふもふ砲の砲身 */
+  this.mesh(grp, g.cyl, this.mat(0x5a4632), -0.92, 2.02, 0, 0.3, 0.62, 0.3, 0, 0, Math.PI / 2 - 0.35);
+  this.mesh(grp, g.torus, this.mat(0xffd76e, 0x775511), -1.12, 2.13, 0, 0.34, 0.34, 0.34, 0, Math.PI / 2, 0);
+  /* 旗 */
+  this.mesh(grp, g.cyl, this.mat(0x4a3a28), 0.18, 3.25, 0, 0.05, 0.85, 0.05);
+  var shape = new T.Shape(); shape.moveTo(0, 0); shape.lineTo(0.66, -0.14); shape.lineTo(0, -0.3); shape.closePath();
+  var flagMat = new T.MeshLambertMaterial({ color: side === 0 ? 0xff8fb5 : 0x7a4a8a, side: T.DoubleSide });
+  var flag = new T.Mesh(new T.ShapeGeometry(shape), flagMat);
+  flag.position.set(0.2, 3.66, 0); flag.userData.keep = true; grp.add(flag);
+  /* ひび（HP低下で表示） */
+  var cracks = new T.Group(); cracks.visible = false; grp.add(cracks);
+  var crackM = this.mat(0x241a12);
+  this.mesh(cracks, g.box, crackM, -0.75, 1.25, -0.3, 0.04, 0.7, 0.05, 0, 0, 0.3);
+  this.mesh(cracks, g.box, crackM, -0.75, 0.85, 0.34, 0.04, 0.55, 0.05, 0, 0, -0.35);
+  this.mesh(cracks, g.box, crackM, -0.2, 1.5, 0.77, 0.05, 0.6, 0.04, 0.3, 0, 0);
+  /* HPバー＋砲チャージ環（シーン側・常時正面） */
+  var hpRoot = new T.Group(); this.scene.add(hpRoot);
+  var hpBg = this.mesh(hpRoot, g.box, this.mat(0x2a1c10, 0, 0.78), 0, 0, 0, 2.05, 0.24, 0.05);
+  var hpGhost = this.mesh(hpRoot, g.box, this.mat(0xff6e6e), 0, 0, 0.035, 1.95, 0.16, 0.03);
+  var hpFg = this.mesh(hpRoot, g.box, this.mat(side === 0 ? 0x63c24e : 0xf07a5f, 0x113311), 0, 0, 0.055, 1.95, 0.16, 0.03);
+  hpBg.renderOrder = 3; hpGhost.renderOrder = 4; hpFg.renderOrder = 5;
+  var ringMat = new T.MeshLambertMaterial({ color: 0xffd76e, emissive: 0x664411, transparent: true, opacity: 0, depthWrite: false });
+  var ring = new T.Mesh(new T.TorusGeometry(0.62, 0.045, 8, 32), ringMat);
+  ring.rotation.x = Math.PI / 2; ring.renderOrder = 2; this.scene.add(ring);
+  this._mergeChildren(grp);
+  this._mergeChildren(cracks);
+  return { group: grp, flag: flag, gateGlow: gateGlow, cracks: cracks, hpRoot: hpRoot, hpGhost: hpGhost, hpFg: hpFg, ring: ring, ringMat: ringMat, side: side };
+};
+function mfCssInt(s) { return parseInt(String(s).slice(1), 16); }
+Mf3d.prototype._newEntry = function (key) {
+  var T = this.T, g = this.geo;
+  var root = new T.Group(), body = new T.Group(); root.add(body);
+  var shadow = this.blob(root, 0, 0.06, 0.95, 0.62, 0.24);
+  var flash = this.mesh(body, g.sphere, new T.MeshLambertMaterial({ color: 0xffffff, emissive: 0xffffff, transparent: true, opacity: 0, depthWrite: false }), 0.05, 0.58, 0, 1.15, 1.05, 0.95);
+  flash.renderOrder = 6; flash.visible = false; flash.userData.keep = true;
+  var hpRoot = new T.Group();
+  var hpBg = this.mesh(hpRoot, g.box, this.mat(0x2a1c10, 0, 0.7), 0, 0, 0, 0.78, 0.11, 0.04);
+  var hpGhost = this.mesh(hpRoot, g.box, this.mat(0xff6e6e), 0, 0, 0.03, 0.72, 0.075, 0.025);
+  var hpFg = this.mesh(hpRoot, g.box, this.mat(0x6fe36f, 0x113311), 0, 0, 0.045, 0.72, 0.075, 0.025);
+  hpBg.renderOrder = 3; hpGhost.renderOrder = 4; hpFg.renderOrder = 5; hpRoot.visible = false;
+  var proj = this.mesh(root, g.sphere, this.mat(0xffd76e, 0x996611), 0, 0.85, 0, 0.2, 0.2, 0.2);
+  proj.visible = false;
+  return { key: key, root: root, body: body, shadow: shadow, flash: flash, hpRoot: hpRoot, hpGhost: hpGhost, hpFg: hpFg, proj: proj,
+           legs: [], wings: [], segs: [], tail: null, head: null, lastWx: null, moveBlend: 0, seen: false };
+};
+Mf3d.prototype._leg = function (e, parent, x, z, color, s) {
+  var leg = new this.T.Group(); leg.position.set(x, 0.3, z); parent.add(leg);
+  this.mesh(leg, this.geo.cyl, this.mat(color), 0, -0.13, 0, 0.17 * (s || 1), 0.3, 0.17 * (s || 1));
+  this.mesh(leg, this.geo.sphere, this.mat(color), 0.05, -0.28, 0, 0.24 * (s || 1), 0.14, 0.2 * (s || 1));
+  e.legs.push(leg); return leg;
+};
+Mf3d.prototype._buildCat = function (type, foe) {
+  var T = this.T, g = this.geo;
+  var st = CAT_STYLE[type] || CAT_STYLE.mofu;
+  var bodyC = mfCssInt(st.body), subC = mfCssInt(st.sub), earC = mfCssInt(st.ear);
+  var e = this._newEntry('c:' + type + (foe ? 'f' : ''));
+  var b = e.body;
+  /* 尾（付け根ピボットで振る） */
+  var tail = new T.Group(); tail.position.set(-0.34, 0.52, 0); b.add(tail); e.tail = tail;
+  var tailC = type === 'sui' ? 0x6b4a3a : bodyC;
+  this.mesh(tail, g.cyl, this.mat(tailC), -0.14, 0.14, 0, 0.13, 0.46, 0.13, 0, 0, 0.65);
+  this.mesh(tail, g.sphere, this.mat(type === 'sui' ? 0x54382a : subC), -0.28, 0.36, 0, 0.2, 0.24, 0.2);
+  if (type === 'dragon') this.mesh(tail, g.cone, this.mat(0x7ab85c), -0.34, 0.42, 0, 0.24, 0.34, 0.1, 0, 0, 1.1);
+  /* 胴・腹・脚 */
+  this.mesh(b, g.sphere, this.mat(bodyC), 0, 0.44, 0, 0.82, 0.66, 0.62);
+  this.mesh(b, g.sphere, this.mat(type === 'sui' ? 0xfff8f0 : subC), 0.1, 0.38, 0.17, 0.54, 0.48, 0.34);
+  this._leg(e, b, 0.24, 0.19, bodyC); this._leg(e, b, 0.24, -0.19, bodyC);
+  this._leg(e, b, -0.26, 0.19, bodyC); this._leg(e, b, -0.26, -0.19, bodyC);
+  if (type === 'kabe') { /* 壁役：前面の丸盾 */
+    this.mesh(b, g.cyl, this.mat(0xe8ecff), 0.42, 0.46, 0, 0.72, 0.1, 0.72, 0, 0, Math.PI / 2);
+    this.mesh(b, g.sphere, this.mat(0xff8fb5), 0.48, 0.46, 0, 0.1, 0.26, 0.3);
+  }
+  if (type === 'sui') this.mesh(b, g.cone, this.mat(0xf3e2d4), -0.05, 0.3, 0, 0.95, 0.55, 0.8); /* 長毛スカート */
+  if (type === 'hime') this.mesh(b, g.cone, this.mat(0xffb7d5), -0.02, 0.3, 0, 0.95, 0.6, 0.82);  /* ドレス */
+  if (type === 'king') this.mesh(b, g.box, this.mat(0xc93a4d), -0.42, 0.52, 0, 0.1, 0.72, 0.56, 0, 0, 0.22); /* マント */
+  /* 翼（ドラゴン／てんし） */
+  if (type === 'dragon' || type === 'tenshi') {
+    var wingC = type === 'dragon' ? 0x7ab85c : 0xffffff;
+    [1, -1].forEach(function (sgn) {
+      var w = new T.Group(); w.position.set(-0.12, 0.72, 0.2 * sgn); b.add(w);
+      this.mesh(w, g.cone, this.mat(wingC), -0.18, 0.16, 0.3 * sgn, 0.55, 0.72, 0.12, sgn * 0.9, 0, 0.7);
+      this.mesh(w, g.cone, this.mat(wingC), -0.3, 0.02, 0.24 * sgn, 0.42, 0.52, 0.1, sgn * 1.15, 0, 0.9);
+      e.wings.push(w);
+    }, this);
+  }
+  /* 頭 */
+  var head = new T.Group(); head.position.set(0.34, 0.82, 0); b.add(head); e.head = head;
+  if (type === 'kinniku') for (var mi = 0; mi < 9; mi++) {
+    var ma = mi / 9 * Math.PI * 2;
+    this.mesh(head, g.cone, this.mat(0xd98a2b), Math.cos(ma) * 0.05 - 0.06, Math.sin(ma) * 0.3, Math.cos(ma + 1.57) * 0.3, 0.3, 0.42, 0.3, Math.cos(ma) * 0.9, 0, Math.sin(ma) * 0.9 - 1.57);
+  }
+  this.mesh(head, g.sphere, this.mat(bodyC), 0, 0, 0, 0.6, 0.56, 0.56);
+  if (type === 'sui') this.mesh(head, g.sphere, this.mat(0x8a6a55), 0.16, -0.03, 0, 0.36, 0.4, 0.44);
+  this.mesh(head, g.sphere, this.mat(subC), 0.24, -0.1, 0, 0.3, 0.24, 0.34);
+  this.mesh(head, g.cone, this.mat(0xff8fa8), 0.4, -0.04, 0, 0.09, 0.1, 0.11, 0, 0, -Math.PI / 2);
+  var eyeC = type === 'sui' ? 0x3a7bd5 : 0x2b2622;
+  [0.15, -0.15].forEach(function (zz) {
+    this.mesh(head, g.sphere, this.mat(eyeC, 0x111111), 0.26, 0.05, zz, 0.09, 0.12, 0.07);
+    this.mesh(head, g.cone, this.mat(earC), -0.08, 0.34, zz * 1.25, 0.24, 0.34, 0.2, zz > 0 ? 0.22 : -0.22, 0, 0.1);
+    this.mesh(head, g.cone, this.mat(0xffb7c9), -0.03, 0.32, zz * 1.25, 0.12, 0.2, 0.1, zz > 0 ? 0.22 : -0.22, 0, 0.1);
+  }, this);
+  /* 種別アクセサリ */
+  if (type === 'mofu') this.mesh(b, g.sphere, this.mat(0xffd76e, 0x886611), 0.42, 0.52, 0.12, 0.15, 0.15, 0.15);
+  else if (type === 'hayate') {
+    this.mesh(head, g.torus, this.mat(0xe8452c), -0.05, -0.3, 0, 0.52, 0.52, 0.52, Math.PI / 2, 0, 0);
+    var scarf = this.mesh(b, g.box, this.mat(0xe8452c), -0.3, 0.62, 0.1, 0.5, 0.12, 0.2, 0, 0.2, 0.35);
+    scarf.userData.keep = true;
+    e.scarf = scarf;
+  } else if (type === 'battle') {
+    [-0.14, 0, 0.14].forEach(function (zz) { this.mesh(head, g.box, this.mat(0xb96a12), 0.1, 0.26, zz, 0.3, 0.06, 0.07, 0, 0, -0.4); }, this);
+    this.mesh(head, g.torus, this.mat(0xe0342c), -0.02, 0.12, 0, 0.58, 0.58, 0.58, Math.PI / 2.3, 0, 0);
+    [0.3, -0.3].forEach(function (zz) { this.mesh(b, g.sphere, this.mat(0xffe3b0), 0.4, 0.42, zz, 0.24, 0.24, 0.2); }, this);
+  } else if (type === 'yumi') {
+    this.mesh(head, g.cone, this.mat(0x4d8a3d), -0.08, 0.3, 0, 0.62, 0.55, 0.62, 0, 0, 0.35);
+    var bow = this.mesh(b, g.torus, this.mat(0x8a5a2b), 0.62, 0.62, 0.24, 0.62, 0.62, 0.62, 0, 0.5, 0);
+    bow.scale.set(0.34, 0.62, 0.34);
+    this.mesh(b, g.cyl, this.mat(0xf2ddba), 0.62, 0.62, 0.24, 0.035, 0.55, 0.035, 0, 0, Math.PI / 2);
+    this.mesh(b, g.cyl, this.mat(0x9a6a3c), -0.2, 0.72, -0.26, 0.16, 0.44, 0.16, 0, 0, 0.5);
+  } else if (type === 'sui') {
+    [0.14, -0.14].forEach(function (zz) { this.mesh(head, g.cone, this.mat(0xff8fb5), 0.05, 0.36, zz + 0.14, 0.2, 0.24, 0.08, zz > 0 ? 0.9 : -0.4, 0, 0.6); }, this);
+    this.mesh(head, g.sphere, this.mat(0xffd76e, 0x886611), 0.05, 0.36, 0.14, 0.11, 0.11, 0.11);
+  } else if (type === 'dragon') {
+    [0.17, -0.17].forEach(function (zz) { this.mesh(head, g.cone, this.mat(0xfff2c9), -0.14, 0.36, zz, 0.14, 0.36, 0.14, zz > 0 ? 0.3 : -0.3, 0, 0.45); }, this);
+    this.mesh(head, g.box, this.mat(0xffffff), 0.36, -0.18, 0.1, 0.06, 0.12, 0.06);
+    this.mesh(head, g.box, this.mat(0xffffff), 0.36, -0.18, -0.1, 0.06, 0.12, 0.06);
+  } else if (type === 'suzume') {
+    this.mesh(head, g.cone, this.mat(0x57b8e8), -0.02, 0.42, 0, 0.16, 0.36, 0.07, 0, 0, -0.4);
+    [1, -1].forEach(function (sgn) {
+      var w2 = new T.Group(); w2.position.set(-0.08, 0.66, 0.24 * sgn); b.add(w2);
+      this.mesh(w2, g.cone, this.mat(0xf5c542), -0.1, 0.05, 0.22 * sgn, 0.4, 0.5, 0.09, sgn * 1.1, 0, 0.8);
+      e.wings.push(w2);
+    }, this);
+  } else if (type === 'tamago') {
+    var shell = new T.Mesh(new T.SphereGeometry(0.34, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), this.mat(0xfffdf4));
+    shell.position.set(0, 0.1, 0); shell.rotation.z = 0.18; head.add(shell);
+    for (var ti = 0; ti < 5; ti++) this.mesh(head, g.cone, this.mat(0xfffdf4), 0.24 - Math.abs(ti - 2) * 0.04, 0.06, -0.24 + ti * 0.12, 0.11, 0.16, 0.11, 0, 0, Math.PI);
+  } else if (type === 'ninja') {
+    this.mesh(head, g.torus, this.mat(0xe0342c), -0.02, 0.14, 0, 0.6, 0.6, 0.6, Math.PI / 2.3, 0, 0);
+    this.mesh(b, g.box, this.mat(0xe0342c), -0.44, 0.78, 0.08, 0.42, 0.09, 0.16, 0, 0.15, 0.5);
+    this.mesh(b, g.box, this.mat(0xd8dee8), 0.55, 0.5, 0.3, 0.55, 0.05, 0.09, 0, -0.4, -0.5);
+    this.mesh(b, g.cyl, this.mat(0x33333f), 0.34, 0.42, 0.3, 0.07, 0.2, 0.07, 0, 0, 1.1);
+  } else if (type === 'mahou') {
+    this.mesh(head, g.cyl, this.mat(0x8a5fd0), -0.04, 0.3, 0, 0.72, 0.07, 0.72);
+    this.mesh(head, g.cone, this.mat(0x5d3a9e), -0.1, 0.62, 0, 0.5, 0.72, 0.5, 0, 0, 0.28);
+    this.mesh(head, g.octa, this.mat(0xffd76e, 0xaa7711), -0.28, 0.92, 0, 0.2, 0.28, 0.2);
+    this.mesh(b, g.cyl, this.mat(0x7a5228), 0.52, 0.55, 0.3, 0.06, 0.95, 0.06, 0, 0, 0.18);
+    this.mesh(b, g.sphere, this.mat(0xc792ff, 0x7a3fd0), 0.62, 1.06, 0.3, 0.24, 0.24, 0.24);
+  } else if (type === 'hime') {
+    [-0.14, 0, 0.14].forEach(function (zz, idx) {
+      this.mesh(head, g.cone, this.mat(0xffd76e, 0x886611), 0.02, 0.4 + (idx === 1 ? 0.07 : 0), zz, 0.14, 0.26, 0.14);
+    }, this);
+    this.mesh(head, g.sphere, this.mat(0xff8fb5, 0xaa3355), 0.14, 0.36, 0, 0.12, 0.12, 0.12);
+    this.mesh(b, g.cyl, this.mat(0xffd76e, 0x886611), 0.55, 0.55, 0.28, 0.05, 0.6, 0.05, 0, 0, 0.4);
+    this.mesh(b, g.octa, this.mat(0xff8fb5, 0xaa3355), 0.68, 0.88, 0.28, 0.2, 0.3, 0.2);
+  } else if (type === 'king') {
+    this.mesh(head, g.cyl, this.mat(0xf5b81e, 0x775511), -0.02, 0.38, 0, 0.44, 0.2, 0.44);
+    for (var ki = 0; ki < 5; ki++) {
+      var ka = ki / 5 * Math.PI * 2;
+      this.mesh(head, g.cone, this.mat(0xf5b81e, 0x775511), -0.02 + Math.cos(ka) * 0.19, 0.56, Math.sin(ka) * 0.19, 0.13, 0.24, 0.13);
+    }
+    this.mesh(head, g.sphere, this.mat(0xe0342c, 0x771111), 0.2, 0.38, 0, 0.11, 0.11, 0.11);
+  } else if (type === 'tenshi') {
+    var halo = this.mesh(head, g.torus, this.mat(0xffd76e, 0xcc9911), 0, 0.52, 0, 0.42, 0.42, 0.42, Math.PI / 2, 0, 0);
+    halo.userData.keep = true;
+    e.halo = halo;
+  }
+  if (foe) this.mesh(head, g.torus, this.mat(0xe0342c), -0.02, 0.16, 0, 0.62, 0.62, 0.62, Math.PI / 2.25, 0, 0);
+  e.scaleF = st.size * 1.32; e.headY = 1.32;
+  return e;
+};
+Mf3d.prototype._buildAnimal = function (type) {
+  var T = this.T, g = this.geo;
+  var e = this._newEntry('a:' + type);
+  var b = e.body;
+  var big = type === 'bossTanuki' ? 1.65 : type === 'bossKame' ? 1.8 : type === 'bossCrow' ? 1.5 : 1.0;
+  if (type === 'tanuki' || type === 'bossTanuki') {
+    var tail = new T.Group(); tail.position.set(-0.32, 0.5, 0); b.add(tail); e.tail = tail;
+    this.mesh(tail, g.cyl, this.mat(0x8a5a30), -0.16, 0.16, 0, 0.24, 0.52, 0.24, 0, 0, 0.6);
+    this.mesh(tail, g.cyl, this.mat(0x5d3c1e), -0.24, 0.3, 0, 0.26, 0.16, 0.26, 0, 0, 0.6);
+    this.mesh(tail, g.sphere, this.mat(0xf2ddba), -0.32, 0.44, 0, 0.24, 0.24, 0.24);
+    this.mesh(b, g.sphere, this.mat(0xa9743f), 0, 0.44, 0, 0.8, 0.66, 0.62);
+    this.mesh(b, g.sphere, this.mat(0xf2ddba), 0.12, 0.38, 0.16, 0.52, 0.5, 0.36);
+    this._leg(e, b, 0.22, 0.19, 0x8a5a30); this._leg(e, b, 0.22, -0.19, 0x8a5a30);
+    this._leg(e, b, -0.24, 0.19, 0x8a5a30); this._leg(e, b, -0.24, -0.19, 0x8a5a30);
+    var head = new T.Group(); head.position.set(0.32, 0.8, 0); b.add(head); e.head = head;
+    [0.17, -0.17].forEach(function (zz) { this.mesh(head, g.cone, this.mat(0x8a5a30), -0.1, 0.3, zz, 0.2, 0.28, 0.18, zz > 0 ? 0.25 : -0.25, 0, 0.1); }, this);
+    this.mesh(head, g.sphere, this.mat(0xa9743f), 0, 0, 0, 0.56, 0.52, 0.54);
+    this.mesh(head, g.sphere, this.mat(0x5d3c1e), 0.18, 0.05, 0, 0.34, 0.3, 0.46);
+    this.mesh(head, g.sphere, this.mat(0xf2ddba), 0.26, -0.12, 0, 0.3, 0.24, 0.32);
+    this.mesh(head, g.sphere, this.mat(0x2b2018), 0.42, -0.05, 0, 0.11, 0.1, 0.12);
+    [0.14, -0.14].forEach(function (zz) { this.mesh(head, g.sphere, this.mat(0xffffff), 0.3, 0.1, zz, 0.08, 0.1, 0.06); }, this);
+    this.mesh(head, g.sphere, this.mat(0x57a047), -0.05, 0.36, 0, 0.34, 0.08, 0.22, 0, 0.4, 0.3);
+    if (type === 'bossTanuki') {
+      this.mesh(b, g.cyl, this.mat(0xe8dcc4), 0.42, 0.55, 0.34, 0.2, 0.34, 0.2);
+      this.mesh(b, g.cyl, this.mat(0xc9544d), 0.42, 0.76, 0.34, 0.11, 0.12, 0.11);
+      this.mesh(head, g.torus, this.mat(0x3a6ea8), -0.02, 0.18, 0, 0.58, 0.58, 0.58, Math.PI / 2.3, 0, 0);
+    }
+  } else if (type === 'crow' || type === 'bossCrow') {
+    this.mesh(b, g.sphere, this.mat(0x2b2b33), 0, 0.46, 0, 0.72, 0.52, 0.5);
+    this.mesh(b, g.sphere, this.mat(0x3d3d4d), 0.1, 0.4, 0.13, 0.46, 0.4, 0.3);
+    this.mesh(b, g.cone, this.mat(0x1c1c22), -0.48, 0.42, 0, 0.42, 0.55, 0.12, 0, 0, 1.35);
+    [1, -1].forEach(function (sgn) {
+      var w = new T.Group(); w.position.set(-0.05, 0.62, 0.18 * sgn); b.add(w);
+      this.mesh(w, g.cone, this.mat(0x23232c), -0.14, 0.08, 0.34 * sgn, 0.62, 0.8, 0.1, sgn * 1.05, 0, 0.75);
+      this.mesh(w, g.cone, this.mat(0x34343f), -0.26, -0.02, 0.28 * sgn, 0.48, 0.58, 0.09, sgn * 1.25, 0, 0.95);
+      e.wings.push(w);
+    }, this);
+    var head2 = new T.Group(); head2.position.set(0.36, 0.66, 0); b.add(head2); e.head = head2;
+    this.mesh(head2, g.sphere, this.mat(0x2b2b33), 0, 0, 0, 0.42, 0.4, 0.4);
+    this.mesh(head2, g.cone, this.mat(0xf59e0b), 0.32, -0.03, 0, 0.16, 0.4, 0.16, 0, 0, -Math.PI / 2);
+    [0.13, -0.13].forEach(function (zz) {
+      this.mesh(head2, g.sphere, this.mat(type === 'bossCrow' ? 0xff4444 : 0xffd76e, 0x662200), 0.16, 0.07, zz, 0.08, 0.1, 0.06);
+    }, this);
+    if (type === 'bossCrow') this.mesh(head2, g.cone, this.mat(0x8a2be2), -0.05, 0.3, 0, 0.2, 0.36, 0.16, 0, 0, 0.3);
+    this._leg(e, b, 0.1, 0.12, 0xf59e0b, 0.7); this._leg(e, b, 0.1, -0.12, 0xf59e0b, 0.7);
+  } else if (type === 'boar') {
+    this.mesh(b, g.sphere, this.mat(0x7a4a28), 0, 0.44, 0, 0.88, 0.64, 0.6);
+    for (var bi = 0; bi < 5; bi++) this.mesh(b, g.cone, this.mat(0x5d3c1e), -0.3 + bi * 0.16, 0.78, 0, 0.14, 0.26, 0.1, 0, 0, -0.3);
+    this._leg(e, b, 0.26, 0.19, 0x6b4022); this._leg(e, b, 0.26, -0.19, 0x6b4022);
+    this._leg(e, b, -0.28, 0.19, 0x6b4022); this._leg(e, b, -0.28, -0.19, 0x6b4022);
+    var tail3 = new T.Group(); tail3.position.set(-0.42, 0.55, 0); b.add(tail3); e.tail = tail3;
+    this.mesh(tail3, g.cyl, this.mat(0x5d3c1e), -0.1, 0.1, 0, 0.06, 0.34, 0.06, 0, 0, 0.7);
+    var head3 = new T.Group(); head3.position.set(0.4, 0.52, 0); b.add(head3); e.head = head3;
+    this.mesh(head3, g.sphere, this.mat(0x7a4a28), 0, 0, 0, 0.52, 0.48, 0.48);
+    this.mesh(head3, g.cyl, this.mat(0xe8a0a8), 0.3, -0.06, 0, 0.3, 0.18, 0.3, 0, 0, Math.PI / 2);
+    [0.13, -0.13].forEach(function (zz) {
+      this.mesh(head3, g.sphere, this.mat(0x201408), 0.18, 0.12, zz, 0.08, 0.1, 0.06);
+      this.mesh(head3, g.cone, this.mat(0xffffff), 0.3, -0.16, zz * 1.4, 0.09, 0.26, 0.09, zz > 0 ? 0.3 : -0.3, 0, -0.5);
+      this.mesh(head3, g.cone, this.mat(0x5d3c1e), -0.12, 0.28, zz * 1.2, 0.18, 0.26, 0.15, zz > 0 ? 0.3 : -0.3, 0, 0.15);
+    }, this);
+  } else if (type === 'monkey') {
+    var tail4 = new T.Group(); tail4.position.set(-0.3, 0.5, 0); b.add(tail4); e.tail = tail4;
+    this.mesh(tail4, g.torus, this.mat(0x8a6136), -0.22, 0.24, 0, 0.44, 0.44, 0.44, 0, 0.4, 0.6);
+    this.mesh(b, g.sphere, this.mat(0xb3814d), 0, 0.44, 0, 0.7, 0.62, 0.56);
+    this.mesh(b, g.sphere, this.mat(0xf2d5ae), 0.12, 0.38, 0.15, 0.44, 0.46, 0.3);
+    this._leg(e, b, 0.2, 0.18, 0x9a6c3c); this._leg(e, b, 0.2, -0.18, 0x9a6c3c);
+    this._leg(e, b, -0.22, 0.18, 0x9a6c3c); this._leg(e, b, -0.22, -0.18, 0x9a6c3c);
+    [0.34, -0.34].forEach(function (zz) { this.mesh(b, g.cyl, this.mat(0x9a6c3c), 0.28, 0.5, zz, 0.13, 0.5, 0.13, zz > 0 ? 0.5 : -0.5, 0, -0.4); }, this);
+    var head4 = new T.Group(); head4.position.set(0.3, 0.84, 0); b.add(head4); e.head = head4;
+    this.mesh(head4, g.sphere, this.mat(0xb3814d), 0, 0, 0, 0.52, 0.5, 0.5);
+    this.mesh(head4, g.sphere, this.mat(0xf2d5ae), 0.14, -0.04, 0, 0.36, 0.38, 0.4);
+    [0.28, -0.28].forEach(function (zz) {
+      this.mesh(head4, g.sphere, this.mat(0xb3814d), -0.05, 0.05, zz, 0.2, 0.24, 0.1);
+      this.mesh(head4, g.sphere, this.mat(0xf2c9a8), -0.02, 0.05, zz * 1.04, 0.12, 0.15, 0.06);
+      this.mesh(head4, g.sphere, this.mat(0x33241a), 0.28, 0.06, zz * 0.5, 0.08, 0.1, 0.06);
+    }, this);
+    this.mesh(head4, g.sphere, this.mat(0xc97b84), 0.34, -0.1, 0, 0.1, 0.08, 0.14);
+  } else if (type === 'snake') {
+    for (var si2 = 0; si2 < 6; si2++) {
+      var seg = this.mesh(b, g.sphere, this.mat(si2 % 2 ? 0x4d9a4d : 0x57ab57), -0.55 + si2 * 0.2, 0.2 + (si2 > 3 ? (si2 - 3) * 0.14 : 0), 0, 0.42 - si2 * 0.02, 0.34, 0.36);
+      seg.userData.x0 = seg.position.x; seg.userData.y0 = seg.position.y; seg.userData.keep = true; e.segs.push(seg);
+    }
+    this.mesh(b, g.cone, this.mat(0x4d9a4d), -0.78, 0.16, 0, 0.2, 0.44, 0.16, 0, 0, 1.35);
+    var head5 = new T.Group(); head5.position.set(0.62, 0.58, 0); b.add(head5); e.head = head5;
+    this.mesh(head5, g.sphere, this.mat(0x57ab57), 0, 0, 0, 0.42, 0.34, 0.38);
+    [0.12, -0.12].forEach(function (zz) { this.mesh(head5, g.sphere, this.mat(0x14330f, 0x224411), 0.14, 0.09, zz, 0.08, 0.11, 0.06); }, this);
+    this.mesh(head5, g.box, this.mat(0xe0342c), 0.3, -0.05, 0.05, 0.24, 0.03, 0.045, 0, 0.35, 0);
+    this.mesh(head5, g.box, this.mat(0xe0342c), 0.3, -0.05, -0.05, 0.24, 0.03, 0.045, 0, -0.35, 0);
+    e.shadow.scale.set(1.5, 0.62, 1);
+  } else { /* turtle / bossKame */
+    var shellC = type === 'bossKame' ? 0x49682e : 0x5d8a3c;
+    this.mesh(b, g.sphere, this.mat(0x8fae5e), 0, 0.3, 0, 0.95, 0.42, 0.78);
+    this.mesh(b, g.sphere, this.mat(shellC), -0.02, 0.48, 0, 0.92, 0.6, 0.8);
+    this.mesh(b, g.sphere, this.mat(type === 'bossKame' ? 0x5d7d38 : 0x74a34e), -0.02, 0.62, 0, 0.62, 0.42, 0.54);
+    [[-0.3, 0.2], [0.24, -0.22], [-0.28, -0.24], [0.26, 0.2]].forEach(function (pp) {
+      this.mesh(b, g.box, this.mat(0x334d1e), pp[0], 0.72, pp[1], 0.3, 0.06, 0.26, pp[1] > 0 ? 0.35 : -0.35, 0.4, pp[0] > 0 ? -0.3 : 0.3);
+    }, this);
+    this._leg(e, b, 0.34, 0.3, 0x8fae5e, 1.1); this._leg(e, b, 0.34, -0.3, 0x8fae5e, 1.1);
+    this._leg(e, b, -0.36, 0.3, 0x8fae5e, 1.1); this._leg(e, b, -0.36, -0.3, 0x8fae5e, 1.1);
+    var head6 = new T.Group(); head6.position.set(0.56, 0.42, 0); b.add(head6); e.head = head6;
+    this.mesh(head6, g.sphere, this.mat(0x8fae5e), 0, 0, 0, 0.36, 0.32, 0.34);
+    [0.11, -0.11].forEach(function (zz) { this.mesh(head6, g.sphere, this.mat(0x22330f), 0.14, 0.07, zz, 0.07, 0.09, 0.05); }, this);
+    if (type === 'bossKame') {
+      this.mesh(b, g.box, this.mat(0x6a5f78), -0.05, 0.95, 0, 0.55, 0.4, 0.55);
+      this.mesh(b, g.cone4, this.mat(0x3a3348), -0.05, 1.32, 0, 0.85, 0.45, 0.85, 0, Math.PI / 4, 0);
+      this.mesh(b, g.box, this.mat(0xffe9a0, 0xcc9922), 0.24, 0.95, 0, 0.05, 0.18, 0.2);
+      this.mesh(b, g.cyl, this.mat(0x4a3a28), -0.05, 1.68, 0, 0.04, 0.5, 0.04);
+      this.mesh(b, g.cone, this.mat(0x7a4a8a), 0.12, 1.84, 0, 0.3, 0.4, 0.06, 0, 0, -1.35);
+    }
+    e.shadow.scale.set(1.25, 0.85, 1);
+  }
+  e.scaleF = big * 1.32; e.headY = type === 'bossKame' ? 1.55 : 1.3;
+  return e;
+};
+Mf3d.prototype._buildPools = function () {
+  var T = this.T, g = this.geo, i;
+  this.pPool = []; this.pIdx = 0;
+  for (i = 0; i < 170; i++) {
+    var p = new T.Mesh(i % 3 === 0 ? g.box : g.sphere, this.mat(0xffffff));
+    p.visible = false; p.renderOrder = 4; this.scene.add(p); this.pPool.push(p);
+  }
+  this.rPool = []; this.rIdx = 0;
+  for (i = 0; i < 14; i++) {
+    var r = new T.Mesh(new T.TorusGeometry(0.5, 0.045, 8, 36),
+      new T.MeshLambertMaterial({ color: 0xffffff, emissive: 0x444444, transparent: true, opacity: 0, depthWrite: false }));
+    r.visible = false; r.renderOrder = 5; this.scene.add(r); this.rPool.push(r);
+  }
+  this.coinPool = []; this.coinIdx = 0;
+  for (i = 0; i < 16; i++) {
+    var c = new T.Mesh(g.cyl, this.mat(0xffd76e, 0x996611));
+    c.visible = false; c.renderOrder = 5; this.scene.add(c); this.coinPool.push(c);
+  }
+  this.textPool = []; this.textIdx = 0; this.texCache = {};
+  for (i = 0; i < 26; i++) {
+    var sp = new T.Sprite(new T.SpriteMaterial({ transparent: true, depthWrite: false }));
+    sp.visible = false; sp.renderOrder = 8; this.scene.add(sp); this.textPool.push(sp);
+  }
+  this.sparkPool = []; this.sparkIdx = 0;
+  for (i = 0; i < 18; i++) {
+    var sk = new T.Mesh(g.octa, this.mat(0xffe9a0, 0xcc9911));
+    sk.visible = false; sk.renderOrder = 5; this.scene.add(sk); this.sparkPool.push(sk);
+  }
+};
+Mf3d.prototype._particle = function (color, x, y, z, sx, sy, sz, rx, ry, rz) {
+  if (this.pIdx >= this.pPool.length) return;
+  var p = this.pPool[this.pIdx++];
+  p.material = this.mat(color, 0x222222);
+  p.position.set(x, y, z); p.scale.set(sx, sy, sz);
+  p.rotation.set(rx || 0, ry || 0, rz || 0); p.visible = true;
+};
+Mf3d.prototype._ring = function (color, x, y, z, s, opacity, flat) {
+  if (this.rIdx >= this.rPool.length) return;
+  var r = this.rPool[this.rIdx++];
+  r.material.color.setHex(color); r.material.emissive.setHex(color);
+  r.material.opacity = opacity;
+  r.position.set(x, y, z); r.scale.set(s, s, s);
+  r.rotation.set(flat ? Math.PI / 2 : 0.25, 0, 0); r.visible = true;
+};
+Mf3d.prototype._textSprite = function (str, x, y, z, s, colorCss) {
+  if (this.textIdx >= this.textPool.length) return;
+  var key = str + '|' + colorCss;
+  var tex = this.texCache[key];
+  if (!tex) {
+    if (Object.keys(this.texCache).length > 140) { for (var k in this.texCache) this.texCache[k].dispose(); this.texCache = {}; }
+    var cv2 = document.createElement('canvas'); cv2.width = 192; cv2.height = 96;
+    var g2 = cv2.getContext('2d');
+    g2.font = '900 52px "Hiragino Kaku Gothic ProN",sans-serif';
+    g2.textAlign = 'center'; g2.textBaseline = 'middle';
+    g2.lineWidth = 11; g2.strokeStyle = 'rgba(40,26,10,.9)';
+    g2.strokeText(str, 96, 50); g2.fillStyle = colorCss; g2.fillText(str, 96, 50);
+    tex = new this.T.CanvasTexture(cv2); this.texCache[key] = tex;
+  }
+  var sp = this.textPool[this.textIdx++];
+  sp.material.map = tex; sp.material.needsUpdate = true;
+  sp.position.set(x, y, z); sp.scale.set(1.25 * s, 0.63 * s, 1); sp.visible = true;
+};
+Mf3d.prototype.onResize = function () {
+  var parent = this.canvas.parentElement;
+  var r = parent ? parent.getBoundingClientRect() : { width: viewW, height: viewH };
+  var w = Math.max(280, r.width), h = Math.max(180, r.height);
+  this.w = w; this.h = h;
+  this.renderer.setPixelRatio(Math.min(1.75, window.devicePixelRatio || 1));
+  this.renderer.setSize(w, h, false);
+  var aspect = w / h;
+  this.camera.aspect = aspect;
+  this.camera.fov = aspect < 0.85 ? 58 : aspect < 1.35 ? 51 : 44;
+  var halfFovTan = Math.tan(this.camera.fov * Math.PI / 360);
+  this.camDist = Math.max(8.4, Math.min(24.5, 9.5 / (halfFovTan * aspect)));
+  this.camera.updateProjectionMatrix();
+};
+Mf3d.prototype._applyTheme = function (id) {
+  if (id === this.themeId) return;
+  this.themeId = id;
+  var th = MF_THEMES[Math.max(0, Math.min(9, (id || 1) - 1))];
+  this.scene.background.setHex(th[0]); this.scene.fog.color.setHex(th[0]);
+  this.tm.ground.color.setHex(th[1]); this.tm.patch.color.setHex(th[2]);
+  this.tm.road.color.setHex(th[3]); this.tm.hill.color.setHex(th[4]);
+  this.tm.tree.color.setHex(th[5]); this.tm.water.color.setHex(th[6]);
+  this.sun.intensity = th[7];
+  this.hemi.intensity = id >= 10 ? 0.55 : 0.85;
+  var li = id >= 10 ? 1.15 : 0.55;
+  this.castleLights.forEach(function (l) { l.intensity = li; });
+};
+Mf3d.prototype._getUnit = function (u, mySide, idx) {
+  var foe = !u.enemy && u.side !== mySide;
+  var key = u.enemy ? 'a:' + u.type : 'c:' + u.type + (foe ? 'f' : '');
+  var id = u.uid != null ? 'u' + u.uid : 'g' + idx + '_' + key + '_' + u.side;
+  var e = this.unitMap[id];
+  if (e && e.key !== key) { this._releaseUnit(id, e); e = null; }
+  if (!e) {
+    var pooled = this.pool[key];
+    if (pooled && pooled.length) e = pooled.pop();
+    else {
+      e = u.enemy ? this._buildAnimal(u.type) : this._buildCat(u.type, foe);
+      this._mergeChildren(e.body); this._mergeChildren(e.head); this._mergeChildren(e.tail);
+      e.legs.forEach(function (leg) { this._mergeChildren(leg); }, this);
+      e.wings.forEach(function (w) { this._mergeChildren(w); }, this);
+    }
+    e.lastWx = null; e.moveBlend = 0;
+    if (e.headY0 === undefined) e.headY0 = e.head ? e.head.position.y : 0;
+    this.unitMap[id] = e;
+    this.scene.add(e.root); this.scene.add(e.hpRoot);
+  }
+  e.seen = true;
+  return e;
+};
+Mf3d.prototype._releaseUnit = function (id, e) {
+  this.scene.remove(e.root); this.scene.remove(e.hpRoot);
+  e.hpRoot.visible = false; e.flash.visible = false; e.proj.visible = false;
+  if (!this.pool[e.key]) this.pool[e.key] = [];
+  if (this.pool[e.key].length < 8) this.pool[e.key].push(e);
+  delete this.unitMap[id];
+};
+Mf3d.prototype.draw = function (st, flip) {
+  var parent = this.canvas.parentElement;
+  if (parent) {
+    var pr = parent.getBoundingClientRect();
+    if (pr.width > 0 && (Math.abs(pr.width - this.w) > 1 || Math.abs(pr.height - this.h) > 1)) this.onResize();
+  }
+  var T = this.T, t = st ? st.t : 0;
+  this._applyTheme(st && st.stage ? st.stage.id : 1);
+  function X(wx) { return ((flip ? FIELD_W - wx : wx) / 100) - 8; }
+  var mySide = flip ? 1 : 0;
+  /* 環境アニメ：雲・川・木のそよぎ */
+  this.clouds.forEach(function (cl) {
+    var cx = cl.userData.x0 + t * cl.userData.sp;
+    cl.position.x = ((cx + 20) % 40) - 20;
+  });
+  this.riverStripes.forEach(function (s2, i) {
+    s2.position.z = (((s2.userData.z0 + t * 0.55 + 8) % 16) + 16) % 16 - 8;
+    s2.position.x = Math.sin(t * 1.4 + i * 1.7) * 0.3;
+  });
+  this.treeTops.forEach(function (top) { top.rotation.z = Math.sin(t * 1.1 + top.userData.ph) * 0.025; });
+  /* プール初期化 */
+  this.pIdx = 0; this.rIdx = 0; this.coinIdx = 0; this.textIdx = 0; this.sparkIdx = 0;
+  this.fxLight.intensity = 0;
+  var i, u, e;
+  if (!st) { this.renderer.render(this.scene, this.camera); return; }
+  /* 城（両陣営） */
+  var shakeSide = [false, false];
+  st.effects.forEach(function (ev) { if (ev.k === 'chit') shakeSide[ev.side] = true; });
+  for (var side = 0; side < 2; side++) {
+    var cs = this.castles[side];
+    var wx = side === 0 ? FIELD_W - 55 : 55;
+    var cxp = Math.max(-7.15, Math.min(7.15, X(wx)));
+    var frac = st.castleMax[side] > 0 ? Math.max(0, st.castle[side] / st.castleMax[side]) : 0;
+    cs.group.position.set(cxp + (shakeSide[side] ? (Math.random() - 0.5) * 0.09 : 0), 0, -0.15);
+    cs.group.rotation.y = cxp > 0 ? 0 : Math.PI;
+    cs.flag.rotation.y = Math.sin(t * 3.2 + side * 2.1) * 0.45;
+    cs.flag.scale.x = 0.45 + frac * 0.55;
+    cs.cracks.visible = frac < 0.45 && frac > 0;
+    cs.hpRoot.position.set(cxp * 0.95, 4.62, 0.85);
+    cs.hpFg.scale.x = 1.95 * frac; cs.hpFg.position.x = -0.975 * (1 - frac);
+    var ghostFrac = cs.hpGhost.scale.x / 1.95;
+    ghostFrac = ghostFrac > frac ? Math.max(frac, ghostFrac - 0.006) : frac;
+    cs.hpGhost.scale.x = 1.95 * ghostFrac; cs.hpGhost.position.x = -0.975 * (1 - ghostFrac);
+    var charge = st.cannon ? Math.min(1, (st.cannon[side] || 0) / CANNON_CHARGE) : 0;
+    cs.ring.position.set(cxp, 3.55, -0.15);
+    var ringS = 0.55 + charge * 0.75 + (charge >= 1 ? Math.sin(t * 6) * 0.07 : 0);
+    cs.ring.scale.set(ringS, ringS, ringS);
+    cs.ringMat.opacity = charge > 0.03 ? 0.25 + charge * 0.65 : 0;
+    cs.ringMat.color.setHex(charge >= 1 ? 0xffb340 : 0xffd76e);
+    cs.gateGlow.emissive.setHex(charge >= 1 ? 0xcc7711 : 0x1a0f05);
+    if (charge >= 1) {
+      for (i = 0; i < 3 && this.sparkIdx < this.sparkPool.length; i++) {
+        var sk = this.sparkPool[this.sparkIdx++];
+        var sa = t * 2.6 + i * 2.1 + side * 1.3;
+        sk.position.set(cxp + Math.cos(sa) * 0.85, 3.7 + Math.sin(t * 3.4 + i * 1.7) * 0.22, Math.sin(sa) * 0.5);
+        sk.scale.setScalar(0.16 + Math.sin(t * 5 + i) * 0.04);
+        sk.rotation.y = t * 4 + i; sk.visible = true;
+      }
+    }
+    if (frac < 0.5 && frac > 0) { /* ダメージ煙 */
+      for (i = 0; i < 3; i++) {
+        var ph = (t * 0.45 + i / 3 + side * 0.37) % 1;
+        this._particle(0x6a6470, cxp + Math.sin(ph * 7 + i * 2.4) * 0.3 + ph * 0.5, 2.9 + ph * 1.5, -0.2,
+          0.4 + ph * 0.85, 0.36 + ph * 0.7, 0.4 + ph * 0.8, 0, ph * 3, 0);
+      }
+    }
+  }
+  /* ユニット */
+  for (var id0 in this.unitMap) this.unitMap[id0].seen = false;
+  var frontSum = 0, frontN = 0;
+  for (i = 0; i < st.units.length; i++) {
+    u = st.units[i];
+    e = this._getUnit(u, mySide, i);
+    var hash = u.uid != null ? u.uid : (i * 37 + u.type.length * 11 + u.side * 101);
+    var lane = (((hash * 37) % 5) - 2) * 0.36 + (u.boss ? 0 : (((hash * 13) % 3) - 1) * 0.08);
+    var dirDisp = (u.side === 0 ? -1 : 1) * (flip ? -1 : 1);
+    var lungeP = u.lungeT > 0 ? Math.sin((0.18 - Math.min(0.18, u.lungeT)) / 0.18 * Math.PI) : 0;
+    var px = X(u.x) + dirDisp * lungeP * 0.17;
+    var bridgeLift = Math.abs(px) < 0.9 ? 0.075 * (1 - Math.abs(px) / 0.9) : 0;
+    var isFly = u.type === 'crow' || u.type === 'bossCrow';
+    var flyY = isFly ? 0.95 + Math.sin((u.walkPh || 0) * 1.7) * 0.1 : 0;
+    var moving = e.lastWx != null && Math.abs(u.x - e.lastWx) > 0.02;
+    e.moveBlend += ((moving ? 1 : 0) - e.moveBlend) * 0.18;
+    e.lastWx = u.x;
+    frontSum += px; frontN++;
+    e.root.position.set(px, 0.035 + bridgeLift + flyY, lane);
+    e.root.rotation.y = (dirDisp > 0 ? 0 : Math.PI) + (dirDisp > 0 ? -0.34 : 0.34);
+    var ps = popScale(u);
+    var bob = Math.abs(Math.sin(u.walkPh || 0)) * 0.07 * e.moveBlend + Math.sin(t * 2.2 + hash) * 0.012;
+    e.body.position.y = bob;
+    e.body.scale.set(ps[0], ps[1], 1);
+    e.body.rotation.z = -lungeP * 0.22 + (u.kbT > 0 ? Math.sin(Math.min(1, u.kbT / 0.3) * Math.PI) * 0.3 : 0);
+    e.root.scale.setScalar(e.scaleF);
+    var swing = Math.sin(u.walkPh || 0) * 0.62 * e.moveBlend;
+    e.legs.forEach(function (leg, li2) { leg.rotation.z = (li2 % 2 === 0 ? swing : -swing) * (li2 < 2 ? 1 : -1); });
+    if (e.tail) { e.tail.rotation.y = Math.sin((u.walkPh || 0) * 0.9 + hash) * 0.4; e.tail.rotation.z = Math.sin(t * 3 + hash) * 0.08; }
+    if (e.head) { e.head.rotation.z = -lungeP * 0.3 + Math.sin(u.walkPh || 0) * 0.05 * e.moveBlend; e.head.position.y = e.headY0 + Math.sin((u.walkPh || 0) * 2) * 0.015 * e.moveBlend; }
+    e.wings.forEach(function (w, wi) {
+      var flap = Math.sin((u.walkPh || 0) * (isFly ? 2.6 : 1.6) + (wi ? 0.25 : 0)) * (isFly ? 0.75 : 0.4);
+      w.rotation.x = (wi === 0 ? -flap : flap);
+    });
+    e.segs.forEach(function (seg, si3) {
+      seg.position.z = Math.sin((u.walkPh || 0) * 1.6 - si3 * 0.85) * 0.13 * (0.4 + e.moveBlend);
+      seg.position.y = seg.userData.y0 + Math.abs(Math.sin((u.walkPh || 0) * 1.6 - si3 * 0.85)) * 0.03;
+    });
+    if (e.scarf) e.scarf.rotation.z = 0.35 + Math.sin((u.walkPh || 0) * 1.8) * 0.22 * (0.4 + e.moveBlend);
+    if (e.halo) { e.halo.rotation.z = Math.sin(t * 2.4 + hash) * 0.14; e.halo.position.y = 0.52 + Math.sin(t * 3 + hash) * 0.03; }
+    e.flash.visible = u.hitT > 0;
+    if (u.hitT > 0) e.flash.material.opacity = Math.min(0.8, u.hitT * 6);
+    e.shadow.material = this.mat(0x1e3312, 0, isFly ? 0.14 : 0.24);
+    e.shadow.position.y = (0.045 - flyY - bridgeLift) / Math.max(0.5, e.scaleF);
+    /* 遠距離ユニットの弾 */
+    var ranged = (u.range || 0) >= 240 || u.type === 'mahou' || u.type === 'yumi' || u.type === 'dragon' || u.type === 'tenshi' || u.type === 'hime';
+    if (ranged && u.lungeT > 0) {
+      var pp = 1 - Math.min(0.18, u.lungeT) / 0.18;
+      e.proj.visible = true;
+      e.proj.position.set((0.8 + pp * 2.6) / e.scaleF, (0.95 + Math.sin(pp * Math.PI) * 0.4) / e.scaleF, 0.1);
+      e.proj.scale.setScalar(0.16 + pp * 0.14);
+      e.proj.material = this.mat(u.type === 'mahou' ? 0xc792ff : u.type === 'dragon' ? 0xff9d5c : 0xffd76e, 0xaa7711);
+    } else e.proj.visible = false;
+    /* HPバー */
+    if (u.hp < u.maxHp) {
+      e.hpRoot.visible = true;
+      var hpW = 0.72 * Math.min(1.7, e.scaleF);
+      e.hpRoot.position.set(px, 0.035 + bridgeLift + flyY + e.headY * e.scaleF + 0.32, lane + 0.25);
+      e.hpRoot.scale.setScalar(Math.min(1.7, e.scaleF));
+      var hf = Math.max(0, u.hp / u.maxHp);
+      var hg = u.hpGhost !== undefined ? Math.max(hf, Math.min(1, u.hpGhost / u.maxHp)) : hf;
+      e.hpFg.scale.x = 0.72 * hf; e.hpFg.position.x = -0.36 * (1 - hf);
+      e.hpGhost.scale.x = 0.72 * hg; e.hpGhost.position.x = -0.36 * (1 - hg);
+      e.hpFg.material = this.mat(u.enemy ? (u.boss ? 0xff4d6d : 0xff7a59) : (u.side === 0 ? 0x6fe36f : 0xff7a59), 0x113311);
+    } else e.hpRoot.visible = false;
+  }
+  for (var id1 in this.unitMap) if (!this.unitMap[id1].seen) this._releaseUnit(id1, this.unitMap[id1]);
+  /* エフェクト（既存 effects を立体で再現） */
+  for (i = 0; i < st.effects.length; i++) {
+    var ev = st.effects[i];
+    var ex = X(ev.x), a = Math.max(0, ev.t / ev.max), p = 1 - a, k;
+    if (ev.k === 'hit') {
+      for (k = 0; k < 6; k++) {
+        var an = k / 6 * Math.PI * 2 + ev.x * 0.01;
+        var rr = 0.16 + p * 0.34;
+        this._particle(k % 2 ? 0x8a5a2b : 0xfff0aa, ex + Math.cos(an) * rr, 0.85 + Math.sin(an) * rr, 0.35,
+          0.3 * a + 0.06, 0.07, 0.07, 0, 0, an);
+      }
+      this._ring(0xffffff, ex, 0.85, 0.38, 0.35 + p * 0.85, a * 0.75, false);
+      this._particle(0xffffff, ex, 0.85, 0.36, 0.34 * a, 0.34 * a, 0.2, 0, t * 9, 0);
+    } else if (ev.k === 'die') {
+      var nSh = ev.boss ? 15 : 9;
+      for (k = 0; k < nSh; k++) {
+        var sa2 = prand(ev.seed, k) * Math.PI * 2, sd = (0.35 + prand(ev.seed, k + 40) * 0.75) * p;
+        var shs = (ev.boss ? 0.2 : 0.15) * (1 - p * 0.55);
+        this._particle(k % 3 === 0 ? 0x6b543a : k % 3 === 1 ? 0xfff3b0 : 0xffb340,
+          ex + Math.cos(sa2) * sd, 0.55 + Math.sin(sa2) * sd * 0.75 + p * 0.35 - p * p * 0.5, 0.25 + (prand(ev.seed, k + 60) - 0.5) * 0.5,
+          shs, shs, shs, p * 6 + k, p * 5, k);
+      }
+      this._ring(0xffffff, ex, 0.14, 0.1, 0.5 + p * (ev.boss ? 2.4 : 1.4), a * 0.85, true);
+      this._particle(0xffffff, ex, 0.6 + p * 0.5, 0.25, 0.65 * a + 0.1, 0.65 * a + 0.1, 0.4, 0, t * 5, 0);
+      if (ev.boss) this._textSprite('💥', ex, 1.9 + p * 0.7, 0.5, 1.15, '#ffffff');
+    } else if (ev.k === 'dust') {
+      for (k = 0; k < 5; k++) {
+        this._particle(k % 2 ? 0xd6c096 : 0xaa8a60,
+          ex + (prand(ev.seed, k + 90) - 0.5) * (0.5 + p * 1.1), 0.14 + prand(ev.seed, k + 70) * 0.2 * p, 0.1 + (prand(ev.seed, k + 80) - 0.5) * 0.6,
+          0.3 + p * 0.55, 0.18 + p * 0.3, 0.3 + p * 0.45, 0, k * 1.3, 0);
+      }
+    } else if (ev.k === 'dmg') {
+      var dy = ev.castle ? 3.15 + p * 0.85 : 1.75 + p * 0.85 + prand(ev.seed, 6) * 0.25;
+      var col = ev.castle ? '#ffb340' : ev.big ? '#ffd76e' : (ev.side === mySide ? '#ff9a86' : '#fff3c4');
+      this._textSprite(String(ev.dmg), ex + (prand(ev.seed, 5) - 0.5) * 0.45, dy, 0.65, ev.big ? 1.15 : 0.78, col);
+    } else if (ev.k === 'coin') {
+      if (this.coinIdx < this.coinPool.length) {
+        var cn = this.coinPool[this.coinIdx++];
+        var ce = p * p;
+        cn.position.set(
+          (1 - ce) * ex + ce * -6.4,
+          (1 - ce) * 0.9 + ce * 0.1 + Math.sin(p * Math.PI) * 1.5,
+          (1 - ce) * 0.3 + ce * 4.6);
+        cn.scale.set(0.34, 0.07, 0.34);
+        cn.rotation.set(Math.PI / 2.4, t * 11 + (ev.seed || 0), 0);
+        cn.visible = true;
+      }
+    } else if (ev.k === 'chit') {
+      this._textSprite('💥', ex, 2.7, 0.6, 0.95, '#ffffff');
+      for (k = 0; k < 6; k++) {
+        var ca = prand(ev.seed || 3, k + 15) * Math.PI * 2;
+        this._particle(k % 2 ? 0x9aa0a8 : 0xffc46e, ex + Math.cos(ca) * (0.3 + p * 0.7), 1.7 + Math.sin(ca) * (0.3 + p * 0.6), 0.45,
+          0.14 * a + 0.04, 0.14 * a + 0.04, 0.14, p * 7, k, 0);
+      }
+    } else if (ev.k === 'cannon') {
+      this._ring(0xffaa3c, ex, 1.05, 0.2, 0.8 + p * 4.6, a * 0.9, true);
+      this._ring(0xffe9a0, ex, 1.0, 0.35, 0.5 + p * 3.0, a * 0.8, false);
+      for (k = 0; k < 10; k++) {
+        var ka2 = k / 10 * Math.PI * 2 + (ev.seed || 0);
+        this._particle(k % 3 ? 0x8a8296 : 0xffb340, ex + Math.cos(ka2) * (0.5 + p * 2.0), 0.75 + p * 1.1 + prand(ev.seed, k + 30) * 0.5,
+          Math.sin(ka2) * (0.4 + p * 1.1), 0.42 + p * 0.65, 0.38 + p * 0.55, 0.42 + p * 0.6, 0, p * 4 + k, 0);
+      }
+      this._textSprite('🐾', ex, 1.7 + p * 0.9, 0.7, 1.7, '#ffffff');
+      this.fxLight.position.set(ex, 1.8, 1.6);
+      this.fxLight.intensity = a * 2.4;
+    }
+  }
+  /* 残りプールを隠す */
+  for (i = this.pIdx; i < this.pPool.length; i++) this.pPool[i].visible = false;
+  for (i = this.rIdx; i < this.rPool.length; i++) this.rPool[i].visible = false;
+  for (i = this.coinIdx; i < this.coinPool.length; i++) this.coinPool[i].visible = false;
+  for (i = this.textIdx; i < this.textPool.length; i++) this.textPool[i].visible = false;
+  for (i = this.sparkIdx; i < this.sparkPool.length; i++) this.sparkPool[i].visible = false;
+  /* カメラ：戦場全体を収めつつ前線へわずかに寄り、シェイクを重ねる */
+  var targetX = frontN ? Math.max(-0.75, Math.min(0.75, frontSum / frontN * 0.13)) : 0;
+  this.camX += (targetX - this.camX) * 0.045;
+  var sox = 0, soy = 0;
+  if (JUICE.shakeT > 0) {
+    var sf = Math.max(0, JUICE.shakeT / Math.max(0.001, JUICE.shakeDur));
+    var samp = JUICE.shakeAmp * sf * sf * 0.012;
+    soy = (Math.random() * 2 - 1) * samp;
+    if (JUICE.shakeMode !== 's') sox = (Math.random() * 2 - 1) * samp;
+  }
+  var d = this.camDist;
+  this.camera.position.set(this.camX + sox, d * 0.46 + soy, d * 0.89);
+  this.camera.lookAt(this.camX * 0.62, 0.72, -0.45);
+  /* フラッシュ／コンボ（DOMオーバーレイ） */
+  var fl = document.getElementById('mf3dFlash');
+  if (fl) fl.style.opacity = JUICE.flashT > 0 ? String(0.55 * Math.max(0, JUICE.flashT / Math.max(0.001, JUICE.flashMax))) : '0';
+  var cb = document.getElementById('mf3dCombo');
+  if (cb) {
+    if (typeof viewCombo !== 'undefined' && viewCombo.n >= 3 && fxNow < viewCombo.exp) {
+      var csc = 1 + 0.35 * Math.max(0, 1 - (fxNow - viewCombo.popT) / 0.18);
+      cb.textContent = viewCombo.n + ' コンボ！';
+      cb.style.fontSize = Math.round(25 * csc) + 'px';
+      cb.style.opacity = String(Math.min(1, (viewCombo.exp - fxNow) / 0.4 + 0.3));
+    } else cb.style.opacity = '0';
+  }
+  this.renderer.render(this.scene, this.camera);
+};
 /* ══════════════ PixiJS 描画層（フェーズ2 移行） ══════════════
    状態・物理・セーブ・マルチ通信は従来どおりで、drawBattle() の中身だけを
    PixiJS (WebGL) で描く。lib/pixi_loader.js の読込に失敗した環境では
@@ -1729,7 +2782,7 @@ MfPixi.prototype._finishDraw = function (W, H) {
       mfPixi = new MfPixi(st, pcv);
       window.mfPixi = mfPixi;
       mfPixi.onResize();
-      pcv.style.display = 'block';
+      pcv.style.display = (mfView === '3d' && mf3d) ? 'none' : 'block';
     } catch (e) { mfPixi = null; window.mfPixi = null; }
   }).catch(function () { /* Canvas2D のまま */ });
 })();
@@ -2395,6 +3448,16 @@ function init() {
     else leaveVersus();
   };
   window.addEventListener('resize', function () { if ($('battleScr').classList.contains('show')) fitCanvas(); });
+  var vtb = $('viewToggleBtn');
+  if (vtb) vtb.onclick = function () {
+    initAudio(); sfx('click');
+    mfView = mfView === '3d' ? '2d' : '3d';
+    if (mfView === '3d') mf3dFailed = false;
+    try { localStorage.setItem('pw_view_mofusen', mfView); } catch (e) {}
+    mfApplyView();
+    if (mfView === '3d' && !mf3d) showMsg('3D戦場を読み込み中…', 1200);
+  };
+  mfApplyView();
 }
 /* テスト・検証用フック */
 window.__mofu = {
@@ -2410,6 +3473,7 @@ window.__mofu = {
   NET: NET, hostCreateRoom: hostCreateRoom, guestJoin: guestJoin, handleNetData: handleNetData,
   makeSnapshot: makeSnapshot, applySnapshot: applySnapshot, drainEvents: drainEvents,
   getPixi: function () { return mfPixi; },
+  get3d: function () { return mf3d; }, getView: function () { return mfView; },
   isDone: function () { return battleDone; },
   getBattle: function () { return battle; }, getSave: function () { return save; },
   getUiMode: function () { return uiMode; }
