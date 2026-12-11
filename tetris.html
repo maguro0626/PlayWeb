@@ -514,7 +514,31 @@ let trails = [];      /* 10 ハードドロップ残像 */
 let landFlash = null; /* 07 ハードドロップ着地フラッシュ {cells:[{x,y}], t} */
 let lockedCells = [], squashT = 0; /* 03 設置時のつぶれ対象セルと残り時間 */
 let scoreBump = 0, levelBump = 0;  /* 09/15 HUDの弾み（0..1） */
-const SQUASH_DUR = 0.13;
+const SQUASH_DUR = 0.17;
+/* FX再構築(2026-12-12): trauma方式シェイク（shake=trauma^2で小イベントは囁き・大イベントは跳ねる）、
+   画面フラッシュ、衝撃波リング、横ビーム。状態は1つだけ持ち、Canvas2D/Pixi/Threeの
+   3描画層すべてが同じ状態を描く（2Dでも3Dでも同等に効く）。ルール・判定には触れない。 */
+let fxRings = [], fxBeams = [], fxFlash = null;
+let fxTrauma = 0, fxShakeX = 0, fxShakeY = 0, fxTime = 0;
+let lastActionRotate = false, pendingTSpin = null; /* Tスピンは表示専用判定（スコア不変） */
+const FX_PARTICLE_MAX = 420;
+function addTrauma(a){ fxTrauma = Math.min(1, fxTrauma + a); }
+function fxFlashSet(col, alpha, life){
+  const cur = fxFlash ? fxFlash.alpha * Math.max(0, 1 - fxFlash.t / fxFlash.life) : 0;
+  if(alpha >= cur) fxFlash = { col, alpha, t: 0, life: life || 0.24 };
+}
+function spawnRing(x, y, rx, ry, col, life, width){
+  fxRings.push({ x, y, rx, ry, col, t: 0, life: life || 0.45, width: width || 4 });
+  if(fxRings.length > 14) fxRings.splice(0, fxRings.length - 14);
+}
+function spawnBeam(y, col, power){
+  fxBeams.push({ y, col, t: 0, life: 0.36, power: power || 1 });
+  if(fxBeams.length > 8) fxBeams.splice(0, fxBeams.length - 8);
+}
+function fxParticle(o){
+  if(particles.length >= FX_PARTICLE_MAX) particles.splice(0, particles.length - FX_PARTICLE_MAX + 1);
+  particles.push(o);
+}
 best = +(localStorage.getItem('tetris_best')||0);
 $('best').textContent = best.toLocaleString();
 
@@ -531,7 +555,7 @@ function spawn(){
   const shape = SHAPES[type].map(r=>r.slice());
   cur = { type, shape, x: Math.floor((COLS - shape[0].length)/2), y: type==='I' ? -1 : 0 };
   if(collides(cur, cur.x, cur.y)){ gameOver(); return; }
-  canHold = true; lockTimer = 0;
+  canHold = true; lockTimer = 0; lastActionRotate = false;
 }
 function collides(p, nx, ny, shape){
   const s = shape || p.shape;
@@ -549,12 +573,12 @@ function rotate(dir){
   const ns = Array.from({length:N}, ()=>Array(N).fill(0));
   for(let r=0;r<N;r++) for(let c=0;c<N;c++) ns[r][c] = dir>0 ? s[N-1-c][r] : s[c][N-1-r];
   for(const [dx,dy] of KICKS){
-    if(!collides(cur, cur.x+dx, cur.y+dy, ns)){ cur.shape = ns; cur.x+=dx; cur.y+=dy; lockTimer = 0; sfx.rot(); return; }
+    if(!collides(cur, cur.x+dx, cur.y+dy, ns)){ cur.shape = ns; cur.x+=dx; cur.y+=dy; lockTimer = 0; lastActionRotate = true; sfx.rot(); return; }
   }
 }
 function move(dx){
   if(!cur) return;
-  if(!collides(cur, cur.x+dx, cur.y)){ cur.x+=dx; lockTimer = 0; sfx.move(); }
+  if(!collides(cur, cur.x+dx, cur.y)){ cur.x+=dx; lockTimer = 0; lastActionRotate = false; sfx.move(); }
 }
 function ghostY(){
   let y = cur.y;
@@ -571,7 +595,7 @@ function hardDrop(){
     const s = cur.shape;
     for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++){
       if(!s[r][c]) continue;
-      trails.push({ x: cur.x+c, y0: cur.y+r, y1: gy+r, type: cur.type, t: 0, life: 0.16 });
+      trails.push({ x: cur.x+c, y0: cur.y+r, y1: gy+r, type: cur.type, t: 0, life: 0.24 });
     }
     if(trails.length > 40) trails.splice(0, trails.length - 40);
   }
@@ -581,22 +605,33 @@ function hardDrop(){
     for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++)
       if(s[r][c] && gy+r>=0) landCells.push({x: cur.x+c, y: gy+r});
   }
-  cur.y = gy; shake = Math.min(7, 3 + dist * 0.18);
+  cur.y = gy; lastActionRotate = false;
+  addTrauma(Math.min(0.55, 0.20 + dist * 0.024)); /* 落下距離で重さが変わる */
   sfx.drop(); lockPiece();
   if(state !== 'over' && landCells.length){
-    landFlash = { cells: landCells, t: 0.14 };
-    /* 列ごとに一番下のセルだけを「足元」として土煙を出す */
+    landFlash = { cells: landCells, t: 0.20 };
+    /* 列ごとに一番下のセルだけを「足元」として土煙＋火花を横へ噴く */
     const footByCol = {};
     landCells.forEach(cell=>{ if(!footByCol[cell.x] || cell.y > footByCol[cell.x].y) footByCol[cell.x] = cell; });
-    Object.values(footByCol).forEach(cell=>{
-      for(let i=0;i<2;i++){
-        particles.push({ x: cell.x*CELL+15, y: (cell.y+1)*CELL-3, vx: (i? 1:-1)*(50+Math.random()*70), vy: -Math.random()*36-8, g: 130, life: 0.3, t: 0, col: 'rgba(203,213,235,0.9)', size: 2+Math.random()*2.2, dust: true });
+    const feet = Object.values(footByCol);
+    feet.forEach(cell=>{
+      for(let i=0;i<6;i++){
+        const dir = i % 2 ? 1 : -1, spark = i >= 4;
+        fxParticle({ x: cell.x*CELL+15, y: (cell.y+1)*CELL-3,
+          vx: dir*(70+Math.random()*(spark?230:150)), vy: -Math.random()*(spark?150:80)-8,
+          g: spark?620:260, drag: spark?1.2:2.2, life: 0.34+Math.random()*0.22, t: 0,
+          col: spark ? '#ffffff' : 'rgba(203,213,235,0.9)', size: spark?1.8:2.4+Math.random()*2.6,
+          shape: spark?'spark':'glow', rot: Math.random()*6.28, vr: 0, z: 0.55+Math.random()*0.9, vz: Math.random()*1.4, dust: true });
       }
     });
+    const cx = feet.reduce((a,c)=>a+c.x,0)/feet.length*CELL+15;
+    const by = Math.max(...feet.map(c=>c.y));
+    spawnRing(cx, (by+1)*CELL-2, 70+dist*5, 16, '#e2e8f0', 0.40, 3.5); /* 着地衝撃波 */
+    if(dist >= 8) fxFlashSet('#ffffff', 0.10, 0.16);
     trimParticles();
   }
 }
-function trimParticles(){ if(particles.length > 150) particles.splice(0, particles.length - 150); }
+function trimParticles(){ if(particles.length > FX_PARTICLE_MAX) particles.splice(0, particles.length - FX_PARTICLE_MAX); }
 function holdSwap(){
   if(!cur || !canHold) return;
   const t = cur.type;
@@ -606,6 +641,18 @@ function holdSwap(){
 }
 function lockPiece(){
   const s = cur.shape;
+  /* Tスピン表示判定（最後の操作が回転＋T中心の4隅中3つ以上が埋まり）。
+     スコア・ライン・おじゃま等のルールには一切影響しない演出専用。 */
+  pendingTSpin = null;
+  if(cur.type === 'T' && lastActionRotate){
+    const cx = cur.x+1, cy = cur.y+1;
+    let corners = 0;
+    for(const [ox,oy] of [[-1,-1],[1,-1],[-1,1],[1,1]]){
+      const x = cx+ox, y = cy+oy;
+      if(x < 0 || x >= COLS || y >= ROWS || (y >= 0 && grid[y][x])) corners++;
+    }
+    if(corners >= 3) pendingTSpin = { x: cx*CELL+15, y: cy*CELL+15 };
+  }
   lockedCells = [];
   for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++){
     if(!s[r][c]) continue;
@@ -624,9 +671,14 @@ function lockPiece(){
     state = 'clearing'; flashRows = full;
     /* 01 ヒットストップ：テトリス=70ms / トリプル=40ms だけ白フラッシュで静止。
        t が負の間は消去アニメを進めない。操作ピースが無い局面なので入力応答に影響しない */
-    clearAnim = { rows: full, t: full.length===4 ? -0.07 : full.length===3 ? -0.04 : 0 };
+    clearAnim = { rows: full, t: (full.length===4 || pendingTSpin) ? -0.07 : full.length===3 ? -0.04 : 0 };
     spawnParticles(full);
   } else {
+    if(pendingTSpin){ /* ライン無しTスピンも紫の衝撃波で知らせる */
+      pops.push({ x: pendingTSpin.x, y: pendingTSpin.y - 24, text: 'T-SPIN!', t: 0, life: 0.9, size: 24, col: '#c4b5fd' });
+      spawnRing(pendingTSpin.x, pendingTSpin.y, 110, 72, '#a78bfa', 0.5, 5);
+      fxFlashSet('#a78bfa', 0.16, 0.22); addTrauma(0.30); pendingTSpin = null;
+    }
     combo = -1;
     if(vsActive){
       /* おじゃまはピース固定のタイミングでまとめて反映（めり込み事故防止） */
@@ -638,6 +690,7 @@ function lockPiece(){
   }
 }
 function finishClear(){
+  const tspin = pendingTSpin; pendingTSpin = null;
   const full = clearAnim.rows;
   const midRow = full.reduce((a,b)=>a+b,0) / full.length; /* ポップ表示位置（消去前） */
   full.sort((a,b)=>a-b).forEach(r=>{ grid.splice(r,1); grid.unshift(Array(COLS).fill(null)); });
@@ -649,25 +702,54 @@ function finishClear(){
   score += pts;
   lines += n;
   /* 05 スコアポップ：消えたラインの真ん中から得点が跳ねる */
-  pops.push({ x: COLS*CELL/2, y: midRow*CELL, text: '+'+pts.toLocaleString(), t: 0, life: 0.85, size: n===4 ? 30 : 21, col: n===4 ? '#fde68a' : '#e0f2fe' });
+  pops.push({ x: COLS*CELL/2, y: midRow*CELL, text: '+'+pts.toLocaleString(), t: 0, life: 0.9, size: n===4 ? 34 : tspin ? 30 : 23, col: n===4 ? '#fde68a' : tspin ? '#c4b5fd' : '#e0f2fe' });
+  if(tspin) pops.push({ x: tspin.x, y: Math.max(34, tspin.y - 46), text: 'T-SPIN'+(n>=2?' DOUBLE!':'!'), t: 0, life: 1.0, size: 27, col: '#c4b5fd' });
   /* 06 コンボポップ：連続消去はスコアポップの少し上に大きく */
-  if(combo>=1) pops.push({ x: COLS*CELL/2, y: midRow*CELL - 34, text: (combo+1)+' COMBO!', t: 0, life: 0.9, size: 19 + Math.min(8, combo*2), col: '#f0abfc' });
+  if(combo>=1) pops.push({ x: COLS*CELL/2, y: midRow*CELL - 38, text: (combo+1)+' COMBO!', t: 0, life: 0.95, size: 21 + Math.min(12, combo*3), col: '#f0abfc' });
+  /* コンボ第二波: 消去が終わる瞬間にもう一度弾ける（連鎖が伸びるほど派手に） */
+  if(combo>=1){
+    const cols = ['#f0abfc','#ffffff','#67e8f9','#fde68a'];
+    for(let i=0;i<16+combo*10;i++){
+      const a = Math.random()*Math.PI*2, sp = 130+Math.random()*(190+combo*45);
+      fxParticle({ x: COLS*CELL/2, y: midRow*CELL+15, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp-120,
+        g: 780, drag: 1.5, life: 0.5+Math.random()*0.4, t: 0, col: cols[i%4],
+        size: 2.4+Math.random()*3.6, shape: i%4===0?'spark':(i%4===1?'glow':'shard'),
+        rot: Math.random()*6.28, vr: (Math.random()-0.5)*16, z: 0.55+Math.random()*0.9, vz: Math.random()*1.6 });
+    }
+    spawnRing(COLS*CELL/2, midRow*CELL+15, 120+combo*18, 52+combo*8, '#f0abfc', 0.5, 4.5);
+  }
   if(pops.length > 6) pops.splice(0, pops.length - 6);
   /* 09 スコア吸い込み：得点の粒が SCORE 表示へ飛ぶ（到達で表示が弾む） */
   spawnScoreFlies(pts, midRow);
   /* 02 テトリス消去は小シェイクで重さを足す */
-  if(n===4) shake = Math.max(shake, 6);
+  if(n===4) addTrauma(0.30);
   const newLevel = Math.floor(lines/10)+1;
   if(newLevel>level){
     level = newLevel; sfx.level(); showMsg('LEVEL '+level);
     /* 15 レベルアップ：金色バースト＋LEVEL表示の弾み */
     levelBump = 1;
-    for(let i=0;i<16;i++) particles.push({ x: COLS*CELL/2 + (Math.random()-0.5)*120, y: ROWS*CELL*0.42, vx: (Math.random()-0.5)*160, vy: -Math.random()*240-60, g: 520, life: 0.5+Math.random()*0.25, t: 0, col: '#fbbf24', size: 2.5+Math.random()*3 });
+    /* レベルアップ: 両サイド紙吹雪キャノン＋中央バースト＋金フラッシュ */
+    const cols = ['#fbbf24','#ffffff','#67e8f9','#f0abfc','#4ade80'];
+    for(let i=0;i<110;i++){
+      const side = i % 3; /* 0=左砲 1=右砲 2=中央 */
+      const ox = side===0 ? 12 : side===1 ? COLS*CELL-12 : COLS*CELL/2;
+      const oy = side===2 ? ROWS*CELL*0.42 : ROWS*CELL-24;
+      fxParticle({ x: ox, y: oy,
+        vx: (side===0?1:side===1?-1:0)*(60+Math.random()*190) + (Math.random()-0.5)*90,
+        vy: -340-Math.random()*380, g: 860, drag: 0.85, life: 0.85+Math.random()*0.55, t: 0,
+        col: cols[i%5], size: 2.6+Math.random()*3.8,
+        shape: i%5===0?'spark':(i%5===1?'glow':'shard'),
+        rot: Math.random()*6.28, vr: (Math.random()-0.5)*18, z: 0.55+Math.random()*1.1, vz: Math.random()*1.8 });
+    }
+    spawnRing(COLS*CELL/2, ROWS*CELL*0.42, 155, 95, '#fbbf24', 0.62, 5);
+    spawnRing(COLS*CELL/2, ROWS*CELL*0.42, 105, 62, '#ffffff', 0.5, 3);
+    fxFlashSet('#fbbf24', 0.26, 0.30); addTrauma(0.38);
     trimParticles();
   }
+  else if(tspin){ sfx.tetris(); showMsg('T-SPIN!'); }
   else if(n===4){ sfx.tetris(); showMsg(b2b && pts>SCORE_TABLE[4]*level ? 'B2B TETRIS!' : 'TETRIS!'); }
   else { sfx.clear(n); if(n===3) showMsg('TRIPLE'); else if(n===2) showMsg('DOUBLE'); }
-  if(combo>=2) showMsg(combo+' COMBO');
+  if(combo>=2 && !tspin) showMsg(combo+' COMBO');
   clearAnim = null; flashRows = [];
   state = 'playing';
   if(vsActive){
@@ -680,14 +762,35 @@ function finishClear(){
   spawn(); drawSide(); updateStats();
 }
 function spawnParticles(rows){
+  /* 消去の再構築: セル色のかけら(shard)+白い火花(spark)+発光(glow)の3層に、
+     行ビームと衝撃波リング、フラッシュ、traumaを同フレームで重ねる。
+     強さは消去数・コンボ・Tスピンで段階的に上がる（何が起きたか一瞬で分かる）。 */
+  const n = rows.length, chain = Math.max(0, combo+1);
+  const power = 1 + (n-1)*0.38 + Math.min(4, chain)*0.17 + (pendingTSpin ? 0.55 : 0);
   rows.forEach(r=>{
+    spawnBeam(r*CELL+15, n===4 ? '#fde68a' : pendingTSpin ? '#c4b5fd' : '#ffffff', power);
     for(let c=0;c<COLS;c++){
-      const col = COLORS[grid[r][c]] || '#fff';
-      for(let i=0;i<3;i++){
-        particles.push({ x:c*CELL+15, y:r*CELL+15, vx:(Math.random()-0.5)*260, vy:-Math.random()*300-40, g:900, life:0.55+Math.random()*0.3, t:0, col, size:2.5+Math.random()*3.5 });
+      const col = COLORS[grid[r][c]] || '#ffffff';
+      for(let i=0;i<4;i++){
+        const shape = i===0 ? 'spark' : i===3 ? 'glow' : 'shard';
+        fxParticle({ x:c*CELL+15, y:r*CELL+15,
+          vx:(Math.random()-0.5)*430*power + (c-4.5)*42*power, /* 中心から外へ弾ける */
+          vy:-Math.random()*430*power-70, g:1150, drag:1.35,
+          life:0.52+Math.random()*0.46, t:0,
+          col: i===1 ? '#ffffff' : (i===2 && c%3===0) ? '#232046' : col, /* 暗色は少量だけ混ぜる */
+          size: shape==='spark' ? 2 : shape==='glow' ? 2.4+Math.random()*2.1 : 3+Math.random()*3.6,
+          shape, rot: Math.random()*6.28, vr:(Math.random()-0.5)*20,
+          z:0.55+Math.random()*1.0, vz:Math.random()*2.0 });
       }
     }
   });
+  const midY = rows.reduce((a,b)=>a+b,0)/rows.length*CELL+15;
+  spawnRing(COLS*CELL/2, midY, 168, 58, n===4 ? '#fde68a' : '#bae6fd', 0.50, 5);
+  if(n >= 3) spawnRing(COLS*CELL/2, midY, 122, 40, '#ffffff', 0.42, 2.6);
+  if(pendingTSpin) spawnRing(pendingTSpin.x, pendingTSpin.y, 125, 84, '#a78bfa', 0.55, 5.5);
+  fxFlashSet(n===4 ? '#fde68a' : pendingTSpin ? '#a78bfa' : '#ffffff',
+             Math.min(0.34, 0.10 + n*0.045 + chain*0.02), 0.24);
+  addTrauma(Math.min(0.88, 0.16 + n*0.14 + chain*0.05 + (pendingTSpin ? 0.22 : 0)));
   trimParticles();
 }
 /* 09 SCORE表示の位置を canvas 論理座標へ換算（盤外なら画面外座標のまま飛ばす） */
@@ -734,6 +837,7 @@ function startGame(){
   score = 0; lines = 0; level = 1; combo = -1; b2b = false;
   particles = []; flashRows = []; clearAnim = null;
   pops = []; flies = []; trails = []; landFlash = null; lockedCells = []; squashT = 0; scoreBump = 0; levelBump = 0;
+  fxRings = []; fxBeams = []; fxFlash = null; fxTrauma = 0; fxShakeX = fxShakeY = 0; pendingTSpin = null; lastActionRotate = false;
   $('score').style.transform = ''; $('level').style.transform = '';
   refill(); spawn();
   state = 'playing';
@@ -767,13 +871,76 @@ function hexRgb(h){ return [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16)
 function lighten(h,amt){ const [r,g,b]=hexRgb(h); return `rgb(${Math.min(255,r+amt)},${Math.min(255,g+amt)},${Math.min(255,b+amt)})`; }
 function darken(h,amt){ const [r,g,b]=hexRgb(h); return `rgb(${Math.max(0,r-amt)},${Math.max(0,g-amt)},${Math.max(0,b-amt)})`; }
 
+/* FX共通描画（Canvas2D用。Pixi/3Dオーバーレイも同じ状態・同じ見え方で描く） */
+function drawFxLayer(ctx, skipParticles){
+  /* 横ビーム: 中心から左右へ伸びる光の帯＋白い芯 */
+  fxBeams.forEach(b=>{
+    const k = b.t / b.life, e = 1 - Math.pow(1-k, 3);
+    const w = COLS*CELL * (0.18 + 0.82*e), x = (COLS*CELL - w)/2;
+    const a = Math.min(0.85, (1-k) * 0.62 * b.power);
+    const grad = ctx.createLinearGradient(x, 0, x+w, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,0)'); grad.addColorStop(0.5, b.col); grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = grad;
+    const h = 13*(1-k) + 3;
+    ctx.fillRect(x, b.y - h/2, w, h);
+    ctx.globalAlpha = a*0.95; ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x, b.y - 1.2, w, 2.4);
+    ctx.restore();
+  });
+  /* 衝撃波リング: easeOutで広がりながら細く消える二重輪 */
+  fxRings.forEach(r=>{
+    const k = r.t / r.life, e = 1 - Math.pow(1-k, 3);
+    const rx = r.rx * (0.22 + 0.95*e), ry = r.ry * (0.22 + 0.95*e);
+    ctx.save();
+    ctx.globalAlpha = (1-k) * 0.9; ctx.strokeStyle = r.col;
+    ctx.lineWidth = Math.max(1, r.width * (1-k) + 0.8);
+    ctx.beginPath(); ctx.ellipse(r.x, r.y, rx, ry, 0, 0, Math.PI*2); ctx.stroke();
+    ctx.globalAlpha = (1-k) * 0.55; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.ellipse(r.x, r.y, rx*0.86, ry*0.86, 0, 0, Math.PI*2); ctx.stroke();
+    ctx.restore();
+  });
+  /* 形状パーティクル: shard=回転するかけら / spark=速度方向の光条 / glow=発光粒 */
+  particles.forEach(p=>{
+    if(skipParticles && p.shape === 'glow') return;
+    const a = Math.max(0, 1 - p.t/p.life);
+    if(a <= 0) return;
+    ctx.save(); ctx.globalAlpha = a;
+    if(p.shape === 'spark'){
+      ctx.strokeStyle = p.col; ctx.lineWidth = p.size; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(p.x - p.vx*0.035, p.y - p.vy*0.035); ctx.lineTo(p.x, p.y); ctx.stroke();
+    } else if(p.shape === 'shard'){
+      ctx.translate(p.x, p.y); ctx.rotate(p.rot || 0); ctx.fillStyle = p.col;
+      ctx.fillRect(-p.size, -p.size*0.55, p.size*2, p.size*1.1);
+      ctx.globalAlpha = a*0.55; ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-p.size, -p.size*0.55, p.size*2, p.size*0.32);
+    } else {
+      ctx.fillStyle = p.col;
+      ctx.globalAlpha = a*0.16; ctx.beginPath(); ctx.arc(p.x, p.y, p.size*1.85, 0, Math.PI*2); ctx.fill();
+      ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI*2); ctx.fill();
+      ctx.globalAlpha = a*0.85; ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size*0.42, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  });
+  /* 画面フラッシュ: 全面＋縁の発光（文字ポップはこの上に描くので読める） */
+  if(fxFlash){
+    const k = fxFlash.t / fxFlash.life, a = fxFlash.alpha * Math.pow(1-k, 2);
+    if(a > 0.003){
+      ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = fxFlash.col;
+      ctx.fillRect(-16, -16, COLS*CELL+32, ROWS*CELL+32);
+      ctx.globalAlpha = Math.min(0.9, a*2.4); ctx.strokeStyle = fxFlash.col; ctx.lineWidth = 7;
+      ctx.strokeRect(3, 3, COLS*CELL-6, ROWS*CELL-6);
+      ctx.restore();
+    }
+  }
+}
 function draw(){
   if(window.ttPixi && ttPixi.st.board){ ttPixi.drawBoard(); return; }
   bctx.setTransform(1,0,0,1,0,0);
   bctx.clearRect(0,0,board.width,board.height);
   bctx.setTransform(boardScale,0,0,boardScale,0,0);
   bctx.save();
-  if(shake>0.2){ bctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake); shake *= 0.86; } else shake = 0;
+  bctx.translate(fxShakeX, fxShakeY); /* trauma方式（更新はloop側で一元化） */
   // グリッド
   bctx.strokeStyle = 'rgba(255,255,255,.05)'; bctx.lineWidth = 1;
   for(let x=1;x<COLS;x++){ bctx.beginPath(); bctx.moveTo(x*CELL+.5,0); bctx.lineTo(x*CELL+.5,ROWS*CELL); bctx.stroke(); }
@@ -793,7 +960,7 @@ function draw(){
       /* 03 つぶれ：セルの底辺を支点に縦へ潰し横へ広げる */
       bctx.save();
       bctx.translate(c*CELL + CELL/2, (r+1)*CELL);
-      bctx.scale(1 + 0.14*sqK, 1 - 0.20*sqK);
+      bctx.scale(1 + 0.20*sqK, 1 - 0.28*sqK);
       bctx.translate(-(c*CELL + CELL/2), -((r+1)*CELL));
       drawBlock(bctx, c*CELL, r*CELL, CELL, COLORS[v], alpha);
       bctx.restore();
@@ -807,11 +974,13 @@ function draw(){
   }
   // 10 ハードドロップ残像（薄い軌跡）
   trails.forEach(tr=>{
-    const a = 0.16 * Math.max(0, 1 - tr.t/tr.life);
+    const a = 0.22 * Math.max(0, 1 - tr.t/tr.life);
     if(a <= 0) return;
-    bctx.save(); bctx.globalAlpha = a; bctx.fillStyle = COLORS[tr.type];
     const yTop = Math.min(tr.y0, tr.y1), yBot = Math.max(tr.y0, tr.y1);
+    bctx.save(); bctx.globalAlpha = a; bctx.fillStyle = COLORS[tr.type];
     roundRectFill(bctx, tr.x*CELL+3, yTop*CELL+3, CELL-6, (yBot-yTop+1)*CELL-6, 5);
+    bctx.globalAlpha = a*0.55; bctx.fillStyle = '#ffffff'; /* 芯の白い光条 */
+    roundRectFill(bctx, tr.x*CELL+11, yTop*CELL+3, CELL-22, (yBot-yTop+1)*CELL-6, 4);
     bctx.restore();
   });
   if(cur && state!=='over'){
@@ -831,13 +1000,15 @@ function draw(){
   }
   // 07 ハードドロップ着地フラッシュ（固定セルの上に白く一瞬光る）
   if(landFlash){
-    const a = 0.5 * Math.max(0, landFlash.t / 0.14);
+    const k = Math.max(0, landFlash.t / 0.20), a = 0.78 * k;
     bctx.save(); bctx.globalAlpha = a; bctx.fillStyle = '#ffffff';
     landFlash.cells.forEach(cell=>{ bctx.fillRect(cell.x*CELL+2, cell.y*CELL+2, CELL-4, CELL-4); });
+    bctx.globalAlpha = a*0.9; bctx.strokeStyle = '#bae6fd'; bctx.lineWidth = 2.5;
+    const ins = 2 - (1-k)*7; /* 輪郭が外へ広がる */
+    landFlash.cells.forEach(cell=>{ bctx.strokeRect(cell.x*CELL+ins, cell.y*CELL+ins, CELL-ins*2, CELL-ins*2); });
     bctx.restore();
   }
-  // パーティクル
-  particles.forEach(p=>{ bctx.save(); bctx.globalAlpha = Math.max(0, 1 - p.t/p.life); bctx.fillStyle = p.col; bctx.beginPath(); bctx.arc(p.x, p.y, p.size, 0, Math.PI*2); bctx.fill(); bctx.restore(); });
+  drawFxLayer(bctx); /* ビーム/リング/形状パーティクル/フラッシュ（ポップより下） */
   // 09 スコア吸い込みの粒（二次ベジェで SCORE 表示へ吸い込まれる）
   flies.forEach(f=>{
     if(f.t < 0) return;
@@ -909,9 +1080,26 @@ function loop(ts){
     clearAnim.t += dt/1000;
     if(clearAnim.t >= 0.28) finishClear();
   }
-  particles = particles.filter(p=>{ p.t += dt/1000; p.x += p.vx*dt/1000; p.y += p.vy*dt/1000; p.vy += p.g*dt/1000; return p.t < p.life; });
+  particles = particles.filter(p=>{
+    const sdt = dt/1000; p.t += sdt;
+    const dr = Math.exp(-(p.drag||0)*sdt); p.vx *= dr; p.vy *= dr;
+    p.x += p.vx*sdt; p.y += p.vy*sdt; p.vy += p.g*sdt;
+    p.rot = (p.rot||0) + (p.vr||0)*sdt;
+    if(p.z !== undefined){ p.z += (p.vz||0)*sdt; p.vz = (p.vz||0) - 2.2*sdt; }
+    return p.t < p.life;
+  });
   /* 演出層の時計（ルール側のタイマーとは独立。ポーズ/切断中も見た目だけ進む） */
   const jdt = dt/1000;
+  /* traumaシェイク: 減衰は実時間、振幅はtrauma^2（小=ほぼ無し/大=跳ねる） */
+  fxTime += jdt;
+  fxTrauma = Math.max(0, fxTrauma - 1.9*jdt);
+  const fxShake = fxTrauma * fxTrauma;
+  fxShakeX = fxShake * 13 * (Math.sin(fxTime*89) + 0.55*Math.sin(fxTime*137+1.7)) / 1.55;
+  fxShakeY = fxShake * 10 * (Math.sin(fxTime*103+0.6) + 0.55*Math.sin(fxTime*149)) / 1.55;
+  shake = fxShake * 13;
+  fxRings = fxRings.filter(r=>{ r.t += jdt; return r.t < r.life; });
+  fxBeams = fxBeams.filter(b=>{ b.t += jdt; return b.t < b.life; });
+  if(fxFlash){ fxFlash.t += jdt; if(fxFlash.t >= fxFlash.life) fxFlash = null; }
   if(squashT > 0) squashT = Math.max(0, squashT - jdt);
   if(landFlash){ landFlash.t -= jdt; if(landFlash.t <= 0) landFlash = null; }
   trails = trails.filter(tr=>{ tr.t += jdt; return tr.t < tr.life; });
@@ -1094,7 +1282,7 @@ function applyPendingGarbage(){
   }
   grid.splice(0, n);
   makeGarbageRows(n).forEach(row => grid.push(row));
-  shake = Math.min(8, 3 + n);
+  addTrauma(Math.min(0.8, 0.3 + n * 0.09));
   beep(80, 0.16, 'sawtooth', 0.07, -30);
   return false;
 }
@@ -1522,7 +1710,7 @@ function TtPixi(){
          透明ピクセルが黒く合成されてしまうため（実測で確認済み）。 */
       try{ cv.getContext('webgl', { alpha: true, antialias: !PW.isSoftwareGL(), stencil: true, depth: true, powerPreference: 'high-performance' }); }catch(e){}
     }
-    const st = PW.createStage(cv, { background: d.bg != null ? d.bg : 0x000000, maxDpr: 2, force: !!window.__ttForcePixi });
+    const st = PW.createStage(cv, { background: d.bg != null ? d.bg : 0x000000, maxDpr: 1.75, force: !!window.__ttForcePixi });
     if(!st){ cv.remove(); continue; }
     if(d.bg == null){ try{ st.app.renderer.backgroundAlpha = 0; }catch(e){} }
     st.resize(d.lw, d.lh);
@@ -1586,8 +1774,7 @@ TtPixi.prototype.drawBoard = function(){
   const stage = this.st.board, root = stage.root;
   const g = this.boardGridG, fx = this.boardFxG;
   g.clear(); fx.clear();
-  root.position.set(0, 0);
-  if(shake > 0.2){ root.position.set((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake); shake *= 0.86; } else shake = 0;
+  root.position.set(fxShakeX, fxShakeY);
   /* グリッド */
   g.lineStyle(1, 0xffffff, 0.05);
   for(let x = 1; x < COLS; x++){ g.moveTo(x * CELL + 0.5, 0); g.lineTo(x * CELL + 0.5, ROWS * CELL); }
@@ -1609,7 +1796,7 @@ TtPixi.prototype.drawBoard = function(){
     if(sqSet && sqSet.has(c + ',' + r)){
       sp.anchor.set(0.5, 1);
       sp.position.set(c * CELL + CELL / 2, (r + 1) * CELL);
-      sp.width = CELL * (1 + 0.14 * sqK); sp.height = CELL * (1 - 0.20 * sqK);
+      sp.width = CELL * (1 + 0.20 * sqK); sp.height = CELL * (1 - 0.28 * sqK);
     } else {
       sp.anchor.set(0, 0);
       sp.position.set(c * CELL, r * CELL);
@@ -1623,11 +1810,14 @@ TtPixi.prototype.drawBoard = function(){
   for(let i = bi; i < this.boardSprites.length; i++) this.boardSprites[i].visible = false;
   /* 10 ハードドロップ残像 */
   trails.forEach(tr => {
-    const a = 0.16 * Math.max(0, 1 - tr.t / tr.life);
+    const a = 0.22 * Math.max(0, 1 - tr.t / tr.life);
     if(a <= 0) return;
     const yTop = Math.min(tr.y0, tr.y1), yBot = Math.max(tr.y0, tr.y1);
     fx.beginFill(PW.int(COLORS[tr.type]), a);
     fx.drawRoundedRect(tr.x * CELL + 3, yTop * CELL + 3, CELL - 6, (yBot - yTop + 1) * CELL - 6, 5);
+    fx.endFill();
+    fx.beginFill(0xffffff, a * 0.55);
+    fx.drawRoundedRect(tr.x * CELL + 11, yTop * CELL + 3, CELL - 22, (yBot - yTop + 1) * CELL - 6, 4);
     fx.endFill();
   });
   let ci = 0;
@@ -1659,18 +1849,61 @@ TtPixi.prototype.drawBoard = function(){
   for(let i = ci; i < this.curSprites.length; i++) this.curSprites[i].visible = false;
   /* 07 ハードドロップ着地フラッシュ */
   if(landFlash){
-    const a = 0.5 * Math.max(0, landFlash.t / 0.14);
+    const k = Math.max(0, landFlash.t / 0.20), a = 0.78 * k;
     fx.beginFill(0xffffff, a);
     landFlash.cells.forEach(cell => { fx.drawRect(cell.x * CELL + 2, cell.y * CELL + 2, CELL - 4, CELL - 4); });
     fx.endFill();
+    const ins = 2 - (1 - k) * 7;
+    fx.lineStyle(2.5, 0xbae6fd, a * 0.9);
+    landFlash.cells.forEach(cell => { fx.drawRect(cell.x * CELL + ins, cell.y * CELL + ins, CELL - ins * 2, CELL - ins * 2); });
+    fx.lineStyle(0);
   }
-  /* パーティクル */
+  /* FX再構築: ビーム/リング/形状パーティクル/フラッシュ（Canvas2Dと同状態・同見え方） */
+  fxBeams.forEach(b => {
+    const k = b.t / b.life, e = 1 - Math.pow(1 - k, 3);
+    const w = COLS * CELL * (0.18 + 0.82 * e), x = (COLS * CELL - w) / 2;
+    const a = Math.min(0.85, (1 - k) * 0.62 * b.power), h = 13 * (1 - k) + 3;
+    fx.beginFill(PW.int(b.col), a * 0.45); fx.drawRect(x, b.y - h / 2, w, h); fx.endFill();
+    fx.beginFill(PW.int(b.col), a); fx.drawRect(x + w * 0.22, b.y - h / 2, w * 0.56, h); fx.endFill();
+    fx.beginFill(0xffffff, a * 0.95); fx.drawRect(x, b.y - 1.2, w, 2.4); fx.endFill();
+  });
+  fxRings.forEach(r => {
+    const k = r.t / r.life, e = 1 - Math.pow(1 - k, 3);
+    const rx = r.rx * (0.22 + 0.95 * e), ry = r.ry * (0.22 + 0.95 * e);
+    fx.lineStyle(Math.max(1, r.width * (1 - k) + 0.8), PW.int(r.col), (1 - k) * 0.9);
+    fx.drawEllipse(r.x, r.y, rx, ry);
+    fx.lineStyle(1.4, 0xffffff, (1 - k) * 0.55);
+    fx.drawEllipse(r.x, r.y, rx * 0.86, ry * 0.86);
+    fx.lineStyle(0);
+  });
   particles.forEach(p => {
     const cc = PW.color(p.col);
-    fx.beginFill(cc.c, Math.max(0, 1 - p.t / p.life) * cc.a);
-    fx.drawCircle(p.x, p.y, p.size);
-    fx.endFill();
+    const a = Math.max(0, 1 - p.t / p.life) * cc.a;
+    if(a <= 0) return;
+    if(p.shape === 'spark'){
+      fx.lineStyle(p.size, cc.c, a);
+      fx.moveTo(p.x - p.vx * 0.035, p.y - p.vy * 0.035); fx.lineTo(p.x, p.y);
+      fx.lineStyle(0);
+    } else if(p.shape === 'shard'){
+      const co = Math.cos(p.rot || 0), si = Math.sin(p.rot || 0), w2 = p.size, h2 = p.size * 0.55;
+      const pts = [];
+      for(const [ox, oy] of [[-w2,-h2],[w2,-h2],[w2,h2],[-w2,h2]]) pts.push(p.x + ox*co - oy*si, p.y + ox*si + oy*co);
+      fx.beginFill(cc.c, a); fx.drawPolygon(pts); fx.endFill();
+    } else {
+      fx.beginFill(cc.c, a * 0.16); fx.drawCircle(p.x, p.y, p.size * 1.85); fx.endFill();
+      fx.beginFill(cc.c, a); fx.drawCircle(p.x, p.y, p.size); fx.endFill();
+      fx.beginFill(0xffffff, a * 0.55); fx.drawCircle(p.x, p.y, p.size * 0.42); fx.endFill();
+    }
   });
+  if(fxFlash){
+    const k = fxFlash.t / fxFlash.life, a = fxFlash.alpha * Math.pow(1 - k, 2);
+    if(a > 0.003){
+      fx.beginFill(PW.int(fxFlash.col), a);
+      fx.drawRect(-16, -16, COLS * CELL + 32, ROWS * CELL + 32); fx.endFill();
+      fx.lineStyle(7, PW.int(fxFlash.col), Math.min(0.9, a * 2.4));
+      fx.drawRect(3, 3, COLS * CELL - 6, ROWS * CELL - 6); fx.lineStyle(0);
+    }
+  }
   /* 09 スコア吸い込みの粒 */
   flies.forEach(f => {
     if(f.t < 0) return;
@@ -2072,8 +2305,15 @@ requestAnimationFrame(loop);
     pGeo = new THREE.BufferGeometry();
     pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
     pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+    var glowCv = document.createElement('canvas'); glowCv.width = glowCv.height = 64;
+    var gg = glowCv.getContext('2d');
+    var grd = gg.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grd.addColorStop(0, 'rgba(255,255,255,1)'); grd.addColorStop(0.35, 'rgba(255,255,255,0.55)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    gg.fillStyle = grd; gg.fillRect(0, 0, 64, 64);
     var pts = new THREE.Points(pGeo, new THREE.PointsMaterial({
-      size: 0.2, vertexColors: true, transparent: true, opacity: 0.95,
+      size: 0.44, map: new THREE.CanvasTexture(glowCv), vertexColors: true,
+      transparent: true, opacity: 0.95,
       depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true
     }));
     pts.frustumCulled = false;
@@ -2118,7 +2358,7 @@ requestAnimationFrame(loop);
   function tt3Burst(cx, cy, cz, hex, n, speed, up){
     tmpColor.set(hex).convertSRGBToLinear();
     for(var i = 0; i < n; i++){
-      if(ownParticles.length >= 420) ownParticles.shift();
+      if(ownParticles.length >= 520) ownParticles.shift();
       ownParticles.push({
         x: cx, y: cy, z: cz,
         vx: (Math.random() - 0.5) * speed * 2,
@@ -2153,17 +2393,16 @@ requestAnimationFrame(loop);
       clearAnim.rows.forEach(function(r){
         for(var c = 0; c < COLS; c++){
           var v = grid && grid[r] && grid[r][c];
-          tt3Burst(cellX(c), cellY(r), 0.55, COLORS[v] || '#ffffff', 3, 2.6, 3.4);
+          tt3Burst(cellX(c), cellY(r), 0.75, COLORS[v] || '#ffffff', 7, 3.8, 4.8);
         }
       });
-      if(clearAnim.rows.length === 4) shakeAmp = Math.max(shakeAmp, 0.16);
+      /* シェイクは共通trauma（fxShakeX/Y）をカメラへ写す */
     }
     prevClear = clearAnim;
     if(landFlash && landFlash !== prevLand){
       landFlash.cells.forEach(function(cell){
-        tt3Burst(cellX(cell.x), cellY(cell.y) - 0.45, 0.6, '#cbd5eb', 2, 1.9, 0.9);
+        tt3Burst(cellX(cell.x), cellY(cell.y) - 0.45, 0.6, '#cbd5eb', 4, 2.6, 1.4);
       });
-      shakeAmp = Math.max(shakeAmp, 0.07);
     }
     prevLand = landFlash;
 
@@ -2179,7 +2418,7 @@ requestAnimationFrame(loop);
         if(r < topRow) topRow = r;
         var sx = 1, sy = 1, yOff = 0;
         if(sqSet && sqSet.has(c + ',' + r)){
-          sx = 1 + 0.14 * sqK; sy = 1 - 0.2 * sqK; yOff = -(1 - sy) / 2;
+          sx = 1 + 0.20 * sqK; sy = 1 - 0.28 * sqK; yOff = -(1 - sy) / 2;
         }
         tmpColor.copy(colOf(v));
         if(clearSet && clearSet.has(r)){
@@ -2290,7 +2529,7 @@ requestAnimationFrame(loop);
       var fade = Math.max(0, 1 - p.t / p.life);
       pPos[pi * 3] = p.x / CELL - COLS / 2;
       pPos[pi * 3 + 1] = ROWS / 2 - p.y / CELL;
-      pPos[pi * 3 + 2] = 0.85;
+      pPos[pi * 3 + 2] = (p.z !== undefined ? p.z : 0.85);
       pCol[pi * 3] = tmpColor.r * fade; pCol[pi * 3 + 1] = tmpColor.g * fade; pCol[pi * 3 + 2] = tmpColor.b * fade;
       pi++;
     });
@@ -2301,9 +2540,8 @@ requestAnimationFrame(loop);
     dustPts.rotation.z = Math.sin(now * 0.05) * 0.01;
 
     /* カメラ: 緩やかな揺れ＋着地/消去のシェイク（盤面の読み取りを邪魔しない範囲） */
-    shakeAmp *= Math.pow(0.0015, dt);
-    if(shakeAmp < 0.001) shakeAmp = 0;
-    var shX = (Math.random() - 0.5) * shakeAmp, shY = (Math.random() - 0.5) * shakeAmp;
+    var shX = fxShakeX * 0.034, shY = -fxShakeY * 0.034; /* 共通traumaをカメラへ */
+    if(fxFlash) frameMat.emissiveIntensity += fxFlash.alpha * 3.2 * Math.max(0, 1 - fxFlash.t / fxFlash.life);
     camera.position.set(Math.sin(now * 0.3) * 0.28 + shX, 2.4 + Math.sin(now * 0.23) * 0.16 + shY, 30);
     camera.lookAt(0, -0.25, 0);
     renderer.render(scene, camera);
@@ -2318,6 +2556,7 @@ requestAnimationFrame(loop);
     fxCtx.clearRect(0, 0, w, h);
     var k = w / (COLS * CELL);
     fxCtx.setTransform(k, 0, 0, k, 0, 0);
+    drawFxLayer(fxCtx, true); /* ビーム/リング/フラッシュ＋かけら/火花（発光粒は3D Points側） */
     flies.forEach(function(f){
       if(f.t < 0) return;
       var t = Math.min(1, f.t / f.dur), e = t * t * (3 - 2 * t);

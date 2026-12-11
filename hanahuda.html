@@ -317,6 +317,12 @@
   /* 09: 到着で取り札エリアが弾む */
   @keyframes caps-bump-kf{0%{transform:scale(1)}40%{transform:scale(1.045)}100%{transform:scale(1)}}
   .caps-bump{animation:caps-bump-kf .32s cubic-bezier(.34,1.56,.64,1)}
+  /* ── FX2 (2026-12-12 effect rebuild): pooled canvas particles ── */
+  #fx2-canvas{position:fixed; inset:0; pointer-events:none; z-index:148}
+  .fx2-pop{position:fixed; pointer-events:none; z-index:149; transform:translate(-50%,-50%);
+    font-weight:900; letter-spacing:.1em; white-space:nowrap; font-family:var(--serif,inherit);
+    text-shadow:0 3px 14px rgba(0,0,0,.85), 0 0 26px rgba(240,201,79,.55)}
+
 
   /* ── Overlays (start / help / result) ── */
   .overlay{
@@ -1416,7 +1422,7 @@ function renderCpuHand(){
 function renderField(){
   const el=document.getElementById('field-cards');
   el.innerHTML='';
-  const landId=lastPlacedId; lastPlacedId=null;
+  const landId=lastPlacedId; lastPlacedId=null; let landEl=null;
   field.forEach((card,idx)=>{
     const slot=document.createElement('div');
     slot.className='field-slot';
@@ -1431,9 +1437,17 @@ function renderField(){
     }else if(phase==='p-hand'&&selCard&&card.m===selCard.m){
       cd.classList.add('matchable');
     }
+    if(card.id===landId)landEl=cd;
     slot.appendChild(cd);
     el.appendChild(slot);
   });
+  if(landId){ /* FX2: 場に置いた札の着地リング＋花びら（3Dは投影座標・着地トゥイーンに合わせ遅延） */
+    const lid=landId, lel=landEl;
+    setTimeout(()=>{ try{
+      if(document.body.classList.contains('pw3d')&&window.__pw3dProject){ const pt=window.__pw3dProject(lid); if(pt)FX2.event('place',pt.x,pt.y,'player'); }
+      else if(lel&&lel.isConnected){ const r=lel.getBoundingClientRect(); if(r.width)FX2.event('place',r.left+r.width/2,r.top+r.height/2,'player'); }
+    }catch(e){} }, document.body.classList.contains('pw3d')?250:60);
+  }
   /* 場の札が表示領域に収まりきらない時は「まだ下にある」印を出す */
   const wrap=document.getElementById('field-wrap');
   if(wrap){
@@ -1622,6 +1636,10 @@ function showDrawn(card){
   const area=document.getElementById('drawn-area');
   document.getElementById('drawn-card').innerHTML=svgCard(card,'card-drawn-anim');
   area.classList.remove('hidden');
+  setTimeout(()=>{ try{ /* FX2: めくり札の金粉 */
+    if(document.body.classList.contains('pw3d')&&window.__pw3dProject){ const pt=window.__pw3dProject(card.id); if(pt)FX2.event('drawn',pt.x,pt.y,'player'); }
+    else { const r=area.getBoundingClientRect(); if(r.width)FX2.event('drawn',r.left+r.width/2,r.top+r.height/2,'player'); }
+  }catch(e){} },120);
 }
 function hideDrawn(){ drawnCardId=null; document.getElementById('drawn-area').classList.add('hidden'); }
 
@@ -1736,7 +1754,7 @@ async function resolveCpuKoi(list,total){
     await sleep(1300);
     endRound('cpu',total*mul);return true;
   }
-  koiCPU++;showToast('CPU こいこい！');sfx.koi();await sleep(950);
+  koiCPU++;showToast('CPU こいこい！');sfx.koi();FX2.event('koi',0,0,'cpu');await sleep(950);
   return false;
 }
 
@@ -1752,7 +1770,7 @@ async function guestKoiDecision(dec){
     await sleep(1300);
     endRound('cpu',total*mul);return;
   }
-  koiCPU++;showToast('こいこい！');sfx.koi();await sleep(950);
+  koiCPU++;showToast('こいこい！');sfx.koi();FX2.event('koi',0,0,'cpu');await sleep(950);
   await nextTurn('cpu');
 }
 
@@ -1762,7 +1780,7 @@ function playerDecision(dec){
     NET.actSent=true;NET.awaiting=null;
     netSendTo(NET.conn,{t:'act',koikoi:dec==='koi'});
     hideDecision();phase='cpu';
-    if(dec==='agari')showToast('あがり！');
+    if(dec==='agari'){showToast('あがり！');FX2.event('agari',0,0,'player');}else FX2.event('koi',0,0,'player');
     setStat('相手に伝えました…');
     return;
   }
@@ -1775,7 +1793,7 @@ function playerDecision(dec){
     showToast(koiCPU>0?`あがり！ ${total}×2＝${total*mul}点！`:`あがり！ ${total*mul}点！`);
     endRound('player',total*mul);
   }else{
-    koiP++;sfx.koi();showToast('こいこい！');busy=false;nextTurn('player');
+    koiP++;sfx.koi();showToast('こいこい！');FX2.event('koi',0,0,'player');busy=false;nextTurn('player');
   }
 }
 
@@ -1979,6 +1997,321 @@ let lastPlacedId=null;            // 直前に場へ置いた札（着地アニ�
 let juiceStreak={player:0,cpu:0}; // 連続取りカウンタ（自分の取りが続く間だけ増える）
 let juiceFiredKey='';             // 同期経由の二重発火防止（lastCapIds のキー）
 
+
+/* ════════════════════════════════════════════════════════════════════
+   FX2 エフェクト再構築 (2026-12-12)
+   技法出典（コード・素材流用なし、技法のみ）:
+   - trauma^2 スクリーンシェイク＋層状サインの疑似ノイズ＋回転成分
+     https://github.com/majidmanzarpour/threejs-game-skills/blob/main/skills/threejs-gameplay-systems/references/game-feel.md
+     https://github.com/eijunnn/rune/blob/HEAD/skills/web-games/references/juice-implementation.md
+   - 重要度ティア（small/medium/large）で量を段階化し視認性を守る
+     https://github.com/gamedev-skills/awesome-gamedev-agent-skills/blob/HEAD/skills/disciplines/game-feel/references/feedback-recipes.md
+   - 衝撃波リング＋放射スパイク（Impact Ring）
+     https://github.com/antzgames/juicee/blob/HEAD/CHANGELOG.md
+   - 紙吹雪/花びらの重力＋空気抵抗＋サイン揺れ＋裏返り（flutter/tumble）
+     https://dopesheet.dev/techniques/pg-confetti
+     https://github.com/neetikapaliwal98/sakura-rain （花びらを事前描画スプライト化・DPR上限）
+   - 加算合成グロー＋速度ストレッチ（streak）＋プール再利用・無ソート
+     https://nabigame.com/blog/trails-particles.html
+     https://vidar.games/posts/dense-particle-tricks/
+   設計: 画面座標Canvasオーバーレイなので2D/3D両モードで同一に効く。
+   3D時は __pw3dFx 経由でシーン内Pointsバースト＋卓上リング＋カメラ揺れも同時発火。
+   プール上限460・リング28・稼働時のみrAF・DPR上限1.75でfpsを守る。
+   ════════════════════════════════════════════════════════════════════ */
+const FX2 = (() => {
+  const MAXP = 460, MAXR = 28;
+  const reduced = (() => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } })();
+  const scaleN = reduced ? 0.35 : 1;
+  const cv = document.createElement('canvas'); cv.id = 'fx2-canvas'; cv.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(cv);
+  const ctx = cv.getContext('2d');
+  let W = 0, H = 0;
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resize(); window.addEventListener('resize', resize);
+  const pool = [];
+  for (let i = 0; i < MAXP; i++) pool.push({ on: false, x: 0, y: 0, vx: 0, vy: 0, life: 0, max: 1, size: 4, color: '#fff', type: 0, rot: 0, vr: 0, ph: 0, grav: 0, drag: 0, sway: 0, alpha: 1 });
+  const rings = [];
+  for (let i = 0; i < MAXR; i++) rings.push({ on: false, x: 0, y: 0, r: 0, maxR: 80, life: 0, max: 1, color: '#fff', w: 3, flat: 0.62, delay: 0 });
+  let flashes = [];
+  let trauma = 0, raf = 0, lastT = 0, elapsed = 0, shakeEl = null;
+  const glowCache = {};
+  function hexRgb(hex) {
+    const h = hex.replace('#', '');
+    const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function glowSprite(color) {
+    if (glowCache[color]) return glowCache[color];
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d'), rgb = hexRgb(color);
+    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.28, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.85)`);
+    gr.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    glowCache[color] = c; return c;
+  }
+  function spawn(o) {
+    for (let i = 0; i < MAXP; i++) {
+      const p = pool[i]; if (p.on) continue;
+      p.on = true; p.x = o.x; p.y = o.y; p.vx = o.vx || 0; p.vy = o.vy || 0;
+      p.max = p.life = o.life || 0.7; p.size = o.size || 4; p.color = o.color || '#fff';
+      p.type = o.type || 0; p.rot = Math.random() * Math.PI * 2; p.vr = (Math.random() - 0.5) * (o.spin || 7);
+      p.ph = Math.random() * Math.PI * 2; p.grav = o.grav || 0; p.drag = o.drag || 0;
+      p.sway = o.sway || 0; p.alpha = o.alpha == null ? 1 : o.alpha;
+      return p;
+    }
+    return null;
+  }
+  function kick() { if (!raf) { lastT = performance.now(); raf = requestAnimationFrame(step); } }
+  function burst(x, y, o) {
+    o = o || {};
+    const n = Math.round((o.n || 24) * scaleN);
+    const colors = o.colors || ['#f0c94f', '#fff3c4'];
+    const speed = o.speed || 260, up = o.up == null ? 0.35 : o.up;
+    const baseA = o.angle == null ? -Math.PI / 2 : o.angle, spread = o.spread == null ? Math.PI * 2 : o.spread;
+    for (let i = 0; i < n; i++) {
+      const a = baseA + (Math.random() - 0.5) * spread;
+      const sp = speed * (0.25 + Math.random() * 0.95);
+      spawn({
+        x: x + (Math.random() - 0.5) * (o.jitter || 10), y: y + (Math.random() - 0.5) * (o.jitter || 10),
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - speed * up * Math.random(),
+        life: (o.life || 0.8) * (0.55 + Math.random() * 0.8),
+        size: (o.size || 5) * (0.55 + Math.random() * 0.95),
+        color: colors[(Math.random() * colors.length) | 0],
+        type: o.type || 0, grav: o.grav == null ? 420 : o.grav,
+        drag: o.drag == null ? 2.1 : o.drag, sway: o.sway || 0, alpha: o.alpha
+      });
+    }
+    kick();
+  }
+  function ring(x, y, o) {
+    o = o || {};
+    for (let i = 0; i < MAXR; i++) {
+      const r = rings[i]; if (r.on) continue;
+      r.on = true; r.x = x; r.y = y; r.r = o.r0 || 8; r.maxR = o.maxR || 120;
+      r.max = r.life = o.life || 0.5; r.color = o.color || '#f0c94f';
+      r.w = o.w || 4; r.flat = o.flat == null ? 0.62 : o.flat; r.delay = o.delay || 0;
+      break;
+    }
+    kick();
+  }
+  function flash(x, y, o) {
+    o = o || {};
+    flashes.push({ x, y, r: o.r || Math.max(W, H) * 0.55, life: o.life || 0.32, max: o.life || 0.32, color: o.color || '#fff3c4', alpha: Math.min(0.34, o.alpha == null ? 0.22 : o.alpha) });
+    if (flashes.length > 4) flashes.shift();
+    kick();
+  }
+  function shake(amount) {
+    if (reduced) return;
+    trauma = Math.min(1, trauma + amount); kick();
+  }
+  function popText(text, x, y, o) {
+    o = o || {};
+    const el = document.createElement('div'); el.className = 'fx2-pop'; el.textContent = text;
+    el.style.left = x + 'px'; el.style.top = y + 'px';
+    el.style.fontSize = (o.size || 34) + 'px'; el.style.color = o.color || '#ffdf6b';
+    document.body.appendChild(el);
+    const _anim = el.animate([
+      { transform: 'translate(-50%,-50%) scale(2.1) rotate(-3deg)', opacity: 0 },
+      { transform: 'translate(-50%,-50%) scale(0.94) rotate(1deg)', opacity: 1, offset: 0.24 },
+      { transform: 'translate(-50%,-56%) scale(1.06) rotate(0deg)', opacity: 1, offset: 0.4 },
+      { transform: 'translate(-50%,-78%) scale(1)', opacity: 1, offset: 0.72 },
+      { transform: 'translate(-50%,-105%) scale(0.96)', opacity: 0 }
+    ], { duration: o.dur || 1050, easing: 'cubic-bezier(.22,.9,.32,1)', fill: 'forwards' });
+    try { _anim.startTime = document.timeline.currentTime; } catch (e) {}
+    _anim.onfinish = () => el.remove();
+    setTimeout(() => el.remove(), (o.dur || 1050) + 200);
+  }
+  function cannon(colors, n) {
+    n = Math.round((n || 70) * scaleN);
+    [[0, H, -Math.PI / 3.1], [W, H, -Math.PI + Math.PI / 3.1]].forEach(([x, y, ang]) => {
+      for (let i = 0; i < n / 2; i++) {
+        const a = ang + (Math.random() - 0.5) * 0.62, sp = 620 + Math.random() * 520;
+        spawn({ x, y: y - 6, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1.5 + Math.random() * 1.1,
+          size: 5 + Math.random() * 6, color: colors[(Math.random() * colors.length) | 0],
+          type: Math.random() < 0.72 ? 2 : 1, grav: 560, drag: 0.85, sway: 46, spin: 11 });
+      }
+    });
+    kick();
+  }
+  function rain(colors, n, type) {
+    n = Math.round((n || 60) * scaleN);
+    for (let i = 0; i < n; i++) {
+      spawn({ x: Math.random() * W, y: -16 - Math.random() * H * 0.35, vx: (Math.random() - 0.5) * 70,
+        vy: 55 + Math.random() * 120, life: 2.4 + Math.random() * 1.6, size: 5 + Math.random() * 7,
+        color: colors[(Math.random() * colors.length) | 0], type: type == null ? 2 : type,
+        grav: 130, drag: 0.55, sway: 60, spin: 9 });
+    }
+    kick();
+  }
+  function step(now) {
+    raf = 0;
+    const nowMs = performance.now(); /* rAF timestamp can lag under load -> negative dt guard */
+    const dt = Math.max(0, Math.min(0.05, (nowMs - lastT) / 1000 || 0.016)); lastT = nowMs; elapsed += dt;
+    ctx.clearRect(0, 0, W, H);
+    let alive = false;
+    /* flash (additive radial) */
+    ctx.globalCompositeOperation = 'lighter';
+    flashes = flashes.filter(f => (f.life -= dt) > 0);
+    for (const f of flashes) {
+      alive = true;
+      const r = f.life / f.max, rgb = hexRgb(f.color);
+      const gr = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
+      gr.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${(f.alpha * r).toFixed(3)})`);
+      gr.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+      ctx.fillStyle = gr; ctx.fillRect(f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+    }
+    /* rings: shockwave ellipse, width thins as it expands */
+    for (const r of rings) {
+      if (!r.on) continue;
+      if (r.delay > 0) { r.delay -= dt; alive = true; continue; }
+      r.life -= dt; if (r.life <= 0) { r.on = false; continue; }
+      alive = true;
+      const t = 1 - r.life / r.max, ease = 1 - Math.pow(1 - t, 3);
+      const rad = Math.max(0.1, r.r + (r.maxR - r.r) * Math.max(0, Math.min(1, ease)));
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, rad, rad * r.flat, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = r.color; ctx.globalAlpha = (1 - t) * 0.85;
+      ctx.lineWidth = Math.max(0.6, r.w * (1 - t * 0.8)); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    /* particles */
+    for (const p of pool) {
+      if (!p.on) continue;
+      p.life -= dt; if (p.life <= 0) { p.on = false; continue; }
+      alive = true;
+      const dragF = Math.exp(-p.drag * dt);
+      p.vx *= dragF; p.vy = p.vy * dragF + p.grav * dt;
+      p.ph += dt * (5 + p.size * 0.35);
+      if (p.sway) p.vx += Math.sin(p.ph * 1.7) * p.sway * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
+      const lr = p.life / p.max;
+      const a = p.alpha * Math.min(1, lr * 2.6) * Math.min(1, (1 - lr) * 9 + 0.25);
+      if (p.type === 0) { /* glow spark, flicker */
+        const s = p.size * 4.4 * (0.65 + 0.35 * Math.sin(elapsed * 34 + p.ph * 7)) * (0.4 + 0.6 * lr);
+        ctx.globalAlpha = Math.max(0, a);
+        ctx.drawImage(glowSprite(p.color), p.x - s / 2, p.y - s / 2, s, s);
+      } else if (p.type === 3) { /* velocity streak */
+        ctx.globalAlpha = Math.max(0, a * 0.9);
+        ctx.strokeStyle = p.color; ctx.lineWidth = Math.max(1, p.size * 0.42 * lr); ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.vx * 0.045, p.y - p.vy * 0.045); ctx.stroke();
+      } else {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+        ctx.globalAlpha = Math.max(0, a); ctx.fillStyle = p.color;
+        if (p.type === 1) { /* petal: teardrop + flip */
+          const s = p.size; ctx.scale(1, Math.max(0.18, Math.abs(Math.cos(p.ph))));
+          ctx.beginPath(); ctx.moveTo(0, -s);
+          ctx.bezierCurveTo(s * 0.95, -s * 0.35, s * 0.7, s * 0.85, 0, s);
+          ctx.bezierCurveTo(-s * 0.7, s * 0.85, -s * 0.95, -s * 0.35, 0, -s);
+          ctx.fill();
+        } else if (p.type === 2) { /* confetti flutter */
+          const w = p.size, h = Math.max(1.2, p.size * 0.62 * Math.abs(Math.cos(p.ph)));
+          ctx.fillRect(-w / 2, -h / 2, w, h);
+        } else if (p.type === 4) { /* dust puff */
+          ctx.globalAlpha = Math.max(0, a * 0.32);
+          ctx.beginPath(); ctx.arc(0, 0, p.size * (1.6 - lr * 0.6), 0, Math.PI * 2); ctx.fill();
+        } else { /* shard */
+          ctx.fillRect(-p.size / 2, -p.size * 0.3, p.size, p.size * 0.6);
+        }
+        ctx.restore();
+        ctx.globalCompositeOperation = 'lighter';
+      }
+    }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    /* trauma shake on main only (header/controls stay put) */
+    if (trauma > 0) {
+      alive = true;
+      trauma = Math.max(0, trauma - 1.55 * dt);
+      if (!shakeEl) shakeEl = document.querySelector('main');
+      if (shakeEl) {
+        if (trauma <= 0) shakeEl.style.transform = '';
+        else {
+          const s = trauma * trauma, t = elapsed;
+          const nx = Math.sin(t * 47.3) * 0.62 + Math.sin(t * 83.7 + 1.7) * 0.38;
+          const ny = Math.sin(t * 53.9 + 4.1) * 0.62 + Math.sin(t * 91.3) * 0.38;
+          const nr = Math.sin(t * 41.7 + 2.3);
+          shakeEl.style.transform = `translate(${(nx * 11 * s).toFixed(2)}px,${(ny * 8 * s).toFixed(2)}px) rotate(${(nr * 0.4 * s).toFixed(3)}deg)`;
+        }
+      }
+    }
+    if (alive) raf = requestAnimationFrame(step);
+    else ctx.clearRect(0, 0, W, H);
+  }
+  function fx3d(kind, power) { try { if (window.__pw3dFx) window.__pw3dFx(kind, power || 1); } catch (e) {} }
+  return { burst, ring, flash, shake, popText, cannon, rain, fx3d,
+    center: () => ({ x: W / 2, y: H * 0.44 }),
+    stats: () => ({ particles: pool.filter(p => p.on).length, rings: rings.filter(r => r.on).length, trauma }) };
+})();
+window.FX2 = FX2;
+
+/* FX2 花札イベント: 札を置く=小 / 取る=中 / 大取り・役・こいこい=大（段階強化） */
+FX2.event = function (kind, x, y, who, power) {
+  const P = who !== 'cpu';
+  const petals = P ? ['#f7b7d3', '#f9d3e3', '#ffb7c9', '#fff3f8'] : ['#c7d8ea', '#e8eef5', '#f2c9dc', '#ffffff'];
+  const gold = P ? ['#f0c94f', '#ffdf6b', '#fff3c4', '#fb923c'] : ['#9fb4c8', '#dbeafe', '#f0c94f'];
+  if (kind === 'place') {
+    FX2.ring(x, y, { maxR: 54, color: '#f0c94f', w: 3, life: 0.42 });
+    FX2.burst(x, y, { n: 10, colors: petals, type: 1, speed: 130, size: 6, life: 0.75, grav: 260, sway: 40 });
+    FX2.burst(x, y, { n: 8, colors: gold, type: 0, speed: 150, size: 4, life: 0.5 });
+    FX2.fx3d('place', 0.5);
+  } else if (kind === 'capture' || kind === 'bigcapture') {
+    const big = kind === 'bigcapture', streak = Math.min(4, (power || 1) - 1);
+    const mul = (big ? 1.65 : 1) + streak * 0.22;
+    FX2.flash(x, y, { r: big ? 340 : 230, alpha: big ? 0.3 : 0.2, color: P ? '#ffe9a8' : '#dbeafe' });
+    FX2.ring(x, y, { maxR: 92 * mul, color: '#f0c94f', w: 4.5, life: 0.52 });
+    FX2.ring(x, y, { maxR: 138 * mul, color: P ? '#f7b7d3' : '#9fc3e8', w: 3, life: 0.66, delay: 0.07 });
+    FX2.burst(x, y, { n: 30 * mul, colors: petals, type: 1, speed: 300 * mul, size: 7.5, life: 1.05, grav: 330, drag: 1.7, sway: 55 });
+    FX2.burst(x, y, { n: 26 * mul, colors: gold, type: 0, speed: 360 * mul, size: 5, life: 0.72 });
+    FX2.burst(x, y, { n: 14 * mul, colors: gold, type: 3, speed: 520 * mul, size: 4, life: 0.42, grav: 60, drag: 2.6 });
+    FX2.shake(big ? 0.42 : 0.24 + streak * 0.05);
+    FX2.fx3d(kind, mul);
+  } else if (kind === 'yaku') {
+    const c = FX2.center(), tier = Math.min(1.6, 0.8 + (power || 1) * 0.09);
+    FX2.flash(c.x, c.y, { alpha: 0.3, color: '#ffe9a8' });
+    FX2.ring(c.x, c.y, { maxR: 190 * tier, color: '#f0c94f', w: 6, life: 0.7, flat: 0.78 });
+    FX2.ring(c.x, c.y, { maxR: 270 * tier, color: '#f7b7d3', w: 4, life: 0.9, delay: 0.1, flat: 0.78 });
+    FX2.burst(c.x, c.y, { n: 46 * tier, colors: petals, type: 1, speed: 430, size: 8.5, life: 1.35, grav: 300, drag: 1.45, sway: 65 });
+    FX2.burst(c.x, c.y, { n: 40 * tier, colors: gold, type: 0, speed: 500, size: 5.5, life: 0.95 });
+    FX2.burst(c.x, c.y, { n: 22, colors: gold, type: 3, speed: 700, size: 4.5, life: 0.5, grav: 40, drag: 2.4 });
+    FX2.rain(petals.concat(gold), 34, 1);
+    FX2.shake(0.4); FX2.fx3d('yaku', tier);
+  } else if (kind === 'koi') {
+    const yy = P ? window.innerHeight * 0.78 : window.innerHeight * 0.2, xx = window.innerWidth / 2;
+    FX2.flash(xx, window.innerHeight * 0.46, { alpha: 0.24, color: '#ffb59a' });
+    FX2.ring(xx, yy, { maxR: 170, color: '#e05244', w: 6, life: 0.62 });
+    FX2.ring(xx, yy, { maxR: 240, color: '#f0c94f', w: 4, life: 0.8, delay: 0.09 });
+    FX2.burst(xx, yy, { n: 42, colors: ['#e05244', '#fb923c', '#f0c94f', '#fff3c4'], type: 0, speed: 380, size: 6, life: 0.95, grav: -160, drag: 1.5, angle: P ? -Math.PI / 2 : Math.PI / 2, spread: 1.9 });
+    FX2.burst(xx, yy, { n: 26, colors: petals, type: 1, speed: 330, size: 8, life: 1.2, grav: 240, sway: 60 });
+    FX2.popText('こいこい！', xx, window.innerHeight * 0.4, { size: 46, color: P ? '#ffdf6b' : '#dbeafe' });
+    FX2.shake(0.45); FX2.fx3d('koi', 1.3);
+  } else if (kind === 'agari' || kind === 'win') {
+    const c = FX2.center();
+    FX2.flash(c.x, c.y, { alpha: 0.32, color: '#fff3c4' });
+    FX2.ring(c.x, c.y, { maxR: 300, color: '#f0c94f', w: 7, life: 0.85, flat: 0.8 });
+    FX2.cannon(['#f0c94f', '#f7b7d3', '#fb923c', '#ec4899', '#fff3c4'], 110);
+    FX2.rain(petals.concat(gold), 60, 1);
+    FX2.burst(c.x, c.y, { n: 50, colors: gold, type: 0, speed: 560, size: 6, life: 1 });
+    FX2.shake(0.5); FX2.fx3d('win', 1.6);
+  } else if (kind === 'lose') {
+    FX2.rain(['#6b7280', '#9fb4c8', '#c7d8ea'], 42, 1);
+    FX2.ring(window.innerWidth / 2, window.innerHeight * 0.44, { maxR: 200, color: '#9fb4c8', w: 4, life: 0.8, flat: 0.8 });
+    FX2.fx3d('lose', 0.8);
+  } else if (kind === 'drawn') {
+    FX2.burst(x, y, { n: 14, colors: gold, type: 0, speed: 190, size: 4.5, life: 0.65, grav: 120 });
+    FX2.ring(x, y, { maxR: 62, color: '#f0c94f', w: 3, life: 0.45 });
+    FX2.fx3d('place', 0.6);
+  }
+};
+
 function juiceFieldEl(card){
   const idx=field.findIndex(f=>f.id===card.id); if(idx<0)return null;
   const slots=document.querySelectorAll('#field-cards .field-slot');
@@ -2000,26 +2333,8 @@ function juiceFallbackRect(who){
   return {left:innerWidth/2-20, top:innerHeight/2-28, width:40, height:56};
 }
 function juicePetals(cx,cy,who,big){
-  const cols=who==='player'
-    ?['#f7b7d3','#f9d3e3','#f0c94f','#fff3f8']
-    :['#f2c9dc','#c7d8ea','#e8eef5','#f9d3e3'];
-  const n=big?13:8;
-  for(let i=0;i<n;i++){
-    const el=document.createElement('div'); el.className='petal';
-    const w=5+Math.random()*6; el.style.width=w+'px'; el.style.height=(w*0.72)+'px';
-    el.style.left=cx+'px'; el.style.top=cy+'px';
-    el.style.background=cols[Math.floor(Math.random()*cols.length)];
-    document.body.appendChild(el);
-    const a=Math.random()*Math.PI*2, dist=26+Math.random()*(big?66:44);
-    const dx=Math.cos(a)*dist, dy=Math.sin(a)*dist-14-Math.random()*16;
-    const rot=(Math.random()*260-130);
-    el.animate([
-      {transform:'translate(-50%,-50%) rotate(0deg) scale(1.15)', opacity:1},
-      {transform:`translate(calc(-50% + ${dx*0.7}px), calc(-50% + ${dy*0.7}px)) rotate(${rot*0.6}deg) scale(1)`, opacity:.95, offset:.55},
-      {transform:`translate(calc(-50% + ${dx}px), calc(-50% + ${dy+22}px)) rotate(${rot}deg) scale(.55)`, opacity:0}
-    ],{duration:680+Math.random()*280, easing:'cubic-bezier(.22,.8,.36,1)'}).onfinish=()=>el.remove();
-    setTimeout(()=>el.remove(),1200);
-  }
+  /* FX2: 花びら＋金粒子＋衝撃波リング×2＋フラッシュ＋traumaシェイク（連続取りで段階強化） */
+  FX2.event(big?'bigcapture':'capture', cx, cy, who, juiceStreak[who]||1);
 }
 function juiceFloat(cx,cy,who,count,streak){
   const el=document.createElement('div');
@@ -2163,21 +2478,10 @@ function juiceSyncCaptureFx(){
 }
 
 function spawnSparks(who){
-  const colors=who==='player'
-    ?['#f0c94f','#fcd34d','#fb923c','#fde68a']
-    :['#9fb4c8','#c7d2de','#7d8fa3','#e2e8f0'];
-  for(let i=0;i<10;i++){
-    const el=document.createElement('div');el.className='spark';
-    el.style.left=(15+Math.random()*70)+'vw';
-    el.style.top=(who==='player'?70:18)+'vh';
-    const a=Math.random()*Math.PI*2,dist=25+Math.random()*55;
-    el.style.setProperty('--tx',`${Math.cos(a)*dist}px`);
-    el.style.setProperty('--ty',`${Math.sin(a)*dist}px`);
-    const sz=3+Math.random()*4;el.style.width=el.style.height=sz+'px';
-    el.style.backgroundColor=colors[Math.floor(Math.random()*colors.length)];
-    el.style.animationDuration=(0.35+Math.random()*0.35)+'s';
-    document.body.appendChild(el);setTimeout(()=>el.remove(),800);
-  }
+  /* FX2: 取りの余韻に金粉の噴水を遅れて重ねる（接触点バーストの後追い） */
+  const x=window.innerWidth/2, y=window.innerHeight*(who==='player'?0.72:0.24);
+  setTimeout(()=>FX2.burst(x,y,{n:22,colors:who==='player'?['#f0c94f','#ffdf6b','#fff3c4']:['#9fb4c8','#dbeafe','#ffffff'],
+    type:0,speed:300,size:5,life:0.85,grav:380,angle:who==='player'?-Math.PI/2:Math.PI/2,spread:1.5}),170);
 }
 
 function showYakuBanner(newY,total,who){
@@ -2189,6 +2493,7 @@ function showYakuBanner(newY,total,who){
     ${newY.map(y=>`<div style="font-size:23px;font-weight:900;color:#f0c94f;line-height:1.35;">${y.name} <span style="font-size:14px;color:#fbbf24;">${y.score}点</span></div>`).join('')}
     <div style="margin-top:8px;font-size:12px;color:rgba(255,255,255,0.55);">現在の役 合計 <span style="color:#f0c94f;font-weight:900;font-size:18px;">${total}</span> 点</div>`;
   document.body.appendChild(el);
+  FX2.event('yaku',0,0,who,total); /* FX2: 役成立の大バースト */
   setTimeout(()=>el&&el.remove(),3200);
 }
 
@@ -2200,21 +2505,10 @@ function showToast(msg){
 }
 
 function spawnConfetti(winner){
-  const pal={player:['#f0c94f','#fcd34d','#fb923c','#ec4899','#a855f7'],cpu:['#6b7280','#9ca3af','#60a5fa','#4ade80'],null:['#f0c94f','#ef4444','#22c55e','#3b82f6','#a855f7']};
-  const colors=pal[winner]||pal[null];
-  for(let i=0;i<70;i++){
-    const el=document.createElement('div');el.className='confetti';
-    el.style.left=(Math.random()*110)+'vw';el.style.top=(-10-Math.random()*50)+'px';
-    el.style.backgroundColor=colors[Math.floor(Math.random()*colors.length)];
-    el.style.animationDuration=(2+Math.random()*2.8)+'s';
-    el.style.animationDelay=(Math.random()*0.8)+'s';
-    el.style.setProperty('--rot',(Math.random()*1440-720)+'deg');
-    const sh=Math.floor(Math.random()*3);
-    if(sh===0){const d=6+Math.random()*9;el.style.width=d+'px';el.style.height=d+'px';el.style.borderRadius='50%';}
-    else if(sh===1){const d=5+Math.random()*8;el.style.width=d+'px';el.style.height=d+'px';el.style.borderRadius='2px';}
-    else{el.style.width=(4+Math.random()*5)+'px';el.style.height=(9+Math.random()*10)+'px';el.style.borderRadius='2px';}
-    document.body.appendChild(el);setTimeout(()=>el.remove(),5500);
-  }
+  /* FX2: 勝敗で色と量を分けたキャノン＋花びら雨（プール式Canvas） */
+  if(winner==='player') FX2.event('win',0,0,'player');
+  else if(winner==='cpu') FX2.event('lose',0,0,'cpu');
+  else { FX2.rain(['#f0c94f','#f7b7d3','#9fb4c8','#ffffff'],50,1); FX2.fx3d('place',0.8); }
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -3074,6 +3368,7 @@ var edgeMat=null, backMat=null, hitMat=null, blobTex=null, ringTex=null;
 var tableMesh=null, legMeshes=[], deckGroup=null, deckStack=null, deckTop=null;
 var deckLabel=null, deckLabelCtx=null, deckLabelTex=null, deckLabelCount=-999;
 var capLabelP=null, capLabelC=null, drawnLabel=null, lanternLight=null, petals=null;
+var fxPts=null, fxRings=[], fxTrauma=0, camBase=null, lastStepNow=0; /* FX2 3D */
 var zs=1, aspect=1;
 var CARD_W=1, CARD_H=76/52, CARD_T=0.07;
 
@@ -3306,6 +3601,25 @@ function buildScene(){
     color:0xf7b7d3, size:0.1, transparent:true, opacity:0.55, depthWrite:false
   }));
   scene.add(petals);
+  /* FX2: シーン内バースト（加算合成Pointsプール320）＋卓上衝撃波リング6 */
+  (function(){
+    var FN=320, fp=new Float32Array(FN*3), fc=new Float32Array(FN*3);
+    for(var fi=0;fi<FN;fi++) fp[fi*3+1]=-50;
+    var fg=new THREE.BufferGeometry();
+    fg.setAttribute('position',new THREE.BufferAttribute(fp,3));
+    fg.setAttribute('color',new THREE.BufferAttribute(fc,3));
+    fxPts=new THREE.Points(fg,new THREE.PointsMaterial({size:0.13,vertexColors:true,transparent:true,opacity:0.95,depthWrite:false,blending:THREE.AdditiveBlending}));
+    fxPts.frustumCulled=false;
+    fxPts.userData.vel=new Float32Array(FN*3); fxPts.userData.life=new Float32Array(FN);
+    scene.add(fxPts);
+    for(var ri=0;ri<6;ri++){
+      var rm=new THREE.Mesh(new THREE.RingGeometry(0.92,1,48),
+        new THREE.MeshBasicMaterial({color:0xf0c94f,transparent:true,opacity:0,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending}));
+      rm.rotation.x=-Math.PI/2; rm.position.y=0.06; rm.visible=false;
+      rm.userData={t:1,dur:0.6,maxR:3};
+      scene.add(rm); fxRings.push(rm);
+    }
+  })();
 
   /* 山札（積み重なった札の束＋枚数ラベル） */
   deckGroup=new THREE.Group(); scene.add(deckGroup);
@@ -3535,8 +3849,9 @@ function resize(){
   var needW=11.15, needH=8.8*zs*0.79+0.75;
   var dist=Math.max(needH/(2*tanH), needW/(2*tanH*aspect));
   var elev=0.92; /* 約53°の斜め上透視投影 */
-  camera.position.set(0, Math.sin(elev)*dist, Math.cos(elev)*dist+0.4);
-  camera.lookAt(0,0,0.5*zs);
+  camBase={x:0,y:Math.sin(elev)*dist,z:Math.cos(elev)*dist+0.4,lookZ:0.5*zs}; /* FX2: シェイク基準 */
+  camera.position.set(camBase.x,camBase.y,camBase.z);
+  camera.lookAt(0,0,camBase.lookZ);
   camera.updateProjectionMatrix();
   if(tableMesh) tableMesh.scale.set(1,1,zs);
   legMeshes.forEach(function(leg){ leg.position.z=leg.userData.z*zs; });
@@ -3590,8 +3905,69 @@ function step(now){
     }
     pos.needsUpdate=true;
   }
+  /* FX2: 3D粒子・リング更新＋traumaカメラシェイク */
+  (function(){
+    var dt=Math.min(0.05,lastStepNow?(now-lastStepNow)/1000:0.016); lastStepNow=now;
+    if(fxPts){
+      var fp=fxPts.geometry.attributes.position, vel=fxPts.userData.vel, life=fxPts.userData.life;
+      for(var i=0;i<life.length;i++){
+        if(life[i]<=0) continue;
+        life[i]-=dt;
+        if(life[i]<=0){ fp.setY(i,-50); continue; }
+        vel[i*3+1]-=4.6*dt;
+        fp.setXYZ(i,fp.getX(i)+vel[i*3]*dt,Math.max(0.04,fp.getY(i)+vel[i*3+1]*dt),fp.getZ(i)+vel[i*3+2]*dt);
+      }
+      fp.needsUpdate=true;
+    }
+    fxRings.forEach(function(rm){
+      if(rm.userData.t>=1){ rm.visible=false; return; }
+      rm.userData.t=Math.min(1,rm.userData.t+dt/rm.userData.dur);
+      var t=rm.userData.t, e=1-Math.pow(1-t,3), sc=0.3+rm.userData.maxR*e;
+      rm.scale.set(sc,sc,1); rm.material.opacity=(1-t)*0.8; rm.visible=true;
+    });
+    if(camBase){
+      fxTrauma=Math.max(0,fxTrauma-1.55*dt);
+      var sh=fxTrauma*fxTrauma, tt=now*0.001;
+      camera.position.set(
+        camBase.x+(Math.sin(tt*47.3)*0.62+Math.sin(tt*83.7+1.7)*0.38)*0.34*sh,
+        camBase.y+(Math.sin(tt*53.9+4.1)*0.62+Math.sin(tt*91.3)*0.38)*0.24*sh,
+        camBase.z);
+      camera.lookAt(0,0,camBase.lookZ);
+    }
+  })();
   renderer.render(scene,camera);
 }
+/* FX2: 画面Canvasと連動する3Dバースト入口（2D時は無効） */
+window.__pw3dFx=function(kind,power){
+  if(mode!=='3d'||!ready||!fxPts) return;
+  power=power||1;
+  var cols={place:[[1,0.82,0.31],[0.97,0.72,0.83]],capture:[[1,0.82,0.31],[1,0.95,0.77],[0.97,0.72,0.83]],
+    bigcapture:[[1,0.82,0.31],[1,0.6,0.3],[0.97,0.72,0.83]],yaku:[[1,0.87,0.42],[1,0.95,0.77],[0.97,0.72,0.83]],
+    koi:[[0.88,0.32,0.27],[0.98,0.57,0.24],[1,0.82,0.31]],win:[[1,0.82,0.31],[0.93,0.28,0.6],[1,0.95,0.77]],
+    lose:[[0.62,0.71,0.79],[0.78,0.85,0.92]]}[kind]||[[1,0.82,0.31]];
+  var n=Math.round((kind==='place'?36:kind==='capture'?90:150)*Math.min(1.8,power));
+  var fp=fxPts.geometry.attributes.position, fc=fxPts.geometry.attributes.color;
+  var vel=fxPts.userData.vel, life=fxPts.userData.life, placed=0;
+  for(var i=0;i<life.length&&placed<n;i++){
+    if(life[i]>0) continue;
+    life[i]=0.55+Math.random()*0.75;
+    fp.setXYZ(i,(Math.random()-0.5)*1.6,0.3+Math.random()*0.3,(Math.random()-0.5)*1.4+0.2*zs);
+    var a=Math.random()*Math.PI*2, sp=(0.8+Math.random()*2.4)*Math.min(1.6,power);
+    vel[i*3]=Math.cos(a)*sp; vel[i*3+1]=1.8+Math.random()*2.8*Math.min(1.6,power); vel[i*3+2]=Math.sin(a)*sp;
+    var c=cols[(Math.random()*cols.length)|0]; fc.setXYZ(i,c[0],c[1],c[2]);
+    placed++;
+  }
+  fp.needsUpdate=true; fc.needsUpdate=true;
+  if(kind!=='place'){
+    for(var ri=0;ri<fxRings.length;ri++){
+      var rm=fxRings[ri]; if(rm.userData.t<1) continue;
+      rm.userData.t=0; rm.userData.dur=0.62; rm.userData.maxR=2.6*Math.min(1.9,power);
+      rm.position.z=0.2*zs; rm.material.color.setHex(kind==='koi'?0xe05244:kind==='lose'?0x9fb4c8:0xf0c94f);
+      break;
+    }
+  }
+  fxTrauma=Math.min(1,fxTrauma+(kind==='place'?0.12:kind==='capture'?0.3:0.5));
+};
 
 /* ── レイキャスト入力（既存の選択関数へそのまま渡す） ── */
 function bindPointer(canvas){

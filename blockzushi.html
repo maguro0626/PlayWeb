@@ -452,7 +452,17 @@ let comboPop = null, clearPendingAt = 0, rings = [];
 function addHitstop(ms){ hitstopUntil = Math.max(hitstopUntil, performance.now() + ms); }
 function spawnRing(x, y, col, maxR){
   rings.push({ x, y, col, maxR: maxR || VW * 0.55, t0: performance.now() });
-  if(rings.length > 4) rings.shift();
+  if(rings.length > 12) rings.shift(); /* fx2: 破壊ごとの小リングを許容（上限固定） */
+}
+/* fx2: 壁反射の火花（接触点から扇状に。判定・速度は不変） */
+function spawnWallSparks(x, y){
+  if(particles.length > 500) return;
+  for(let i = 0; i < 7; i++){
+    const a = Math.random() * Math.PI * 2, s = 70 + Math.random() * 210;
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+      r: 1.4 + Math.random() * 2.2, life: 0.7, dec: 2.8 + Math.random() * 1.6, grav: 160,
+      col: ['#ffffff', '#bfdbfe', '#7dd3fc'][i % 3], shape: i % 3 === 0 ? 'streak' : undefined });
+  }
 }
 function pulseHudScore(){
   const el = $('uiScore'); if(!el) return;
@@ -642,8 +652,11 @@ function stageClear(){
   const now = Date.now();
   for(const [t, d] of Object.entries(activePU)) if(d.expiresAt > now) carriedPU.add(t);
   sfx.clear();
-  flashScreen('rgba(255,255,255,0.4)');
+  flashScreen('rgba(255,255,255,0.55)');
   burstConfetti();
+  spawnRing(VW/2, VH * 0.42, '#fde68a', VW * 0.85);
+  spawnRing(VW/2, VH * 0.42, '#f472b6', VW * 0.6);
+  shakeF = Math.max(shakeF, 12); shakeAmp = Math.max(shakeAmp, 6);
   syncHudScore();
   updateUI();
   $('clearTitle').textContent = `STAGE ${stage} CLEAR!`;
@@ -774,14 +787,16 @@ function doBomb(){
     if(b.dead) return;
     if(Math.hypot(b.x + b.w/2 - cx, b.y + b.h/2 - cy) < br) destroyBlock(b, true);
   });
-  for(let i = 0; i < 70; i++){
-    const a = Math.random()*Math.PI*2, sp = 60 + Math.random()*330;
+  for(let i = 0; i < 140; i++){
+    const a = Math.random()*Math.PI*2, sp = 80 + Math.random()*460;
     particles.push({ x: cx, y: cy, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp,
       r: 3 + Math.random()*5, life: 1, dec: 1.1 + Math.random(), grav: 0,
       col: ['#ef4444','#f97316','#fbbf24','#fff7ed','#ffffff'][i % 5] });
   }
   spawnRing(cx, cy, '#fdba74', br);
-  shakeF = 20; shakeAmp = 11;
+  spawnRing(cx, cy, '#ffffff', br * 0.62);
+  flashScreen('rgba(249,115,22,0.35)');
+  shakeF = 22; shakeAmp = 12;
 }
 function tickPU(){
   const now = Date.now();
@@ -805,12 +820,13 @@ function expirePU(t){
 /* ══════════════ ブロック破壊 ══════════════ */
 /* ヒットマーク: 接触点から火花（明）＋破片（暗）を複数要素で出し、早く消す（桜井原則） */
 function spawnHitSparks(x, y, cs){
-  if(particles.length > 260) return;
-  for(let i = 0; i < 6; i++){
-    const a = Math.random()*Math.PI*2, sp = 70 + Math.random()*190;
+  if(particles.length > 500) return;
+  for(let i = 0; i < 13; i++){ /* fx2: ヒット火花増量＋光条 */
+    const a = Math.random()*Math.PI*2, sp = 110 + Math.random()*300;
     particles.push({ x, y, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp,
-      r: 1 + Math.random()*1.8, life: 0.55, dec: 3 + Math.random()*1.6, grav: 140,
-      col: i % 3 === 2 ? '#111827' : (i % 2 ? '#ffffff' : cs[i % 3]) });
+      r: 1.4 + Math.random()*2.6, life: 0.75, dec: 2.6 + Math.random()*1.6, grav: 170,
+      col: i % 3 === 2 ? '#111827' : (i % 2 ? '#ffffff' : cs[i % 3]),
+      shape: i % 3 === 0 ? 'streak' : undefined });
   }
 }
 function addFloater(text, x, y, color = '#fde68a', size = 15){
@@ -827,28 +843,37 @@ function destroyBlock(block, silent = false){
   const cx = block.x + block.w/2, cy = block.y + block.h/2;
   /* J04: 破壊パーティクル = ブロック色のかけら（四角・回転）＋明るい火花＋暗い破片。
      明暗を混ぜて明るい背景でも見えるようにし、寿命は短く数を絞る（桜井原則） */
-  for(let i = 0; i < 9; i++){
-    const a = Math.random()*Math.PI*2, sp = 50 + Math.random()*210;
-    particles.push({ x: cx, y: cy, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp,
-      r: 2 + Math.random()*3.4, life: 1, dec: 1.6 + Math.random()*1.2, grav: 300,
+  if(particles.length > 500) particles.splice(0, particles.length - 500); /* fx2: 上限プール相当 */
+  const comboBoost = 1 + Math.min(combo, 16) * 0.035; /* fx2: コンボ連動の段階強化 */
+  for(let i = 0; i < 19; i++){
+    const a = Math.random()*Math.PI*2, sp = (75 + Math.random()*320) * comboBoost;
+    particles.push({ x: cx, y: cy, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp - 40,
+      r: 2.6 + Math.random()*4.6, life: 1, dec: 1.35 + Math.random()*1.1, grav: 390,
       col: i % 3 === 2 ? block.cs[2] : block.cs[i % 2], shape: 'shard',
-      rot: Math.random()*6.28, vr: (Math.random()-0.5)*14 });
+      rot: Math.random()*6.28, vr: (Math.random()-0.5)*18 });
   }
-  for(let i = 0; i < 4; i++){
-    const a = Math.random()*Math.PI*2, sp = 90 + Math.random()*220;
+  for(let i = 0; i < 11; i++){
+    const a = Math.random()*Math.PI*2, sp = (150 + Math.random()*340) * comboBoost;
     particles.push({ x: cx, y: cy, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp,
-      r: 1.2 + Math.random()*1.6, life: 0.7, dec: 2.6 + Math.random()*1.4, grav: 60,
-      col: i % 2 ? '#ffffff' : '#1e1b4b' });
+      r: 1.6 + Math.random()*2.4, life: 0.8, dec: 2.3 + Math.random()*1.4, grav: 80,
+      col: i % 2 ? '#ffffff' : block.cs[0], shape: i % 3 === 0 ? 'streak' : undefined });
   }
+  for(let i = 0; i < 6; i++){ /* fx2: 発光グロー粒（加算） */
+    const a = Math.random()*Math.PI*2, sp = 35 + Math.random()*130;
+    particles.push({ x: cx, y: cy, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp - 30,
+      r: 6 + Math.random()*7, life: 0.85, dec: 1.9 + Math.random(), grav: -40,
+      col: block.cs[0], shape: 'glow' });
+  }
+  spawnRing(cx, cy, block.cs[0], Math.min(72 + combo * 4, 135)); /* fx2: 破壊ごとの小衝撃波 */
   /* J09: スコア吸い込み — 金の粒が HUD の SCORE へ吸い込まれ、届くと数字が弾む */
-  if(particles.length < 240){
-    for(let i = 0; i < 3; i++){
+  if(particles.length < 500){
+    for(let i = 0; i < 4; i++){
       particles.push({ x: cx + (Math.random()-0.5)*14, y: cy + (Math.random()-0.5)*8,
         vx: (Math.random()-0.5)*60, vy: -30 - Math.random()*50,
         r: 2.2, life: 1, dec: 0, grav: 0, col: '#fde68a', home: true });
     }
   }
-  addFloater('+' + pts, cx, cy - 4, comboMult() >= 3 ? '#f472b6' : '#fde68a', comboMult() >= 3 ? 18 : 14);
+  addFloater('+' + pts, cx, cy - 4, comboMult() >= 3 ? '#f472b6' : '#fde68a', comboMult() >= 3 ? 23 : 17);
   sfx.break(combo);
   if(!silent){
     /* J01: ヒットストップ（ごく短く、流れを止めすぎない）。堅いブロック破壊は長め */
@@ -857,17 +882,29 @@ function destroyBlock(block, silent = false){
       /* J14: 最後の1個は長めのストップ＋スローで見せ、クリア遷移を少し溜める */
       addHitstop(110);
       slowmoT = performance.now() + 650;
-      spawnRing(cx, cy, '#ffffff', VW * 0.7);
-      shakeF = Math.max(shakeF, 10); shakeAmp = Math.max(shakeAmp, 5);
+      spawnRing(cx, cy, '#ffffff', VW * 0.85);
+      spawnRing(cx, cy, '#fde68a', VW * 0.55);
+      flashScreen('rgba(255,240,200,0.45)');
+      shakeF = Math.max(shakeF, 14); shakeAmp = Math.max(shakeAmp, 7);
     } else {
       addHitstop(block.maxHp >= 2 ? 55 : 28);
-      /* J02: 堅いブロック/連続破壊のときだけ小シェイク（小は控えめな別パターン） */
-      if(block.maxHp >= 2 || combo >= 8){ shakeF = Math.max(shakeF, 6); shakeAmp = Math.max(shakeAmp, 3); }
+      /* fx2: 破壊ごとにごく小さいシェイク、堅い/高コンボで段階強化（控えめ上限） */
+      shakeF = Math.max(shakeF, combo >= 8 || block.maxHp >= 2 ? 8 : 3);
+      shakeAmp = Math.max(shakeAmp, combo >= 12 ? 5 : (combo >= 8 || block.maxHp >= 2 ? 4 : combo >= 4 ? 2.6 : 1.6));
     }
   }
   if(combo > 0 && combo % 8 === 0){
     updateComboUI();
     comboPop = { n: combo, t0: performance.now() };   /* J06: コンボ節目の大表示 */
+    /* fx2: 節目は大リング＋金粉ファウンテン */
+    spawnRing(cx, cy, '#fbbf24', VW * 0.62);
+    for(let i = 0; i < 38 && particles.length < 540; i++){
+      particles.push({ x: cx + (Math.random()-0.5)*30, y: cy,
+        vx: (Math.random()-0.5)*300, vy: -160 - Math.random()*260,
+        r: 2.4 + Math.random()*3.6, life: 1, dec: 0.8 + Math.random()*0.7, grav: 360,
+        col: ['#fbbf24','#f472b6','#ffffff','#38e1ff'][i % 4],
+        shape: i % 3 === 0 ? 'glow' : 'shard', rot: Math.random()*6.28, vr: (Math.random()-0.5)*16 });
+    }
   }
   if(block.pu && !silent){
     const def = PU.find(p => p.type === block.pu);
@@ -877,11 +914,16 @@ function destroyBlock(block, silent = false){
   updateUI();
 }
 function burstConfetti(){
-  for(let i = 0; i < 80; i++){
-    particles.push({ x: VW * (0.1 + Math.random()*0.8), y: VH * 0.25 + Math.random()*40,
-      vx: (Math.random()-0.5)*260, vy: -40 - Math.random()*160,
-      r: 2.5 + Math.random()*3.5, life: 1, dec: 0.55 + Math.random()*0.5, grav: 320,
-      col: ['#3b82f6','#f59e0b','#22c55e','#a855f7','#ec4899','#06b6d4'][i % 6] });
+  /* fx2: 両サイドキャノン＋中央シャワー（confetti式: 初速・重力・回転） */
+  for(let i = 0; i < 175; i++){
+    const side = i % 3;
+    const ox = side === 0 ? VW * 0.06 : side === 1 ? VW * 0.94 : VW * (0.15 + Math.random()*0.7);
+    const dir = side === 0 ? 1 : side === 1 ? -1 : 0;
+    particles.push({ x: ox, y: side === 2 ? VH * 0.22 + Math.random()*40 : VH * 0.82,
+      vx: dir * (90 + Math.random()*230) + (Math.random()-0.5)*120, vy: -260 - Math.random()*300,
+      r: 2.8 + Math.random()*4.2, life: 1, dec: 0.42 + Math.random()*0.45, grav: 340,
+      col: ['#3b82f6','#f59e0b','#22c55e','#a855f7','#ec4899','#06b6d4','#fde68a'][i % 7],
+      shape: i % 4 === 0 ? 'glow' : 'shard', rot: Math.random()*6.28, vr: (Math.random()-0.5)*18 });
   }
 }
 
@@ -945,12 +987,15 @@ function ballVsPaddle(ball){
       paddleSquashUntil = performance.now() + 120;
       ball.squashUntil = performance.now() + 110;
       if(activePU['magnet']) ball.stuck = true;
-      for(let i = 0; i < 7; i++){
-        const a = -Math.PI/2 + (Math.random()-0.5)*1.4, s = 60 + Math.random()*120;
+      const spdFx = Math.hypot(ball.vx, ball.vy);
+      for(let i = 0; i < 17; i++){ /* fx2: 反射火花増量・速度連動 */
+        const a = -Math.PI/2 + (Math.random()-0.5)*1.7, s = (90 + Math.random()*190) * (0.8 + spdFx / 900);
         particles.push({ x: ball.x, y: py, vx: Math.cos(a)*s, vy: Math.sin(a)*s,
-          r: 1.5 + Math.random()*2, life: 1, dec: 2.6 + Math.random()*2, grav: 120,
-          col: ['#ffffff','#bfdbfe','#818cf8','#93c5fd'][i % 4] });
+          r: 1.8 + Math.random()*2.8, life: 1, dec: 2.3 + Math.random()*1.8, grav: 150,
+          col: ['#ffffff','#bfdbfe','#818cf8','#38e1ff'][i % 4],
+          shape: i % 3 === 0 ? 'streak' : undefined });
       }
+      spawnRing(ball.x, py, '#7dd3fc', Math.min(44 + spdFx * 0.05, 86)); /* fx2: 反射リング */
     }
   }
 }
@@ -1019,11 +1064,17 @@ function update(dt, now){
        it.y + it.h/2 > py && it.y - it.h/2 < paddle.y + paddle.h/2 + 8){
       it.done = true;
       applyPU(it.type);
-      for(let i = 0; i < 16; i++){
-        const a = Math.random()*Math.PI*2, s = 60 + Math.random()*200;
-        particles.push({ x: it.x, y: it.y, vx: Math.cos(a)*s, vy: Math.sin(a)*s,
-          r: 2 + Math.random()*3, life: 1, dec: 2 + Math.random()*1.5, grav: 60, col: it.col });
+      for(let i = 0; i < 36; i++){ /* fx2: 取得バースト＋グロー */
+        const a = Math.random()*Math.PI*2, s = 90 + Math.random()*300;
+        particles.push({ x: it.x, y: it.y, vx: Math.cos(a)*s, vy: Math.sin(a)*s - 50,
+          r: i % 4 === 0 ? 7 + Math.random()*6 : 2.4 + Math.random()*3.6, life: 1,
+          dec: 1.7 + Math.random()*1.3, grav: 90, col: i % 5 === 4 ? '#ffffff' : it.col,
+          shape: i % 4 === 0 ? 'glow' : (i % 3 === 0 ? 'streak' : undefined) });
       }
+      spawnRing(it.x, it.y, it.col, VW * 0.34);
+      spawnRing(it.x, it.y, '#ffffff', VW * 0.2);
+      addFloater(it.label + '!', it.x, it.y - 16, it.col, 20);
+      shakeF = Math.max(shakeF, 4); shakeAmp = Math.max(shakeAmp, 2.2);
     }
   }
   items = items.filter(i => !i.done && i.y < VH + 30);
@@ -1044,6 +1095,7 @@ function update(dt, now){
       if(d < 16 || p.y < -14){ p.life = 0; pulseHudScore(); }
       continue;
     }
+    p.vx *= Math.pow(0.32, dt); /* fx2: 空気抵抗（drag）で初速の勢い→ふわりと落ちる */
     p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.grav || 0) * dt; p.life -= p.dec * dt;
     if(p.vr) p.rot += p.vr * dt;
   }
@@ -1069,7 +1121,7 @@ function update(dt, now){
     b.trail.push({ x: b.x, y: b.y });
     /* J10: 残像は速い時ほど長く（低速では短くして視認性を保つ） */
     const spdNow = Math.hypot(b.vx, b.vy);
-    const trailMax = spdNow > 700 ? 14 : spdNow > 450 ? 9 : 5;
+    const trailMax = spdNow > 700 ? 24 : spdNow > 450 ? 16 : 10; /* fx2: 残像延長 */
     while(b.trail.length > trailMax) b.trail.shift();
 
     const dist = Math.hypot(b.vx, b.vy) * dt;
@@ -1078,9 +1130,9 @@ function update(dt, now){
     let removed = false;
     for(let s = 0; s < steps; s++){
       b.x += b.vx * sdt; b.y += b.vy * sdt;
-      if(b.x - b.r < 0){ b.x = b.r; b.vx = Math.abs(b.vx); sfx.wall(); }
-      if(b.x + b.r > VW){ b.x = VW - b.r; b.vx = -Math.abs(b.vx); sfx.wall(); }
-      if(b.y - b.r < 0){ b.y = b.r; b.vy = Math.abs(b.vy); sfx.wall(); }
+      if(b.x - b.r < 0){ b.x = b.r; b.vx = Math.abs(b.vx); sfx.wall(); spawnWallSparks(b.x, b.y); }
+      if(b.x + b.r > VW){ b.x = VW - b.r; b.vx = -Math.abs(b.vx); sfx.wall(); spawnWallSparks(b.x, b.y); }
+      if(b.y - b.r < 0){ b.y = b.r; b.vy = Math.abs(b.vy); sfx.wall(); spawnWallSparks(b.x, b.y); }
       if(b.y - b.r > VH){
         if(activePU['shield']){
           b.vy = -Math.abs(b.vy); b.y = VH - b.r - 2;
@@ -1262,10 +1314,10 @@ function drawBlocks(now){
 function drawBall(b){
   for(let i = 0; i < b.trail.length; i++){
     const pt = b.trail[i], f = (i + 1) / b.trail.length;
-    ctx.beginPath(); ctx.arc(pt.x, pt.y, b.r * f * 0.72, 0, 6.29);
-    if(b.fire) ctx.fillStyle = `rgba(249,115,22,${f * 0.5})`;
-    else if(b.ghost) ctx.fillStyle = `rgba(167,139,250,${f * 0.46})`;
-    else ctx.fillStyle = `rgba(220,232,255,${f * 0.5})`;
+    ctx.beginPath(); ctx.arc(pt.x, pt.y, b.r * f * 0.95, 0, 6.29);
+    if(b.fire) ctx.fillStyle = `rgba(249,115,22,${f * 0.78})`;
+    else if(b.ghost) ctx.fillStyle = `rgba(167,139,250,${f * 0.72})`;
+    else ctx.fillStyle = `rgba(190,220,255,${f * 0.72})`;
     ctx.fill();
   }
   ctx.save();
@@ -1278,7 +1330,7 @@ function drawBall(b){
     ctx.translate(b.x, b.y); ctx.rotate(ang); ctx.scale(1 + 0.3 * sq, 1 - 0.26 * sq); ctx.translate(-b.x, -b.y);
   }
   /* 白熱した光球: 白い芯＋暗い縁取りで、明るいブロックの上でも輪郭が消えない */
-  ctx.shadowBlur = 16;
+  ctx.shadowBlur = 26;
   ctx.shadowColor = b.fire ? '#f97316' : b.ghost ? '#a78bfa' : 'rgba(210,228,255,0.95)';
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.29);
   const g = ctx.createRadialGradient(b.x - b.r*0.32, b.y - b.r*0.32, 0, b.x, b.y, b.r);
@@ -1351,10 +1403,23 @@ function drawPaddle(now){
 function drawParticles(){
   for(const p of particles){
     ctx.save();
-    ctx.globalAlpha = Math.max(0, p.life) * 0.92;
-    ctx.shadowColor = p.col; ctx.shadowBlur = 5;
+    ctx.globalAlpha = Math.max(0, p.life) * 0.95;
+    ctx.shadowColor = p.col; ctx.shadowBlur = 9;
     ctx.fillStyle = p.col;
-    if(p.shape === 'shard'){
+    if(p.shape === 'glow'){ /* fx2: 加算グロー */
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = Math.max(0, p.life) * 0.34;
+      ctx.shadowBlur = 22;
+      ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1, p.r * p.life), 0, 6.29); ctx.fill();
+      ctx.globalAlpha = Math.max(0, p.life) * 0.8;
+      ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.6, p.r * 0.36 * p.life), 0, 6.29);
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+    } else if(p.shape === 'streak'){ /* fx2: 速度方向の光条 */
+      ctx.globalCompositeOperation = 'lighter';
+      const vl = Math.hypot(p.vx, p.vy) || 1, L = Math.min(26, vl * 0.055) * p.life;
+      ctx.strokeStyle = p.col; ctx.lineWidth = Math.max(1, p.r * 0.9); ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(p.x - p.vx / vl * L, p.y - p.vy / vl * L); ctx.lineTo(p.x, p.y); ctx.stroke();
+    } else if(p.shape === 'shard'){
       /* J04: かけらは回転する四角で「形」を持たせる（モヤっとさせない） */
       ctx.translate(p.x, p.y); ctx.rotate(p.rot || 0);
       const s = Math.max(0.5, p.r * p.life);
@@ -1367,13 +1432,18 @@ function drawParticles(){
   }
 }
 function drawRings(now){
-  rings = rings.filter(r => now - r.t0 < 480);
+  rings = rings.filter(r => now - r.t0 < 560);
   for(const r of rings){
-    const t = Math.min(1, Math.max(0, (now - r.t0) / 480));
+    const t = Math.min(1, Math.max(0, (now - r.t0) / 560));
+    const rad = Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - t, 2.6)));
     ctx.save();
-    ctx.globalAlpha = (1 - t) * 0.75;
-    ctx.strokeStyle = r.col; ctx.lineWidth = 3 * (1 - t) + 0.6;
-    ctx.beginPath(); ctx.arc(r.x, r.y, Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - t, 2.2))), 0, 6.29); ctx.stroke();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = (1 - t) * 0.95;
+    ctx.strokeStyle = r.col; ctx.lineWidth = 5 * (1 - t) + 0.8;
+    ctx.shadowColor = r.col; ctx.shadowBlur = 13 * (1 - t);
+    ctx.beginPath(); ctx.arc(r.x, r.y, rad, 0, 6.29); ctx.stroke();
+    ctx.globalAlpha = (1 - t) * 0.45; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(r.x, r.y, rad * 0.68, 0, 6.29); ctx.stroke();
     ctx.restore();
   }
 }
@@ -1384,7 +1454,7 @@ function drawComboPop(now){
   const pop = t < 0.22 ? 0.6 + (t / 0.22) * 0.55 : 1.15 - (t - 0.22) * 0.19;
   ctx.save();
   ctx.globalAlpha = t > 0.6 ? 1 - (t - 0.6) / 0.4 : 1;
-  ctx.font = `900 ${Math.round(30 * pop)}px "Hiragino Maru Gothic ProN", sans-serif`;
+  ctx.font = `900 ${Math.round(39 * pop)}px "Hiragino Maru Gothic ProN", sans-serif`;
   ctx.textAlign = 'center';
   ctx.lineWidth = 7; ctx.strokeStyle = 'rgba(10,5,30,0.65)';
   const label = comboPop.n + ' COMBO!';
@@ -1450,7 +1520,7 @@ function drawBanner(now){
   if(t >= 1){ bannerText = ''; return; }
   ctx.save();
   ctx.globalAlpha = t < 0.15 ? t / 0.15 : t > 0.7 ? 1 - (t - 0.7) / 0.3 : 1;
-  ctx.font = '900 34px "Hiragino Maru Gothic ProN", sans-serif';
+  ctx.font = '900 41px "Hiragino Maru Gothic ProN", sans-serif';
   ctx.textAlign = 'center';
   ctx.lineWidth = 8; ctx.strokeStyle = 'rgba(10,5,30,0.7)';
   ctx.strokeText(bannerText, VW/2, VH * 0.42);
@@ -1595,12 +1665,15 @@ BzPixi.prototype.drawBg = function(now){
   g.lineStyle(0);
 };
 BzPixi.prototype.drawRings = function(now){
-  rings = rings.filter(r => now - r.t0 < 480);
+  rings = rings.filter(r => now - r.t0 < 560);
   const g = this.ringsG; g.clear();
   for(const r of rings){
-    const t = Math.min(1, Math.max(0, (now - r.t0) / 480));
-    g.lineStyle(3 * (1 - t) + 0.6, window.PWPixi.int(r.col), (1 - t) * 0.75);
-    g.drawCircle(r.x, r.y, Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - t, 2.2))));
+    const t = Math.min(1, Math.max(0, (now - r.t0) / 560));
+    const rad = Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - t, 2.6)));
+    g.lineStyle(5 * (1 - t) + 0.8, window.PWPixi.int(r.col), (1 - t) * 0.95);
+    g.drawCircle(r.x, r.y, rad);
+    g.lineStyle(1.6, window.PWPixi.int(r.col), (1 - t) * 0.45);
+    g.drawCircle(r.x, r.y, rad * 0.68);
   }
   g.lineStyle(0);
 };
@@ -1620,7 +1693,7 @@ BzPixi.prototype.drawBlocks = function(now){
     const ratio = bl.hp / bl.maxHp;
     const base = bl.cs[Math.min(2, Math.floor((1 - ratio) * 2.4))];
     /* グロー（2D版 shadowBlur の近似。ネオン管の縁が主役なので控えめに） */
-    glow.beginFill(PW.int(bl.flash > 0 ? '#ffffff' : bl.cs[1]), (bl.flash > 0 ? 0.55 : 0.26) * born);
+    glow.beginFill(PW.int(bl.flash > 0 ? '#ffffff' : bl.cs[1]), (bl.flash > 0 ? 0.72 : 0.38) * born);
     glow.drawRoundedRect(cx - w / 2 - 4, cy - h / 2 - 4, w + 8, h + 8, 7); glow.endFill();
     let sp = this.blockSprites[bi];
     if(!sp){ sp = new P.Sprite(); sp.anchor.set(0.5, 0.5); this.blocksLayer.addChild(sp); this.blockSprites[bi] = sp; }
@@ -1668,7 +1741,14 @@ BzPixi.prototype.drawParticles = function(){
     const alpha = Math.max(0, p.life) * 0.92;
     if(alpha <= 0) continue;
     const col = PW.int(p.col);
-    if(p.shape === 'shard'){
+    if(p.shape === 'glow'){
+      g.beginFill(col, alpha * 0.36); g.drawCircle(p.x, p.y, Math.max(1, p.r * p.life)); g.endFill();
+      g.beginFill(0xffffff, alpha * 0.85); g.drawCircle(p.x, p.y, Math.max(0.6, p.r * 0.36 * p.life)); g.endFill();
+    } else if(p.shape === 'streak'){
+      const vl = Math.hypot(p.vx, p.vy) || 1, L = Math.min(26, vl * 0.055) * p.life;
+      g.lineStyle(Math.max(1, p.r * 0.9), col, alpha);
+      g.moveTo(p.x - p.vx / vl * L, p.y - p.vy / vl * L); g.lineTo(p.x, p.y); g.lineStyle(0);
+    } else if(p.shape === 'shard'){
       const s = Math.max(0.5, p.r * p.life);
       const hw = s, hh = s * 0.62, rot = p.rot || 0, cs = Math.cos(rot), sn = Math.sin(rot);
       const pts = [];
@@ -1714,10 +1794,10 @@ BzPixi.prototype.drawBalls = function(now){
   for(const b of balls){
     for(let i = 0; i < b.trail.length; i++){
       const pt = b.trail[i], f = (i + 1) / b.trail.length;
-      if(b.fire) g.beginFill(0xf97316, f * 0.5);
-      else if(b.ghost) g.beginFill(0xa78bfa, f * 0.46);
-      else g.beginFill(0xdce8ff, f * 0.5);
-      g.drawCircle(pt.x, pt.y, b.r * f * 0.72); g.endFill();
+      if(b.fire) g.beginFill(0xf97316, f * 0.78);
+      else if(b.ghost) g.beginFill(0xa78bfa, f * 0.72);
+      else g.beginFill(0xbedcff, f * 0.72);
+      g.drawCircle(pt.x, pt.y, b.r * f * 0.95); g.endFill();
     }
   }
   let bi = 0;
@@ -2793,10 +2873,10 @@ function init3d(THREE){
   scene.add(comboSprite.sprite);
 
   /* パーティクル（既存 particles / ボール残像 / 3D破片バースト）を InstancedMesh で */
-  partMesh = makeInstanced(300);
-  trailMesh = makeInstanced(160);
-  burstMesh = makeInstanced(260);
-  for(var b = 0; b < 260; b++) burst.push({ life: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+  partMesh = makeInstanced(560);
+  trailMesh = makeInstanced(280);
+  burstMesh = makeInstanced(460);
+  for(var b = 0; b < 460; b++) burst.push({ life: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
     rot: 0, vr: 0, s: 4, col: '#ffffff' });
 
   setupInput();
@@ -2967,7 +3047,7 @@ function getFloater(i){
 function getRing(i){
   var p = ringPool[i];
   if(p) return p;
-  var mesh = new T.Mesh(new T.RingGeometry(0.93, 1, 56),
+  var mesh = new T.Mesh(new T.RingGeometry(0.87, 1, 56),
     new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: T.DoubleSide }));
   mesh.position.z = 22;
   mesh.renderOrder = 11;
@@ -2980,12 +3060,12 @@ function spawnBurst(x, y, colors, n, power){
   for(var i = 0; i < n; i++){
     var p = burst[burstIdx];
     burstIdx = (burstIdx + 1) % burst.length;
-    var a = Math.random() * Math.PI * 2, sp = (40 + Math.random() * 190) * power;
-    p.x = wx(x); p.y = wy(y); p.z = 12 + Math.random() * 10;
-    p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp + 60; p.vz = 60 + Math.random() * 190;
-    p.rot = Math.random() * 6.28; p.vr = (Math.random() - 0.5) * 16;
-    p.s = 2.5 + Math.random() * 4.5;
-    p.life = 1; p.dec = 1.5 + Math.random() * 1.3;
+    var a = Math.random() * Math.PI * 2, sp = (65 + Math.random() * 300) * power;
+    p.x = wx(x); p.y = wy(y); p.z = 12 + Math.random() * 14;
+    p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp + 85; p.vz = 90 + Math.random() * 300;
+    p.rot = Math.random() * 6.28; p.vr = (Math.random() - 0.5) * 20;
+    p.s = 3.2 + Math.random() * 6;
+    p.life = 1; p.dec = 1.2 + Math.random() * 1.1;
     p.col = colors[i % colors.length];
   }
 }
@@ -3018,8 +3098,8 @@ function frame3d(ts){
     var tr = trackMap ? trackMap.get(bl) : null;
     if(!tr){ tr = { hp: bl.hp, dead: bl.dead, popAt: 0 }; if(trackMap) trackMap.set(bl, tr); }
     else {
-      if(bl.hp < tr.hp && !bl.dead){ tr.popAt = now; spawnBurst(bl.x + bl.w / 2, bl.y + bl.h / 2, [bl.cs[0], '#ffffff'], 5, 0.55); }
-      if(bl.dead && !tr.dead) spawnBurst(bl.x + bl.w / 2, bl.y + bl.h / 2, [bl.cs[0], bl.cs[1], '#ffffff', bl.cs[2]], 14, 1);
+      if(bl.hp < tr.hp && !bl.dead){ tr.popAt = now; spawnBurst(bl.x + bl.w / 2, bl.y + bl.h / 2, [bl.cs[0], '#ffffff'], 11, 0.8); }
+      if(bl.dead && !tr.dead) spawnBurst(bl.x + bl.w / 2, bl.y + bl.h / 2, [bl.cs[0], bl.cs[1], '#ffffff', bl.cs[2]], 27, 1.3);
       tr.hp = bl.hp; tr.dead = bl.dead;
     }
     if(bl.dead) continue;
@@ -3122,14 +3202,14 @@ function frame3d(ts){
     else if(b.ghost){ bp.mesh.material.color.set(0xc4b5fd); bp.mesh.material.emissive.set(0xa78bfa); bp.mesh.material.emissiveIntensity = 0.7; bp.glow.material.color.set(0xa78bfa); }
     else { bp.mesh.material.color.set(0xf4f8ff); bp.mesh.material.emissive.set(0x9db8e8); bp.mesh.material.emissiveIntensity = 0.45; bp.glow.material.color.set(0xdce8ff); }
     bp.mesh.material.opacity = bBlink ? 0.3 : (b.ghost ? 0.78 : 1);
-    bp.glow.scale.set(b.r * 6.2, b.r * 6.2, 1);
-    bp.glow.material.opacity = bBlink ? 0.15 : 0.55;
+    bp.glow.scale.set(b.r * 9, b.r * 9, 1);
+    bp.glow.material.opacity = bBlink ? 0.15 : 0.78;
     bp.shadow.position.set(wx(b.x) + 7, wy(b.y) - 10, -24);
     bp.shadow.scale.set(b.r * 2.3, b.r * 1.7, 1);
-    for(var t2 = 0; t2 < b.trail.length && ti < 160; t2++){
+    for(var t2 = 0; t2 < b.trail.length && ti < 280; t2++){
       var pt = b.trail[t2], f = (t2 + 1) / b.trail.length;
       dummy.position.set(wx(pt.x), wy(pt.y), 8);
-      var ts2 = Math.max(0.4, b.r * f * 0.72);
+      var ts2 = Math.max(0.4, b.r * f * 0.98);
       dummy.scale.set(ts2, ts2, ts2);
       dummy.rotation.set(0, 0, 0);
       dummy.updateMatrix();
@@ -3193,10 +3273,10 @@ function frame3d(ts){
 
   /* 既存パーティクル */
   var pi = 0;
-  for(var pp = 0; pp < particles.length && pi < 300; pp++){
+  for(var pp = 0; pp < particles.length && pi < 560; pp++){
     var pa = particles[pp];
     dummy.position.set(wx(pa.x), wy(pa.y), 18 + (pp % 5) * 3);
-    var ps = Math.max(0.4, pa.r * Math.max(0, pa.life) * 1.5);
+    var ps = Math.max(0.4, pa.r * Math.max(0, pa.life) * (pa.shape === 'glow' ? 1.5 : 1.95));
     dummy.scale.set(ps, ps * 0.75, ps);
     dummy.rotation.set(pa.rot || 0, (pa.rot || 0) * 0.7, pa.rot || 0);
     dummy.updateMatrix();
@@ -3231,18 +3311,18 @@ function frame3d(ts){
   hideInstanced(burstMesh, bui);
 
   /* 衝撃波リング */
-  if(playing) rings = rings.filter(function(r){ return now - r.t0 < 480; });
+  if(playing) rings = rings.filter(function(r){ return now - r.t0 < 560; });
   for(var ri = 0; ri < rings.length; ri++){
     var r = rings[ri];
-    var rt = clamp((now - r.t0) / 480, 0, 1);
+    var rt = clamp((now - r.t0) / 560, 0, 1);
     var rp = getRing(ri);
     rp.mesh.visible = rt < 1;
-    var rad = Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - rt, 2.2)));
+    var rad = Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - rt, 2.6)));
     rp.mesh.scale.set(rad, rad, 1);
     rp.mesh.position.x = wx(r.x);
     rp.mesh.position.y = wy(r.y);
     rp.mesh.material.color.set(r.col);
-    rp.mesh.material.opacity = (1 - rt) * 0.75;
+    rp.mesh.material.opacity = (1 - rt) * 0.96;
   }
   for(var rj = rings.length; rj < ringPool.length; rj++) ringPool[rj].mesh.visible = false;
 
@@ -3270,7 +3350,7 @@ function frame3d(ts){
       var cpop = ct < 0.22 ? 0.6 + (ct / 0.22) * 0.55 : 1.15 - (ct - 0.22) * 0.19;
       setText(comboSprite, comboPop.n + ' COMBO!', '#fbbf24', 84, false);
       comboSprite.sprite.visible = true;
-      comboSprite.sprite.scale.set(250 * cpop, 78 * cpop, 1);
+      comboSprite.sprite.scale.set(310 * cpop, 97 * cpop, 1);
       comboSprite.sprite.position.set(0, wy(VH * 0.34), 32);
       comboSprite.sprite.material.opacity = ct > 0.6 ? 1 - (ct - 0.6) / 0.4 : 1;
     }

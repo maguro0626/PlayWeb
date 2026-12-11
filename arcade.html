@@ -1538,9 +1538,22 @@ function glRow(m) {
   };
   const play = document.createElement('button');
   play.className = 'play';
-  play.textContent = '▶ プレイ';
-  play.title = 'そのままゲームを起動';
-  play.onclick = ev => { ev.stopPropagation(); sitMachine(m); };
+  const seatOcc = (net.seats()[m.id] || { occupants: [] }).occupants.filter(id => id !== 'me');
+  const npcId = seatOcc.find(id => String(id).startsWith('npc-'));
+  const realId = seatOcc.find(id => !String(id).startsWith('npc-'));
+  if (m.mode === 'solo') play.textContent = '▶ プレイ';
+  else if (realId && st.key === 'recruit') play.textContent = '⚔️ 参加';
+  else if (npcId) play.textContent = '⚔️ 対戦';
+  else if (realId) play.textContent = '👀 観戦';
+  else play.textContent = '📣 募集';
+  play.title = '募集・参加・観戦';
+  play.onclick = ev => {
+    ev.stopPropagation();
+    if (m.mode !== 'solo' && realId && st.key === 'recruit') { joinMachine(m, realId, false); return; }
+    if (m.mode !== 'solo' && npcId) { joinMachine(m, npcId, false); return; }
+    if (m.mode !== 'solo' && realId) { spectateMachine(m); return; }
+    openPanel(m);
+  };
   row.append(em, tt, stEl, play, fav);
   row.onclick = () => { sfx('tap'); warpTo(m.x, Math.min(m.y + 118, WORLD.h - 60), () => openPanel(m)); };
   return row;
@@ -1723,8 +1736,11 @@ function openPanel(m) {
   // オンラインプレイは「募集して座る → 相手が参加する」だけ。コード入力は無い。
   if (guestBlock) {
     panelAction = 'login';
-    sitBtn.textContent = '🔒 ログインすると遊べます';
-    rb.style.display = 'none';
+    sitBtn.textContent = realOcc && recruiting ? '⚔️ 参加する（ログイン必要）' : npcOcc ? '⚔️ NPCと対戦' : '📣 募集して座る（ログイン必要）';
+    if (npcOcc) panelAction = 'join', panelTarget = npcOcc;
+    rb.style.display = '';
+    rb.textContent = '🪑 ひとりで遊ぶ';
+    rb.dataset.act = 'sitGuest';
   } else if (m.mode === 'solo') {
     panelAction = 'sit';
     sitBtn.textContent = '🪑 座る（プレイ）';
@@ -1752,16 +1768,18 @@ function openPanel(m) {
     rb.textContent = '🪑 ひとりで遊ぶ';
     rb.dataset.act = 'sit';
   } else {
-    panelAction = 'sit';
-    sitBtn.textContent = '🪑 座る（プレイ）';
-    rb.style.display = 'none';
+    panelAction = 'recruitNpc';
+    sitBtn.textContent = '📣 募集して座る（NPCが参加）';
+    rb.style.display = '';
+    rb.textContent = '🪑 ひとりで遊ぶ';
+    rb.dataset.act = 'sit';
   }
   document.getElementById('pNote').textContent = guestBlock
     ? '対戦・協力と台の戦績への記録はログインが必要です（観戦と1人用はゲストでもOK）。'
     : (m.mode === 'solo' ? 'ASMR は競争ではなく触感が主役なので、観戦は無しにしています。'
       : realOcc && recruiting ? '募集中の台です。「参加する」でそのまま対戦／協力が始まります。'
       : arcadeMode === 'ws' && !realOcc && !npcOcc ? '「募集して座る」と、フロアの人がそのまま参加できます。相手が来るまでは1人で遊べます。'
-      : arcadeMode === 'local' ? 'オフラインのフロアです。NPCが座っている台ではNPCと対戦できます。'
+      : arcadeMode === 'local' ? 'オフラインのフロアです。「募集して座る」とNPCが参加しに来ます。NPCが座っている台ではそのまま対戦できます。'
       : '乱入（対戦）は今のゲームが終わった次のゲームから。協力は途中参加OKがルールです。');
   panel.classList.add('open');
 }
@@ -1800,6 +1818,12 @@ document.getElementById('sitBtn').onclick = () => {
   if (panelAction === 'login') { sfx('error'); if (acct) acct.openModal(); return; }
   if (panelAction === 'join') { joinMachine(m, panelTarget, false); return; }
   if (panelAction === 'spectate') { spectateMachine(m); return; }
+  if (panelAction === 'recruitNpc') {
+    const free = Object.values(others).filter(p => p.npc && !p.machineId);
+    const npc = free.length ? free[Math.floor(Math.random() * free.length)] : Object.values(others).find(p => p.npc);
+    if (npc) { joinMachine(m, npc.id, false); return; }
+    sitMachine(m); return;
+  }
   if (panelAction === 'recruitSit') {
     myRecruitMachine = m.id;
     net.setRecruiting(m.id, true);
@@ -1808,7 +1832,9 @@ document.getElementById('sitBtn').onclick = () => {
 };
 document.getElementById('recruitBtn').onclick = () => {
   const m = panelMachine; if (!m) return;
-  if (document.getElementById('recruitBtn').dataset.act === 'queue') { joinMachine(m, panelTarget, true); return; }
+  const act = document.getElementById('recruitBtn').dataset.act;
+  if (act === 'queue') { joinMachine(m, panelTarget, true); return; }
+  if (act === 'sitGuest') { location.href = m.path + '?solo=1'; return; }
   sitMachine(m);
 };
 let npcPlayStop = null;
@@ -1895,7 +1921,7 @@ function updateProx(force) {
 }
 document.getElementById('proxSit').onclick = () => {
   if (proxInteract) proxInteract.fn();
-  else if (proxMachine) sitMachine(proxMachine);
+  else if (proxMachine) openPanel(proxMachine);
 };
 document.getElementById('proxSpec').onclick = () => { if (proxMachine) spectateMachine(proxMachine); };
 

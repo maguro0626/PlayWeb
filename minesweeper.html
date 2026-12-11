@@ -43,8 +43,8 @@
   .lcd.pop{animation:lcdPop .22s ease-out}
   @keyframes lcdPop{0%{transform:scale(1)}40%{transform:scale(1.22)}100%{transform:scale(1)}}
   /* 02 小シェイク（盤面ラッパー側を揺らすので盤面パン transform と競合しない） */
-  #boardWrap.jshake{animation:boardShake .26s ease-out}
-  @keyframes boardShake{0%,100%{transform:translate(0)}20%{transform:translate(-4px,2px)}45%{transform:translate(4px,-2px)}70%{transform:translate(-2px,-1px)}}
+  #boardWrap.jshake{animation:boardShake .42s ease-out}
+  @keyframes boardShake{0%,100%{transform:translate(0)}12%{transform:translate(-9px,5px) rotate(-.4deg)}30%{transform:translate(8px,-6px) rotate(.4deg)}48%{transform:translate(-6px,-4px)}66%{transform:translate(5px,3px)}82%{transform:translate(-3px,1px)}}
   /* 01 ヒットストップ: 決着の一瞬だけセルのアニメを止めて重みを出す */
   body.jhitstop .cell{animation-play-state:paused}
   /* 15 クリア時の上品な光 */
@@ -57,6 +57,9 @@
   #fxLayer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:6}
   .jparticle{position:absolute;border-radius:50%;pointer-events:none;will-change:transform,opacity}
   .jconfetti{position:absolute;pointer-events:none;will-change:transform,opacity;border-radius:2px}
+  .jshard{position:absolute;pointer-events:none;will-change:transform,opacity;border-radius:1px;clip-path:polygon(50% 0,100% 100%,0 78%)}
+  .jspark{position:absolute;pointer-events:none;will-change:transform,opacity;border-radius:99px}
+  .jring{position:absolute;border-radius:50%;pointer-events:none;will-change:transform,opacity}
   .jflash{position:absolute;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(255,240,200,.95) 0%,rgba(239,68,68,.55) 45%,transparent 70%)}
   .n1{color:#60a5fa}.n2{color:#4ade80}.n3{color:#f87171}.n4{color:#a78bfa}.n5{color:#fbbf24}.n6{color:#22d3ee}.n7{color:#f472b6}.n8{color:#e2e8f0}
   .msg{text-align:center;min-height:26px;font-weight:800;font-size:16px;margin-top:12px;letter-spacing:.05em}
@@ -393,58 +396,141 @@ function juiceCellPos(c){
   const wr=wrap.getBoundingClientRect(), r=c.el.getBoundingClientRect();
   return { x:r.left-wr.left+r.width/2, y:r.top-wr.top+r.height/2, size:r.width };
 }
-function juiceSpawn(x,y,dx,dy,size,color,life,shape){
+/* FX再構築(2026-12-12): 閃光→衝撃波リング→火花→破片→残煙の層構成。
+   技法参考: explosion recipe(flash/shockwave/debris/smoke)・confetti の
+   drag+flutter+回転・粒子プールの上限管理。コード流用なし */
+function juiceSpawn(x,y,dx,dy,size,color,life,shape,opts){
   const layer=$('fxLayer'); if(!layer || juiceReduced) return null;
-  if(layer.childElementCount>=60) return null; // 上限キャップ（重なった分は無駄なので出さない）
+  if(layer.childElementCount>=150) return null; // 上限キャップ（重なった分は無駄なので出さない）
+  const o=opts||{};
   const el=document.createElement('span');
-  el.className = shape==='confetti' ? 'jconfetti' : 'jparticle';
+  el.className = shape==='confetti' ? 'jconfetti' : shape==='shard' ? 'jshard' : shape==='spark' ? 'jspark' : 'jparticle';
   el.style.left=(x-size/2)+'px'; el.style.top=(y-size/2)+'px';
-  el.style.width=size+'px'; el.style.height=(shape==='confetti'?size*0.55:size)+'px';
+  el.style.width=(shape==='spark'?size*2.6:size)+'px';
+  el.style.height=(shape==='confetti'?size*0.55:shape==='spark'?Math.max(2,size*0.32):size)+'px';
   el.style.background=color;
+  if(o.glow) el.style.boxShadow='0 0 '+(size*1.6)+'px '+color;
   layer.appendChild(el);
+  const rot=(shape==='confetti'||shape==='shard')?(Math.random()*540-270):(o.rot||0);
+  const grav=o.grav||0; /* 中間キーフレームで放物線（上がって落ちる破片） */
   const anim=el.animate([
-    { transform:'translate(0,0) rotate(0deg)', opacity:1 },
-    { transform:'translate('+dx+'px,'+dy+'px) rotate('+(shape==='confetti'?(Math.random()*260-130):0)+'deg)', opacity:0 }
-  ], { duration:life, easing:'cubic-bezier(.17,.67,.35,1)' });
+    { transform:'translate(0,0) rotate('+(o.rot||0)+'deg) scale(1)', opacity:1 },
+    { transform:'translate('+(dx*0.55)+'px,'+(dy*0.55-grav*0.4)+'px) rotate('+(rot*0.55)+'deg) scale('+(o.midScale||0.92)+')', opacity:0.95, offset:0.55 },
+    { transform:'translate('+dx+'px,'+(dy+grav)+'px) rotate('+rot+'deg) scale('+(o.endScale||0.25)+')', opacity:0 }
+  ], { duration:life, delay:o.delay||0, easing:'cubic-bezier(.17,.67,.35,1)', fill:'backwards' });
   anim.onfinish=()=>el.remove();
-  setTimeout(()=>{ try{el.remove();}catch(e){} }, life+120); // 取りこぼし保険
+  setTimeout(()=>{ try{el.remove();}catch(e){} }, life+(o.delay||0)+150); // 取りこぼし保険
   return el;
 }
-/* 04 爆発パーティクル: 閃光→かけら（明色＋暗色を混ぜて明背景でも見える） */
+function juiceRing(x,y,radius,color,life,delay,width){
+  const layer=$('fxLayer'); if(!layer || juiceReduced) return null;
+  if(layer.childElementCount>=150) return null;
+  const el=document.createElement('span'); el.className='jring';
+  const d=radius*2;
+  el.style.left=(x-radius)+'px'; el.style.top=(y-radius)+'px';
+  el.style.width=d+'px'; el.style.height=d+'px';
+  el.style.border=(width||3)+'px solid '+color;
+  el.style.boxShadow='0 0 14px '+color+', inset 0 0 10px '+color;
+  layer.appendChild(el);
+  el.animate([
+    { transform:'scale(0.12)', opacity:0.95 },
+    { transform:'scale(1)', opacity:0 }
+  ], { duration:life||420, delay:delay||0, easing:'cubic-bezier(.12,.7,.25,1)', fill:'backwards' }).onfinish=()=>el.remove();
+  setTimeout(()=>{ try{el.remove();}catch(e){} }, (life||420)+(delay||0)+150);
+  JUICE.rings=(JUICE.rings||0)+1;
+  return el;
+}
+/* 爆発: 閃光→二重衝撃波→火花→破片(重力)→残煙→遅延二次爆発 */
 function juiceBoom(c){
   const p=juiceCellPos(c); if(!p) return;
   const layer=$('fxLayer');
   if(layer && !juiceReduced){
     const f=document.createElement('span'); f.className='jflash';
-    const fs=p.size*3.4; f.style.left=(p.x-fs/2)+'px'; f.style.top=(p.y-fs/2)+'px'; f.style.width=fs+'px'; f.style.height=fs+'px';
+    const fs=p.size*5.2; f.style.left=(p.x-fs/2)+'px'; f.style.top=(p.y-fs/2)+'px'; f.style.width=fs+'px'; f.style.height=fs+'px';
     layer.appendChild(f);
-    f.animate([{transform:'scale(.35)',opacity:1},{transform:'scale(1.15)',opacity:0}],{duration:240,easing:'ease-out'}).onfinish=()=>f.remove();
-    setTimeout(()=>{ try{f.remove();}catch(e){} },400);
+    f.animate([{transform:'scale(.3)',opacity:1},{transform:'scale(1.25)',opacity:0}],{duration:300,easing:'ease-out'}).onfinish=()=>f.remove();
+    setTimeout(()=>{ try{f.remove();}catch(e){} },450);
   }
-  const colors=['#fbbf24','#ef4444','#f97316','#292524','#e7e5e4'];
-  for(let i=0;i<16;i++){
-    const a=Math.random()*Math.PI*2, d=18+Math.random()*44;
-    if(juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-8,3+Math.random()*4,colors[i%colors.length],420+Math.random()*260)) JUICE.boomParticles++;
+  juiceRing(p.x,p.y,p.size*2.6,'rgba(251,191,36,.95)',460,0,4);
+  juiceRing(p.x,p.y,p.size*4.6,'rgba(239,68,68,.8)',640,80,3);
+  const colors=['#fbbf24','#ef4444','#f97316','#fff7d6','#e7e5e4'];
+  for(let i=0;i<20;i++){ /* 火花: 速度方向へ伸びる線 */
+    const a=(i/20)*Math.PI*2+Math.random()*0.4, d=p.size*(1.6+Math.random()*2.6);
+    if(juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-10,3.5+Math.random()*3,colors[i%colors.length],
+      380+Math.random()*220,'spark',{rot:a*180/Math.PI,glow:true})) JUICE.boomParticles++;
+  }
+  for(let i=0;i<16;i++){ /* 破片: 回りながら重力で落ちる（暗色混ぜで明背景でも見える） */
+    const a=Math.random()*Math.PI*2, d=p.size*(1+Math.random()*2.4);
+    const col=i%4===3?'#292524':colors[i%colors.length];
+    if(juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-p.size*0.8,5+Math.random()*6,col,
+      650+Math.random()*420,'shard',{grav:p.size*1.7})) JUICE.boomParticles++;
+  }
+  for(let i=0;i<5;i++){ /* 残煙 */
+    const a=Math.random()*Math.PI*2, d=p.size*(0.5+Math.random());
+    if(juiceSpawn(p.x,p.y-p.size*0.2,Math.cos(a)*d,-p.size*(0.9+Math.random()),7+Math.random()*7,
+      'rgba(41,37,36,.34)',800+Math.random()*500,null,{midScale:1.5,endScale:2.1})) JUICE.boomParticles++;
+  }
+  setTimeout(()=>{ /* 二次爆発で余韻 */
+    juiceRing(p.x,p.y,p.size*3.4,'rgba(249,115,22,.7)',520,0,3);
+    for(let i=0;i<10;i++){
+      const a=Math.random()*Math.PI*2, d=p.size*(1.2+Math.random()*1.8);
+      if(juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-8,3+Math.random()*3,colors[i%colors.length],
+        420+Math.random()*240,'spark',{rot:a*180/Math.PI,glow:true})) JUICE.boomParticles++;
+    }
+  },110);
+}
+/* 連鎖オープン: 開いた起点から波状リング＋マスごとのきらめき */
+function juiceOpenWave(c,count){
+  const p=juiceCellPos(c); if(!p) return;
+  const big=count>=14, mid=count>=6;
+  juiceRing(p.x,p.y,p.size*(big?5.2:mid?3.6:1.7),big?'rgba(251,191,36,.9)':'rgba(125,211,252,.85)',big?620:460,0,big?4:3);
+  if(mid) juiceRing(p.x,p.y,p.size*2.2,'rgba(74,222,128,.8)',480,70,2.5);
+  const n=big?18:mid?10:4;
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2, d=p.size*(0.8+Math.random()*(big?3.4:1.8));
+    juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-12,2.6+Math.random()*2.6,
+      ['#7dd3fc','#4ade80','#fbbf24','#ffffff'][i%4],420+Math.random()*260,'spark',{rot:a*180/Math.PI,glow:true});
+  }
+  JUICE.waves=(JUICE.waves||0)+1;
+}
+/* 旗設置: 金リング＋上向ききらめき */
+function juiceFlagFx(c){
+  const p=juiceCellPos(c); if(!p) return;
+  juiceRing(p.x,p.y,p.size*1.35,'rgba(251,191,36,.95)',380,0,3);
+  for(let i=0;i<8;i++){
+    const a=-Math.PI/2+(Math.random()-0.5)*1.7, d=p.size*(0.8+Math.random()*0.9);
+    juiceSpawn(p.x,p.y-p.size*0.2,Math.cos(a)*d,Math.sin(a)*d,2.6+Math.random()*2.4,
+      ['#fbbf24','#ffffff','#f97316'][i%3],400+Math.random()*220,'spark',{rot:a*180/Math.PI,glow:true});
   }
 }
-/* 13応用: 連鎖オープン時の小さな土煙状ダスト（控えめ・短寿命） */
+/* 13応用: 連鎖オープン時の土煙＋きらめき */
 function juiceDust(c){
   const p=juiceCellPos(c); if(!p) return;
-  for(let i=0;i<2;i++){
-    const dx=(Math.random()*16-8), dy=-(4+Math.random()*8);
-    if(juiceSpawn(p.x+(Math.random()*10-5),p.y+p.size*0.3,dx,dy,3+Math.random()*3,'rgba(203,213,225,.75)',300+Math.random()*140)) JUICE.dust++;
+  for(let i=0;i<3;i++){
+    const dx=(Math.random()*22-11), dy=-(6+Math.random()*12);
+    if(juiceSpawn(p.x+(Math.random()*12-6),p.y+p.size*0.3,dx,dy,3+Math.random()*3.5,
+      i===2?'rgba(125,211,252,.9)':'rgba(203,213,225,.8)',340+Math.random()*180,null,{glow:i===2})) JUICE.dust++;
   }
 }
-/* 15応用: クリア時の上品な紙吹雪（緑〜金、36個まで、約1秒で消える） */
+/* クリア: 左右キャノン＋上からの紙吹雪（回転・重力・遅延の波） */
 function juiceWinConfetti(){
   const wrap=$('boardWrap'); if(!wrap) return;
-  const w=wrap.clientWidth, colors=['#4ade80','#fbbf24','#38bdf8','#e7e5e4'];
-  for(let i=0;i<36;i++){
-    const x=20+Math.random()*Math.max(40,w-40);
-    if(juiceSpawn(x,-6,(Math.random()*36-18),90+Math.random()*130,5+Math.random()*4,colors[i%colors.length],750+Math.random()*400,'confetti')) JUICE.winParticles++;
+  const w=wrap.clientWidth, h=wrap.clientHeight||300;
+  const colors=['#4ade80','#fbbf24','#38bdf8','#f472b6','#e7e5e4','#a78bfa'];
+  for(let i=0;i<44;i++){ /* 上から降る */
+    const x=16+Math.random()*Math.max(40,w-32);
+    if(juiceSpawn(x,-8,(Math.random()*70-35),h*0.55+Math.random()*h*0.5,6+Math.random()*6,
+      colors[i%colors.length],1150+Math.random()*650,'confetti',{delay:Math.random()*260,grav:26,midScale:1,endScale:0.8})) JUICE.winParticles++;
   }
+  for(const side of [0,1]) for(let i=0;i<24;i++){ /* 左右下から打ち上げ */
+    const x=side?w-6:6, dx=(side?-1:1)*(50+Math.random()*Math.max(60,w*0.34));
+    if(juiceSpawn(x,h-8,dx,-(h*0.42+Math.random()*h*0.4),6+Math.random()*6,
+      colors[(i+side*3)%colors.length],1050+Math.random()*550,'confetti',
+      {delay:side*90+Math.random()*140,grav:h*0.72,midScale:1,endScale:0.8})) JUICE.winParticles++;
+  }
+  juiceRing(w/2,h/2,Math.max(w,h)*0.42,'rgba(251,191,36,.75)',760,60,4);
   wrap.classList.remove('winGlow'); void wrap.offsetWidth; wrap.classList.add('winGlow');
-  setTimeout(()=>wrap.classList.remove('winGlow'),1400);
+  setTimeout(()=>wrap.classList.remove('winGlow'),1600);
 }
 /* 05 数字ポップ */
 function juicePopLcd(el){
@@ -697,9 +783,10 @@ function openCell(c){
     cur.el.classList.add('open');
   });
   JUICE.lastCascadeMaxDelay=maxDelay;
-  if(openedNow.length>=6){ // 連鎖が広がった時だけ、所々に小さなダスト
+  juiceOpenWave(c, openedNow.length); /* 起点から波状リング（開いた数で段階強化） */
+  if(openedNow.length>=6){
     JUICE.cascades++;
-    openedNow.forEach((cur,i)=>{ if(i%5===2) juiceDust(cur); });
+    openedNow.forEach((cur,i)=>{ if(i%4===2) juiceDust(cur); });
   }
   beep(660,0.04,'triangle',0.03);
   checkWin();
@@ -722,6 +809,7 @@ function toggleFlag(c){
   if(c.flag && !juiceReduced){ // 07 フラッシュ＋旗ポップは「置いた」瞬間だけ
     c.el.classList.remove('flagpop'); void c.el.offsetWidth; c.el.classList.add('flagpop'); JUICE.flagPops++;
     setTimeout(()=>c.el.classList.remove('flagpop'),260);
+    juiceFlagFx(c);
   }
   $('mineCount').textContent=String(Math.max(-99,M-flags)).padStart(3,'0');
   juicePopLcd($('mineCount')); // 05 残り地雷数の数字ポップ
@@ -1384,7 +1472,9 @@ function buildScene(){
   holder.appendChild(renderer.domElement);
   scene=new THREE.Scene();
   scene.fog=new THREE.Fog(0x0b0d11, 26, 60);
-  camera=new THREE.PerspectiveCamera(42, 1, .1, 120);
+  /* fov 42→28: 透視の歪み（手前と奥のタイルの大きさ差）を減らし、ほぼ平行投影寄りにして
+     数字の大きさを盤面全体で均一に。手前の膨らみが減る分フィット距離の無駄も減りタイルが大きくなる */
+  camera=new THREE.PerspectiveCamera(28, 1, .1, 200);
   raycaster=new THREE.Raycaster();
   scene.add(new THREE.HemisphereLight(0xcfe4ff, 0x2a2016, .85));
   var sun=new THREE.DirectionalLight(0xfff1d6, 1.15); sun.position.set(6,12,5); scene.add(sun);
@@ -1519,37 +1609,63 @@ function applyTile(t,c,key,instant){
 function syncTiles(instant){
   if(!ready || !cells) return;
   if(lastCells!==cells || lastW!==W || lastH!==H){ rebuild(); return; }
-  var now=performance.now();
+  var now=performance.now(), openedBatch=0;
   for(var i=0;i<cells.length;i++){
     var c=cells[i], t=tiles[i]; if(!t) continue;
     var key=cellKey(c);
     if(key===t.key) continue;
     var prev=t.key; t.key=key;
+    if((prev==='.'||prev==='F') && key.charAt(0)==='o') openedBatch++;
     if(instant || prev===null){ applyTile(t,c,key,true); continue; }
     if((prev==='.'||prev==='F') && key!=='F' && key!=='.'){
       var d=Math.hypot(c.x-lastTap.x,c.y-lastTap.y);
       t.anim={ t0:now+Math.min(d*30,210), dur:280, applied:false, c:c, key:key };
     }else if(key==='F' && prev!== 'F'){
       applyTile(t,c,key,false); t.flagAnim=now;
-      spawnBurst(t.grp.position.x,.85,t.grp.position.z,0xffb020,7,1.1);
+      spawnBurst(t.grp.position.x,.85,t.grp.position.z,0xffb020,16,1.6);
+      spawnBurst(t.grp.position.x,.85,t.grp.position.z,0xffffff,8,1.1);
+      spawnRing(t.grp.position.x,.42,t.grp.position.z,0xffb020,1.5,.42,0);
     }else{
       applyTile(t,c,key,true);
     }
     if(key==='B' && !boomFxDone){
       boomFxDone=true; shakeT=now;
-      spawnBurst(t.grp.position.x,.5,t.grp.position.z,0xff6a3c,46,3.4);
-      spawnBurst(t.grp.position.x,.5,t.grp.position.z,0xfbbf24,30,2.4);
+      var bx=t.grp.position.x, bz=t.grp.position.z;
+      spawnRing(bx,.45,bz,0xfbbf24,2.6,.5,0);
+      spawnRing(bx,.45,bz,0xef4444,4.4,.72,.09);
+      spawnRing(bx,.45,bz,0xf97316,3.4,.6,.2);
+      spawnBurst(bx,.5,bz,0xffffff,26,4.2,.7);
+      spawnBurst(bx,.5,bz,0xff6a3c,70,3.8);
+      spawnBurst(bx,.5,bz,0xfbbf24,50,2.8);
+      spawnBurst(bx,.7,bz,0x292524,26,1.5,1.9); /* 残煙（暗色） */
+      setTimeout(function(){ spawnBurst(bx,.5,bz,0xff8a3d,34,2.6); spawnRing(bx,.45,bz,0xfbbf24,4,.55,0); },130);
     }
   }
   if(over && won && !wonFxDone){
     wonFxDone=true;
-    for(var j=0;j<5;j++) spawnBurst((Math.random()-.5)*W*.8, 2.2, (Math.random()-.5)*H*.6,
-      [0x4ade80,0xfbbf24,0x38bdf8][j%3], 34, 2.2);
+    var winCols=[0x4ade80,0xfbbf24,0x38bdf8,0xf472b6,0xa78bfa];
+    for(var j=0;j<9;j++) (function(jj){
+      setTimeout(function(){
+        spawnBurst((Math.random()-.5)*W*.85, 2.4, (Math.random()-.5)*H*.65, winCols[jj%5], 44, 2.6, 1.5);
+      }, jj*130);
+    })(j);
+    spawnRing(0,.5,0,0xfbbf24,Math.max(W,H)*.62,.9,.05);
+    spawnRing(0,.5,0,0x4ade80,Math.max(W,H)*.45,.8,.22);
+  }
+  if(openedBatch>=1){ /* 開封波: 起点タイルからリング、連鎖数で段階強化 */
+    var tapIdx=lastTap.y*W+lastTap.x, tapTile=tiles[tapIdx];
+    if(tapTile){
+      var big=openedBatch>=14, mid=openedBatch>=6;
+      spawnRing(tapTile.grp.position.x,.42,tapTile.grp.position.z,big?0xfbbf24:0x7dd3fc,big?5.4:mid?3.8:1.7,big?.68:.5,0);
+      if(mid) spawnRing(tapTile.grp.position.x,.42,tapTile.grp.position.z,0x4ade80,2.4,.55,.08);
+      spawnBurst(tapTile.grp.position.x,.5,tapTile.grp.position.z,0x7dd3fc,big?30:mid?18:7,1.9);
+    }
   }
   if(!over){ wonFxDone=false; boomFxDone=false; }
 }
 /* パーティクル（ブロブ影と並ぶ演出層・シャドウマップ不使用） */
-var PMAX=420, pGeo=null, pPos=null, pCol=null, pVel=null, pLife=null, pHead=0;
+var PMAX=700, pGeo=null, pPos=null, pCol=null, pVel=null, pLife=null, pHead=0;
+var fxRings=[];
 function initParticles(){
   pPos=new Float32Array(PMAX*3); pCol=new Float32Array(PMAX*3);
   pVel=new Float32Array(PMAX*3); pLife=new Float32Array(PMAX);
@@ -1557,10 +1673,29 @@ function initParticles(){
   pGeo=new THREE.BufferGeometry();
   pGeo.setAttribute('position',new THREE.BufferAttribute(pPos,3));
   pGeo.setAttribute('color',new THREE.BufferAttribute(pCol,3));
-  var pts=new THREE.Points(pGeo,new THREE.PointsMaterial({ size:.11, vertexColors:true, transparent:true, opacity:.95, depthWrite:false }));
+  var pts=new THREE.Points(pGeo,new THREE.PointsMaterial({ size:.15, vertexColors:true, transparent:true, opacity:.98, depthWrite:false }));
   pts.frustumCulled=false; scene.add(pts);
 }
-function spawnBurst(x,y,z,hex,n,speed){
+/* 衝撃波リング（盤面に沿って広がる・プール上限12） */
+function spawnRing(x,y,z,hex,maxR,dur,delay){
+  if(!scene || fxRings.length>=12) return;
+  var m=new THREE.Mesh(new THREE.RingGeometry(.93,1,44),
+    new THREE.MeshBasicMaterial({ color:hex, transparent:true, opacity:0, depthWrite:false, side:THREE.DoubleSide }));
+  m.rotation.x=-Math.PI/2; m.position.set(x,y,z); m.renderOrder=8; m.visible=false;
+  scene.add(m);
+  fxRings.push({ m:m, t:-(delay||0), dur:dur||.5, maxR:maxR||3 });
+}
+function stepRings(dt){
+  for(var i=fxRings.length-1;i>=0;i--){
+    var r=fxRings[i]; r.t+=dt;
+    if(r.t<0){ r.m.visible=false; continue; }
+    var k=r.t/r.dur;
+    if(k>=1){ scene.remove(r.m); r.m.geometry.dispose(); r.m.material.dispose(); fxRings.splice(i,1); continue; }
+    var e=1-Math.pow(1-k,3), s=.25+e*r.maxR;
+    r.m.visible=true; r.m.scale.set(s,s,1); r.m.material.opacity=.95*(1-k);
+  }
+}
+function spawnBurst(x,y,z,hex,n,speed,lifeMul){
   if(!pGeo) return;
   var col=new THREE.Color(hex);
   for(var k=0;k<n;k++){
@@ -1569,7 +1704,7 @@ function spawnBurst(x,y,z,hex,n,speed){
     var a=Math.random()*Math.PI*2, up=Math.random()*speed*.9+speed*.35, r=Math.random()*speed*.65;
     pVel[i*3]=Math.cos(a)*r; pVel[i*3+1]=up; pVel[i*3+2]=Math.sin(a)*r;
     pCol[i*3]=col.r; pCol[i*3+1]=col.g; pCol[i*3+2]=col.b;
-    pLife[i]=.55+Math.random()*.55;
+    pLife[i]=(.55+Math.random()*.55)*(lifeMul||1);
   }
 }
 function stepParticles(dt){
@@ -1600,19 +1735,28 @@ function resize(){
     camera.position.copy(dir.clone().multiplyScalar(fitDist)); camera.lookAt(0,0,0); camera.updateMatrixWorld();
     var a=new THREE.Vector3(-.5,0,0).project(camera), b=new THREE.Vector3(.5,0,0).project(camera);
     var tilePx=Math.abs(b.x-a.x)/2*w;
-    zoom = tilePx<21 ? Math.min(3.6, 21/Math.max(4,tilePx)) : 1;
+    /* 初級・中級は盤面全体が収まることを優先（寄せない）。上級のみ初期表示で
+       タイル26pxまで寄せてパン/ピンチ併用（ピンチで引けば全体表示に戻れる） */
+    var minTile = W>=30 ? 26 : 18;
+    zoom = tilePx<minTile ? Math.min(3.6, minTile/Math.max(4,tilePx)) : 1;
     if(zoom<=1.01){ zoom=1; panTX=0; panTZ=0; }
   }
   wrap.classList.toggle('zoomable', W>=16 || zoom>1.01);
   placeCamera(performance.now());
 }
-function camDir(){ var el=46*Math.PI/180; return new THREE.Vector3(0,Math.sin(el),Math.cos(el)); }
+/* 仰角80°: ほぼ真上から盤面に正対（2026-12-12「直角寄りに近づけて」）。
+   46°では奥行き方向が sin46≈0.72 に潰れて数字が縦に縮んでいたが、
+   80°なら sin80≈0.98 でタイルがほぼ正方形に見え、数字が読みやすい。
+   10°だけ傾けることでタイルの厚み・フラッグの立体感は残す。 */
+function camDir(){ var el=80*Math.PI/180; return new THREE.Vector3(0,Math.sin(el),Math.cos(el)); }
 function fitDistance(){
   if(!W) return;
   var dir=camDir(), corners=[];
+  /* フィット対象はフレーム実寸（半幅+0.425）ぎりぎりまで詰め、画面占有率を
+     96.5%→98.5%に上げてタイルを大きくする（四隅の投影がNDC±0.985に収まる距離を反復で求める） */
   [-1,1].forEach(function(sx){ [-1,1].forEach(function(sz){
-    corners.push(new THREE.Vector3(sx*(W/2+.48),0,sz*(H/2+.48)));
-    corners.push(new THREE.Vector3(sx*(W/2+.48),1.0,sz*(H/2+.48)));
+    corners.push(new THREE.Vector3(sx*(W/2+.44),0,sz*(H/2+.44)));
+    corners.push(new THREE.Vector3(sx*(W/2+.44),1.0,sz*(H/2+.44)));
   });});
   var dist=Math.max(W,H)*1.4+4;
   for(var it=0;it<4;it++){
@@ -1620,7 +1764,7 @@ function fitDistance(){
     camera.lookAt(0,0,0); camera.updateMatrixWorld();
     var m=0;
     corners.forEach(function(p){ var v=p.clone().project(camera); m=Math.max(m,Math.abs(v.x),Math.abs(v.y)); });
-    dist*= (m/0.965);
+    dist*= (m/0.985);
   }
   fitDist=dist;
   if(scene && scene.fog){ scene.fog.near=dist*1.15; scene.fog.far=dist*2.8; }
@@ -1647,7 +1791,8 @@ function frame(now){
       var p=(now-t.anim.t0)/t.anim.dur;
       if(p>=0){
         if(!t.anim.applied){ t.anim.applied=true; applyTile(t,t.anim.c,t.anim.key,false);
-          spawnBurst(t.grp.position.x,.3,t.grp.position.z,0x9aa5b8,3,.7); }
+          spawnBurst(t.grp.position.x,.3,t.grp.position.z,0x9aa5b8,6,.9);
+          spawnBurst(t.grp.position.x,.35,t.grp.position.z,0x7dd3fc,3,1.2); }
         if(p>=1){ t.box.scale.y=.34; t.box.position.y=.062; t.grp.position.y=0; t.box.rotation.x=0; t.anim=null; }
         else{
           var e=1-Math.pow(1-p,3);
@@ -1675,7 +1820,7 @@ function frame(now){
     hoverFrame.position.set(tiles[hoverIdx].grp.position.x,.2,tiles[hoverIdx].grp.position.z);
   }else hoverFrame.visible=false;
   if(dust) dust.rotation.y=now/90000;
-  stepParticles(dt);
+  stepParticles(dt); stepRings(dt);
   placeCamera(now);
   renderer.render(scene,camera);
 }
@@ -1744,7 +1889,8 @@ function bindInput(el){
     }
     if(press.mode==='pan'){
       var wpp=(2*(fitDist/zoom)*Math.tan(camera.fov*Math.PI/360))/Math.max(1,el.clientHeight);
-      panTX=press.tx-dx*wpp; panTZ=press.tz-dy*wpp*1.25;
+      /* 縦パンの補正は仰角80°の foreshortening 1/sin80≈1.02（旧46°時代の1.25だと指より速く動く） */
+      panTX=press.tx-dx*wpp; panTZ=press.tz-dy*wpp*1.02;
       panTX=Math.max(-W/2,Math.min(W/2,panTX)); panTZ=Math.max(-H/2,Math.min(H/2,panTZ));
       if(e.cancelable) e.preventDefault();
     }

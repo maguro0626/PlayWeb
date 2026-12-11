@@ -349,12 +349,40 @@ const juice = {
   milestones: [50, 100, 200, 350, 500, 800],
 };
 function juiceCap(arr, n) { if (arr.length > n) arr.splice(0, arr.length - n); }
-function juiceParticles(x, y, hue, n, spd) {
+/* FX再構築(2026-12-12): 爆発を「閃光→衝撃波→火花→破片→残煙」の層で作る
+   (技法参考: particle-systems の explosion recipe / Glyft の ring+particle
+   プール再利用。コード流用なし)。粒子は種別を持ち、2D/Pixi/3D 共通で描く。
+   kind: dot=丸粒 spark=速度方向の線 shard=回る破片 smoke=暗い残煙 trail=ブースト軌跡 */
+function juiceParticles(x, y, hue, n, spd, opts) {
+  const o = opts || {};
   for (let i = 0; i < n; i++) {
-    const a = Math.random() * TAU, v = rand(spd * 0.3, spd);
-    juice.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: 0, life: rand(0.22, 0.38), r: rand(1.6, 3.4), col: shade(hue, 90, 68) });
+    const a = o.dir !== undefined ? o.dir + rand(-(o.spread || 0.5), o.spread || 0.5) : Math.random() * TAU;
+    const v = rand(spd * 0.3, spd);
+    const kind = o.kind || (i % 5 === 3 ? 'spark' : i % 7 === 5 ? 'shard' : 'dot');
+    const white = Math.random() < (o.white || 0.18);
+    juice.particles.push({
+      x, y, vx: Math.cos(a) * v + (o.vx || 0), vy: Math.sin(a) * v + (o.vy || 0),
+      t: -(o.delay || 0) * Math.random(), life: rand(0.26, 0.5) * (o.life || 1),
+      r: rand(1.8, 3.8) * (o.size || 1), kind, rot: Math.random() * TAU, vr: rand(-9, 9),
+      g: o.g || 0, drag: o.drag !== undefined ? o.drag : 3,
+      col: white ? shade(48, 100, 88) : kind === 'smoke' ? shade(hue, 25, 22) : shade(hue + rand(-14, 14), 92, rand(58, 76)),
+    });
   }
-  juiceCap(juice.particles, 110);
+  juiceCap(juice.particles, 280); /* 上限超過は古い順に捨てる（プーリング相当） */
+}
+function juiceRing(x, y, hue, maxR, life, width, delay) {
+  juice.flashes.push({ x, y, t: -(delay || 0), life: life || 0.32, hue, maxR: maxR || 34, width: width || 3 });
+  juiceCap(juice.flashes, 36);
+}
+/* 段階爆発: scale 1=捕食大 / 1.6=撃破 / 2.2=自分死亡 */
+function juiceExplosion(x, y, hue, scale) {
+  const s = scale || 1;
+  juiceRing(x, y, hue, 46 * s, 0.34, 4.5 * s, 0);
+  juiceRing(x, y, 48, 78 * s, 0.5, 2.6 * s, 0.07);
+  juiceParticles(x, y, hue, Math.round(16 * s), 210 * s, { kind: 'spark', life: 0.8, white: 0.2 });
+  juiceParticles(x, y, hue, Math.round(12 * s), 150 * s, { size: 1.25 });
+  juiceParticles(x, y, hue, Math.round(7 * s), 80 * s, { kind: 'shard', g: 260, life: 1.5, size: 1.5, drag: 1.2 });
+  juiceParticles(x, y, hue, Math.round(5 * s), 55 * s, { kind: 'smoke', life: 1.6, size: 1.7, drag: 2, vy: -26 });
 }
 function juicePop(x, y, txt, big) {
   juice.pops.push({ x, y, v: txt, t: 0, life: big ? 0.95 : 0.7, big: !!big });
@@ -380,40 +408,71 @@ function worldToScreen(x, y) {
 /* 自分がオーブを食べた瞬間の演出一式。ホスト/ソロは eatOrbs から、
    ゲストはスナップショットの質量差分から呼ぶ（リモート側にも演出が漏れないように） */
 function juiceOnEat(x, y, v, hue, head) {
-  juiceParticles(x, y, hue, v >= 3 ? 8 : 5, v >= 3 ? 135 : 95);   /* 04 */
-  juice.flashes.push({ x, y, t: 0, life: 0.2, hue }); juiceCap(juice.flashes, 10);   /* 07 */
+  /* 捕食は餌の価値で段階強化: 小=火花+小リング / 大(v>=3)=二重衝撃波+破片+小シェイク */
+  if (v >= 6) { juiceExplosion(x, y, hue, 1.15); juice.shake = Math.max(juice.shake, 3); }
+  else if (v >= 3) {
+    juiceRing(x, y, hue, 52, 0.36, 4, 0); juiceRing(x, y, 48, 82, 0.5, 2.4, 0.06);
+    juiceParticles(x, y, hue, 14, 190, { kind: 'spark', white: 0.3 });
+    juiceParticles(x, y, hue, 12, 140, { size: 1.15 });
+    juiceParticles(x, y, hue, 5, 85, { kind: 'shard', g: 240, life: 1.4, size: 1.4 });
+    juice.shake = Math.max(juice.shake, 1.6);
+  } else {
+    juiceRing(x, y, hue, 34, 0.28, 3, 0);
+    juiceParticles(x, y, hue, 7, 150, { kind: 'spark' });
+    juiceParticles(x, y, hue, 6, 105, {});
+  }
   if (head) juicePop(head.x, head.y - 18, '+' + v, v >= 3);        /* 05 */
   const sc = worldToScreen(x, y);                                   /* 09 */
   juice.flies.push({ sx: sc.x, sy: sc.y, x: sc.x, y: sc.y, t: 0, dur: 0.42, hue });
   juiceCap(juice.flies, 16);
   juice.combo++; juice.comboT = 1.2;                                /* 06 */
-  if (head && juice.combo >= 5 && juice.combo % 5 === 0) juicePop(head.x, head.y - 48, juice.combo + 'コンボ!', true);
+  if (head && juice.combo >= 5 && juice.combo % 5 === 0) {
+    juicePop(head.x, head.y - 48, juice.combo + 'コンボ!', true);
+    juiceRing(head.x, head.y, 48, 64 + juice.combo * 2, 0.45, 3.5, 0); /* コンボ節目は頭から金リング */
+    juiceParticles(head.x, head.y, 48, 10, 170, { kind: 'spark', white: 0.4 });
+  }
 }
 function juiceCheckMilestone(s, before) {                            /* 15 */
   for (const m of juice.milestones) {
     if (before < m && s.mass >= m) {
       juice.bigPop = { text: '🎉 長さ ' + m + ' 突破！', t: 0, life: 1.4 };
-      juiceParticles(s.x, s.y, s.hue, 14, 170);
-      juice.shake = Math.max(juice.shake, 4);
+      juiceExplosion(s.x, s.y, s.hue, 1.3);
+      /* 紙吹雪状の破片を重力で降らせる（confetti の drag+flutter 技法を破片回転で再現） */
+      for (let i = 0; i < 22; i++)
+        juiceParticles(s.x + rand(-70, 70), s.y - rand(40, 110), (s.hue + i * 37) % 360, 1, 30,
+          { kind: 'shard', g: 300, life: 2.4, size: 1.6, drag: 0.7, vy: 20 });
+      juice.shake = Math.max(juice.shake, 5);
     }
   }
 }
-function juiceOnKill() {   /* 01+14+02：倒した瞬間は止めて→スローで見せる */
-  juice.hitstop = Math.max(juice.hitstop, 0.05);
+function juiceOnKill(x, y, hue) {   /* 01+14+02：倒した瞬間は止めて→スローで見せる */
+  juice.hitstop = Math.max(juice.hitstop, 0.06);
   juice.slow = Math.max(juice.slow, 0.32);
-  juice.shake = Math.max(juice.shake, 5);
+  juice.shake = Math.max(juice.shake, 7);
+  if (x !== undefined && hue !== undefined) juiceExplosion(x, y, hue, 1.7);
+  if (playerSnake && playerSnake.alive) juiceRing(playerSnake.x, playerSnake.y, 48, 90, 0.5, 3.5, 0.05);
 }
-function juiceOnDeath(x, y, hue) {   /* 01+02：死んだ瞬間は小シェイク＋ヒットストップ */
-  juice.hitstop = Math.max(juice.hitstop, 0.1);
-  juice.shake = Math.max(juice.shake, 11);
-  if (x !== undefined && hue !== undefined) juiceParticles(x, y, hue, 16, 190);
+function juiceOnDeath(x, y, hue) {   /* 自分死亡は最大級: 三重衝撃波＋全層爆発 */
+  juice.hitstop = Math.max(juice.hitstop, 0.12);
+  juice.shake = Math.max(juice.shake, 14);
+  if (x !== undefined && hue !== undefined) {
+    juiceExplosion(x, y, hue, 2.2);
+    juiceRing(x, y, hue, 190, 0.8, 5, 0.16);
+  }
 }
 function updateJuice(dt) {
   if (juice.comboT > 0) { juice.comboT -= dt; if (juice.comboT <= 0) juice.combo = 0; }
   juice.shake = Math.max(0, juice.shake - dt * 26);
   const w = viewWorld();
   if (w) for (const s of w.snakes) if (s.eatPulse) s.eatPulse = Math.max(0, s.eatPulse - dt * 4.5);
-  for (const p of juice.particles) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= Math.max(0, 1 - dt * 3); p.vy *= Math.max(0, 1 - dt * 3); }
+  for (const p of juice.particles) {
+    p.t += dt; if (p.t < 0) continue;
+    if (p.g) p.vy += p.g * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    const dr = Math.max(0, 1 - dt * (p.drag !== undefined ? p.drag : 3));
+    p.vx *= dr; if (!p.g) p.vy *= dr;
+    if (p.vr) p.rot += p.vr * dt;
+  }
   juice.particles = juice.particles.filter(p => p.t < p.life);
   for (const f of juice.flashes) f.t += dt;
   juice.flashes = juice.flashes.filter(f => f.t < f.life);
@@ -421,13 +480,20 @@ function updateJuice(dt) {
   juice.pops = juice.pops.filter(p => p.t < p.life);
   for (const g of juice.ghosts) g.t += dt;
   juice.ghosts = juice.ghosts.filter(g => g.t < g.life);
-  /* 10 残像：ブースト中だけ頭の軌跡を薄く残す（速さの対比を作る） */
+  /* 10 残像＋トレイル：ブースト中は頭の残像に加え、後方へ火花と発光粒を
+     連続放出する（ribbon/trail 技法: 移動体から等間隔に履歴を残す） */
   if (playerSnake && playerSnake.alive && playerSnake.boost) {
     juice.ghostT -= dt;
     if (juice.ghostT <= 0) {
-      juice.ghostT = 0.04;
-      juice.ghosts.push({ x: playerSnake.x, y: playerSnake.y, r: playerSnake.radius, hue: playerSnake.hue, t: 0, life: 0.26 });
-      juiceCap(juice.ghosts, 20);
+      juice.ghostT = 0.03;
+      juice.ghosts.push({ x: playerSnake.x, y: playerSnake.y, r: playerSnake.radius, hue: playerSnake.hue, t: 0, life: 0.34 });
+      juiceCap(juice.ghosts, 26);
+      const bx = playerSnake.x - Math.cos(playerSnake.ang) * playerSnake.radius * 1.1;
+      const by = playerSnake.y - Math.sin(playerSnake.ang) * playerSnake.radius * 1.1;
+      juiceParticles(bx, by, playerSnake.hue, 2, 60,
+        { kind: 'trail', dir: playerSnake.ang + Math.PI, spread: 0.45, life: 1.1, size: 1.5, drag: 2.2, white: 0.25 });
+      juiceParticles(bx, by, 48, 1, 150,
+        { kind: 'spark', dir: playerSnake.ang + Math.PI, spread: 0.7, life: 0.7, drag: 2 });
     }
   }
   /* 09 吸い込み：加速しながらスコア表示へ。届いたらチップを弾ませる */
@@ -451,17 +517,35 @@ function drawJuiceGhosts() {
 }
 function drawJuiceWorld() {
   for (const f of juice.flashes) {
-    const p = f.t / f.life;
-    ctx.globalAlpha = (1 - p) * 0.9;
-    ctx.strokeStyle = shade(f.hue, 95, 78); ctx.lineWidth = 3 / cam.zoom + 1;
-    ctx.beginPath(); ctx.arc(f.x, f.y, 6 + p * 26, 0, TAU); ctx.stroke();
-    ctx.globalAlpha = (1 - p) * 0.5; ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(f.x, f.y, 5 * (1 - p) + 1, 0, TAU); ctx.fill();
+    if (f.t < 0) continue;
+    const p = f.t / f.life, ease = 1 - Math.pow(1 - p, 3);
+    ctx.globalAlpha = (1 - p) * 0.95;
+    ctx.strokeStyle = shade(f.hue, 95, 78);
+    ctx.lineWidth = ((f.width || 3) * (1 - p * 0.6)) / cam.zoom + 1;
+    ctx.beginPath(); ctx.arc(f.x, f.y, 6 + ease * (f.maxR || 32), 0, TAU); ctx.stroke();
+    ctx.globalAlpha = (1 - p) * 0.55; ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(f.x, f.y, 7 * (1 - p) + 1, 0, TAU); ctx.fill();
   }
   for (const p of juice.particles) {
+    if (p.t < 0) continue;
     const k = 1 - p.t / p.life;
-    ctx.globalAlpha = k; ctx.fillStyle = p.col;
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (0.5 + k * 0.5), 0, TAU); ctx.fill();
+    ctx.globalAlpha = p.kind === 'smoke' ? k * 0.4 : p.kind === 'trail' ? k * 0.55 : k;
+    ctx.fillStyle = p.col; ctx.strokeStyle = p.col;
+    if (p.kind === 'spark') {
+      ctx.lineWidth = Math.max(1.2, p.r * 0.55); ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x - p.vx * 0.055, p.y - p.vy * 0.055); ctx.stroke();
+    } else if (p.kind === 'shard') {
+      const s = p.r * (0.7 + k * 0.6), c = Math.cos(p.rot || 0), sn = Math.sin(p.rot || 0);
+      ctx.beginPath();
+      ctx.moveTo(p.x + c * s, p.y + sn * s); ctx.lineTo(p.x - sn * s * 0.55, p.y + c * s * 0.55);
+      ctx.lineTo(p.x - c * s, p.y - sn * s); ctx.lineTo(p.x + sn * s * 0.55, p.y - c * s * 0.55);
+      ctx.closePath(); ctx.fill();
+    } else {
+      const rr = p.r * (p.kind === 'smoke' ? (1.6 - k * 0.6) : p.kind === 'trail' ? (0.4 + k) : (0.5 + k * 0.5));
+      ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, TAU); ctx.fill();
+      if (p.kind === 'trail') { ctx.globalAlpha = k * 0.9; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x, p.y, rr * 0.38, 0, TAU); ctx.fill(); }
+    }
   }
   ctx.globalAlpha = 1;
   for (const p of juice.pops) {
@@ -1012,6 +1096,33 @@ function cellHash(cx, cy) {
 const cam = { x: 0, y: 0, zoom: 0.55 };
 let playerSnake = null;      /* 自分のヘビ（S内 or ゲストビュー内） */
 let guestView = null;        /* ゲスト時の描画状態（ネット側が作る） */
+/* カメラ：自機の頭を常に画面中央に置く中央追従（2D/Pixi/3D共通）。
+   以前は進行方向へ最大115px先読みし、3Dでは注視点も北へ寄せていたため
+   頭が中央から約75pxずれ、体が画面外へ流れていた（2026-12-12指摘）。
+   先読みは廃止。フレームレート非依存の指数平滑は残し、その定常遅れ
+   （速度÷レート）だけを速度フィードフォワードで相殺するので、直進中は
+   頭が中央に留まり、旋回・スポーン時の跳ねだけが平滑される。
+   大きく離れている時（スポーン直後等）はスナップして迷子にしない。 */
+const CAM_RATE = 14;
+function updateCam(dt) {
+  const cdt = clamp(dt || 0.016, 0.001, 0.06);
+  const target = playerSnake && playerSnake.alive ? playerSnake : (mode === 'title' ? null : playerSnake);
+  if (target) {
+    const spd = target.alive ? (target.boost ? BOOST_SPEED : BASE_SPEED) : 0;
+    const ff = spd / CAM_RATE;   /* 平滑遅れの相殺分（見た目上の先読みではない） */
+    const tx = target.x + Math.cos(target.ang) * ff, ty = target.y + Math.sin(target.ang) * ff;
+    if (Math.hypot(target.x - cam.x, target.y - cam.y) > 240) { cam.x = target.x; cam.y = target.y; }
+    const kp = 1 - Math.exp(-cdt * CAM_RATE);
+    cam.x += (tx - cam.x) * kp; cam.y += (ty - cam.y) * kp;
+    const zt = clamp(1.04 - (target.radius - 10) * 0.017, 0.5, 1.04);
+    cam.zoom += (zt - cam.zoom) * (1 - Math.exp(-cdt * 3.5));
+  } else {
+    const t = performance.now() * 0.00003;
+    cam.x = Math.cos(t) * 1500; cam.y = Math.sin(t * 1.3) * 1500;
+    cam.zoom += (0.42 - cam.zoom) * (1 - Math.exp(-cdt * 2));
+  }
+  return target;
+}
 
 function viewWorld() { return mode === 'guest' ? guestView : S; }
 function drawSnake(s) {
@@ -1122,25 +1233,7 @@ function render(dt) {
   ctx.fillStyle = '#05130d';
   ctx.fillRect(0, 0, viewW, viewH);
   if (!w) return;
-  /* カメラ：進行方向へ少し先読みした点を、フレームレート非依存の
-     指数平滑で追う（従来の毎フレーム×0.12は表示Hzで効きが変わり、
-     常に頭の後ろを引っ張る形になって操作の遅れに見えていた）。
-     スポーン直後など大きく離れている時はスナップして迷子にならない。 */
-  const cdt = clamp(dt || 0.016, 0.001, 0.06);
-  const target = playerSnake && playerSnake.alive ? playerSnake : (mode === 'title' ? null : playerSnake);
-  if (target) {
-    const look = Math.min(115, 44 + target.radius * 1.7);
-    const tx = target.x + Math.cos(target.ang) * look, ty = target.y + Math.sin(target.ang) * look;
-    if (Math.hypot(target.x - cam.x, target.y - cam.y) > 700) { cam.x = target.x; cam.y = target.y; }
-    const kp = 1 - Math.exp(-cdt * 9);
-    cam.x += (tx - cam.x) * kp; cam.y += (ty - cam.y) * kp;
-    const zt = clamp(1.04 - (target.radius - 10) * 0.017, 0.5, 1.04);
-    cam.zoom += (zt - cam.zoom) * (1 - Math.exp(-cdt * 3.5));
-  } else {
-    const t = performance.now() * 0.00003;
-    cam.x = Math.cos(t) * 1500; cam.y = Math.sin(t * 1.3) * 1500;
-    cam.zoom += (0.42 - cam.zoom) * (1 - Math.exp(-cdt * 2));
-  }
+  updateCam(dt);   /* 頭を画面中央に置く中央追従 */
   const z = cam.zoom;
   ctx.save();
   /* 02 スクリーンシェイク：揺れは描画オフセットのみ（判定には触れない） */
@@ -1470,22 +1563,7 @@ SnPixi.prototype.draw = function (dt) {
   const P = window.PIXI;
   const w = viewWorld();
   if (!w) { this.render(); return; }
-  /* カメラ（2D版 render と同一：進行方向へ先読み＋指数平滑） */
-  const cdt = clamp(dt || 0.016, 0.001, 0.06);
-  const target = playerSnake && playerSnake.alive ? playerSnake : (mode === 'title' ? null : playerSnake);
-  if (target) {
-    const look = Math.min(115, 44 + target.radius * 1.7);
-    const tx = target.x + Math.cos(target.ang) * look, ty = target.y + Math.sin(target.ang) * look;
-    if (Math.hypot(target.x - cam.x, target.y - cam.y) > 700) { cam.x = target.x; cam.y = target.y; }
-    const kp = 1 - Math.exp(-cdt * 9);
-    cam.x += (tx - cam.x) * kp; cam.y += (ty - cam.y) * kp;
-    const zt = clamp(1.04 - (target.radius - 10) * 0.017, 0.5, 1.04);
-    cam.zoom += (zt - cam.zoom) * (1 - Math.exp(-cdt * 3.5));
-  } else {
-    const t = performance.now() * 0.00003;
-    cam.x = Math.cos(t) * 1500; cam.y = Math.sin(t * 1.3) * 1500;
-    cam.zoom += (0.42 - cam.zoom) * (1 - Math.exp(-cdt * 2));
-  }
+  updateCam(dt);   /* 頭を画面中央に置く中央追従（2D/3Dと共通） */
   const z = cam.zoom;
   const shx = juice.shake > 0.3 ? rand(-juice.shake, juice.shake) * 0.55 : 0;
   const shy = juice.shake > 0.3 ? rand(-juice.shake, juice.shake) * 0.55 : 0;
@@ -1601,15 +1679,31 @@ SnPixi.prototype.draw = function (dt) {
   /* juice ワールド分：07フラッシュ＋04パーティクル＋05ポップ */
   const jg = this.juiceWorldG; jg.clear();
   for (const f of juice.flashes) {
-    const p = f.t / f.life;
-    jg.lineStyle(3 / z + 1, shadeInt(f.hue, 95, 78), (1 - p) * 0.9);
-    jg.drawCircle(f.x, f.y, 6 + p * 26);
+    if (f.t < 0) continue;
+    const p = f.t / f.life, ease = 1 - Math.pow(1 - p, 3);
+    jg.lineStyle(((f.width || 3) * (1 - p * 0.6)) / z + 1, shadeInt(f.hue, 95, 78), (1 - p) * 0.95);
+    jg.drawCircle(f.x, f.y, 6 + ease * (f.maxR || 32));
     jg.lineStyle(0);
-    jg.beginFill(0xffffff, (1 - p) * 0.5); jg.drawCircle(f.x, f.y, 5 * (1 - p) + 1); jg.endFill();
+    jg.beginFill(0xffffff, (1 - p) * 0.55); jg.drawCircle(f.x, f.y, 7 * (1 - p) + 1); jg.endFill();
   }
   for (const p of juice.particles) {
-    const k = 1 - p.t / p.life;
-    jg.beginFill(this._particleColor(p), k); jg.drawCircle(p.x, p.y, p.r * (0.5 + k * 0.5)); jg.endFill();
+    if (p.t < 0) continue;
+    const k = 1 - p.t / p.life, col = this._particleColor(p);
+    if (p.kind === 'spark') {
+      jg.lineStyle(Math.max(1.2, p.r * 0.55), col, k);
+      jg.moveTo(p.x, p.y); jg.lineTo(p.x - p.vx * 0.055, p.y - p.vy * 0.055); jg.lineStyle(0);
+    } else if (p.kind === 'shard') {
+      const s = p.r * (0.7 + k * 0.6), c = Math.cos(p.rot || 0), sn = Math.sin(p.rot || 0);
+      jg.beginFill(col, k);
+      jg.moveTo(p.x + c * s, p.y + sn * s); jg.lineTo(p.x - sn * s * 0.55, p.y + c * s * 0.55);
+      jg.lineTo(p.x - c * s, p.y - sn * s); jg.lineTo(p.x + sn * s * 0.55, p.y - c * s * 0.55);
+      jg.closePath(); jg.endFill();
+    } else {
+      const a = p.kind === 'smoke' ? k * 0.4 : p.kind === 'trail' ? k * 0.55 : k;
+      const rr = p.r * (p.kind === 'smoke' ? (1.6 - k * 0.6) : p.kind === 'trail' ? (0.4 + k) : (0.5 + k * 0.5));
+      jg.beginFill(col, a); jg.drawCircle(p.x, p.y, rr); jg.endFill();
+      if (p.kind === 'trail') { jg.beginFill(0xffffff, k * 0.9); jg.drawCircle(p.x, p.y, rr * 0.38); jg.endFill(); }
+    }
   }
   let popIdx = 0;
   for (const p of juice.pops) {
@@ -1886,11 +1980,11 @@ function Sn3D(canvas) {
   this.tongue = this._inst(new T.BoxGeometry(1, 0.16, 0.3),
     new T.MeshStandardMaterial({ color: 0xff5f7d, roughness: 0.5 }), 60);
   this.particle = this._inst(new T.SphereGeometry(1, 7, 5),
-    new T.MeshBasicMaterial({ transparent: true, opacity: 0.95 }), 160);
+    new T.MeshBasicMaterial({ transparent: true, opacity: 0.95 }), 300);
   this.flash = this._inst(new T.TorusGeometry(1, 0.07, 6, 26),
-    new T.MeshBasicMaterial({ transparent: true, opacity: 0.8 }), 20);
+    new T.MeshBasicMaterial({ transparent: true, opacity: 0.8 }), 40);
   this.ghost = this._inst(new T.SphereGeometry(1, 10, 8),
-    new T.MeshBasicMaterial({ transparent: true, opacity: 0.22, depthWrite: false }), 28);
+    new T.MeshBasicMaterial({ transparent: true, opacity: 0.22, depthWrite: false }), 32);
   this.streak = this._inst(new T.BoxGeometry(1, 0.1, 0.14),
     new T.MeshBasicMaterial({ color: 0xd8ffe9, transparent: true, opacity: 0.55 }), 120);
   /* 自分マーカー：金の輪＋浮遊コーン */
@@ -1927,30 +2021,17 @@ Sn3D.prototype._flat = function (mesh, i, x, y, z, s) {
 };
 Sn3D.prototype.draw = function (dt) {
   const w = viewWorld();
-  const cdt = clamp(dt || 0.016, 0.001, 0.06);
-  /* カメラ追従（2D版 render と同方式） */
-  const target = playerSnake && playerSnake.alive ? playerSnake : (mode === 'title' ? null : playerSnake);
-  if (target) {
-    const look = Math.min(115, 44 + target.radius * 1.7);
-    const tx = target.x + Math.cos(target.ang) * look, ty = target.y + Math.sin(target.ang) * look;
-    if (Math.hypot(target.x - cam.x, target.y - cam.y) > 700) { cam.x = target.x; cam.y = target.y; }
-    const kp = 1 - Math.exp(-cdt * 9);
-    cam.x += (tx - cam.x) * kp; cam.y += (ty - cam.y) * kp;
-    const zt = clamp(1.04 - (target.radius - 10) * 0.017, 0.5, 1.04);
-    cam.zoom += (zt - cam.zoom) * (1 - Math.exp(-cdt * 3.5));
-  } else {
-    const t = performance.now() * 0.00003;
-    cam.x = Math.cos(t) * 1500; cam.y = Math.sin(t * 1.3) * 1500;
-    cam.zoom += (0.42 - cam.zoom) * (1 - Math.exp(-cdt * 2));
-  }
+  const target = updateCam(dt);   /* 頭を画面中央に置く中央追従（2Dと共通） */
   const aspect = viewW / Math.max(1, viewH);
-  let dist = (viewH / cam.zoom) * 0.64;
+  /* 中央固定で先読み分の前方視界が減る分、少し引いて餌・境界の見えを保つ */
+  let dist = (viewH / cam.zoom) * 0.70;
   dist *= clamp(0.92 / Math.max(aspect, 0.45), 1, 1.4);   /* 縦画面は引いて視界を確保 */
   const tilt = 0.94;   /* 約54°見下ろし */
   const shx = juice.shake > 0.3 ? rand(-juice.shake, juice.shake) * 0.5 : 0;
   const shy = juice.shake > 0.3 ? rand(-juice.shake, juice.shake) * 0.5 : 0;
   this.camera.position.set(cam.x + shx, Math.sin(tilt) * dist, cam.y + Math.cos(tilt) * dist + shy);
-  this.camera.lookAt(cam.x, 0, cam.y - (viewH / cam.zoom) * 0.05);
+  /* 注視点はカメラ中心そのもの（頭の中心高さ）。北寄せ等のオフセットは付けない */
+  this.camera.lookAt(cam.x, target && target.alive ? target.radius * 0.84 : 0, cam.y);
   this.scene.fog.near = dist * 1.15; this.scene.fog.far = dist * 3.4;
   this.sun.position.set(cam.x - 520, 900, cam.y - 380);
   this.sun.target.position.set(cam.x, 0, cam.y);
@@ -2070,26 +2151,37 @@ Sn3D.prototype.draw = function (dt) {
   /* juice：粒子は放物線、フラッシュは広がる輪、残像は半透明球 */
   let np = 0;
   for (const p of juice.particles) {
-    if (np >= 160) break;
-    const k = 1 - p.t / p.life;
-    this._set(this.particle, np, p.x, 14 + Math.sin((p.t / p.life) * Math.PI) * 42, p.y,
-      p.r * 1.7 * (0.5 + k * 0.5), p.r * 1.7 * (0.5 + k * 0.5), p.r * 1.7 * (0.5 + k * 0.5), 0);
+    if (np >= 300) break;
+    if (p.t < 0) continue;
+    const k = 1 - p.t / p.life, arc = Math.sin((p.t / p.life) * Math.PI);
+    const base = p.r * 1.3 * (0.5 + k * 0.5);
+    if (p.kind === 'spark') /* 速度方向へ引き伸ばした火花 */
+      this._set(this.particle, np, p.x, 16 + arc * 46, p.y, base * 2.3, base * 0.45, base * 0.45, -Math.atan2(p.vy, p.vx));
+    else if (p.kind === 'smoke')
+      this._set(this.particle, np, p.x, 24 + (1 - k) * 64, p.y, base * 1.35, base * 0.95, base * 1.35, 0);
+    else if (p.kind === 'shard')
+      this._set(this.particle, np, p.x, 12 + arc * 64, p.y, base * 1.3, base * 0.4, base, p.rot || 0);
+    else if (p.kind === 'trail')
+      this._set(this.particle, np, p.x, 14 + arc * 18, p.y, base * (0.6 + k), base * (0.6 + k), base * (0.6 + k), 0);
+    else
+      this._set(this.particle, np, p.x, 14 + arc * 46, p.y, base, base, base, 0);
     this.particle.setColorAt(np, this.col.set(p.col)); np++;
   }
   this.particle.count = np; this.particle.instanceMatrix.needsUpdate = true;
   if (this.particle.instanceColor) this.particle.instanceColor.needsUpdate = true;
   let nf = 0;
   for (const f of juice.flashes) {
-    if (nf >= 20) break;
-    const pr = f.t / f.life;
-    this._flat(this.flash, nf, f.x, 6, f.y, 8 + pr * 34);
+    if (nf >= 40) break;
+    if (f.t < 0) continue;
+    const pr = f.t / f.life, ease = 1 - Math.pow(1 - pr, 3);
+    this._flat(this.flash, nf, f.x, 6, f.y, 8 + ease * (f.maxR || 34));
     this.flash.setColorAt(nf, this.col.setHSL(((f.hue % 360) + 360) % 360 / 360, 0.95, 0.75)); nf++;
   }
   this.flash.count = nf; this.flash.instanceMatrix.needsUpdate = true;
   if (this.flash.instanceColor) this.flash.instanceColor.needsUpdate = true;
   let ng = 0;
   for (const g of juice.ghosts) {
-    if (ng >= 28) break;
+    if (ng >= 32) break;
     this._set(this.ghost, ng, g.x, g.r * 0.84, g.y, g.r, g.r * 0.9, g.r, 0);
     this.ghost.setColorAt(ng, this.col.setHSL(((g.hue % 360) + 360) % 360 / 360, 0.7, 0.55)); ng++;
   }
@@ -2201,7 +2293,7 @@ function drainKillEvents() {
     if (ev.killer && ev.victim) showFeed('💀 ' + ev.killer + ' が ' + ev.victim + ' を倒した！');
     if (ev.victimSnake === playerSnake) sfx.die();
     else if (playerSnake && ev.killerSnake === playerSnake) {
-      sfx.kill(); juiceOnKill();
+      sfx.kill(); juiceOnKill(ev.victimSnake ? ev.victimSnake.x : undefined, ev.victimSnake ? ev.victimSnake.y : undefined, ev.victimSnake ? ev.victimSnake.hue : undefined);
       if (playerSnake.alive) juicePop(playerSnake.x, playerSnake.y - 42, '倒した！', true);
     }
     netHook('onKillEvent', ev);
@@ -2379,6 +2471,7 @@ window.__snake = {
   get S() { return S; }, get mode() { return mode; }, get player() { return playerSnake; },
   get snPixi() { return snPixi; },
   get sn3d() { return sn3d; }, get viewMode() { return viewMode; }, applyView,
+  cam, updateCam,
   get guestView() { return guestView; },
   startSolo, startDemoWorld, quitToTitle, respawnLocal, newWorld, populateNPCs,
   mkSnake, spawnNPC, stepWorld, killSnake, rankingOf, rankOf, radiusFor, pathLenFor,

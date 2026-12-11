@@ -2124,59 +2124,165 @@ function makeFlyEl(type,owner,promoted,rect){
   return el;
 }
 
-function spawnImpactFX(rect,isCapture){
-  if(window.PW3D&&PW3D.active())return; /* 3Dでは盤上のリング演出に置き換える */
-  const cx=rect.left+rect.width/2, cy=rect.top+rect.height/2;
-  const col=isCapture?['rgba(255,60,30,0.95)','rgba(255,120,40,0.85)']:['rgba(255,200,30,0.95)','rgba(255,130,0,0.85)'];
+/* ── 放物線トゥイーン（2D/3D共通の考え方）──
+   始点→終点は ease-in-out で直線補間し、高さは中間でピークになる
+   sin(πe) と真の放物線 4t(1-t) のブレンド。sin だけだと着地速度が
+   0 になって浮いたまま置かれる感じになり、放物線だけだと始点で
+   いきなり跳ねる。ブレンドで「持ち上げる→運ぶ→置く」の手つきにし、
+   着地後は体積を保つスクワッシュ（縦潰れ⇔横膨らみ）で減衰させる。
+   技法の出典は報告参照（コード流用なし） */
+function pwEaseIO(t){ return t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2; }
+function pwArcLift(t,height){ const e=pwEaseIO(t); return height*(0.65*Math.sin(Math.PI*e)+0.35*4*t*(1-t)); }
+function pwSquash(u,amp){ /* u:0..1 着地後の減衰。縦倍率を返し、横は 1/sqrt で体積保存 */
+  return 1-amp*Math.sin(2*Math.PI*u)*Math.exp(-2.2*u);
+}
+/* 2D駒飛行: rAF で毎フレーム放物線をサンプリングする（疎なキーフレームの
+   線形補間だと頂点が角張ってぎこちなくなるため） */
+function fly2D(el,dx,dy,opts){
+  const o=Object.assign({dur:420,height:48,rotFrom:0,rotTo:0,scaleFrom:1,scaleTo:1,
+    opacityFrom:1,opacityTo:1,fadeFrom:1,squash:0.15,flash:false,flipSwap:null,onTouchdown:null},opts||{});
+  const squashDur=o.squash>0?170:0, total=o.dur+squashDur;
+  return new Promise(resolve=>{
+    let t0=null,touched=false,swapped=false;
+    function frame(now){
+      if(t0===null)t0=now;
+      const el2=Math.min(total,now-t0);
+      if(el2<=o.dur){
+        const t=o.dur?el2/o.dur:1, e=pwEaseIO(t), lift=pwArcLift(t,o.height);
+        const hump=o.height?lift/o.height:0;
+        const base=o.scaleFrom+(o.scaleTo-o.scaleFrom)*e;
+        const grow=1+0.16*hump;                       /* 高いほど手前に大きく */
+        const stretchY=1+0.05*Math.sin(Math.PI*t), stretchX=1-0.025*Math.sin(Math.PI*t);
+        let flipX=1;
+        if(o.flipSwap){ flipX=Math.max(0.08,Math.abs(Math.cos(Math.PI*e)));
+          if(t>=0.5&&!swapped){swapped=true;o.flipSwap();} }
+        const rot=o.rotFrom+(o.rotTo-o.rotFrom)*e;
+        el.style.transform=`translate(${dx*e}px,${dy*e-lift}px) rotate(${rot}deg) scale(${base*grow*stretchX*flipX},${base*grow*stretchY})`;
+        const fade=t>o.fadeFrom?1-(t-o.fadeFrom)/Math.max(0.001,1-o.fadeFrom):1;
+        el.style.opacity=String((o.opacityFrom+(o.opacityTo-o.opacityFrom)*e)*fade);
+        const bright=o.flash&&t<0.18?1+1.6*(1-t/0.18):1;
+        el.style.filter=`brightness(${bright}) drop-shadow(0 ${3+lift*0.22}px ${5+lift*0.3}px rgba(0,0,0,${0.5-0.18*hump}))`;
+      }else{
+        if(!touched){touched=true;if(o.onTouchdown)o.onTouchdown();}
+        const u=(el2-o.dur)/squashDur, sy=pwSquash(u,o.squash), sx=1/Math.sqrt(sy);
+        el.style.transform=`translate(${dx}px,${dy}px) rotate(${o.rotTo}deg) scale(${o.scaleTo*sx},${o.scaleTo*sy})`;
+        el.style.opacity=String(o.opacityTo);
+        el.style.filter='drop-shadow(0 3px 5px rgba(0,0,0,0.45))';
+      }
+      if(el2<total)requestAnimationFrame(frame);
+      else{ if(!touched&&o.onTouchdown)o.onTouchdown(); resolve(); }
+    }
+    requestAnimationFrame(frame);
+  });
+}
 
-  const flash=document.createElement('div');
-  flash.style.cssText=`position:fixed;left:${rect.left-4}px;top:${rect.top-4}px;width:${rect.width+8}px;height:${rect.height+8}px;background:${isCapture?'rgba(255,80,40,0.8)':'rgba(255,220,60,0.85)'};border-radius:4px;z-index:998;pointer-events:none;`;
-  document.body.appendChild(flash);
-  flash.animate([{opacity:1},{opacity:0}],{duration:200,fill:'forwards'}).finished.then(()=>flash.remove());
-
-  for(let i=0;i<2;i++){
-    const ring=document.createElement('div');
-    ring.style.cssText=`position:fixed;left:${cx}px;top:${cy}px;transform:translate(-50%,-50%);width:${rect.width}px;height:${rect.height}px;border-radius:4px;border:${3-i}px solid ${col[i]};z-index:999;pointer-events:none;`;
-    document.body.appendChild(ring);
-    ring.animate([
-      {transform:'translate(-50%,-50%) scale(1)',opacity:1},
-      {transform:`translate(-50%,-50%) scale(${3.5+i})`,opacity:0}
-    ],{duration:500+i*80,delay:i*70,easing:'cubic-bezier(0.2,0,0.6,1)',fill:'forwards'}).finished.then(()=>ring.remove());
-  }
-
-  const sColors=isCapture?['#ff4020','#ff8040','#ffd040','#ff2000']:['#ffd700','#ff9500','#ffe066','#ffcc00'];
-  for(let i=0;i<14;i++){
-    const sp=document.createElement('div');
-    const angle=(i/14)*Math.PI*2+(Math.random()-.5)*.5;
-    const dist=30+Math.random()*55;
-    const dx=Math.cos(angle)*dist, dy=Math.sin(angle)*dist-18;
-    const sz=4+Math.random()*5;
-    sp.style.cssText=`position:fixed;left:${cx}px;top:${cy}px;width:${sz}px;height:${sz*0.55}px;border-radius:50%;background:${sColors[i%sColors.length]};z-index:999;pointer-events:none;transform:translate(-50%,-50%);`;
-    document.body.appendChild(sp);
+/* FX再構築(2026-12-12): 着地を「閃光→光柱→三重衝撃波→火花→破片→砂塵」の
+   層で作る。技法参考: explosion recipe / ring+particle プール / trauma系
+   シェイクの段階付け。駒移動アニメ自体には触れず着地瞬間のみ強化 */
+let fx2Count=0;
+function fx2El(css){
+  if(fx2Count>=170)return null;
+  const el=document.createElement('div'); el.className='fx2-p';
+  el.style.cssText=css; document.body.appendChild(el); fx2Count++;
+  return el;
+}
+function fx2Done(el,ms){ setTimeout(()=>{ try{el.remove();}catch(e){} fx2Count=Math.max(0,fx2Count-1); },ms); }
+function fxRing2D(cx,cy,size,color,scaleTo,dur,delay,width){
+  const ring=fx2El(`position:fixed;left:${cx}px;top:${cy}px;width:${size}px;height:${size}px;border-radius:50%;border:${width||3}px solid ${color};box-shadow:0 0 16px ${color},inset 0 0 12px ${color};z-index:999;pointer-events:none;`);
+  if(!ring)return;
+  ring.animate([
+    {transform:'translate(-50%,-50%) scale(0.25)',opacity:1},
+    {transform:`translate(-50%,-50%) scale(${scaleTo})`,opacity:0}
+  ],{duration:dur,delay:delay||0,easing:'cubic-bezier(.12,.7,.25,1)',fill:'backwards'});
+  fx2Done(ring,dur+(delay||0)+80);
+}
+function fxBurst2D(cx,cy,power,colors){
+  const n=Math.round(20*power);
+  for(let i=0;i<n;i++){ /* 火花: 放射状の線 */
+    const a=(i/n)*Math.PI*2+(Math.random()-.5)*.45, dist=(44+Math.random()*72)*power;
+    const dx=Math.cos(a)*dist, dy=Math.sin(a)*dist-16*power, sz=4+Math.random()*5;
+    const sp=fx2El(`position:fixed;left:${cx}px;top:${cy}px;width:${sz*2.4}px;height:${Math.max(2,sz*0.4)}px;border-radius:99px;background:${colors[i%colors.length]};box-shadow:0 0 8px ${colors[i%colors.length]};z-index:999;pointer-events:none;`);
+    if(!sp)continue;
     sp.animate([
-      {transform:'translate(-50%,-50%) scale(1.6)',opacity:1},
-      {transform:`translate(calc(-50% + ${dx}px),calc(-50% + ${dy}px)) scale(0)`,opacity:0}
-    ],{duration:380+Math.random()*150,easing:'cubic-bezier(0.2,0,0.5,1)',fill:'forwards'}).finished.then(()=>sp.remove());
+      {transform:`translate(-50%,-50%) rotate(${a}rad) scale(1.5)`,opacity:1},
+      {transform:`translate(calc(-50% + ${dx*0.6}px),calc(-50% + ${dy*0.6-14}px)) rotate(${a}rad) scale(1)`,opacity:0.95,offset:0.55},
+      {transform:`translate(calc(-50% + ${dx}px),calc(-50% + ${dy+34*power}px)) rotate(${a}rad) scale(0.2)`,opacity:0}
+    ],{duration:440+Math.random()*220,easing:'cubic-bezier(0.2,0,0.5,1)',fill:'forwards'});
+    fx2Done(sp,760);
   }
-
-  for(let i=0;i<5;i++){
-    const dust=document.createElement('div');
-    const angle=Math.random()*Math.PI*2, dist=12+Math.random()*18;
-    dust.style.cssText=`position:fixed;left:${cx}px;top:${cy}px;width:${10+Math.random()*10}px;height:${10+Math.random()*10}px;border-radius:50%;background:rgba(210,170,80,0.55);z-index:997;pointer-events:none;transform:translate(-50%,-50%);`;
-    document.body.appendChild(dust);
+  const m=Math.round(9*power);
+  for(let i=0;i<m;i++){ /* 破片: 回転しながら重力で落ちる */
+    const a=Math.random()*Math.PI*2, dist=(26+Math.random()*54)*power;
+    const dx=Math.cos(a)*dist, dy=Math.sin(a)*dist-30*power, sz=5+Math.random()*6;
+    const sp=fx2El(`position:fixed;left:${cx}px;top:${cy}px;width:${sz}px;height:${sz}px;background:${i%4===3?'#4a2c08':colors[i%colors.length]};clip-path:polygon(50% 0,100% 100%,0 78%);z-index:999;pointer-events:none;`);
+    if(!sp)continue;
+    const rot=Math.random()*560-280;
+    sp.animate([
+      {transform:'translate(-50%,-50%) rotate(0deg) scale(1.2)',opacity:1},
+      {transform:`translate(calc(-50% + ${dx*0.6}px),calc(-50% + ${dy*0.6}px)) rotate(${rot*0.6}deg) scale(1)`,opacity:1,offset:0.5},
+      {transform:`translate(calc(-50% + ${dx}px),calc(-50% + ${dy+58*power}px)) rotate(${rot}deg) scale(0.4)`,opacity:0}
+    ],{duration:620+Math.random()*300,easing:'cubic-bezier(0.2,0,0.5,1)',fill:'forwards'});
+    fx2Done(sp,1020);
+  }
+}
+function spawnImpactFX(rect,isCapture,power){
+  if(window.PW3D&&PW3D.active())return; /* 3Dでは盤上のリング演出に置き換える */
+  const pw=power||(isCapture?1.45:1);
+  const cx=rect.left+rect.width/2, cy=rect.top+rect.height/2;
+  const col=isCapture?['rgba(255,60,30,0.95)','rgba(255,120,40,0.85)','rgba(255,210,80,0.8)']
+                     :['rgba(255,200,30,0.95)','rgba(255,130,0,0.85)','rgba(255,240,180,0.8)'];
+  /* 閃光（放射グラデーション） */
+  const fs=rect.width*2.6*pw;
+  const flash=fx2El(`position:fixed;left:${cx-fs/2}px;top:${cy-fs/2}px;width:${fs}px;height:${fs}px;border-radius:50%;background:radial-gradient(circle,rgba(255,250,220,.98) 0%,${isCapture?'rgba(255,90,40,.75)':'rgba(255,205,60,.75)'} 42%,transparent 70%);z-index:998;pointer-events:none;`);
+  if(flash){ flash.animate([{transform:'scale(.35)',opacity:1},{transform:'scale(1.2)',opacity:0}],{duration:280,easing:'ease-out',fill:'forwards'}); fx2Done(flash,360); }
+  /* 光柱: 着地の重さを縦の光で出す */
+  const pillar=fx2El(`position:fixed;left:${cx-rect.width*0.32}px;top:${cy-rect.height*2.1*pw}px;width:${rect.width*0.64}px;height:${rect.height*2.1*pw}px;background:linear-gradient(to top,${isCapture?'rgba(255,110,50,.75)':'rgba(255,215,90,.75)'},transparent);filter:blur(3px);z-index:997;pointer-events:none;transform-origin:bottom;`);
+  if(pillar){ pillar.animate([{transform:'scaleY(.2)',opacity:0},{transform:'scaleY(1)',opacity:1,offset:.3},{transform:'scaleY(1.06)',opacity:0}],{duration:460,easing:'ease-out',fill:'forwards'}); fx2Done(pillar,540); }
+  /* 三重衝撃波 */
+  fxRing2D(cx,cy,rect.width,col[0],3.6*pw,520,0,4);
+  fxRing2D(cx,cy,rect.width,col[1],5.2*pw,660,80,3);
+  fxRing2D(cx,cy,rect.width,col[2],7*pw,800,170,2);
+  const sColors=isCapture?['#ff4020','#ff8040','#ffd040','#ffffff']:['#ffd700','#ff9500','#ffe066','#ffffff'];
+  fxBurst2D(cx,cy,pw,sColors);
+  for(let i=0;i<7;i++){ /* 砂塵 */
+    const a=Math.random()*Math.PI*2, dist=(16+Math.random()*30)*pw;
+    const dust=fx2El(`position:fixed;left:${cx}px;top:${cy}px;width:${12+Math.random()*14}px;height:${12+Math.random()*14}px;border-radius:50%;background:rgba(210,170,80,0.5);z-index:997;pointer-events:none;`);
+    if(!dust)continue;
     dust.animate([
-      {transform:'translate(-50%,-50%) scale(1)',opacity:0.7},
-      {transform:`translate(calc(-50% + ${Math.cos(angle)*dist}px),calc(-50% + ${Math.sin(angle)*dist-28}px)) scale(2.8)`,opacity:0}
-    ],{duration:480+Math.random()*150,delay:50,easing:'ease-out',fill:'forwards'}).finished.then(()=>dust.remove());
+      {transform:'translate(-50%,-50%) scale(1)',opacity:0.75},
+      {transform:`translate(calc(-50% + ${Math.cos(a)*dist}px),calc(-50% + ${Math.sin(a)*dist-36}px)) scale(3.1)`,opacity:0}
+    ],{duration:560+Math.random()*200,delay:40,easing:'ease-out',fill:'forwards'});
+    fx2Done(dust,860);
+  }
+}
+/* 王手・成りなど盤面座標起点の演出（2D/3D共通入口） */
+function fxAtCell(r,c,kind){
+  if(window.PW3D&&PW3D.active()&&PW3D.fxCell){ PW3D.fxCell(r,c,kind); return; }
+  const cell=document.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+  if(!cell)return;
+  const rect=cell.getBoundingClientRect(), cx=rect.left+rect.width/2, cy=rect.top+rect.height/2;
+  if(kind==='check'){
+    fxRing2D(cx,cy,rect.width,'rgba(255,45,25,.98)',4.6,640,0,5);
+    fxRing2D(cx,cy,rect.width,'rgba(255,140,50,.9)',6.4,820,130,3);
+    fxBurst2D(cx,cy,1.25,['#ff3020','#ff8040','#ffd040','#ffffff']);
+  }else if(kind==='promote'){
+    spawnImpactFX(rect,false,1.55);
+    fxRing2D(cx,cy,rect.width,'rgba(255,60,60,.9)',5.6,760,120,3);
   }
 }
 
-function shakeBoard(){
+function shakeBoard(power){
   const b=document.getElementById('board-frame');if(!b)return;
+  const p=power||1;
   b.animate([
-    {transform:'translate(0,0)'},{transform:'translate(-5px,3px)'},{transform:'translate(5px,-4px)'},
-    {transform:'translate(-4px,5px)'},{transform:'translate(4px,-3px)'},{transform:'translate(-2px,2px)'},{transform:'translate(0,0)'}
-  ],{duration:310,easing:'linear'});
+    {transform:'translate(0,0)'},
+    {transform:`translate(${-7*p}px,${4*p}px) rotate(${-0.35*p}deg)`},
+    {transform:`translate(${7*p}px,${-5*p}px) rotate(${0.35*p}deg)`},
+    {transform:`translate(${-5*p}px,${6*p}px)`},
+    {transform:`translate(${5*p}px,${-4*p}px)`},
+    {transform:`translate(${-3*p}px,${2*p}px)`},
+    {transform:'translate(0,0)'}
+  ],{duration:360,easing:'linear'});
 }
 
 /* ── juice: 取った駒は盤外へ弾き飛ばさず、取る側の駒台へ吸い込ませる ──
@@ -2214,26 +2320,22 @@ async function juiceCaptureFly(type,owner,promoted,fromRect,mover){
   document.body.appendChild(fly);
   const dx=(hRect.left+hRect.width/2)-(fromRect.left+fromRect.width/2);
   const dy=(hRect.top+hRect.height/2)-(fromRect.top+fromRect.height/2);
-  const arc=Math.min(70,Math.abs(dy)*.35+16);
-  /* 回転は translate の後ろに置く（animatePieceMove と同じ理由）。
-     取った駒は mover 側の向きへ回りながら駒台へ向かう */
-  const rotFrom=pieceFacesViewer(owner)?' rotate(180deg)':'';
-  const rotTo=pieceFacesViewer(mover)?' rotate(180deg)':'';
-  try{
-    await fly.animate([
-      {transform:`translate(0,0)${rotFrom} scale(1)`,filter:'brightness(2.6) drop-shadow(0 3px 5px rgba(0,0,0,0.45))',offset:0},
-      {transform:`translate(0,0)${rotFrom} scale(1.04)`,filter:'brightness(1) drop-shadow(0 3px 5px rgba(0,0,0,0.45))',offset:.18},
-      {transform:`translate(${dx*.45}px,${dy*.45-arc}px)${rotTo} scale(0.92)`,filter:'drop-shadow(0 10px 14px rgba(0,0,0,0.5))',offset:.55},
-      {transform:`translate(${dx}px,${dy}px)${rotTo} scale(0.55)`,filter:'drop-shadow(0 2px 3px rgba(0,0,0,0.4))',opacity:1,offset:.88},
-      {transform:`translate(${dx}px,${dy}px)${rotTo} scale(0.4)`,opacity:0,offset:1}
-    ],{duration:430,easing:'cubic-bezier(0.3,0.6,0.4,1)',fill:'forwards'}).finished;
-  }catch(e){}
+  const dist=Math.hypot(dx,dy);
+  /* 取った駒は mover 側の向きへ回りながら、放物線で駒台へ吸い込まれる。
+     回転は translate の後ろ（fly2D 内の transform 順）で駒中心にかける */
+  await fly2D(fly,dx,dy,{
+    dur:Math.max(360,Math.min(520,330+dist*0.45)),
+    height:Math.max(34,Math.min(92,dist*0.3)),
+    rotFrom:pieceFacesViewer(owner)?180:0,
+    rotTo:pieceFacesViewer(mover)?180:0,
+    scaleFrom:1,scaleTo:0.5,squash:0,flash:true,fadeFrom:0.82,
+  });
   fly.remove();
   juiceBounceKomadai(mover);
   if(juiceIsMajorCapture(type,promoted))juiceCaptureLabel(type,promoted,fromRect);
 }
 
-// THE BIG ANIMATION: lift → soar → SLAM
+// 駒移動: 始点→終点の直線補間＋中間ピークの放物線（fly2D）→着地スクワッシュ
 async function animatePieceMove(fr,fc,tr,tc,type,owner,promoted,hasCap,capType,capOwner,capPromo){
   if(window.PW3D&&PW3D.active())return PW3D.animateMove(fr,fc,tr,tc,type,owner,promoted,hasCap,capType,capOwner,capPromo);
   const srcCell=document.querySelector(`[data-r="${fr}"][data-c="${fc}"]`);
@@ -2242,50 +2344,47 @@ async function animatePieceMove(fr,fc,tr,tc,type,owner,promoted,hasCap,capType,c
 
   const srcRect=srcCell.getBoundingClientRect();
   const tgtRect=tgtCell.getBoundingClientRect();
+  const before=board[fr]&&board[fr][fc]?board[fr][fc].promoted:false;
+  const didPromote=!before&&(promoted||mustPromote(type,tr,owner));
 
-  if(hasCap){
-    juiceCaptureFly(capType,capOwner,capPromo,tgtRect,owner);
-    await sleep(55);
-  }
-
+  /* 取られる駒は着地の瞬間まで盤上に残す（先に消えると空マスへ
+     着地するように見える）。着地と同時に駒台へ飛ばす */
   const srcP=srcCell.querySelector('.piece-wrap');
   const tgtP=tgtCell.querySelector('.piece-wrap');
   if(srcP)srcP.style.visibility='hidden';
-  if(tgtP)tgtP.style.visibility='hidden';
 
-  const fly=makeFlyEl(type,owner,promoted,srcRect);
+  const fly=makeFlyEl(type,owner,before,srcRect);
   document.body.appendChild(fly);
 
   const dx=tgtRect.left-srcRect.left;
   const dy=tgtRect.top-srcRect.top;
-  const dist=Math.sqrt(dx*dx+dy*dy);
-  const arc=Math.min(95,dist*.44+18);
-  /* 回転は translate の後ろに置くこと。rotate(180deg) translate(dx,dy) と
-     書くと translate が回転後の座標系で効き、画面上の移動量が (-dx,-dy) に
-     反転する（相手の駒が目的地と逆方向へ飛び、最後に目的地へ「置かれる」
-     ように見える不具合の原因）。translate → rotate の順なら移動は画面座標
-     どおりで、回転は駒自身の中心でかかる */
-  const rot=pieceFacesViewer(owner)?' rotate(180deg)':'';
-
-  await fly.animate([
-    {transform:`translate(0px,0px)${rot} scale(1)`,          filter:'drop-shadow(0 3px 5px rgba(0,0,0,0.45))',  offset:0},
-    {transform:`translate(${dx*.03}px,${-arc*.85}px)${rot} scale(1.6)`,  filter:'drop-shadow(0 22px 28px rgba(0,0,0,0.6))', offset:.13},
-    {transform:`translate(${dx*.38}px,${dy*.38-arc}px)${rot} scale(1.5)`,filter:'drop-shadow(0 25px 32px rgba(0,0,0,0.55))',offset:.46},
-    {transform:`translate(${dx*.75}px,${dy*.75-arc*.38}px)${rot} scale(1.3)`,filter:'drop-shadow(0 14px 18px rgba(0,0,0,0.5))',offset:.72},
-    {transform:`translate(${dx*.93}px,${dy*.93-arc*.06}px)${rot} scale(1.15)`,filter:'drop-shadow(0 7px 9px rgba(0,0,0,0.45))',offset:.85},
-    {transform:`translate(${dx}px,${dy+8}px)${rot} scale(1.35,0.72)`,filter:'drop-shadow(0 1px 2px rgba(0,0,0,0.4))',offset:.915},
-    {transform:`translate(${dx}px,${dy-4}px)${rot} scale(0.92,1.1)`,filter:'drop-shadow(0 5px 7px rgba(0,0,0,0.42))',offset:.96},
-    {transform:`translate(${dx}px,${dy}px)${rot} scale(1)`,           filter:'drop-shadow(0 3px 5px rgba(0,0,0,0.42))',offset:1},
-  ],{duration:530,easing:'linear',fill:'forwards'}).finished;
-
-  /* 01 ヒットストップ: 大駒（角・飛・成駒）を取った時だけ、着地した駒を
-     90ms だけ止めて重さを出す。通常手・小駒取りでは止めずテンポを守る */
-  if(hasCap&&juiceIsMajorCapture(capType,capPromo))await sleep(90);
-  spawnImpactFX(tgtRect,hasCap);
-  playKnock(hasCap);
-  shakeBoard();
-
-  await sleep(55);
+  const dist=Math.hypot(dx,dy);
+  /* 回転は translate の後ろに置くこと（fly2D の transform 順が保証する）。
+     rotate→translate だと移動量が反転し、相手の駒が逆方向へ飛ぶ */
+  const rot=pieceFacesViewer(owner)?180:0;
+  let captureFly=null;
+  await fly2D(fly,dx,dy,{
+    dur:Math.max(360,Math.min(620,340+dist*0.55)),
+    height:Math.max(26,Math.min(86,dist*0.28)),
+    rotFrom:rot,rotTo:rot,
+    /* 成りは飛行中に裏返し、頂点（真横向き）で朱文字の面へ替える */
+    flipSwap:didPromote?()=>{
+      const k=fly.querySelector('span');
+      if(k){k.textContent=pieceName(type,owner,true);k.style.color='#b00000';}
+    }:null,
+    onTouchdown:()=>{
+      spawnImpactFX(tgtRect,hasCap,didPromote?1.7:(hasCap&&juiceIsMajorCapture(capType,capPromo)?1.85:undefined));
+      playKnock(hasCap);
+      shakeBoard();
+      if(hasCap){
+        if(tgtP)tgtP.style.visibility='hidden';
+        captureFly=juiceCaptureFly(capType,capOwner,capPromo,tgtRect,owner);
+      }
+    },
+  });
+  /* 大駒を取った時だけ短いヒットストップで重さを出す（通常手は止めない） */
+  if(hasCap&&juiceIsMajorCapture(capType,capPromo))await sleep(70);
+  if(captureFly)await captureFly;
   fly.remove();
 }
 
@@ -2304,22 +2403,15 @@ async function animateDropMove(type,owner,tr,tc){
   const fly=makeFlyEl(type,owner,false,srcRect);
   document.body.appendChild(fly);
   const dx=tgtRect.left-srcRect.left, dy=tgtRect.top-srcRect.top;
-  /* animatePieceMove と同じ理由で、回転は translate の後ろに置く */
-  const rot=pieceFacesViewer(owner)?' rotate(180deg)':'';
+  const dist=Math.hypot(dx,dy);
+  const rot=pieceFacesViewer(owner)?180:0;
 
-  await fly.animate([
-    {transform:`translate(0,0)${rot} scale(0.5)`,opacity:.2,   offset:0},
-    {transform:`translate(${dx*.28}px,${dy*.28-45}px)${rot} scale(1.5)`,opacity:1,offset:.28},
-    {transform:`translate(${dx*.76}px,${dy*.76-16}px)${rot} scale(1.3)`,opacity:1,offset:.72},
-    {transform:`translate(${dx}px,${dy+7}px)${rot} scale(1.32,0.74)`,   opacity:1,offset:.92},
-    {transform:`translate(${dx}px,${dy-3}px)${rot} scale(0.94,1.08)`,   opacity:1,offset:.97},
-    {transform:`translate(${dx}px,${dy}px)${rot} scale(1)`,             opacity:1,offset:1},
-  ],{duration:460,easing:'linear',fill:'forwards'}).finished;
-
-  spawnImpactFX(tgtRect,false);
-  playKnock(false);
-  shakeBoard();
-  await sleep(50);
+  await fly2D(fly,dx,dy,{
+    dur:Math.max(380,Math.min(600,350+dist*0.5)),
+    height:Math.max(36,Math.min(92,dist*0.3)),
+    rotFrom:rot,rotTo:rot,scaleFrom:0.55,scaleTo:1,opacityFrom:0.35,opacityTo:1,
+    onTouchdown:()=>{ spawnImpactFX(tgtRect,false); playKnock(false); shakeBoard(); },
+  });
   fly.remove();
 }
 
@@ -2340,7 +2432,7 @@ async function executeMove(fr,fc,tr,tc,promo){
   lastDest=[tr,tc]; lastMover=mp.owner;
   snapshots.push(takeSnapshot());
   posHist.push(posEntryFor(board,captured,mp.owner==='player'?'npc':'player'));
-  if(didPromote&&(mode==='cpu'?mp.owner===humanSide:mp.owner==='player'))playPromote();
+  if(didPromote){ fxAtCell(tr,tc,'promote'); if(mode==='cpu'?mp.owner===humanSide:mp.owner==='player')playPromote(); }
   const opp=mp.owner==='player'?'npc':'player';
   if(isCheckmate(opp,board,captured)){gameActive=false;isAnimating=false;render();updateUI();await sleep(250);showBanner('詰み',64);playCheck();await sleep(750);endGame(mp.owner,'checkmate');return;}
   if(isInCheck(opp,board)){render();updateUI();highlightKing(opp);showBanner('王手',54);playCheck();if(opp==='player'||(mode==='cpu'&&opp===humanSide))setStatus('王手がかかっています',true);}
@@ -2383,6 +2475,7 @@ function highlightKing(o){
   const kp=kingPos(o,board);if(!kp)return;
   const cell=document.querySelector(`[data-r="${kp[0]}"][data-c="${kp[1]}"]`);
   if(cell){cell.classList.add('in-check-king');setTimeout(()=>cell.classList.remove('in-check-king'),1700);}
+  fxAtCell(kp[0],kp[1],'check'); /* 王手: 玉のマスから赤い衝撃波（2D/3D共通） */
 }
 
 async function handleHumanMove(fr,fc,tr,tc){
@@ -2866,17 +2959,30 @@ function endGame(winner,reason='checkmate'){
   document.body.appendChild(ov);
 }
 function spawnConfetti(){
+  /* 紙吹雪: 上から降る波＋左右キャノン。回転と横揺れ(flutter)で紙らしく */
   const cols=['#ffd700','#ff6b35','#f7c59f','#efefd0','#ff3c38','#a23b72','#2ec4b6'];
-  for(let i=0;i<60;i++){
+  const W=window.innerWidth,H=window.innerHeight;
+  function piece(x,y,dx,dy,delay){
     const c=document.createElement('div');c.className='confetti';
-    c.style.left=Math.random()*100+'vw';
+    const sz=6+Math.random()*9;
+    c.style.left=x+'px'; c.style.top=y+'px';
     c.style.backgroundColor=cols[Math.floor(Math.random()*cols.length)];
-    c.style.animationDuration=(Math.random()*2.5+1.8)+'s';
     c.style.borderRadius=Math.random()>.5?'50%':'2px';
-    c.style.width=c.style.height=(6+Math.random()*8)+'px';
+    c.style.width=sz+'px'; c.style.height=(sz*(0.5+Math.random()*0.7))+'px';
+    c.style.animation='none';
     document.body.appendChild(c);
-    setTimeout(()=>c.remove(),5000);
+    const sway=(Math.random()*90-45), rot=Math.random()*900-450, dur=2100+Math.random()*1600;
+    c.animate([
+      {transform:'translate(0,0) rotate(0deg) scaleX(1)',opacity:1},
+      {transform:`translate(${dx*0.55+sway}px,${dy*0.5}px) rotate(${rot*0.55}deg) scaleX(0.15)`,opacity:1,offset:0.55},
+      {transform:`translate(${dx-sway*0.6}px,${dy}px) rotate(${rot}deg) scaleX(1)`,opacity:0.15}
+    ],{duration:dur,delay:delay||0,easing:'cubic-bezier(.2,.6,.4,1)',fill:'backwards'});
+    setTimeout(()=>c.remove(),dur+(delay||0)+120);
   }
+  for(let i=0;i<80;i++) piece(Math.random()*W,-14,Math.random()*140-70,H+40,Math.random()*700);
+  for(const side of [0,1]) for(let i=0;i<34;i++)
+    piece(side?W+8:-8,H*0.92,(side?-1:1)*(W*0.18+Math.random()*W*0.4),-(H*0.35+Math.random()*H*0.45),side*140+Math.random()*220);
+  fxRing2D(W/2,H/2,Math.min(W,H)*0.3,'rgba(255,205,60,.85)',Math.max(W,H)/Math.min(W,H)*3.4,900,60,5);
 }
 function showToast(msg){
   const t=document.createElement('div');
@@ -2891,6 +2997,15 @@ function showBanner(msg,size=54){
   b.style.fontSize=size+'px';
   b.innerText=msg;
   document.body.appendChild(b);setTimeout(()=>b.remove(),1200);
+  /* 王手/詰みバナーに衝撃波＋火花＋画面縁フラッシュを重ねる */
+  const mate=msg.indexOf('詰')>=0, cx=window.innerWidth/2, cy=window.innerHeight/2;
+  const col=mate?'rgba(255,205,60,.95)':'rgba(255,55,35,.95)';
+  fxRing2D(cx,cy,size*1.7,col,mate?7.5:5.6,mate?900:700,0,5);
+  fxRing2D(cx,cy,size*1.7,mate?'rgba(255,120,40,.85)':'rgba(255,150,60,.85)',mate?10:7.6,mate?1050:850,120,3);
+  fxBurst2D(cx,cy,mate?2.1:1.5,mate?['#ffd700','#ff9500','#ffffff','#ff6b35']:['#ff3020','#ff8040','#ffd040','#ffffff']);
+  const edge=fx2El(`position:fixed;inset:0;box-shadow:inset 0 0 90px ${mate?'rgba(255,190,40,.75)':'rgba(255,45,25,.7)'};z-index:997;pointer-events:none;`);
+  if(edge){ edge.animate([{opacity:0},{opacity:1,offset:.25},{opacity:0}],{duration:mate?900:650,easing:'ease-out',fill:'forwards'}); fx2Done(edge,1000); }
+  if(mate)shakeBoard(1.7);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -3207,9 +3322,9 @@ window.pwToggleView=function(){
 
 /* ---------- テクスチャ ---------- */
 function makeCanvas(w,h){var c=document.createElement('canvas');c.width=w;c.height=h;return c;}
-function capMaterial(type,owner,promoted){
+function capMaterial(type,owner,promoted,flip){
   var kanji=pieceName(type,owner,promoted);
-  var key=kanji+(promoted?'_p':'');
+  var key=kanji+(promoted?'_p':'')+(flip?'_f':'');
   if(capMatCache[key])return capMatCache[key];
   var cv=makeCanvas(256,288),g=cv.getContext('2d');
   var grad=g.createLinearGradient(0,0,40,288);
@@ -3224,8 +3339,10 @@ function capMaterial(type,owner,promoted){
   var tex=new T.CanvasTexture(cv);
   tex.encoding=T.sRGBEncoding;
   tex.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
-  /* ExtrudeGeometry のキャップUVは Shape 座標そのもの（x:-.42..42, y:-.47..47） */
-  tex.repeat.set(1/0.84,1/0.94);tex.offset.set(0.5,0.5);
+  /* ExtrudeGeometry のキャップUVは Shape 座標そのもの（x:-.42..42, y:-.47..47）。
+     flip は裏面（底キャップ）用: 裏から見ると左右反転するので repeat.x を
+     負にして、成り反転で裏面が上を向いた時に文字が正しく読めるようにする */
+  tex.repeat.set((flip?-1:1)/0.84,1/0.94);tex.offset.set(0.5,0.5);
   var m=new T.MeshStandardMaterial({map:tex,roughness:.62,metalness:0});
   capMatCache[key]=m;return m;
 }
@@ -3479,25 +3596,47 @@ function sync(){
 
 /* ---------- 演出 ---------- */
 var pulses=[],sparks=[];
-function pulseRing(r,c,big){
+function pulseRingAt(x,z,y,big,color){
   if(!ready)return;
-  var p=cellPos(r,c);
-  var m=new T.Mesh(new T.RingGeometry(.3,.42,36),
-    new T.MeshBasicMaterial({color:big?0xff5a30:0xf0c040,transparent:true,opacity:.95,depthWrite:false,side:T.DoubleSide}));
-  m.rotation.x=-Math.PI/2;m.position.set(p.x,BOARD_TOP+.03,p.z);m.renderOrder=6;
-  fxGroup.add(m);pulses.push({m:m,t0:performance.now(),dur:big?620:480});
+  /* 二重衝撃波: 内側は速く太く、外側は遅れて広く薄く */
+  var layers=big?[{d:0,s:3.1,dur:620,w:.16},{d:90,s:4.6,dur:820,w:.09},{d:190,s:6.2,dur:980,w:.05}]
+                :[{d:0,s:2.5,dur:500,w:.13},{d:80,s:3.8,dur:720,w:.07}];
+  layers.forEach(function(L){
+    var m=new T.Mesh(new T.RingGeometry(.42-L.w,.42,40),
+      new T.MeshBasicMaterial({color:color||(big?0xff5a30:0xf0c040),transparent:true,opacity:0,depthWrite:false,side:T.DoubleSide}));
+    m.rotation.x=-Math.PI/2;m.position.set(x,y+.03,z);m.renderOrder=6;m.visible=false;
+    fxGroup.add(m);pulses.push({m:m,t0:performance.now()+L.d,dur:L.dur,scaleTo:L.s});
+  });
+}
+function pulseRing(r,c,big){
+  var p=cellPos(r,c);pulseRingAt(p.x,p.z,BOARD_TOP,big);
 }
 function burst(r,c,big){
-  if(!ready)return;
-  var p=cellPos(r,c),n=big?22:12;
-  var cols=[0xffd94d,0xff8a3d,0xfff3cf,0xa62b1f];
+  if(!ready||sparks.length>260)return;
+  var p=cellPos(r,c),n=big?42:24;
+  var cols=[0xffd94d,0xff8a3d,0xfff3cf,0xa62b1f,0xffffff];
   for(var i=0;i<n;i++){
-    var m=new T.Mesh(new T.BoxGeometry(.07,.07,.02),
+    var sz=i%5===4?.11:.065+Math.random()*.05;
+    var m=new T.Mesh(new T.BoxGeometry(sz,sz,.02),
       new T.MeshBasicMaterial({color:cols[i%cols.length],transparent:true,opacity:1}));
     m.position.set(p.x,BOARD_TOP+.25,p.z);
-    var a=Math.random()*Math.PI*2,sp=.9+Math.random()*1.7;
+    var a=Math.random()*Math.PI*2,sp=(big?1.5:1.05)+Math.random()*(big?2.6:1.9);
     fxGroup.add(m);
-    sparks.push({m:m,vx:Math.cos(a)*sp,vz:Math.sin(a)*sp,vy:2.2+Math.random()*1.8,t0:performance.now(),dur:520+Math.random()*220,rot:Math.random()*9});
+    sparks.push({m:m,vx:Math.cos(a)*sp,vz:Math.sin(a)*sp,vy:(big?3:2.3)+Math.random()*2.2,t0:performance.now(),dur:560+Math.random()*320,rot:Math.random()*11});
+  }
+}
+/* 王手・成りの盤面演出（2D fxAtCell の3D版） */
+function fxCell(r,c,kind){
+  if(!ready)return;
+  var p=cellPos(r,c);
+  if(kind==='check'){
+    pulseRingAt(p.x,p.z,BOARD_TOP,true,0xff2d19);
+    burst(r,c,true);
+    shakeAt=performance.now();
+  }else if(kind==='promote'){
+    pulseRingAt(p.x,p.z,BOARD_TOP,true,0xffc83d);
+    burst(r,c,true);
+    setTimeout(function(){ pulseRingAt(p.x,p.z,BOARD_TOP,false,0xff4040); burst(r,c,false); },150);
   }
 }
 function tween(dur,fn){
@@ -3510,90 +3649,163 @@ function tween(dur,fn){
     })(t0);
   });
 }
-function easeIO(t){return t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;}
-function trayPos(owner){return {x:0,y:0.35,z:(owner==='player')?5.92:-5.92};}
+function easeIO(t){return t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;}
+/* 放物線: XZ は ease-in-out の直線補間、高さは中間ピークの
+   sin(πe) と真の放物線 4t(1-t) のブレンド（2D側 fly2D と同じ考え方）。
+   以前は高さが着地前に 0 になって盤上を滑り、スクワッシュも
+   最終フレームでスナップして戻っていたのがぎこちなさの主因 */
+function arcLift(t,height){var e=easeIO(t);return height*(0.65*Math.sin(Math.PI*e)+0.35*4*t*(1-t));}
+function flightDur(dist){return Math.max(380,Math.min(640,360+dist*38));}
+function flightHeight(dist){return Math.max(0.5,Math.min(1.45,0.42+dist*0.14));}
+function squashY(u,amp){return 1-amp*Math.sin(2*Math.PI*u)*Math.exp(-2.2*u);}
+function trayPos(owner){return {x:0,y:0.16,z:(owner==='player')?5.92:-5.92};}
+
+/* ブロブ影は駒と一緒に浮かせず、地面投影に残す。高さに応じて
+   広がって薄くなることで、浮いている高さが目で読める */
+function setBlob(mesh,groundY){
+  var b=mesh.userData.blob;if(!b)return;
+  var lift=Math.max(0,mesh.position.y-groundY);
+  b.visible=true;
+  b.position.set(0.05,(groundY+0.012-mesh.position.y)/(mesh.scale.y||1),0.07);
+  var k=1+lift*0.22;
+  b.scale.set(1.05*k,1.15*k,1);
+  b.material.opacity=Math.max(0.35,1-lift*0.3);
+}
+function resetBlob(mesh){
+  var b=mesh.userData.blob;if(!b)return;
+  b.visible=true;b.position.set(0.05,0.012,0.07);b.scale.set(1.05,1.15,1);b.material.opacity=1;
+}
+
+/* 駒1個の放物線飛行＋着地スクワッシュ（移動・打ち・捕獲飛行で共用）。
+   o: {from,to,groundFrom,groundTo,scaleFrom,scaleTo,owner,flip,
+       dur,height,squashAmp,onApex,onTouchdown,onFrame} */
+function fly3D(mesh,o){
+  var dx=o.to.x-o.from.x,dz=o.to.z-o.from.z;
+  var dist=Math.hypot(dx,dz);
+  var dur=o.dur||flightDur(dist),height=(o.height!==undefined)?o.height:flightHeight(dist);
+  var amp=(o.squashAmp!==undefined)?o.squashAmp:0.15;
+  /* 進行方向への傾き（ローカル座標。npc は grp が π 回転している） */
+  var sign=(o.owner==='npc')?-1:1;
+  var ldx=dist?dx*sign/dist:0,ldz=dist?dz*sign/dist:0;
+  var lean=0.15*Math.min(1,0.35+dist/2.5);
+  var apexDone=false;
+  return tween(dur,function(t){
+    var e=easeIO(t),lift=arcLift(t,height);
+    mesh.position.set(o.from.x+dx*e,
+      o.from.y+(o.to.y-o.from.y)*e+lift,
+      o.from.z+dz*e);
+    var vel=Math.sin(Math.PI*t);
+    mesh.userData.inner.rotation.x=lean*vel*ldz;
+    /* 成り反転は前後軸まわりの半回転（先端の向きを保ったまま裏返す） */
+    mesh.userData.inner.rotation.z=-lean*vel*ldx+(o.flip?Math.PI*e:0);
+    var s=o.scaleFrom+(o.scaleTo-o.scaleFrom)*e;
+    var sy=1+0.05*vel,sxz=1-0.025*vel;
+    mesh.scale.set(s*sxz,s*sy,s*sxz);
+    setBlob(mesh,o.groundFrom+(o.groundTo-o.groundFrom)*e);
+    if(t>=0.5&&!apexDone){apexDone=true;if(o.onApex)o.onApex();}
+    if(o.onFrame)o.onFrame(e,t);
+  }).then(function(){
+    if(o.onTouchdown)o.onTouchdown();
+    return tween(170,function(u){
+      var sy=squashY(u,amp),sxz=1/Math.sqrt(sy);
+      mesh.position.set(o.to.x,o.to.y,o.to.z);
+      mesh.userData.inner.rotation.x=0;
+      mesh.userData.inner.rotation.z=o.flip?Math.PI:0;
+      mesh.scale.set(o.scaleTo*sxz,o.scaleTo*sy,o.scaleTo*sxz);
+      setBlob(mesh,o.groundTo);
+    });
+  }).then(function(){
+    mesh.position.set(o.to.x,o.to.y,o.to.z);
+    mesh.scale.set(o.scaleTo,o.scaleTo,o.scaleTo);
+    mesh.userData.inner.rotation.x=0;
+    /* flip 時は裏面（成り面）を上にしたまま sync の再構築に渡す */
+    mesh.userData.inner.rotation.z=o.flip?Math.PI:0;
+    resetBlob(mesh);
+  });
+}
 
 function animateMove(fr,fc,tr,tc,type,owner,promoted,hasCap,capType,capOwner,capPromo){
   if(!active())return Promise.resolve();
-  animating=true;
-  var before=board[fr]&&board[fr][fc]?board[fr][fc].promoted:false;
   var mover=pieceMeshes[fr+','+fc];
+  if(!mover)return Promise.resolve();
+  animating=true;
+  /* 選択中の浮遊が移動中の Y を毎フレーム上書きしないように外す */
+  if(selectedMesh===mover)selectedMesh=null;
+  var before=board[fr]&&board[fr][fc]?board[fr][fc].promoted:false;
+  var didPromote=!before&&(promoted||mustPromote(type,tr,owner));
   var victim=hasCap?pieceMeshes[tr+','+tc]:null;
   var from=cellPos(fr,fc),to=cellPos(tr,tc);
-  var dist=Math.hypot(to.x-from.x,to.z-from.z);
-  var jobs=[];
-  if(victim){
-    var tp=trayPos(owner),v0=victim.position.clone(),ry0=victim.rotation.y;
-    var ry1=(owner==='npc')?Math.PI:0;
-    jobs.push(tween(430,function(t){
-      var e=easeIO(t);
-      victim.position.set(v0.x+(tp.x-v0.x)*e,BOARD_TOP+Math.sin(t*Math.PI)*1.5+ (tp.y-BOARD_TOP)*e, v0.z+(tp.z-v0.z)*e);
-      victim.rotation.y=ry0+(ry1-ry0)*e;
-      var sc=(PIECE_SCALE[capType]||.85)*(1-.28*e);victim.scale.set(sc,sc,sc);
-    }).then(function(){if(victim.parent)victim.parent.remove(victim);}));
-  }
-  if(!mover){animating=false;return Promise.resolve();}
-  mover.userData.blob.visible=false;
-  var arc=0.85+dist*0.16;
-  var main=tween(540,function(t){
-    var e=easeIO(t);
-    var lift=Math.sin(Math.min(1,t*1.08)*Math.PI)*arc;
-    var squash=(t>0.9)?1-(t-0.9)*2.2:1;
-    mover.position.set(from.x+(to.x-from.x)*e,BOARD_TOP+lift,to.z+(to.z-from.z)*e);
-    mover.userData.inner.rotation.x=Math.sin(t*Math.PI)*-0.16*((to.z-from.z)>=0?1:-1)*(owner==='npc'?-1:1);
-    mover.userData.inner.rotation.z=Math.sin(t*Math.PI)*0.12*((to.x-from.x)>=0?1:-1)*(owner==='npc'?-1:1);
-    var s=(PIECE_SCALE[type]||.85);
-    mover.scale.set(s*(2-squash)*0.5+s*0.5,s*squash,s*(2-squash)*0.5+s*0.5);
-  }).then(function(){
-    mover.userData.inner.rotation.set(0,0,0);
-    var s=(PIECE_SCALE[type]||.85);mover.scale.set(s,s,s);
-    mover.position.set(to.x,BOARD_TOP,to.z);
-    pulseRing(tr,tc,hasCap);burst(tr,tc,hasCap);
-    playKnock(hasCap);
-    if(hasCap)shakeAt=performance.now();
-    if(promoted&&!before){
-      /* 成り: 宙返り反転し、半回転で朱文字の面へ替える */
-      var swapped=false;
-      return tween(460,function(t){
-        var e=easeIO(t);
-        mover.position.y=BOARD_TOP+Math.sin(t*Math.PI)*0.85;
-        mover.userData.inner.rotation.x=e*Math.PI*2*(owner==='npc'?-1:1);
-        if(t>=0.5&&!swapped){swapped=true;mover.userData.mesh.material=[capMaterial(type,owner,true),sideMat];}
-      }).then(function(){
-        mover.userData.inner.rotation.set(0,0,0);
-        mover.position.y=BOARD_TOP;
-        pulseRing(tr,tc,false);playKnock(false);
-      });
+  var s=PIECE_SCALE[type]||0.85;
+  var captureFly=null;
+  var main=fly3D(mover,{
+    from:{x:from.x,y:mover.position.y,z:from.z},
+    to:{x:to.x,y:BOARD_TOP,z:to.z},
+    groundFrom:BOARD_TOP,groundTo:BOARD_TOP,
+    scaleFrom:s,scaleTo:s,owner:owner,flip:didPromote,
+    onApex:didPromote?function(){
+      mover.userData.mesh.material=[capMaterial(type,owner,true,true),sideMat];
+    }:null,
+    onTouchdown:function(){
+      pulseRing(tr,tc,hasCap||didPromote);burst(tr,tc,hasCap||didPromote);
+      playKnock(hasCap);
+      if(hasCap)shakeAt=performance.now();
+      /* 取られた駒は着地の瞬間から駒台へ放物線で飛ぶ（先に消えない） */
+      if(victim){
+        var tp=trayPos(owner);
+        var vFrom={x:victim.position.x,y:victim.position.y,z:victim.position.z};
+        var vDist=Math.hypot(tp.x-vFrom.x,tp.z-vFrom.z);
+        var ry0=victim.rotation.y,ry1=(owner==='npc')?Math.PI:0;
+        var dry=ry1-ry0;
+        while(dry>Math.PI)dry-=Math.PI*2;
+        while(dry<-Math.PI)dry+=Math.PI*2;
+        var vs=PIECE_SCALE[capType]||0.85;
+        captureFly=fly3D(victim,{
+          from:vFrom,to:{x:tp.x,y:tp.y,z:tp.z},
+          groundFrom:BOARD_TOP,groundTo:0.145,
+          scaleFrom:vs,scaleTo:vs*0.74,owner:capOwner,
+          dur:Math.max(340,Math.min(500,320+vDist*26)),
+          height:Math.max(0.7,Math.min(1.5,0.5+vDist*0.13)),
+          squashAmp:0.1,
+          onFrame:function(e){victim.rotation.y=ry0+dry*e;},
+          onTouchdown:function(){
+            pulseRingAt(tp.x,tp.z,0.145,false);
+            if(window.juiceBounceKomadai)juiceBounceKomadai(owner);
+            if(window.juiceIsMajorCapture&&juiceIsMajorCapture(capType,capPromo)&&window.juiceCaptureLabel){
+              var pt=window.PW3D.projectCell(tr,tc);
+              if(pt)juiceCaptureLabel(capType,capPromo,{left:pt.x-20,top:pt.y-20,width:40,height:40});
+            }
+          }
+        }).then(function(){if(victim.parent)victim.parent.remove(victim);});
+      }
     }
   });
-  jobs.push(main);
-  return Promise.all(jobs).then(function(){animating=false;pendingSync=false;});
+  return main.then(function(){return captureFly;})
+    .then(function(){animating=false;pendingSync=false;});
 }
 function animateDrop(type,owner,tr,tc){
   if(!active())return Promise.resolve();
   animating=true;
   var slot=null;
   handSlots[owner].forEach(function(s){if(s.type===type)slot=s;});
-  var from=slot?{x:slot.x,z:slot.z}:trayPos(owner);
-  var hm=handMeshes[owner+':'+type];if(hm)hm.visible=false;
+  var tp=trayPos(owner);
+  var from=slot?{x:slot.x,z:slot.z}:tp;
+  var hm=handMeshes[owner+':'+type];
+  var fromY=hm?hm.position.y:0.3;
+  var s=PIECE_SCALE[type]||0.85;
+  var scaleFrom=hm?hm.scale.x:s*0.74;
+  if(hm)hm.visible=false;
   var m=makePiece(type,owner,false);
-  m.position.set(from.x,0.3,from.z);m.userData.blob.visible=false;
+  m.position.set(from.x,fromY,from.z);
   pieceGroup.add(m);
   var to=cellPos(tr,tc);
-  return tween(500,function(t){
-    var e=easeIO(t);
-    m.position.set(from.x+(to.x-from.x)*e,0.3+Math.sin(t*Math.PI)*1.7+(BOARD_TOP-0.3)*e,from.z+(to.z-from.z)*e);
-    var s=(PIECE_SCALE[type]||.85)*(0.8+0.2*e);
-    m.scale.set(s,s,s);
-    m.userData.inner.rotation.x=Math.sin(t*Math.PI)*-0.2*(owner==='npc'?-1:1);
-  }).then(function(){
-    m.userData.inner.rotation.set(0,0,0);
-    m.position.set(to.x,BOARD_TOP,to.z);
-    pulseRing(tr,tc,false);burst(tr,tc,false);playKnock(false);
-    animating=false;pendingSync=false;
-  });
+  return fly3D(m,{
+    from:{x:from.x,y:fromY,z:from.z},
+    to:{x:to.x,y:BOARD_TOP,z:to.z},
+    groundFrom:0.145,groundTo:BOARD_TOP,
+    scaleFrom:scaleFrom,scaleTo:s,owner:owner,
+    onTouchdown:function(){pulseRing(tr,tc,false);burst(tr,tc,false);playKnock(false);}
+  }).then(function(){animating=false;pendingSync=false;});
 }
-
 /* ---------- 入力（レイキャスト→既存ハンドラ） ---------- */
 function pick(clientX,clientY){
   if(!ready)return null;
@@ -3659,8 +3871,10 @@ function startLoop(){
     if(checkCell)checkCell.material.opacity=0.38+Math.abs(Math.sin(t*5))*0.3;
     pulses=pulses.filter(function(p){
       var k=(now-p.t0)/p.dur;
-      if(k>=1){fxGroup.remove(p.m);return false;}
-      var s=1+k*2.1;p.m.scale.set(s,s,1);p.m.material.opacity=0.95*(1-k);
+      if(k<0){p.m.visible=false;return true;}
+      if(k>=1){fxGroup.remove(p.m);p.m.geometry.dispose();p.m.material.dispose();return false;}
+      var e=1-Math.pow(1-k,3), s=0.5+e*(p.scaleTo||3.1);
+      p.m.visible=true;p.m.scale.set(s,s,1);p.m.material.opacity=0.95*(1-k);
       return true;
     });
     sparks=sparks.filter(function(sp){
@@ -3684,7 +3898,7 @@ function stopLoop(){if(rafId)cancelAnimationFrame(rafId);rafId=0;}
 
 /* ---------- 公開API・初期化 ---------- */
 window.PW3D={
-  active:active,sync:sync,animateMove:animateMove,animateDrop:animateDrop,
+  active:active,sync:sync,animateMove:animateMove,animateDrop:animateDrop,fxCell:fxCell,
   isReady:function(){return ready;},
   view:function(){return view;},
   projectCell:function(r,c){
