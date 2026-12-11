@@ -54,6 +54,23 @@
   if (room) {
     window.PW_ROOM_CODE = room;
     window.PW_MATCH = { room: room, role: params.get('pw_role') || 'guest', machineId: params.get('pw_machine') || null, npc: params.get('pw_npc') || null };
+    /* セッションUUIDから決定的に6文字ルームコードを導出する。
+       ホストはこのコードで部屋を作り、ゲストはこのコードへ自動参加する
+       （各ゲームの部屋コード方式にそのまま合流できる）。 */
+    var CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    var h1 = 2166136261, h2 = 42424242;
+    for (var i = 0; i < room.length; i++) {
+      h1 = Math.imul(h1 ^ room.charCodeAt(i), 16777619);
+      h2 = Math.imul(h2 ^ room.charCodeAt(i), 2654435761);
+    }
+    var code = '';
+    var seed = (h1 >>> 0) * 4294967296 + (h2 >>> 0);
+    for (var j = 0; j < 6; j++) {
+      seed = (seed * 1103515245 + 12345) % 9007199254740991;
+      code += CODE_CHARS[Math.floor(seed / 65536) % CODE_CHARS.length];
+    }
+    window.PW_MATCH_CODE = code;
+    window.PW_MATCH.code = code;
   }
 
   var stub = {
@@ -65,7 +82,26 @@
 
   var sess = null;
   try { sess = JSON.parse(sessionStorage.getItem('pw_arcade_session') || 'null'); } catch (e) {}
-  if (!sess || !sess.machineId || (Date.now() - (sess.ts || 0)) > 30 * 60 * 1000) return;
+  var sessValid = !!(sess && sess.machineId && (Date.now() - (sess.ts || 0)) <= 30 * 60 * 1000);
+
+  /* ゲーセンから来た時は「ゲーセンに戻る」ボタンを常に出す */
+  if (sessValid || room) {
+    var injectBackBtn = function () {
+      if (!document.body || document.getElementById('pwBackArcade')) return;
+      var btn = document.createElement('button');
+      btn.id = 'pwBackArcade';
+      btn.textContent = '🕹️ ゲーセンに戻る';
+      btn.style.cssText = 'position:fixed;left:10px;top:calc(54px + env(safe-area-inset-top));z-index:99990;' +
+        'min-height:40px;padding:0 14px;border-radius:999px;border:1px solid rgba(160,180,255,.45);' +
+        'background:rgba(16,22,48,.88);color:#f4f6ff;font-size:13.5px;font-weight:800;' +
+        'box-shadow:0 6px 18px rgba(0,0,0,.45);cursor:pointer;-webkit-tap-highlight-color:transparent;';
+      btn.onclick = function () { location.href = 'arcade.html'; };
+      document.body.appendChild(btn);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectBackBtn);
+    else injectBackBtn();
+  }
+  if (!sessValid) return;
 
   function clientId() {
     try {

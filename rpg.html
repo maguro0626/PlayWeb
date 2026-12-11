@@ -3135,12 +3135,12 @@ function ovCopyCode(){
 }
 
 /* ── 部屋作成 / 参加 ── */
-function ovHostRoom(){
+function ovHostRoom(codeArg){
   if (window.PWSolo) return; /* ソロモードではオンライン対戦不可 */
   if (!ovPeerAvailable()){ ovSetStatus('<span class="ov-err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
   ovTeardown(); ovClosing=false;
   ovIsHost=true; ovMySide=0; ovPhase='lobby';
-  ovRoomCode=ovGenCode();
+  ovRoomCode=(typeof codeArg==='string'&&codeArg.length===6)?codeArg.toUpperCase():ovGenCode();
   /* PW_ROOM_CODE は Peer が実際に open してから立てる。先に立てると、登録が
      済んでいない部屋のコードを friends.js が拾って招待してしまう */
   ovSetStatus('部屋を作成中…');
@@ -3166,15 +3166,15 @@ function ovHostRoom(){
     ovArmTimer('相手との接続を確立できませんでした。相手にもう一度参加してもらうか、ネットワーク環境を変えてお試しください。');
   });
   ovPeer.on('error', err=>{
-    if (err && err.type==='unavailable-id') ovSetStatus('<span class="ov-err">部屋を作成できませんでした。もう一度フレンド招待からお試しください。</span>');
+    if (err && err.type==='unavailable-id'){ if ((ovHostRoom._pwRetry=(ovHostRoom._pwRetry||0)+1)<=8){ setTimeout(()=>ovHostRoom(codeArg),800); } else ovSetStatus('<span class="ov-err">部屋を作成できませんでした。もう一度フレンド招待からお試しください。</span>'); }
     else if (ovPhase==='lobby') ovSetStatus('<span class="ov-err">接続エラーが発生しました。</span>');
   });
   ovPeer.on('disconnected', ()=>{ try{ ovPeer.reconnect(); }catch(e){} });
 }
-function ovJoinRoom(){
+function ovJoinRoom(codeArg){
   if (window.PWSolo) return; /* ソロモードではオンライン対戦不可 */
   if (!ovPeerAvailable()){ ovSetStatus('<span class="ov-err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
-  const code=(ovEl('ov-join-code').value||'').trim().toUpperCase();
+  const code=((typeof codeArg==='string'&&codeArg)?codeArg:(ovEl('ov-join-code').value||'')).trim().toUpperCase();
   if (code.length!==6){ ovSetStatus('<span class="ov-err">招待の情報が正しくありません。フレンドからの招待をもう一度開いてください。</span>'); return; }
   ovTeardown(); ovClosing=false;
   ovIsHost=false; ovMySide=1; ovPhase='lobby'; ovRoomCode=code;
@@ -3216,6 +3216,29 @@ function ovJoinRoom(){
     else if (ovPhase==='lobby') ovSetStatus('<span class="ov-err">接続エラーが発生しました。</span>');
   });
 }
+/* ===== ゲーセン対戦の自動接続（PW_MATCH） =====
+   ゲーセンで対戦/協力が成立して遷移してきた場合、決定的ルームコード
+   PW_MATCH_CODE でホストは部屋作成・ゲストは自動参加する。
+   PeerJS 読込（friends.js 経由）を最大約10秒待つ。ソロモードでは何もしない。 */
+(function pwArcadeAutoJoin() {
+  var m = window.PW_MATCH;
+  if (!m || window.PWSolo) return;
+  if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  var code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  var tries = 0;
+  function attempt() {
+    if (true && typeof Peer === 'undefined') {
+      if (window.PWFriends && PWFriends.ensurePeerLib) { try { PWFriends.ensurePeerLib(); } catch (e) {} }
+      if (++tries <= 20) { setTimeout(attempt, 500); return; }
+    }
+    try { openOnline(); } catch (e) {}
+    if (m.role === 'host') ovHostRoom(code); else ovJoinRoom(code);
+  }
+  function kick() { setTimeout(attempt, 300); }
+  if (document.readyState === 'complete') kick();
+  else window.addEventListener('load', kick);
+})();
 function ovSetupConn(c){
   ovConn=c;
   c.on('data', ovHandleData);

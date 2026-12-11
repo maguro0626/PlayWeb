@@ -1464,30 +1464,50 @@ const NET = {
   peer: null, conn: null, isHost: false, roomCode: '',
   race: null, lastScore: 0, scoreTimer: null,
   makeCode() { const cs = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 6; i++) s += cs[(Math.random() * cs.length) | 0]; return s; },
+  ensurePeerLib(cb) {
+    if (typeof Peer !== 'undefined') { cb && cb(); return; }
+    if (this._libLoading) { (this._libCbs = this._libCbs || []).push(cb); return; }
+    this._libLoading = true;
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+    sc.onload = () => { this._libLoading = false; const cbs = this._libCbs || []; this._libCbs = []; cb && cb(); cbs.forEach(f => f && f()); };
+    sc.onerror = () => { this._libLoading = false; setOnlineStatus('通信ライブラリの読み込みに失敗しました'); };
+    document.head.appendChild(sc);
+  },
   ensurePeer(cb) {
     if (this.peer) { cb && cb(); return; }
-    if (typeof Peer === 'undefined') {
-      const sc = document.createElement('script');
-      sc.src = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
-      sc.onload = () => this.ensurePeer(cb);
-      sc.onerror = () => setOnlineStatus('通信ライブラリの読み込みに失敗しました');
-      document.head.appendChild(sc);
-      return;
-    }
-    this.peer = new Peer();
-    this.peer.on('connection', c => this.onConn(c));
-    this.peer.on('error', e => setOnlineStatus('通信エラー: ' + (e.type || e)));
-    cb && cb();
+    this.ensurePeerLib(() => {
+      if (!this.peer) {
+        this.peer = new Peer();
+        this.peer.on('connection', c => this.onConn(c));
+        this.peer.on('error', e => { if (!this._joinRetry || !this._joinRetry(e)) setOnlineStatus('通信エラー: ' + (e.type || e)); });
+      }
+      cb && cb();
+    });
   },
-  hostRoom() {
+  hostRoom(codeArg, pwRetry) {
     if (window.PWSolo) return; /* ソロモード時はマルチ無効 */
-    if (!window.PWFriends || !PWFriends.getUid || !PWFriends.getUid()) { setOnlineStatus('レースはログインが必要です'); return; }
-    this.ensurePeer(() => {
-      this.roomCode = this.makeCode(); this.isHost = true;
-      $('kbRoomCode').textContent = this.roomCode;
-      $('kbCodeWrap').classList.remove('hidden');
-      setOnlineStatus('部屋を作りました。フレンドにコードを伝えてね（招待はドロワーからも送れます）');
-      try { PWFriends.inviteToGame('slot', this.roomCode); } catch (e) {}
+    /* 旧ログインゲート（PWFriends.getUid）はフレンド機能廃止で常に不成立に
+       なっていたため撤去。入口はゲーセン対戦と手動コード共有に一本化。 */
+    this.ensurePeerLib(() => {
+      this.roomCode = (typeof codeArg === 'string' && codeArg.length >= 4) ? codeArg.toUpperCase() : this.makeCode();
+      this.isHost = true;
+      if (this.peer) { try { this.peer.destroy(); } catch (e) {} this.peer = null; }
+      /* ゲストが pw-race-slot-<code> へ接続するので、ホストはその ID で登録する */
+      this.peer = new Peer('pw-race-slot-' + this.roomCode);
+      this.peer.on('connection', c => this.onConn(c));
+      this.peer.on('open', () => {
+        $('kbRoomCode').textContent = this.roomCode;
+        $('kbCodeWrap').classList.remove('hidden');
+        setOnlineStatus('部屋を作りました。相手の参加を待っています…');
+      });
+      this.peer.on('error', e => {
+        if (e && e.type === 'unavailable-id' && (pwRetry || 0) < 10) {
+          setTimeout(() => this.hostRoom(codeArg, (pwRetry || 0) + 1), 700);
+          return;
+        }
+        setOnlineStatus('通信エラー: ' + ((e && e.type) || e));
+      });
     });
   },
   joinRoom(code) {
@@ -1497,9 +1517,24 @@ const NET = {
     this.ensurePeer(() => {
       if (!this.peer.id) { setTimeout(() => this.joinRoom(code), 600); return; }
       this.isHost = false; this.roomCode = code;
-      const c = this.peer.connect('pw-race-slot-' + code, { reliable: true });
-      this.onConn(c);
-      setOnlineStatus('接続中…');
+      /* ホストの Peer 登録が間に合っていない場合は約20秒リトライ */
+      const joinDeadline = Date.now() + 20000;
+      let joinConnOpen = false;
+      const tryJoinConnect = () => {
+        const c = this.peer.connect('pw-race-slot-' + code, { reliable: true });
+        c.on('open', () => { joinConnOpen = true; this._joinRetry = null; });
+        this.onConn(c);
+        setOnlineStatus('接続中…');
+      };
+      this._joinRetry = e => {
+        if (e && e.type === 'peer-unavailable' && !joinConnOpen && Date.now() < joinDeadline) {
+          setOnlineStatus('接続中…（部屋を探しています）');
+          setTimeout(() => { if (!joinConnOpen) tryJoinConnect(); }, 1500);
+          return true;
+        }
+        return false;
+      };
+      tryJoinConnect();
     });
   },
   onConn(c) {
@@ -1547,6 +1582,29 @@ const NET = {
     updateRaceBar();
   }
 };
+/* ===== ゲーセン対戦の自動接続（PW_MATCH） =====
+   ゲーセンで対戦/協力が成立して遷移してきた場合、決定的ルームコード
+   PW_MATCH_CODE でホストは部屋作成・ゲストは自動参加する。
+   PeerJS 読込（friends.js 経由）を最大約10秒待つ。ソロモードでは何もしない。 */
+(function pwArcadeAutoJoin() {
+  var m = window.PW_MATCH;
+  if (!m || window.PWSolo) return;
+  if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  var code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  var tries = 0;
+  function attempt() {
+    if (false && typeof Peer === 'undefined') {
+      if (window.PWFriends && PWFriends.ensurePeerLib) { try { PWFriends.ensurePeerLib(); } catch (e) {} }
+      if (++tries <= 20) { setTimeout(attempt, 500); return; }
+    }
+    try { $('raceWrap').classList.remove('hidden'); } catch (e) {}
+    if (m.role === 'host') NET.hostRoom(code); else NET.joinRoom(code);
+  }
+  function kick() { setTimeout(attempt, 300); }
+  if (document.readyState === 'complete') kick();
+  else window.addEventListener('load', kick);
+})();
 function setOnlineStatus(t) { const el = $('onlineStatus'); if (el) el.textContent = t; }
 function handleNetData(d, isHost) {
   // レース開始メッセージの受け口（テスト・互換用）: 台に着席してレースバーを出す

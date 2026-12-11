@@ -8508,12 +8508,12 @@ function onConnClose(){
     }
   }
 }
-function hostCreateRoom(){
+function hostCreateRoom(codeArg, pwRetry){
   if (window.PWSolo) return; /* ソロモード時はマルチ無効 */
   if (!peerAvailable()) { setLobbyStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
   cleanupNet();
   NET.role = 'host';
-  NET.code = genRoomCode();
+  NET.code = (typeof codeArg === 'string' && codeArg.length === 6) ? codeArg.toUpperCase() : genRoomCode();
   try { NET.peer = new Peer(PEER_PREFIX + NET.code, PEER_OPTS); }
   catch (e) { setLobbyStatus('<span class="err">接続の作成に失敗しました。</span>'); NET.role = null; return; }
   /* Peer の 'open' が来ないまま「作成中」で固まらないようタイムアウトを張る */
@@ -8536,7 +8536,7 @@ function hostCreateRoom(){
     if (!NET.active) armConnTimer('相手との接続を確立できませんでした。相手にもう一度参加してもらうか、ネットワーク環境を変えてお試しください。');
   });
   NET.peer.on('error', err => {
-    if (err && err.type === 'unavailable-id') { try { NET.peer.destroy(); } catch (e) {} hostCreateRoom(); }
+    if (err && err.type === 'unavailable-id') { try { NET.peer.destroy(); } catch (e) {} if ((pwRetry || 0) < 10) setTimeout(() => hostCreateRoom(codeArg, (pwRetry || 0) + 1), 700); else setLobbyStatus('<span class="err">部屋を作成できませんでした。もう一度お試しください。</span>'); }
   });
 }
 function guestJoin(code){
@@ -8584,6 +8584,29 @@ function guestJoin(code){
   });
   setLobbyStatus('接続しています…');
 }
+/* ===== ゲーセン対戦の自動接続（PW_MATCH） =====
+   ゲーセンで対戦/協力が成立して遷移してきた場合、決定的ルームコード
+   PW_MATCH_CODE でホストは部屋作成・ゲストは自動参加する。
+   PeerJS 読込（friends.js 経由）を最大約10秒待つ。ソロモードでは何もしない。 */
+(function pwArcadeAutoJoin() {
+  var m = window.PW_MATCH;
+  if (!m || window.PWSolo) return;
+  if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  var code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  var tries = 0;
+  function attempt() {
+    if (true && typeof Peer === 'undefined') {
+      if (window.PWFriends && PWFriends.ensurePeerLib) { try { PWFriends.ensurePeerLib(); } catch (e) {} }
+      if (++tries <= 20) { setTimeout(attempt, 500); return; }
+    }
+    try { $('lobbyScr').classList.add('show'); } catch (e) {}
+    if (m.role === 'host') hostCreateRoom(code); else guestJoin(code);
+  }
+  function kick() { setTimeout(attempt, 300); }
+  if (document.readyState === 'complete') kick();
+  else window.addEventListener('load', kick);
+})();
 function scheduleGuestReconnect(){
   if (NET.retryTimer) clearTimeout(NET.retryTimer);
   NET.reconnecting = true; NET.retryCount = 0;

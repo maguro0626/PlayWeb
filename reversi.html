@@ -1736,7 +1736,7 @@ function teardownOnline(){
   if (els.roomCodeText) els.roomCodeText.textContent = '';
   if (els.onlineCodeWrap) els.onlineCodeWrap.classList.add('hidden-util');
 }
-function hostRoom(){
+function hostRoom(codeOverride){
   if (window.PWSolo) return; /* ソロモードではオンライン対戦不可 */
   if (!window.PWMatch){ onlineLoadError(); return; }
   /* 既に自分がホストのマッチへ接続済みの場合は、その部屋を使い続ける。
@@ -1747,6 +1747,7 @@ function hostRoom(){
      永遠に進まなくなる（2026-11-22 qa_otaku01 報告の再現条件）。
      進行中（playing）の対局を「部屋を作る」で捨ててしまう事故も防ぐ。 */
   if (fsMatch && fsMatch.data && fsMatch.data.status !== 'finished' &&
+      (!codeOverride || fsMatch.code === codeOverride) &&
       fsMatch.data.hostUid && fsMatch.data.hostUid === fsUid()){
     isHost = true;
     myColor = BLACK;
@@ -1788,7 +1789,7 @@ function hostRoom(){
     rendered = Array.from({length: 8}, () => Array(8).fill(EMPTY));
     if (els.modal) els.modal.classList.add('hidden');
     render();
-    return PWMatch.create('reversi', {state: currentState(), turn: fsUid()});
+    return PWMatch.create('reversi', {state: currentState(), turn: fsUid()}, codeOverride || undefined);
   }).then(res => {
     if (failed || !res) return;
     if (mode !== 'online'){ PWMatch.close(res.code); return; }
@@ -1803,9 +1804,9 @@ function hostRoom(){
     if (mode === 'online') setOnlineStatus('<span class="err">部屋の作成に失敗しました。通信環境を確認してください。</span>');
   });
 }
-function joinRoom(){
+function joinRoom(codeOverride, arcadeRetry){
   if (window.PWSolo) return; /* ソロモードではオンライン対戦不可 */
-  const code = (els.joinCode.value || '').trim().toUpperCase();
+  const code = (codeOverride || els.joinCode.value || '').trim().toUpperCase();
   if (code.length !== 6){ setOnlineStatus('<span class="err">6文字のルームコードを入力してください。</span>'); return; }
   if (!window.PWMatch){ onlineLoadError(); return; }
   teardownOnline();
@@ -1820,6 +1821,13 @@ function joinRoom(){
   }).then(data => {
     if (failed) return;
     if (!data){
+      /* ゲーセン対戦: ホストの部屋作成が間に合っていないだけのことがあるため、
+         最大10秒ほど参加をかけ直してから失敗にする */
+      if (codeOverride && (arcadeRetry || 0) < 10 && mode === 'online'){
+        setOnlineStatus('相手の部屋を探しています…');
+        setTimeout(() => { if (mode === 'online') joinRoom(codeOverride, (arcadeRetry || 0) + 1); }, 1000);
+        return;
+      }
       /* join() の null は「部屋が無い」と「既に他の人が参加済み」の両方を
          意味するため、ドキュメントを読んで理由を切り分ける（満室なのに
          「見つかりませんでした」と出すと原因を取り違えてしまう） */
@@ -1851,6 +1859,7 @@ function joinRoom(){
 /* オンラインモードに入ったとき、進行中マッチがあれば自動で再開する。
    進行中が無くても、直近10分以内に終わった対局なら結果表示のため一度だけ復元する */
 function tryResumeMatch(){
+  if (window.PW_MATCH) return; /* ゲーセン対戦は新規マッチへ自動接続する（旧対局を復元しない） */
   if (!window.PWMatch || fsMatch) return;
   const seqAtCall = fsOpSeq;
   PWMatch.whenReady(30000).then(ok => {
@@ -2074,6 +2083,26 @@ function init(){
 
   /* ソロ対戦の途中保存があれば再開し、無ければ新規対局 */
   if (!tryRestoreSolo()) newGame();
+  pwArcadeAutoConnect();
+}
+
+/* ゲーセン対戦の自動接続（arcade_live.js が PW_MATCH / PW_MATCH_CODE を用意する）。
+   ホストは導出コードで部屋を作り、ゲストは同じコードへ自動参加する。
+   NPC対戦はCPU対戦を開始する。 */
+function pwArcadeAutoConnect(){
+  const m = window.PW_MATCH;
+  if (!m) return;
+  if (m.npc){
+    if (mode !== 'cpu') setMode('cpu'); else newGame();
+    showToast('🤖 ' + m.npc + ' とCPU対戦を開始します');
+    return;
+  }
+  if (window.PWSolo) return;
+  const code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  if (mode !== 'online') setMode('online');
+  if (m.role === 'host') hostRoom(code);
+  else joinRoom(code);
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

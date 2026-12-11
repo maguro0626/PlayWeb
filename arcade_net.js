@@ -210,7 +210,75 @@
         });
       });
     }
-    function startLocal() { /* NPCなし: 自分のみでフロアが動作する */ }
+    /* ---------- オフラインNPC ----------
+       オンラインではサーバー側NPCが徘徊する。オフラインでも同じ3人が
+       クライアント側シミュレーションで歩き回り、台に座って遊ぶ。
+       観戦（実プレイシミュレーション）とNPC対戦申込がそのまま使える。 */
+    var LOCAL_NPCS = [
+      { id: 'npc-1', name: 'タロウ', avatar: { hair: 1, body: 5, style: 1 }, speed: 300, sitMin: 18000, sitMax: 42000 },
+      { id: 'npc-2', name: 'ハナコ', avatar: { hair: 3, body: 6, style: 2 }, speed: 260, sitMin: 22000, sitMax: 52000 },
+      { id: 'npc-3', name: 'ジロウ', avatar: { hair: 5, body: 7, style: 3 }, speed: 200, sitMin: 28000, sitMax: 64000 },
+    ];
+    var npcState = {};
+    function startLocal() {
+      stopLocal();
+      LOCAL_NPCS.forEach(function (def, i) {
+        var p = { id: def.id, name: def.name, avatar: def.avatar, npc: true,
+                  x: 1100 + i * 180, y: 1180, state: 'idle', machineId: null };
+        players[def.id] = p;
+        npcState[def.id] = { def: def, phase: 'idle', until: Date.now() + 1500 + i * 2500, tx: p.x, ty: p.y, machineId: null };
+      });
+      simTimer = setInterval(tickLocalNpcs, 700);
+      emit('snapshot', snapshot());
+    }
+    function stopLocal() {
+      if (simTimer) { clearInterval(simTimer); simTimer = null; }
+      LOCAL_NPCS.forEach(function (def) {
+        var st = npcState[def.id];
+        if (st && st.machineId) updateSeat(st.machineId, def.id, false);
+        delete players[def.id];
+        delete npcState[def.id];
+      });
+    }
+    function tickLocalNpcs() {
+      var now = Date.now();
+      LOCAL_NPCS.forEach(function (def) {
+        var p = players[def.id], st = npcState[def.id];
+        if (!p || !st) return;
+        if (st.phase === 'walk') {
+          var dx = st.tx - p.x, dy = st.ty - p.y, d = Math.hypot(dx, dy);
+          var step = def.speed * 0.7;
+          if (d <= step) {
+            p.x = st.tx; p.y = st.ty;
+            if (st.machineId) {
+              st.phase = 'sit'; p.state = 'sit'; p.machineId = st.machineId;
+              updateSeat(st.machineId, def.id, true);
+              st.until = now + def.sitMin + Math.random() * (def.sitMax - def.sitMin);
+            } else { st.phase = 'idle'; p.state = 'idle'; st.until = now + 2000 + Math.random() * 4000; }
+          } else {
+            p.x += dx / d * step; p.y += dy / d * step; p.state = 'walk';
+          }
+          emit('pos', { id: p.id, name: p.name, avatar: p.avatar, npc: true, x: Math.round(p.x), y: Math.round(p.y), state: p.state, machineId: p.machineId });
+        } else if (now >= st.until) {
+          if (st.phase === 'sit') {
+            updateSeat(st.machineId, def.id, false);
+            st.machineId = null; p.machineId = null; p.state = 'idle'; st.phase = 'idle';
+            st.until = now + 1500 + Math.random() * 3000;
+            emit('pos', { id: p.id, name: p.name, avatar: p.avatar, npc: true, x: Math.round(p.x), y: Math.round(p.y), state: 'idle', machineId: null });
+          } else {
+            // 次の行き先: 7割は台、3割は徘徊
+            if (Math.random() < 0.72 && machines.length) {
+              var m = machines[(Math.random() * machines.length) | 0];
+              st.machineId = m.id; st.tx = m.x; st.ty = m.y + 98;
+            } else {
+              st.machineId = null;
+              st.tx = 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1000;
+            }
+            st.phase = 'walk';
+          }
+        }
+      });
+    }
 
     function snapshot() {
       return { mode: mode, floor: wsFloor, me: me, players: Object.keys(players).map(function (k) { return players[k]; }), seats: seats };
@@ -224,12 +292,31 @@
         me = { id: 'me', name: opts.name || 'ゲスト', avatar: opts.avatar || { hair: 0, body: 1, style: 0 },
                x: 1275, y: 1300, state: 'idle', machineId: null, npc: false };
         players.me = me;
+        if (opts.mode) mode = (opts.mode === 'ws' && WORKER_URL) ? 'ws' : 'local';
         if (mode === 'ws') { wantConnected = true; return connectWS().then(function () { emit('snapshot', snapshot()); return api; }); }
         startLocal();
         emit('snapshot', snapshot());
         return Promise.resolve(api);
       },
-      disconnect: function () { wantConnected = false; if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; } if (simTimer) clearInterval(simTimer); if (ws) try { ws.close(); } catch (e) {} },
+      /* オンライン⇄オフラインの途中切替 */
+      setMode: function (m) {
+        var next = (m === 'ws' && WORKER_URL) ? 'ws' : 'local';
+        if (next === mode && (next === 'local' || wantConnected)) return Promise.resolve(api);
+        wantConnected = false;
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+        stopLocal();
+        serverLive = false; spectating = null;
+        Object.keys(players).forEach(function (k) { if (k !== 'me') delete players[k]; });
+        machines.forEach(function (mm) { seats[mm.id] = { status: 'empty', occupants: [] }; });
+        if (me) me.machineId = null;
+        mode = next;
+        if (mode === 'ws') { wantConnected = true; return connectWS().then(function () { emit('snapshot', snapshot()); return api; }); }
+        startLocal();
+        emit('snapshot', snapshot());
+        return Promise.resolve(api);
+      },
+      disconnect: function () { wantConnected = false; if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; } stopLocal(); if (ws) try { ws.close(); } catch (e) {} },
       snapshot: snapshot,
       players: function () { return players; },
       /* フロアメンバー一覧（メンバーパネル用データ境界）。
@@ -281,7 +368,12 @@
          応答・結果は match_req / match_go / match_wait / match_queued /
          match_declined / match_cancelled / match_error イベントで届く。 */
       requestMatch: function (toId, machineId, queue) {
-        if (mode === 'ws') wsSend({ t: 'match_req', to: toId, machineId: machineId, queue: !!queue });
+        if (mode === 'ws') { wsSend({ t: 'match_req', to: toId, machineId: machineId, queue: !!queue }); return; }
+        if (players[toId] && players[toId].npc) {
+          setTimeout(function () {
+            emit('match_go', { machineId: machineId, session: 'npc-' + Date.now().toString(36), role: 'host' });
+          }, 900);
+        }
       },
       respondMatch: function (toId, accept) {
         if (mode === 'ws') wsSend({ t: 'match_res', to: toId, accept: !!accept });

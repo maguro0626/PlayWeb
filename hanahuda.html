@@ -2371,17 +2371,18 @@ function netBroadcastState(){
 }
 
 // ─── ホスト側 ───
-function netHostRoom(){
+function netHostRoom(codeOverride){
   if(window.PWSolo)return; /* ソロモードではオンライン対戦不可 */
   if(!peerAvailable()){ setNetStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
   netTeardown(true);
   NET.mode='host'; NET.isHost=true; NET.phase='lobby'; NET.cpuTakeover=false; NET.guestConnected=false;
+  NET._arcadeCode=codeOverride||null; NET._arcadeIdRetry=0;
   applyOnlineLabels(); updateNetUI();
   setNetStatus('部屋を作成中…');
-  netCreateHostPeer();
+  netCreateHostPeer(codeOverride);
 }
-function netCreateHostPeer(){
-  NET.code=genRoomCode();
+function netCreateHostPeer(codeOverride){
+  NET.code=codeOverride||genRoomCode();
   try{ NET.peer=new Peer(HN_PREFIX+NET.code, PEER_OPTS); }
   catch(e){ setNetStatus('<span class="err">接続の作成に失敗しました。</span>'); return; }
   /* Peer の 'open' が来ないまま「部屋を作成中…」で固まらないようタイムアウトを張る
@@ -2407,7 +2408,11 @@ function netCreateHostPeer(){
   NET.peer.on('error',err=>{
     if(err&&err.type==='unavailable-id'){
       try{ NET.peer.destroy(); }catch(e){}
-      netCreateHostPeer(); /* コードを変えて再試行 */
+      /* ゲーセン対戦はコードが相手と共有のため変えられない。同コードで作り直す */
+      if(NET._arcadeCode&&(NET._arcadeIdRetry||0)<5){
+        NET._arcadeIdRetry=(NET._arcadeIdRetry||0)+1;
+        setTimeout(()=>{ if(NET.mode==='host'&&NET.phase==='lobby') netCreateHostPeer(NET._arcadeCode); },1500);
+      }else netCreateHostPeer(); /* コードを変えて再試行 */
     }else if(NET.phase==='lobby'){
       /* 部屋が確立する前の失敗は、ホスト状態のまま固まらないようソロへ戻す */
       netFailToSolo('<span class="err">接続エラーが発生しました。もう一度お試しください。</span>');
@@ -2551,10 +2556,10 @@ async function driveGuestSeatWithCpu(){
 }
 
 // ─── ゲスト側 ───
-function netJoinRoom(){
+function netJoinRoom(codeOverride){
   if(window.PWSolo)return; /* ソロモードではオンライン対戦不可 */
   if(!peerAvailable()){ setNetStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
-  const code=(document.getElementById('net-join-code').value||'').trim().toUpperCase();
+  const code=(codeOverride||document.getElementById('net-join-code').value||'').trim().toUpperCase();
   if(code.length!==6){ setNetStatus('<span class="err">6文字のルームコードを入力してください。</span>'); return; }
   netTeardown(true);
   NET.mode='guest'; NET.isHost=false; NET.phase='lobby'; NET.code=code;
@@ -2960,6 +2965,35 @@ playerCap=[];cpuCap=[];turn='player';busy=true;phase='end';
 selCard=null;fieldOpts=null;drawPend=null;koiP=0;koiCPU=0;prevYakuP=[];prevYakuCPU=[];
 render();
 setStat('設定を選んで「対戦をはじめる」を押してください');
+
+/* ── ゲーセン対戦の自動接続 ──
+   arcade_live.js が PW_MATCH / PW_MATCH_CODE を用意する。PeerJS は
+   friends.js 経由の遅延読込のため最大10秒待つ。NPC対戦はCPU対戦を開始。 */
+function pwArcadeAutoConnect(){
+  const m=window.PW_MATCH;
+  if(!m)return;
+  if(m.npc){
+    startMatch();
+    showToast('🤖 '+m.npc+' とCPU対戦を開始します');
+    return;
+  }
+  if(window.PWSolo)return;
+  const code=window.PW_MATCH_CODE||m.code;
+  if(!code)return;
+  const t0=Date.now();
+  const tick=()=>{
+    if(peerAvailable()){
+      if(m.role==='host')netHostRoom(code);
+      else netJoinRoom(code);
+      return;
+    }
+    if(window.PWFriends&&PWFriends.ensurePeerLib)PWFriends.ensurePeerLib();
+    if(Date.now()-t0<10000)setTimeout(tick,250);
+    else setNetStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>');
+  };
+  tick();
+}
+pwArcadeAutoConnect();
 </script>
 <script>window.PW_GAME='hanahuda';window.PW_JOIN_CFG={openers:[],input:'#net-join-code',joinBtn:'#btn-net-join',hostBtn:'#btn-net-host'};</script>
 <script src="friends.js"></script>

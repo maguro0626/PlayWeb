@@ -2333,7 +2333,7 @@
     headerEl = document.createElement('header');
     headerEl.id = 'pwHeader';
     headerEl.innerHTML =
-      '<a class="pw-home" href="index.html" aria-label="ホーム（ポータル）へ戻る">🏠</a>' +
+      '<a class="pw-home" href="arcade.html" aria-label="ホーム（ゲーセン）へ戻る">🕹️</a>' +
       '<span class="pw-gtitle">' + esc(pageTitle()) + '</span>' +
       '<nav class="pw-tabs">' +
       '<button class="pw-tab on" id="pwTabMain">メイン</button>' +

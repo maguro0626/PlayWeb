@@ -2154,11 +2154,11 @@ function onConnClose() {
   }
   NET.inGame = false;
 }
-function hostCreateRoom() {
+function hostCreateRoom(codeArg, pwRetry) {
   if (window.PWSolo) return;   /* ソロモードではオンライン開始を禁止 */
   if (typeof Peer === 'undefined') { setLobbyStatus('<span class="err">オンライン機能を読み込めませんでした。</span>'); return; }
   netCleanup(true);
-  NET.role = 'host'; NET.code = genRoomCode();
+  NET.role = 'host'; NET.code = (typeof codeArg === 'string' && codeArg.length === 6) ? codeArg.toUpperCase() : genRoomCode();
   try { NET.peer = new Peer(PEER_PREFIX + NET.code, PEER_OPTS); }
   catch (e) { setLobbyStatus('<span class="err">接続の作成に失敗しました。</span>'); NET.role = null; return; }
   var myPeer = NET.peer, opened = false;
@@ -2176,7 +2176,7 @@ function hostCreateRoom() {
   });
   NET.peer.on('error', function (err) {
     if (NET.peer !== myPeer) return;
-    if (err && err.type === 'unavailable-id') { try { NET.peer.destroy(); } catch (e) {} hostCreateRoom(); }
+    if (err && err.type === 'unavailable-id') { try { NET.peer.destroy(); } catch (e) {} if ((pwRetry || 0) < 10) setTimeout(function () { hostCreateRoom(codeArg, (pwRetry || 0) + 1); }, 700); else setLobbyStatus('<span class="err">部屋を作成できませんでした。もう一度お試しください。</span>'); }
   });
 }
 function guestJoin(codeRaw) {
@@ -2189,18 +2189,51 @@ function guestJoin(codeRaw) {
   setLobbyStatus('接続しています…');
   try { NET.peer = new Peer(undefined, PEER_OPTS); }
   catch (e) { setLobbyStatus('<span class="err">接続の作成に失敗しました。</span>'); return; }
-  var myPeer = NET.peer, tried = false;
-  NET.peer.on('open', function () {
-    if (NET.peer !== myPeer || tried) return; tried = true;
+  var myPeer = NET.peer;
+  var joinDeadline = Date.now() + 20000, joinConnOpen = false;
+  function tryJoinConnect() {
     var c = NET.peer.connect(PEER_PREFIX + code, { reliable: true });
     bindConn(c);
+    c.on('open', function () { joinConnOpen = true; });
     armConnTimer('ホストに接続できませんでした。コードが合っているか、ホストが部屋を開いているか確認してください。');
-  });
+  }
+  NET.peer.on('open', function () { if (NET.peer === myPeer) tryJoinConnect(); });
   NET.peer.on('error', function (err) {
     if (NET.peer !== myPeer) return;
-    if (err && err.type === 'peer-unavailable') setLobbyStatus('<span class="err">その部屋が見つかりませんでした。コードを確認してください。</span>');
+    if (err && err.type === 'peer-unavailable') {
+      /* ホストの Peer 登録が間に合っていない場合は約20秒リトライ */
+      if (!joinConnOpen && Date.now() < joinDeadline) {
+        setLobbyStatus('接続しています…（部屋を探しています）');
+        setTimeout(function () { if (NET.peer === myPeer && !joinConnOpen) tryJoinConnect(); }, 1500);
+        return;
+      }
+      setLobbyStatus('<span class="err">その部屋が見つかりませんでした。コードを確認してください。</span>');
+    }
   });
 }
+/* ===== ゲーセン対戦の自動接続（PW_MATCH） =====
+   ゲーセンで対戦/協力が成立して遷移してきた場合、決定的ルームコード
+   PW_MATCH_CODE でホストは部屋作成・ゲストは自動参加する。
+   PeerJS 読込（friends.js 経由）を最大約10秒待つ。ソロモードでは何もしない。 */
+(function pwArcadeAutoJoin() {
+  var m = window.PW_MATCH;
+  if (!m || window.PWSolo) return;
+  if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  var code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  var tries = 0;
+  function attempt() {
+    if (true && typeof Peer === 'undefined') {
+      if (window.PWFriends && PWFriends.ensurePeerLib) { try { PWFriends.ensurePeerLib(); } catch (e) {} }
+      if (++tries <= 20) { setTimeout(attempt, 500); return; }
+    }
+    try { showScr('lobbyScr'); } catch (e) {}
+    if (m.role === 'host') hostCreateRoom(code); else guestJoin(code);
+  }
+  function kick() { setTimeout(attempt, 300); }
+  if (document.readyState === 'complete') kick();
+  else window.addEventListener('load', kick);
+})();
 function startVersusHost() {
   battle = createBattle({ mode: 'vs', lvMap0: save.unitLv, lvMap1: NET.guestLv });
   buildUnitBar();
