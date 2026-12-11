@@ -1601,10 +1601,10 @@ function afterHumanMove(side){
 }
 
 // ─── モード切替 ───
-function setMode(m){
+function setMode(m,force){
   if(m==='online'&&window.PWSolo){updateModeUI();return;} /* ソロモードではオンライン対戦不可 */
   if(m===mode){updateModeUI();return;}
-  if(kifuList.length>0&&!confirm('対局を破棄してモードを切り替えますか？')){updateModeUI();return;}
+  if(!force&&kifuList.length>0&&!confirm('対局を破棄してモードを切り替えますか？')){updateModeUI();return;}
   if(mode==='online')leaveOnline(false);
   mode=m;
   mySide='player';
@@ -1700,7 +1700,7 @@ function updateOnlinePanel(){
   /* パネルの段階変化（待機→対戦中など）でも高さが変わるため盤を再計算する */
   requestAnimationFrame(()=>{render();renderHandMinis();});
 }
-function startHost(){
+function startHost(codeOverride){
   if(window.PWSolo)return; /* ソロモードではオンライン対戦不可 */
   if(!window.PWMatch){
     setOnlineInfo('オンライン機能を読み込めませんでした。通信環境を確認してください');
@@ -1715,7 +1715,7 @@ function startHost(){
   PWMatch.whenReady(30000).then(ok=>{
     if(!ok){failed=true;onlinePhase='idle';setOnlineInfo('オンライン機能を読み込めませんでした。通信環境を確認してください');updateOnlinePanel();return null;}
     resetGame();
-    return PWMatch.create('shogi',{state:serializeState(),turn:sgUid()});
+    return PWMatch.create('shogi',{state:serializeState(),turn:sgUid()},codeOverride||undefined);
   }).then(res=>{
     if(failed||!res)return;
     if(mode!=='online'){PWMatch.close(res.code);return;}
@@ -1728,14 +1728,14 @@ function startHost(){
     if(mode==='online'){onlinePhase='idle';setOnlineInfo('接続に失敗しました');updateOnlinePanel();}
   });
 }
-function joinRoom(){
+function joinRoom(codeOverride,arcadeRetry){
   if(window.PWSolo)return; /* ソロモードではオンライン対戦不可 */
   if(!window.PWMatch){
     setOnlineInfo('オンライン機能を読み込めませんでした。通信環境を確認してください');
     showToast('オンライン機能を読み込めませんでした');
     return;
   }
-  const code=(document.getElementById('join-code').value||'').trim().toUpperCase();
+  const code=(codeOverride||document.getElementById('join-code').value||'').trim().toUpperCase();
   if(code.length!==6){setOnlineInfo('6文字のルームコードを入力してください');return;}
   leaveOnline(false);
   roomCode=code;mySide='npc';onlinePhase='joining';
@@ -1747,6 +1747,12 @@ function joinRoom(){
   }).then(data=>{
     if(failed)return;
     if(!data){
+      /* ゲーセン対戦: ホストの部屋作成待ちとして最大10秒かけ直す */
+      if(codeOverride&&(arcadeRetry||0)<10&&mode==='online'){
+        setOnlineInfo('相手の部屋を探しています…');
+        setTimeout(()=>{if(mode==='online')joinRoom(codeOverride,(arcadeRetry||0)+1);},1000);
+        return;
+      }
       /* join() の null は「部屋が無い」と「既に他の人が参加済み」の両方を
          意味するため、ドキュメントを読んで理由を切り分ける */
       return PWMatch.get(code).then(doc=>{
@@ -1863,6 +1869,7 @@ function checkSgOppPresence(){
 setInterval(checkSgOppPresence,20000);
 /* オンラインモードに入ったとき、進行中マッチがあれば自動で再開する */
 function tryResumeShogi(){
+  if(window.PW_MATCH)return; /* ゲーセン対戦は新規マッチへ自動接続する */
   if(!window.PWMatch||sgMatch)return;
   const seqAtCall=sgOpSeq;
   PWMatch.whenReady(30000).then(ok=>{
@@ -3118,6 +3125,23 @@ function initShogi(){
   /* レイアウト確定後にも再描画する（dvh／アドレスバー等で初回サイズがずれる端末対策） */
   requestAnimationFrame(()=>{render();renderHandMinis();});
   setTimeout(()=>{render();renderHandMinis();},350);
+  pwArcadeAutoConnect();
+}
+/* ゲーセン対戦の自動接続（arcade_live.js が PW_MATCH / PW_MATCH_CODE を用意する） */
+function pwArcadeAutoConnect(){
+  const m=window.PW_MATCH;
+  if(!m)return;
+  if(m.npc){
+    if(mode!=='cpu')setMode('cpu',true);else{clearCpuSave();resetGame();updateModeUI();}
+    showToast('🤖 '+m.npc+' とCPU対戦を開始します');
+    return;
+  }
+  if(window.PWSolo)return;
+  const code=window.PW_MATCH_CODE||m.code;
+  if(!code)return;
+  if(mode!=='online')setMode('online',true);
+  if(m.role==='host')startHost(code);
+  else joinRoom(code);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initShogi);
 else initShogi();

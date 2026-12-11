@@ -2741,7 +2741,7 @@ function teardownCa() {
 }
 
 /* ── 部屋を作る / 参加する / 終了 ── */
-function hostRoom() {
+function hostRoom(codeArg) {
   if (window.PWSolo) return; /* ソロモード時はマルチ無効 */
   if (!caPeerAvailable()) { setNetStatus('<span class="net-err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
   teardownCa();
@@ -2749,7 +2749,7 @@ function hostRoom() {
   netMode = 'host'; caIsHost = true;
   hostName = myNetName('プレイヤー1');
   try { localStorage.setItem('monster_caring_name', hostName); } catch(e) {}
-  caRoomCode = genCaRoomCode();
+  caRoomCode = (typeof codeArg === 'string' && codeArg.length === 6) ? codeArg.toUpperCase() : genCaRoomCode();
   setNetStatus('部屋を作成中…');
   try { caPeer = new Peer(CA_PEER_PREFIX + caRoomCode, CA_PEER_OPTS); }
   catch(e) { netMode = 'solo'; setNetStatus('<span class="net-err">接続の作成に失敗しました。</span>'); return; }
@@ -2778,15 +2778,15 @@ function hostRoom() {
     armCaConnTimer('相手との接続を確立できませんでした。相手にもう一度参加してもらうか、ネットワーク環境を変えてお試しください。');
   });
   caPeer.on('error', err => {
-    if (err && err.type === 'unavailable-id') setNetStatus('<span class="net-err">コードが重複しました。もう一度「部屋を作る」を押してください。</span>');
+    if (err && err.type === 'unavailable-id') { if ((hostRoom._pwRetry = (hostRoom._pwRetry || 0) + 1) <= 8) setTimeout(() => hostRoom(codeArg), 800); else setNetStatus('<span class="net-err">コードが重複しました。もう一度「部屋を作る」を押してください。</span>'); }
     else if (!coPlaying) setNetStatus('<span class="net-err">接続エラーが発生しました。</span>');
   });
   caPeer.on('disconnected', () => { try { caPeer.reconnect(); } catch(e) {} });
 }
-function joinRoom() {
+function joinRoom(codeArg) {
   if (window.PWSolo) return; /* ソロモード時はマルチ無効 */
   if (!caPeerAvailable()) { setNetStatus('<span class="net-err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
-  const code = (document.getElementById('net-join-code').value || '').trim().toUpperCase();
+  const code = ((typeof codeArg === 'string' && codeArg) ? codeArg : (document.getElementById('net-join-code').value || '')).trim().toUpperCase();
   if (code.length !== 6) { setNetStatus('<span class="net-err">6文字のルームコードを入力してください。</span>'); return; }
   teardownCa();
   onlineClosing = false;
@@ -2836,6 +2836,29 @@ function joinRoom() {
     else if (!coPlaying) setNetStatus('<span class="net-err">接続エラーが発生しました。</span>');
   });
 }
+/* ===== ゲーセン対戦の自動接続（PW_MATCH） =====
+   ゲーセンで対戦/協力が成立して遷移してきた場合、決定的ルームコード
+   PW_MATCH_CODE でホストは部屋作成・ゲストは自動参加する。
+   PeerJS 読込（friends.js 経由）を最大約10秒待つ。ソロモードでは何もしない。 */
+(function pwArcadeAutoJoin() {
+  var m = window.PW_MATCH;
+  if (!m || window.PWSolo) return;
+  if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  var code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  var tries = 0;
+  function attempt() {
+    if (true && typeof Peer === 'undefined') {
+      if (window.PWFriends && PWFriends.ensurePeerLib) { try { PWFriends.ensurePeerLib(); } catch (e) {} }
+      if (++tries <= 20) { setTimeout(attempt, 500); return; }
+    }
+    try { var el=document.getElementById('net-lobby'); if (el && el.scrollIntoView) el.scrollIntoView({block:'center'}); } catch (e) {}
+    if (m.role === 'host') hostRoom(code); else joinRoom(code);
+  }
+  function kick() { setTimeout(attempt, 300); }
+  if (document.readyState === 'complete') kick();
+  else window.addEventListener('load', kick);
+})();
 function leaveOnline() {
   if (netMode === 'host') sendOnline({t:'event', kind:'end'});
   if (netMode === 'guest') sendOnline({t:'bye'});

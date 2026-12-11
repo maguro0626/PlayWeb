@@ -3420,29 +3420,63 @@ function ensShowResult(){
     <div style="font-size:14px;line-height:1.9">あなた: <b>${mine!=null?mine+' 点':'―'}</b> ／ 相手: <b>${theirs!=null?theirs+' 点':'（相手の結果待ち）'}</b>
     ${avg!=null?`<br>平均スコア: <b style="color:#ffd166;font-size:19px">${avg} 点</b>${avg>=95?' ＼ アンコール級の合奏！':''}`:''}</div></div>`;
 }
-function ensHost(){
+function ensHost(codeArg){
   if(window.PWSolo) return; /* ソロモード時はマルチ無効 */
   if(typeof Peer==='undefined'){ toast('通信ライブラリを読み込めませんでした'); return; }
   ensCleanup();
   ens.isHost=true; ens.song=allSongs().find(s=>s.id===$('#ensSongSel').value)||allSongs()[0];
-  ens.code=Math.random().toString(36).slice(2,6).toUpperCase();
+  ens.code=(typeof codeArg==='string'&&codeArg.length>=4)?codeArg.toUpperCase():Math.random().toString(36).slice(2,6).toUpperCase();
   ens.peer=new Peer('playweb-bs-'+ens.code);
   ens.peer.on('open',()=>{ ensSetState('ルーム作成: コードを相手に伝えてください');
     const c=$('#ensCode'); c.style.display='inline-block'; c.textContent='コード: '+ens.code; renderEnsParts(); });
   ens.peer.on('connection',conn=>ensSetupConn(conn));
-  ens.peer.on('error',e=>{ ensSetState('接続エラー'); toast('接続に失敗しました'); });
+  ens.peer.on('error',e=>{ if(e&&e.type==='unavailable-id'&&(ensHost._pwRetry=(ensHost._pwRetry||0)+1)<=8){ setTimeout(()=>ensHost(codeArg),800); return; } ensSetState('接続エラー'); toast('接続に失敗しました'); });
 }
-function ensJoin(){
+function ensJoin(codeArg){
   if(window.PWSolo) return; /* ソロモード時はマルチ無効 */
   if(typeof Peer==='undefined'){ toast('通信ライブラリを読み込めませんでした'); return; }
-  const code=($('#joinCode').value||'').trim().toUpperCase();
+  const code=((typeof codeArg==='string'&&codeArg)?codeArg:($('#joinCode').value||'')).trim().toUpperCase();
   if(!code){ toast('ルームコードを入力してください'); return; }
   ensCleanup();
   ens.isHost=false; ens.code=code;
   ens.peer=new Peer();
-  ens.peer.on('open',()=>{ ensSetState('接続中…'); ensSetupConn(ens.peer.connect('playweb-bs-'+code,{reliable:true})); });
-  ens.peer.on('error',()=>{ ensSetState('接続エラー'); toast('ルームが見つかりませんでした'); });
+  const joinPeer=ens.peer, joinDeadline=Date.now()+20000;
+  let joinConnOpen=false;
+  const tryJoinConnect=()=>{ ensSetState('接続中…'); const c=ens.peer.connect('playweb-bs-'+code,{reliable:true}); c.on('open',()=>{ joinConnOpen=true; }); ensSetupConn(c); };
+  ens.peer.on('open',tryJoinConnect);
+  ens.peer.on('error',e=>{
+    /* ホストの Peer 登録が間に合っていない場合は約20秒リトライ */
+    if(e&&e.type==='peer-unavailable'&&!joinConnOpen&&Date.now()<joinDeadline){
+      ensSetState('接続中…（部屋を探しています）');
+      setTimeout(()=>{ if(ens.peer===joinPeer&&!joinConnOpen)tryJoinConnect(); },1500);
+      return;
+    }
+    ensSetState('接続エラー'); toast('ルームが見つかりませんでした');
+  });
 }
+/* ===== ゲーセン対戦の自動接続（PW_MATCH） =====
+   ゲーセンで対戦/協力が成立して遷移してきた場合、決定的ルームコード
+   PW_MATCH_CODE でホストは部屋作成・ゲストは自動参加する。
+   PeerJS 読込（friends.js 経由）を最大約10秒待つ。ソロモードでは何もしない。 */
+(function pwArcadeAutoJoin() {
+  var m = window.PW_MATCH;
+  if (!m || window.PWSolo) return;
+  if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  var code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  var tries = 0;
+  function attempt() {
+    if (true && typeof Peer === 'undefined') {
+      if (window.PWFriends && PWFriends.ensurePeerLib) { try { PWFriends.ensurePeerLib(); } catch (e) {} }
+      if (++tries <= 20) { setTimeout(attempt, 500); return; }
+    }
+    try { ensInit(); showScr('ens'); } catch (e) {}
+    if (m.role === 'host') ensHost(code); else ensJoin(code);
+  }
+  function kick() { setTimeout(attempt, 300); }
+  if (document.readyState === 'complete') kick();
+  else window.addEventListener('load', kick);
+})();
 function ensCleanup(){
   try{ ens.conn&&ens.conn.close(); }catch(e){}
   try{ ens.peer&&ens.peer.destroy(); }catch(e){}

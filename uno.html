@@ -2334,7 +2334,7 @@ function netLeaveLobby(){
 }
 
 /* ---------- ホスト: 部屋作成 ---------- */
-function netCreateRoom(){
+function netCreateRoom(codeOverride){
   if(window.PWSolo)return; /* ソロモードではオンライン対戦不可 */
   if(!peerAvailable()){
     netSetStatus('net-create-status','<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>');
@@ -2342,7 +2342,8 @@ function netCreateRoom(){
   }
   if(NET.active||NET.peer)return;
   NET.name=netInputName()||'ホスト';
-  NET.code=genRoomCode();
+  NET.code=codeOverride||genRoomCode();
+  NET._arcadeCode=codeOverride||null;
   NET.host=true;NET.leaving=false;
   netSetStatus('net-create-status','部屋を作成しています…');
   let retried=false;
@@ -2362,6 +2363,13 @@ function netCreateRoom(){
     });
     NET.peer.on('connection',c=>netWireGuestConn(c));
     NET.peer.on('error',e=>{
+      if(e&&e.type==='unavailable-id'&&NET._arcadeCode&&(NET._arcadeIdRetry||0)<5){
+        /* ゲーセン対戦はコードが相手と共有のため変えられない。同コードで作り直す */
+        NET._arcadeIdRetry=(NET._arcadeIdRetry||0)+1;
+        try{NET.peer.destroy();}catch(err){}
+        setTimeout(()=>{if(NET.host&&!NET.active)make();},1500);
+        return;
+      }
       if(e&&e.type==='unavailable-id'&&!retried){
         retried=true;NET.code=genRoomCode();
         try{NET.peer.destroy();}catch(err){}
@@ -2429,6 +2437,8 @@ function netHandleJoin(c,msg,prevSeat){
       NET.seats[s]={name:name||('プレイヤー'+s),conn:c,connected:true,discTimer:null};
       send({t:'welcome',seat:s,players:netLobbyPlayers()});
       netBroadcastLobby();
+      /* ゲーセン対戦は1対1が前提なので、相手が入ったら自動で開始する */
+      if(pwArcadeAuto&&!NET.inGame)setTimeout(()=>netHostStartMatch(),700);
       return s;
     }
   }
@@ -2786,14 +2796,14 @@ function netScheduleNPCChallengeSeat(seat){
 }
 
 /* ---------- ゲスト: 参加 ---------- */
-function netJoinRoom(){
+function netJoinRoom(codeOverride){
   if(window.PWSolo)return; /* ソロモードではオンライン対戦不可 */
   if(!peerAvailable()){
     netSetStatus('net-join-status','<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>');
     return;
   }
   if(NET.active||NET.joining)return;
-  const code=(document.getElementById('net-code').value||'').trim().toUpperCase();
+  const code=(codeOverride||document.getElementById('net-code').value||'').trim().toUpperCase();
   if(code.length!==6){
     netSetStatus('net-join-status','<span class="err">6文字のルームコードを入力してください。</span>');
     return;
@@ -3169,7 +3179,38 @@ window.addEventListener('DOMContentLoaded',()=>{
   renderStats();
   refreshResumeBtn();
   consumeJoinParamFallback();
+  pwArcadeAutoConnect();
 });
+
+/* ── ゲーセン対戦の自動接続 ──
+   arcade_live.js が PW_MATCH / PW_MATCH_CODE を用意する。PeerJS は
+   friends.js 経由の遅延読込のため最大10秒待つ。NPC対戦はCPU対戦を開始。 */
+let pwArcadeAuto=false;
+function pwArcadeAutoConnect(){
+  const m=window.PW_MATCH;
+  if(!m)return;
+  if(m.npc){
+    startMatch();
+    showToast('🤖 '+m.npc+' とCPU対戦を開始します','🎮');
+    return;
+  }
+  if(window.PWSolo)return;
+  const code=window.PW_MATCH_CODE||m.code;
+  if(!code)return;
+  pwArcadeAuto=true;
+  const t0=Date.now();
+  const tick=()=>{
+    if(peerAvailable()){
+      if(m.role==='host')netCreateRoom(code);
+      else netJoinRoom(code);
+      return;
+    }
+    if(window.PWFriends&&PWFriends.ensurePeerLib)PWFriends.ensurePeerLib();
+    if(Date.now()-t0<10000)setTimeout(tick,250);
+    else netSetStatus(m.role==='host'?'net-create-status':'net-join-status','<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>');
+  };
+  tick();
+}
 
 /* ?join=CODE の uno.html 側フォールバック消費。
    通常は friends.js が PW_JOIN_CFG（input:'#net-code', joinCall:'netJoinRoom'）を

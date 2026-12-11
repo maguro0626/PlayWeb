@@ -27,6 +27,10 @@
     });
     return peerPromise;
   }
+  /* PeerJS は全ゲームのオンライン対戦が使うため、ページ読込時に先読みする
+     （手動の部屋作成/参加で「読み込めませんでした」になるのを防ぐ） */
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadPeerLib);
+  else loadPeerLib();
   function noop() {}
   window.PWFriends = {
     version: 3,

@@ -6741,11 +6741,11 @@ function resetVs() {
   $('vsOppScore').textContent = '0'; $('vsOppCombo').textContent = ''; $('vsOppGauge').style.width = '0%';
   $('vsMeScore').textContent = '0'; $('vsMeCombo').textContent = ''; $('vsMeGauge').style.width = '0%';
 }
-function hostRoom() {
+function hostRoom(codeArg) {
   if (window.PWSolo) return; /* ソロモード時はマルチ無効 */
   if (!peerAvailable()) { setOnlineStatus('<span class="err">オンライン機能を読み込めませんでした。</span>'); return; }
   if (!gateOk()) return;
-  teardownOnline(); isHost = true; roomCode = genRoomCode();
+  teardownOnline(); isHost = true; roomCode = (typeof codeArg === 'string' && codeArg.length === 6) ? codeArg.toUpperCase() : genRoomCode();
   setOnlineStatus('部屋を作成中…');
   try { peer = new Peer(PEER_PREFIX + roomCode, PEER_OPTS); } catch (e) { setOnlineStatus('<span class="err">接続の作成に失敗しました。</span>'); return; }
   /* Peer の 'open' が来ないまま「部屋を作成中…」で固まらないよう15秒タイムアウトを張る。
@@ -6767,14 +6767,14 @@ function hostRoom() {
     setOnlineStatus('フレンドの参加を待っています…');
   });
   peer.on('connection', function (c) { setupConn(c); armConnTimer('相手との接続を確立できませんでした。'); });
-  peer.on('error', function (err) { if (err && err.type === 'unavailable-id') setOnlineStatus('<span class="err">コードが重複しました。もう一度押してください。</span>'); });
+  peer.on('error', function (err) { if (err && err.type === 'unavailable-id') { if ((hostRoom._pwRetry = (hostRoom._pwRetry || 0) + 1) <= 8) setTimeout(function () { hostRoom(codeArg); }, 800); else setOnlineStatus('<span class="err">コードが重複しました。もう一度押してください。</span>'); } });
   peer.on('disconnected', function () { try { peer.reconnect(); } catch (e) {} });
 }
-function joinRoom() {
+function joinRoom(codeArg) {
   if (window.PWSolo) return; /* ソロモード時はマルチ無効 */
   if (!peerAvailable()) { setOnlineStatus('<span class="err">オンライン機能を読み込めませんでした。</span>'); return; }
   if (!gateOk()) return;
-  var code = ($('joinCode').value || '').trim().toUpperCase();
+  var code = ((typeof codeArg === 'string' && codeArg) ? codeArg : ($('joinCode').value || '')).trim().toUpperCase();
   if (code.length !== 6) { setOnlineStatus('<span class="err">6文字のルームコードを入力してください。</span>'); return; }
   teardownOnline(); isHost = false; roomCode = code;
   setOnlineStatus('接続中…');
@@ -6813,6 +6813,29 @@ function joinRoom() {
     setOnlineStatus('<span class="err">部屋が見つかりませんでした。</span>');
   });
 }
+/* ===== ゲーセン対戦の自動接続（PW_MATCH） =====
+   ゲーセンで対戦/協力が成立して遷移してきた場合、決定的ルームコード
+   PW_MATCH_CODE でホストは部屋作成・ゲストは自動参加する。
+   PeerJS 読込（friends.js 経由）を最大約10秒待つ。ソロモードでは何もしない。 */
+(function pwArcadeAutoJoin() {
+  var m = window.PW_MATCH;
+  if (!m || window.PWSolo) return;
+  if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  var code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  var tries = 0;
+  function attempt() {
+    if (true && typeof Peer === 'undefined') {
+      if (window.PWFriends && PWFriends.ensurePeerLib) { try { PWFriends.ensurePeerLib(); } catch (e) {} }
+      if (++tries <= 20) { setTimeout(attempt, 500); return; }
+    }
+    try { var b=document.querySelector('button[data-m="online"]'); if (b) b.click(); } catch (e) {}
+    if (m.role === 'host') hostRoom(code); else joinRoom(code);
+  }
+  function kick() { setTimeout(attempt, 300); }
+  if (document.readyState === 'complete') kick();
+  else window.addEventListener('load', kick);
+})();
 function leaveOnline() {
   sendNet({ t: 'leave' });
   teardownOnline();

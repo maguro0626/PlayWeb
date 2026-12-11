@@ -1038,18 +1038,18 @@ function teardownOnline(){
   window.PW_ROOM_CODE='';
   $('roomCodeText').textContent='';
 }
-function hostRoom(){
+function hostRoom(codeArg){
   if(window.PWSolo) return; /* ソロモードではオンライン対戦不可 */
   ensurePeer(ok=>{
     if(!ok){ setOnlineStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
-    hostRoomNow();
+    hostRoomNow(codeArg);
   });
 }
-function hostRoomNow(){
+function hostRoomNow(codeArg){
   teardownOnline();
   onlineClosing=false;
   isHost=true;
-  roomCode=genRoomCode();
+  roomCode=(typeof codeArg==='string'&&codeArg.length===6)?codeArg.toUpperCase():genRoomCode();
   setOnlineStatus('部屋を作成中…');
   try{ peer=new Peer(PEER_PREFIX+roomCode, PEER_OPTS); }
   catch(e){ setOnlineStatus('<span class="err">接続の作成に失敗しました。</span>'); return; }
@@ -1084,9 +1084,9 @@ function hostRoomNow(){
   });
   peer.on('disconnected', ()=>{ try{ peer.reconnect(); }catch(e){} });
 }
-function joinRoom(){
+function joinRoom(codeArg){
   if(window.PWSolo) return; /* ソロモードではオンライン対戦不可 */
-  const code=($('joinCode').value||'').trim().toUpperCase();
+  const code=((typeof codeArg==='string'&&codeArg)?codeArg:($('joinCode').value||'')).trim().toUpperCase();
   if(code.length!==6){ setOnlineStatus('<span class="err">6文字のルームコードを入力してください。</span>'); return; }
   ensurePeer(ok=>{
     if(!ok){ setOnlineStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>'); return; }
@@ -1186,8 +1186,28 @@ document.querySelectorAll('#modeSeg button').forEach(b=>{
     }
   };
 });
-$('hostBtn').onclick=hostRoom;
-$('joinBtn').onclick=joinRoom;
+$('hostBtn').onclick=()=>hostRoom();
+$('joinBtn').onclick=()=>joinRoom();
+/* ゲーセン対戦の自動接続: arcade_live.js が PW_MATCH / PW_MATCH_CODE を用意する。
+   ホストは決定的コードで部屋を作り、ゲストは同じコードへ自動参加する。
+   NPC対戦はCPUモードが無いためソロ開始に倒す。 */
+(function pwArcadeAutoMatch(){
+  var m = window.PW_MATCH;
+  if(!m || window.PWSolo) return;
+  if(m.npc){ var sb = document.getElementById('__none__'); if(sb) sb.click(); return; }
+  var code = window.PW_MATCH_CODE;
+  if(!code) return;
+  var ob=document.querySelector('button[data-m="online"]'); if(ob) ob.click();
+  var tries = 0;
+  var iv = setInterval(function(){
+    if(peerAvailable() || ++tries > 40){
+      clearInterval(iv);
+      if(m.role === 'host') hostRoom(code);
+      else { $('joinCode').value=code;joinRoom(code); }
+    }
+  }, 250);
+})();
+
 $('leaveBtn').onclick=leaveOnline;
 $('copyCodeBtn').onclick=copyRoomCode;
 $('modalLeaveBtn').onclick=leaveOnline;

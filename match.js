@@ -38,8 +38,13 @@
      available()            その場でマッチ機能が使えるか
      whenReady(timeoutMs)   使えるようになるまで待つ Promise<boolean>
      me()                   {uid, username} | null
-     create(game, fields)   マッチ作成 → Promise<{code}>
-                            fields には state 等のゲーム固有初期値を渡す
+     create(game, fields, code?)
+                            マッチ作成 → Promise<{code}>
+                            fields には state 等のゲーム固有初期値を渡す。
+                            code 指定時はそのコードで作成する（ゲーセン対戦の
+                            セッションから導出したコード等）。既に同ゲームの
+                            ドキュメントがあれば、自分の部屋なら既存を返し、
+                            他人の待機中部屋なら参加に倒す（競合処理）。
      join(code)             参加 → Promise<data|null>（無ければ null）
      get(code)              現在のドキュメント → Promise<data|null>
      attach(code, cb)       購読開始。cb(data|null, code)。戻り値は解除関数
@@ -115,7 +120,7 @@
   /* code -> {data, unsub} の購読キャッシュ（最新データの保持と seq 管理に使う） */
   var subs = {};
 
-  function create(game, fields) {
+  function create(game, fields, fixedCode) {
     var u = me();
     var d = db();
     if (!u || !d) return Promise.reject(new Error('pwmatch/unavailable'));
@@ -156,6 +161,49 @@
         /* コード衝突（既存ドキュメントへの update 扱いでルール拒否）等は引き直す */
         if (++tries < 5) return attempt();
         throw e;
+      });
+    }
+    /* コード指定作成（ゲーセン対戦用）: 両者が同じコードを共有するため、
+       既存ドキュメントとの競合を吸収する。
+       - 自分がホストの同ゲーム部屋が既にある → それを返す（再入場）
+       - 他人がホストの待機中部屋 → 参加に倒す（役割の競合）
+       - 終了済み・別ゲーム等の残骸 → 上書きを試み、ルールで弾かれたら
+         既存を返してゲーム側の attach に委ねる */
+    if (typeof fixedCode === 'string' && /^[A-HJ-NP-Z2-9]{6}$/.test(fixedCode)) {
+      var fc = fixedCode;
+      return get(fc).then(function (data) {
+        if (data && data.game === game && data.status !== 'finished') {
+          if (data.hostUid === u.uid) {
+            subs[fc] = { data: data, unsub: (subs[fc] || {}).unsub || null };
+            rememberLast(game, fc);
+            return { code: fc, data: data, existing: true };
+          }
+          if (!data.guestUid && data.status === 'waiting') {
+            return join(fc).then(function (joined) {
+              if (joined) return { code: fc, data: joined, joined: true };
+              return { code: fc, data: data, existing: true };
+            });
+          }
+          /* 進行中で満席等: そのまま返し、ゲーム側が状態を見て判断する */
+          subs[fc] = { data: data, unsub: (subs[fc] || {}).unsub || null };
+          rememberLast(game, fc);
+          return { code: fc, data: data, existing: true };
+        }
+        return ref(fc).set(base).then(function () {
+          subs[fc] = { data: base, unsub: null };
+          rememberLast(game, fc);
+          return { code: fc };
+        }).catch(function (e) {
+          /* 同時作成の競合: 相手が先に作っていたら既存を返す */
+          return get(fc).then(function (data2) {
+            if (data2 && data2.game === game) {
+              subs[fc] = { data: data2, unsub: (subs[fc] || {}).unsub || null };
+              rememberLast(game, fc);
+              return { code: fc, data: data2, existing: true };
+            }
+            throw e;
+          });
+        });
       });
     }
     return attempt();

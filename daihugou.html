@@ -2446,7 +2446,7 @@ function netExitBar() {
 /* ============================================================
    ホスト側
    ============================================================ */
-function netCreateRoom() {
+function netCreateRoom(codeOverride) {
   if (window.PWSolo) return; /* ソロモードではオンライン対戦不可 */
   if (!netPeerAvailable()) {
     netSetStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>');
@@ -2456,7 +2456,8 @@ function netCreateRoom() {
   NET.myName = netInputName('ホスト');
   NET.mode = 'host'; NET.phase = 'lobby'; NET.mySeat = 0; NET.idRetried = false;
   NET.seats = [{ name: NET.myName, conn: null, connected: true, graceTimer: null }, null, null, null];
-  NET.code = netGenCode();
+  NET.code = codeOverride || netGenCode();
+  NET._arcadeCode = codeOverride || null;
   netShowLobbyUI();
   netSetStatus('部屋を作成しています…');
   netRenderMembers(netLobbyPlayers());
@@ -2480,7 +2481,12 @@ function netHostCreatePeer() {
   NET.peer.on('connection', c => netHostWireConn(c));
   NET.peer.on('disconnected', () => { try { NET.peer.reconnect(); } catch (e) {} });
   NET.peer.on('error', err => {
-    if (err && err.type === 'unavailable-id' && !NET.idRetried) {
+    if (err && err.type === 'unavailable-id' && NET._arcadeCode && (NET._arcadeIdRetry || 0) < 5) {
+      /* ゲーセン対戦はコードが相手と共有のため変えられない。同コードで作り直す */
+      NET._arcadeIdRetry = (NET._arcadeIdRetry || 0) + 1;
+      try { NET.peer.destroy(); } catch (e) {}
+      setTimeout(() => { if (NET.mode === 'host' && NET.phase === 'lobby') netHostCreatePeer(); }, 1500);
+    } else if (err && err.type === 'unavailable-id' && !NET.idRetried) {
       /* コード衝突: 別のコードで作り直す */
       NET.idRetried = true;
       NET.code = netGenCode();
@@ -2561,6 +2567,8 @@ function netHostOnJoin(c, msg) {
   netBroadcastLobby();
   netSetStatus(`${nm} さんが参加しました！`);
   showToast(`${nm} さんが参加しました`, 1800);
+  /* ゲーセン対戦は1対1が前提なので、相手が入ったら自動で開始する */
+  if (pwArcadeAuto && NET.phase === 'lobby') setTimeout(() => netHostStartGame(), 700);
 }
 function netHostConnGone(c) {
   if (NET.mode !== 'host') return;
@@ -2758,7 +2766,7 @@ function netHostNextRound() {
 /* ============================================================
    ゲスト側
    ============================================================ */
-function netJoinRoom() {
+function netJoinRoom(codeOverride) {
   if (window.PWSolo) return; /* ソロモードではオンライン対戦不可 */
   if (!netPeerAvailable()) {
     netSetStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>');
@@ -2766,7 +2774,7 @@ function netJoinRoom() {
   }
   if (NET.mode !== 'solo') { showToast('すでにオンラインセッション中です', 1600); return; }
   const codeEl = document.getElementById('net-code');
-  const code = (codeEl ? codeEl.value : '').trim().toUpperCase();
+  const code = (codeOverride || (codeEl ? codeEl.value : '')).trim().toUpperCase();
   if (code.length !== 6) {
     netSetStatus('<span class="err">ルームコードは6文字です。</span>');
     return;
@@ -3008,6 +3016,37 @@ function netGuestHostEnded() {
   showModal('対戦終了', '<div>ホストが対戦を終了しました。</div>',
     [{ label: 'OK', cls: 'primary' }]);
 }
+
+/* ── ゲーセン対戦の自動接続 ──
+   arcade_live.js が PW_MATCH / PW_MATCH_CODE を用意する。PeerJS は
+   friends.js 経由の遅延読込のため最大10秒待つ。NPC対戦はCPU対戦を開始。 */
+let pwArcadeAuto = false;
+function pwArcadeAutoConnect() {
+  const m = window.PW_MATCH;
+  if (!m) return;
+  if (m.npc) {
+    startGame();
+    showToast('🤖 ' + m.npc + ' とCPU対戦を開始します', 2000);
+    return;
+  }
+  if (window.PWSolo) return;
+  const code = window.PW_MATCH_CODE || m.code;
+  if (!code) return;
+  pwArcadeAuto = true;
+  const t0 = Date.now();
+  const tick = () => {
+    if (netPeerAvailable()) {
+      if (m.role === 'host') netCreateRoom(code);
+      else netJoinRoom(code);
+      return;
+    }
+    if (window.PWFriends && PWFriends.ensurePeerLib) PWFriends.ensurePeerLib();
+    if (Date.now() - t0 < 10000) setTimeout(tick, 250);
+    else netSetStatus('<span class="err">オンライン機能を読み込めませんでした。通信環境を確認してください。</span>');
+  };
+  tick();
+}
+pwArcadeAutoConnect();
 </script>
 <script>window.PW_GAME='daihugou';window.PW_JOIN_CFG={openers:[],input:'#net-code',joinCall:'netJoinRoom',hostBtn:'[onclick="netCreateRoom()"]'};</script>
 <script src="friends.js"></script>
