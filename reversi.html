@@ -8,6 +8,7 @@
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
 <script src="match.js"></script>
+<script src="lib/three_loader.js"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='44' fill='%2314532d'/%3E%3Ccircle cx='38' cy='38' r='15' fill='%23111'/%3E%3Ccircle cx='62' cy='62' r='15' fill='%23f5f5f5'/%3E%3C/svg%3E">
 <style>
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -372,6 +373,23 @@ select{min-height:48px;background:#17100a;border:1px solid var(--plate-line);bor
   .disc-inner{transition-duration:.18s}
 }
 </style>
+<style>
+/* ===== 3D表示（Three.js）: 木枠の中に立体盤を収める。2D盤はそのまま残し切替 ===== */
+#board3d{display:none;position:relative;width:100%;aspect-ratio:1/1;border-radius:6px;overflow:hidden;
+  background:radial-gradient(circle at 50% 30%,#3a2a16,#1d130a 68%,#120b06);
+  box-shadow:inset 0 0 0 2px rgba(217,171,85,.35),inset 0 14px 36px rgba(0,0,0,.5);
+  touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#board3d canvas{display:block;width:100%;height:100%}
+#boardWrap.view3d #board{display:none}
+#boardWrap.view3d #board3d{display:block}
+#boardWrap #viewBtn{position:absolute;top:8px;right:8px;z-index:30;min-height:44px;min-width:0;
+  padding:6px 12px;font-size:13px;font-weight:900;letter-spacing:.06em;border-radius:10px;
+  background:linear-gradient(180deg,rgba(46,33,19,.94),rgba(28,20,13,.94));color:var(--brass-hi);
+  box-shadow:inset 0 0 0 1px var(--plate-line),0 4px 10px rgba(0,0,0,.45)}
+#boardWrap #viewBtn:active{transform:scale(.96)}
+#board3d .loading3d{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  color:var(--brass-hi);font-weight:800;letter-spacing:.1em;font-size:14px}
+</style>
 </head>
 <body>
 <div id="app">
@@ -397,6 +415,8 @@ select{min-height:48px;background:#17100a;border:1px solid var(--plate-line);bor
       </div>
       <div id="boardWrap">
         <div id="board"></div>
+        <div id="board3d"><div class="loading3d">3D盤を準備中…</div></div>
+        <button id="viewBtn" type="button" aria-label="3Dと2Dの表示を切り替える">2Dにする</button>
         <div id="thinking" class="hidden"><div class="spinner"></div><div>CPUが考え中…</div></div>
       </div>
       <div class="controls">
@@ -2097,6 +2117,472 @@ function pwArcadeAutoConnect(){
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
 else init();
+</script>
+<script>
+'use strict';
+/* ============================================================
+   3D表示層（Three.js r128）
+   ルール・セーブ・マルチ・進行には一切触れない。既存 render() を
+   ラップし、盤面の差分（配置／反転／消去）だけを立体盤へ同期する。
+   着手はレイキャスト→既存 onCellClick(r,c) へ委譲する。
+   表現技法の参考（コード・素材の流用なし）:
+   - wave-staggered flip / lathe-turned beveled stones /
+     dual-contrast legal move hints:
+     https://www.utak3r.pl/2026/12/05/reversi-100/
+   - three.js 製リバーシの盤面構成全般:
+     https://github.com/rewlad/reversi3d
+     https://github.com/kamilkurach/reversi-web
+     https://github.com/vahed-mrv/othello-threejs
+   ============================================================ */
+(function(){
+  var VIEW_KEY = 'pw_view_reversi';
+  var view = '3d';
+  try{ view = localStorage.getItem(VIEW_KEY) === '2d' ? '2d' : '3d'; }catch(e){}
+  var wrap = document.getElementById('boardWrap');
+  var box = document.getElementById('board3d');
+  var btn = document.getElementById('viewBtn');
+  if (!wrap || !box || !btn) return;
+
+  var THREE = null, renderer = null, scene = null, camera = null, raycaster = null;
+  var stones = [], hints = [], lastRing = null, anims = [];
+  var prevBoard = null, prevGameOver = false, built = false, building = false;
+  var rafId = 0, hoverIdx = -1, numTexCache = {};
+  var BASE_Y = 0.305, FELT_TOP = 0.20;
+
+  function cellX(c){ return c - 3.5; }
+  function cellZ(r){ return r - 3.5; }
+  function easeInOut(t){ return t < .5 ? 2*t*t : 1 - Math.pow(-2*t + 2, 2) / 2; }
+  /* sRGB出力時に hex 指定どおりの色で出す */
+  function col(hex){ return new THREE.Color(hex); }
+
+  /* ---------- プロシージャル質感（木目・フェルト） ---------- */
+  function woodTexture(){
+    var cv = document.createElement('canvas'); cv.width = cv.height = 256;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#7a4d20'; g.fillRect(0, 0, 256, 256);
+    for (var i = 0; i < 90; i++){
+      var y = Math.random() * 256;
+      g.strokeStyle = 'rgba(' + (Math.random() < .5 ? '46,26,8' : '214,164,96') + ',' + (0.08 + Math.random() * 0.16) + ')';
+      g.lineWidth = 0.6 + Math.random() * 2.4;
+      g.beginPath(); g.moveTo(0, y);
+      for (var x = 0; x <= 256; x += 32) g.lineTo(x, y + Math.sin(x * 0.05 + i) * 2.2);
+      g.stroke();
+    }
+    var tx = new THREE.CanvasTexture(cv);
+    tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.repeat.set(2, 2);
+    return tx;
+  }
+  function feltTexture(){
+    var cv = document.createElement('canvas'); cv.width = cv.height = 256;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#1e6b3c'; g.fillRect(0, 0, 256, 256);
+    for (var i = 0; i < 5200; i++){
+      g.fillStyle = 'rgba(' + (Math.random() < .5 ? '10,52,28' : '92,190,128') + ',' + (0.05 + Math.random() * 0.12) + ')';
+      g.fillRect(Math.random() * 256, Math.random() * 256, 1.6, 1.6);
+    }
+    var tx = new THREE.CanvasTexture(cv);
+    tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.repeat.set(3, 3);
+    return tx;
+  }
+  function textTexture(txt){
+    if (numTexCache[txt]) return numTexCache[txt];
+    var cv = document.createElement('canvas'); cv.width = cv.height = 128;
+    var g = cv.getContext('2d');
+    g.font = '900 76px system-ui, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 14; g.strokeStyle = 'rgba(8,30,16,.9)';
+    g.strokeText(txt, 64, 68);
+    g.fillStyle = '#ffd76a'; g.fillText(txt, 64, 68);
+    var tx = new THREE.CanvasTexture(cv);
+    numTexCache[txt] = tx;
+    return tx;
+  }
+  function coordTexture(txt){
+    var key = 'coord' + txt;
+    if (numTexCache[key]) return numTexCache[key];
+    var cv = document.createElement('canvas'); cv.width = cv.height = 96;
+    var g = cv.getContext('2d');
+    g.font = '800 58px system-ui, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = 'rgba(242,212,146,.92)'; g.fillText(txt, 48, 52);
+    var tx = new THREE.CanvasTexture(cv);
+    numTexCache[key] = tx;
+    return tx;
+  }
+
+  /* ---------- シーン構築 ---------- */
+  function buildScene(){
+    renderer = new THREE.WebGLRenderer({antialias: true, powerPreference: 'high-performance'});
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    box.innerHTML = '';
+    box.appendChild(renderer.domElement);
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+
+    scene = new THREE.Scene();
+    scene.background = col(0x1d130a);
+    camera = new THREE.PerspectiveCamera(40, 1, 0.1, 80);
+    camera.position.set(0, 10.6, 6.5);
+    camera.lookAt(0, 0, 0.72);
+    raycaster = new THREE.Raycaster();
+
+    scene.add(new THREE.HemisphereLight(0xfff2d8, 0x1d3a24, 0.5));
+    var key = new THREE.DirectionalLight(0xffe9c4, 0.75);
+    key.position.set(5, 11, 4); scene.add(key);
+    var fill = new THREE.PointLight(0xffc98a, 0.4, 30);
+    fill.position.set(-7, 5, 7); scene.add(fill);
+    var rim = new THREE.DirectionalLight(0xbcd7ff, 0.35);
+    rim.position.set(-4, 6, -8); scene.add(rim);
+
+    /* 木枠（立体）＋フェルト盤面 */
+    var frame = new THREE.Mesh(
+      new THREE.BoxGeometry(9.0, 0.56, 9.0),
+      new THREE.MeshPhongMaterial({map: woodTexture(), shininess: 26, specular: 0x664422}));
+    frame.position.y = -0.28; scene.add(frame);
+    var brass = new THREE.MeshPhongMaterial({color: col(0xd9ab55), shininess: 90, specular: 0xffe9b0});
+    var trim = new THREE.Mesh(new THREE.BoxGeometry(8.48, 0.1, 8.48), brass);
+    trim.position.y = 0.05; scene.add(trim);
+    var felt = new THREE.Mesh(
+      new THREE.BoxGeometry(8.3, 0.18, 8.3),
+      new THREE.MeshLambertMaterial({map: feltTexture()}));
+    felt.position.y = 0.11; scene.add(felt);
+
+    /* マス（微妙な市松＋溝のライン） */
+    var cellGeo = new THREE.BoxGeometry(0.965, 0.035, 0.965);
+    var cellMatA = new THREE.MeshLambertMaterial({color: col(0x227544)});
+    var cellMatB = new THREE.MeshLambertMaterial({color: col(0x1c663a)});
+    for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++){
+      var cell = new THREE.Mesh(cellGeo, ((r + c) % 2) ? cellMatA : cellMatB);
+      cell.position.set(cellX(c), FELT_TOP - 0.017, cellZ(r));
+      scene.add(cell);
+    }
+    /* 星（ドット）: 実盤の4点 */
+    var dotGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.03, 20);
+    [[2,2],[2,6],[6,2],[6,6]].forEach(function(p){
+      var d = new THREE.Mesh(dotGeo, brass);
+      d.position.set(p[1] - 4, FELT_TOP + 0.005, p[0] - 4);
+      scene.add(d);
+    });
+    /* 座標ラベル（手前 A-H / 左 1-8、木枠の上面に寝かせる） */
+    var labelGeo = new THREE.PlaneGeometry(0.34, 0.34);
+    for (var i = 0; i < 8; i++){
+      var lf = new THREE.Mesh(labelGeo, new THREE.MeshBasicMaterial({
+        map: coordTexture('ABCDEFGH'[i]), transparent: true}));
+      lf.rotation.x = -Math.PI / 2;
+      lf.position.set(cellX(i), 0.012, 4.32); scene.add(lf);
+      var lr = new THREE.Mesh(labelGeo, new THREE.MeshBasicMaterial({
+        map: coordTexture(String(i + 1)), transparent: true}));
+      lr.rotation.x = -Math.PI / 2;
+      lr.position.set(-4.32, 0.012, cellZ(i)); scene.add(lr);
+    }
+    /* 四隅の真鍮スタッド */
+    var studGeo = new THREE.SphereGeometry(0.09, 18, 12);
+    [[-4.32,-4.32],[4.32,-4.32],[-4.32,4.32],[4.32,4.32]].forEach(function(p){
+      var s = new THREE.Mesh(studGeo, brass);
+      s.position.set(p[0], 0.03, p[1]); s.scale.y = 0.55; scene.add(s);
+    });
+
+    /* 石: 円柱＋両面の丸縁（旋盤で削ったような面取り）。上面=黒/下面=白 */
+    var blackMat = new THREE.MeshPhongMaterial({color: col(0x101010), shininess: 85, specular: 0x888888});
+    var whiteMat = new THREE.MeshPhongMaterial({color: col(0xf4f1e8), shininess: 70, specular: 0x888888});
+    var sideMat = new THREE.MeshPhongMaterial({color: col(0x5a5348), shininess: 40, specular: 0x666666});
+    var bodyGeo = new THREE.CylinderGeometry(0.425, 0.425, 0.15, 44);
+    var rimGeo = new THREE.TorusGeometry(0.378, 0.052, 14, 44);
+    var shadowGeo = new THREE.CircleGeometry(0.47, 32);
+    for (var r2 = 0; r2 < 8; r2++) for (var c2 = 0; c2 < 8; c2++){
+      var group = new THREE.Group();
+      group.position.set(cellX(c2), 0, cellZ(r2));
+      var shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({
+        color: col(0x000000), transparent: true, opacity: 0.38, depthWrite: false}));
+      shadow.rotation.x = -Math.PI / 2; shadow.position.y = FELT_TOP + 0.006;
+      group.add(shadow);
+      var disc = new THREE.Group();
+      var body = new THREE.Mesh(bodyGeo, [sideMat, blackMat, whiteMat]);
+      disc.add(body);
+      var rimT = new THREE.Mesh(rimGeo, blackMat);
+      rimT.rotation.x = Math.PI / 2; rimT.position.y = 0.052; disc.add(rimT);
+      var rimB = new THREE.Mesh(rimGeo, whiteMat);
+      rimB.rotation.x = Math.PI / 2; rimB.position.y = -0.052; disc.add(rimB);
+      disc.position.y = BASE_Y;
+      group.add(disc);
+      group.visible = false;
+      scene.add(group);
+      stones.push({group: group, disc: disc, shadow: shadow, value: 0});
+    }
+
+    /* 合法手ヒント: 二重コントラスト（暗い縁＋明るい輪）＋返せる数 */
+    var ringGeo = new THREE.RingGeometry(0.30, 0.405, 40);
+    var innerGeo = new THREE.CircleGeometry(0.30, 32);
+    for (var r3 = 0; r3 < 8; r3++) for (var c3 = 0; c3 < 8; c3++){
+      var hg = new THREE.Group();
+      hg.position.set(cellX(c3), 0, cellZ(r3));
+      var inner = new THREE.Mesh(innerGeo, new THREE.MeshBasicMaterial({
+        color: col(0xfff3d0), transparent: true, opacity: 0.16, depthWrite: false}));
+      inner.rotation.x = -Math.PI / 2; inner.position.y = FELT_TOP + 0.008;
+      hg.add(inner);
+      var ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+        color: col(0xffd76a), transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide}));
+      ring.rotation.x = -Math.PI / 2; ring.position.y = FELT_TOP + 0.012;
+      hg.add(ring);
+      var spr = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: textTexture('1'), transparent: true, depthWrite: false}));
+      spr.scale.set(0.46, 0.46, 1); spr.position.y = 0.52;
+      hg.add(spr);
+      hg.visible = false;
+      scene.add(hg);
+      hints.push({group: hg, ring: ring, inner: inner, spr: spr, count: 0});
+    }
+
+    /* 最終手マーカー */
+    lastRing = new THREE.Mesh(new THREE.RingGeometry(0.455, 0.525, 44),
+      new THREE.MeshBasicMaterial({color: col(0xf2d492), transparent: true, opacity: 0.95,
+        depthWrite: false, side: THREE.DoubleSide}));
+    lastRing.rotation.x = -Math.PI / 2;
+    lastRing.position.y = FELT_TOP + 0.01;
+    lastRing.visible = false;
+    scene.add(lastRing);
+
+    built = true;
+    resize();
+    sync3D(true, true);
+  }
+
+  function ensureThree(){
+    if (built || building) return;
+    building = true;
+    if (!window.PWLoadThree){ building = false; failTo2D(); return; }
+    window.PWLoadThree().then(function(T){
+      THREE = T;
+      try{ buildScene(); }
+      catch(e){ building = false; failTo2D(); return; }
+      building = false;
+      if (view === '3d'){ resize(); startLoop(); }
+    }).catch(function(){ building = false; failTo2D(); });
+  }
+  function failTo2D(){
+    if (view !== '3d') return;
+    setView('2d');
+    if (window.showToast) showToast('3D表示を読み込めなかったため2D表示にしました');
+  }
+
+  /* ---------- 盤面同期（差分アニメーション） ---------- */
+  function sync3D(instant, dropIn){
+    if (!built) return;
+    if (view !== '3d'){ prevBoard = copyBoard(board); return; }
+    var now = performance.now();
+    for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++){
+      var idx = r * 8 + c, st = stones[idx], v = board[r][c];
+      var pv = prevBoard ? prevBoard[r][c] : 0;
+      if (v === 0){
+        st.group.visible = false; st.value = 0;
+        anims = anims.filter(function(a){ return a.idx !== idx; });
+        continue;
+      }
+      st.group.visible = true;
+      var targetRot = (v === WHITE) ? Math.PI : 0;
+      if (instant || pv === v){
+        if (instant){
+          anims = anims.filter(function(a){ return a.idx !== idx; });
+          st.disc.rotation.x = targetRot;
+          st.disc.position.y = BASE_Y;
+          st.disc.scale.set(1, 1, 1);
+          st.shadow.scale.set(1, 1, 1); st.shadow.material.opacity = 0.38;
+          if (dropIn){
+            anims.push({idx: idx, kind: 'place', t0: now + Math.hypot(r - 3.5, c - 3.5) * 70, dur: 460});
+            st.disc.position.y = BASE_Y + 1.45;
+          }
+        }
+      } else if (pv === 0){
+        st.disc.rotation.x = targetRot;
+        st.disc.position.y = BASE_Y + 1.45;
+        anims.push({idx: idx, kind: 'place', t0: now, dur: 420});
+      } else {
+        var delay = 0;
+        try{ delay = flipDelayMap.get(idx) || 0; }catch(e){}
+        anims.push({idx: idx, kind: 'flip', t0: now + delay, dur: 480,
+          from: st.disc.rotation.x, to: st.disc.rotation.x + Math.PI});
+      }
+      st.value = v;
+    }
+    prevBoard = copyBoard(board);
+
+    /* ヒント・最終手 */
+    var showHints = !gameOver && !thinking && !passing && isLocalTurn();
+    var hintMap = {};
+    if (showHints) legalMoves(board, turn).forEach(function(m){ hintMap[m.r * 8 + m.c] = m.flips.length; });
+    for (var i = 0; i < 64; i++){
+      var h = hints[i], n = hintMap[i] || 0;
+      h.group.visible = n > 0;
+      if (n > 0 && h.count !== n){ h.spr.material.map = textTexture(String(n)); h.count = n; }
+    }
+    if (lastMove && board[lastMove.r][lastMove.c] !== 0){
+      lastRing.visible = true;
+      lastRing.position.x = cellX(lastMove.c);
+      lastRing.position.z = cellZ(lastMove.r);
+    } else lastRing.visible = false;
+
+    /* 終局: 勝者色の石が波打って跳ねる */
+    if (gameOver && !prevGameOver && !instant){
+      var cnt = countDiscs(board);
+      var winner = cnt.b > cnt.w ? BLACK : (cnt.w > cnt.b ? WHITE : 0);
+      if (winner) for (var r4 = 0; r4 < 8; r4++) for (var c4 = 0; c4 < 8; c4++)
+        if (board[r4][c4] === winner)
+          anims.push({idx: r4 * 8 + c4, kind: 'celebrate',
+            t0: now + (r4 + c4) * 55, dur: 900});
+    }
+    prevGameOver = gameOver;
+  }
+
+  /* ---------- アニメーション＋描画ループ ---------- */
+  function stepAnims(now){
+    anims = anims.filter(function(a){
+      var st = stones[a.idx];
+      if (!st || !st.group.visible) return false;
+      var p = (now - a.t0) / a.dur;
+      if (p < 0) return true;
+      if (p >= 1){
+        st.disc.position.y = BASE_Y;
+        st.disc.scale.set(1, 1, 1);
+        st.shadow.scale.set(1, 1, 1); st.shadow.material.opacity = 0.38;
+        if (a.kind === 'flip') st.disc.rotation.x = a.to % (Math.PI * 2);
+        return false;
+      }
+      if (a.kind === 'place'){
+        st.disc.position.y = BASE_Y + 1.45 * Math.pow(1 - p, 2);
+        var sq = p > 0.78 ? Math.sin((p - 0.78) / 0.22 * Math.PI) : 0;
+        st.disc.scale.set(1 + sq * 0.13, 1 - sq * 0.26, 1 + sq * 0.13);
+        var sh = 0.55 + p * 0.45;
+        st.shadow.scale.set(sh, sh, 1);
+        st.shadow.material.opacity = 0.14 + p * 0.24;
+      } else if (a.kind === 'flip'){
+        var jump = Math.sin(p * Math.PI);
+        st.disc.position.y = BASE_Y + jump * 0.62;
+        st.disc.rotation.x = a.from + (a.to - a.from) * easeInOut(p);
+        var sh2 = 1 - jump * 0.34;
+        st.shadow.scale.set(sh2, sh2, 1);
+        st.shadow.material.opacity = 0.38 - jump * 0.18;
+      } else if (a.kind === 'celebrate'){
+        st.disc.position.y = BASE_Y + Math.abs(Math.sin(p * Math.PI * 2)) * 0.34 * (1 - p * 0.5);
+      }
+      return true;
+    });
+  }
+  function loop(){
+    if (view !== '3d' || !built){ rafId = 0; return; }
+    rafId = requestAnimationFrame(loop);
+    var now = performance.now();
+    stepAnims(now);
+    var pulse = 0.5 + 0.5 * Math.sin(now * 0.0042);
+    for (var i = 0; i < 64; i++){
+      var h = hints[i];
+      if (!h.group.visible) continue;
+      var s = (i === hoverIdx) ? 1.16 : 1 + pulse * 0.07;
+      h.ring.scale.set(s, s, 1);
+      h.ring.material.opacity = (i === hoverIdx) ? 1 : 0.72 + pulse * 0.28;
+      h.spr.position.y = 0.52 + Math.sin(now * 0.0042 + i) * 0.03;
+    }
+    if (lastRing.visible){
+      var ls = 1 + pulse * 0.05;
+      lastRing.scale.set(ls, ls, 1);
+    }
+    renderer.render(scene, camera);
+  }
+  function startLoop(){ if (!rafId && built && view === '3d') rafId = requestAnimationFrame(loop); }
+  function stopLoop(){ if (rafId) cancelAnimationFrame(rafId); rafId = 0; }
+
+  function resize(){
+    if (!built) return;
+    var w = box.clientWidth, h = box.clientHeight;
+    if (!w || !h) return;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', function(){ setTimeout(resize, 60); });
+  if (window.ResizeObserver) new ResizeObserver(resize).observe(box);
+
+  /* ---------- 入力: レイキャスト→盤面平面→最寄りマス ---------- */
+  function pickCell(ev){
+    var rect = renderer.domElement.getBoundingClientRect();
+    var nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    var ny = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera({x: nx, y: ny}, camera);
+    var plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -FELT_TOP);
+    var pt = new THREE.Vector3();
+    if (!raycaster.ray.intersectPlane(plane, pt)) return null;
+    var c = Math.floor(pt.x + 4), r = Math.floor(pt.z + 4);
+    if (r < 0 || r > 7 || c < 0 || c > 7) return null;
+    return {r: r, c: c};
+  }
+  function project(r, c){
+    var rect = renderer.domElement.getBoundingClientRect();
+    var v = new THREE.Vector3(cellX(c), FELT_TOP, cellZ(r)).project(camera);
+    return {x: rect.left + (v.x + 1) / 2 * rect.width,
+            y: rect.top + (1 - v.y) / 2 * rect.height};
+  }
+  function onPointerDown(ev){
+    if (!built || view !== '3d') return;
+    ev.preventDefault();
+    var cell = pickCell(ev);
+    if (!cell) return;
+    /* 判定補助: 打てないマスを掠めた時は、画面上で34px以内の
+       最寄りの合法手へ吸着させる（実効タップ判定44px以上相当） */
+    var legal = (!gameOver && !thinking && !passing && isLocalTurn())
+      ? legalMoves(board, turn) : [];
+    var direct = legal.some(function(m){ return m.r === cell.r && m.c === cell.c; });
+    if (!direct && legal.length && board[cell.r][cell.c] === 0){
+      var best = null, bestD = 34;
+      legal.forEach(function(m){
+        var p = project(m.r, m.c);
+        var d = Math.hypot(p.x - ev.clientX, p.y - ev.clientY);
+        if (d < bestD){ bestD = d; best = m; }
+      });
+      if (best){ onCellClick(best.r, best.c); return; }
+    }
+    onCellClick(cell.r, cell.c);
+  }
+  function onPointerMove(ev){
+    if (!built || view !== '3d' || ev.pointerType !== 'mouse') return;
+    var cell = pickCell(ev);
+    hoverIdx = (cell && hints[cell.r * 8 + cell.c].group.visible)
+      ? cell.r * 8 + cell.c : -1;
+    renderer.domElement.style.cursor = hoverIdx >= 0 ? 'pointer' : '';
+  }
+
+  /* ---------- 2D/3D切替（対局状態は保持） ---------- */
+  function setView(v){
+    view = v;
+    try{ localStorage.setItem(VIEW_KEY, v); }catch(e){}
+    wrap.classList.toggle('view3d', v === '3d');
+    btn.textContent = v === '3d' ? '2Dにする' : '3Dにする';
+    if (v === '3d'){
+      ensureThree();
+      if (built){ resize(); sync3D(true); startLoop(); }
+    } else {
+      stopLoop();
+      if (built) prevBoard = copyBoard(board);
+    }
+  }
+  btn.addEventListener('click', function(){
+    if (window.playClick) playClick();
+    setView(view === '3d' ? '2d' : '3d');
+  });
+
+  /* 既存 render() をラップして差分同期（内部呼び出しも経由する） */
+  var origRender = render;
+  window.render = function(){ origRender(); sync3D(false); };
+
+  /* QA用フック */
+  window.__pw3d = {
+    view: function(){ return view; },
+    ready: function(){ return built; },
+    info: function(){ return renderer ? renderer.info.render : null; },
+    project: function(r, c){ return built ? project(r, c) : null; }
+  };
+
+  setView(view);
+})();
 </script>
 <script>window.PW_GAME='reversi';window.PW_JOIN_CFG={openers:[{click:'#modeOnline'}]};</script>
 <script src="friends.js"></script>

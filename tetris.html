@@ -9,6 +9,7 @@
 <script src="arcade_live.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
   /* ===== デザイントークン（深夜のアーケード筐体） =====
      Design Read: 暗いホールで発光ブロックの盤面が主役。HUDは筐体の計器盤、
@@ -271,11 +272,19 @@ html,body{overscroll-behavior:none;}
   .tbtn.hold,.tbtn.drop{height:44px}
 }
 </style>
+<style>
+/* ===== 3D描画層（Three.js）: 2D盤面と同位置・同サイズに重ねる ===== */
+#tt3dCanvas{position:absolute;z-index:2;display:none;border-radius:6px;pointer-events:none;background:radial-gradient(120% 90% at 50% 0%,#141b42 0%,#0a0c1d 62%)}
+#tt3dFx{position:absolute;z-index:3;display:none;pointer-events:none}
+#viewBtn{min-height:44px;min-width:58px;font-weight:900;letter-spacing:.06em}
+#viewBtn .vdim{opacity:.38;font-weight:700}
+</style>
 <style>#hostBtn,#joinBtn,#joinCode,#onlineCodeWrap,#bbCodeWrap,#codeWrap,#roomCodeWrap,#copyCodeBtn{display:none!important}</style></head>
 <body>
 <header>
   <div class="logo">TETRIS</div>
   <div class="hbtns">
+    <button class="hbtn" id="viewBtn" type="button" aria-label="3Dと2Dの表示を切り替え" title="3D / 2D 表示切替">3D</button>
     <button class="hbtn" id="soundBtn">♪<span class="hlab"> サウンド</span></button>
     <button class="hbtn" id="pauseBtn">❚❚<span class="hlab"> 一時停止</span></button>
   </div>
@@ -1773,6 +1782,579 @@ window.addEventListener('resize', () => { if(ttPixi) ttPixi.syncAll(); });
 grid = emptyGrid(); queue = []; refill();
 fitBoard();
 requestAnimationFrame(loop);
+</script>
+<script>
+/* ══════════════ 3D描画層（Three.js r128） ══════════════
+   ルール・セーブ・マルチ・入力には一切触れず、既存の状態変数
+   （grid / cur / clearAnim / particles 等）を読んで立体描画するだけ。
+   2Dモードでは従来の Canvas2D / PixiJS 描画がそのまま生きる。
+   技法の参考: PBR風ブロック・ゴースト・消去パーティクル・emissive
+   （abhirupvg/tetris）、半透明ガラスの井戸（threejsdemos tetris）。
+   コードは流用せず自前実装。 */
+(function(){
+  'use strict';
+  var LS_KEY = 'pw_view_tetris';
+  var mode = '3d';
+  try{ mode = localStorage.getItem(LS_KEY) === '2d' ? '2d' : '3d'; }catch(e){}
+  var ready = false, loading = false;
+  var boardEl = document.getElementById('board');
+  var wrapEl = document.getElementById('boardWrap');
+  var btn = document.getElementById('viewBtn');
+  var cv3 = document.createElement('canvas');
+  cv3.id = 'tt3dCanvas';
+  wrapEl.appendChild(cv3);
+  var fxCv = document.createElement('canvas');
+  fxCv.id = 'tt3dFx';
+  wrapEl.appendChild(fxCv);
+  var fxCtx = fxCv.getContext('2d');
+
+  var THREE = null, renderer = null, scene = null, camera = null;
+  var settledMesh = null, insetMesh = null, curMesh = null, curInsetMesh = null;
+  var ghostMesh = null, trailMesh = null, frameMat = null, dustPts = null;
+  var ghostEdges = [], blobShadows = [], contactShadows = [];
+  var dummy = null, tmpColor = null, tmpColor2 = null;
+  var colorCache = {};
+  var viewW = 0, viewH = 0, viewX = -1, viewY = -1;
+  var ownParticles = [];
+  var prevClear = null, prevLand = null, shakeAmp = 0, lastTs = 0;
+  var PMAX = 700, pPos = null, pCol = null, pGeo = null;
+
+  function colOf(type){
+    if(!colorCache[type]) colorCache[type] = new THREE.Color(COLORS[type] || '#888888').convertSRGBToLinear();
+    return colorCache[type];
+  }
+  function cellX(c){ return c - (COLS - 1) / 2; }
+  function cellY(r){ return (ROWS - 1) / 2 - r; }
+
+  function tt3UpdateBtn(){
+    if(!btn) return;
+    btn.innerHTML = mode === '3d' ? '3D<span class="vdim">/2D</span>' : '<span class="vdim">3D/</span>2D';
+    btn.setAttribute('aria-pressed', mode === '3d' ? 'true' : 'false');
+  }
+  var savedPixiBoard = null;
+  function tt3ApplyVisibility(){
+    var active = mode === '3d' && ready;
+    var disp = active ? 'block' : 'none';
+    if(cv3.style.display !== disp) cv3.style.display = disp;
+    if(fxCv.style.display !== disp) fxCv.style.display = disp;
+    /* 2D盤面はレイアウト寸法の基準なので visibility で隠す（同位置・同サイズを維持） */
+    var vis = active ? 'hidden' : '';
+    if(boardEl.style.visibility !== vis) boardEl.style.visibility = vis;
+    var pixiCv = document.getElementById('ttPixiBoard');
+    if(pixiCv){
+      var pd = active ? 'none' : 'block';
+      if(pixiCv.style.display !== pd) pixiCv.style.display = pd;
+    }
+    /* 3D中は隠れたPixi盤面を毎フレーム描画させない（draw() は st.board が
+       無ければ2D描画に落ちる。2Dへ戻す時に復元する。HOLD/NEXT/相手盤は不変） */
+    if(window.ttPixi && ttPixi.st){
+      if(active && ttPixi.st.board){ savedPixiBoard = ttPixi.st.board; ttPixi.st.board = null; }
+      else if(!active && savedPixiBoard && !ttPixi.st.board){ ttPixi.st.board = savedPixiBoard; savedPixiBoard = null; }
+    }
+  }
+  function tt3SetMode(m, save){
+    mode = m === '2d' ? '2d' : '3d';
+    if(save !== false){ try{ localStorage.setItem(LS_KEY, mode); }catch(e){} }
+    tt3UpdateBtn();
+    if(mode === '3d' && !ready) tt3Load();
+    tt3ApplyVisibility();
+    if(mode === '3d' && ready) tt3SyncSize(true);
+  }
+  if(btn) btn.addEventListener('click', function(){
+    tt3SetMode(mode === '3d' ? '2d' : '3d');
+    btn.blur(); /* Space（ハードドロップ）でボタンが再発火しないように */
+  });
+
+  function tt3Load(){
+    if(loading || ready || !window.PWLoadThree) return;
+    loading = true;
+    window.PWLoadThree().then(function(T){
+      loading = false;
+      try{ tt3Init(T); ready = true; }
+      catch(e){ ready = false; tt3SetMode('2d', false); return; }
+      tt3ApplyVisibility();
+      tt3SyncSize(true);
+    }).catch(function(){
+      loading = false;
+      tt3SetMode('2d', false); /* 読込失敗時は2Dのまま（保存値は次回再試行のため残す） */
+    });
+  }
+
+  function tt3RoundedBoxGeo(){
+    var s = 0.42, r = 0.16;
+    var sh = new THREE.Shape();
+    sh.moveTo(-s + r, -s);
+    sh.lineTo(s - r, -s); sh.quadraticCurveTo(s, -s, s, -s + r);
+    sh.lineTo(s, s - r);  sh.quadraticCurveTo(s, s, s - r, s);
+    sh.lineTo(-s + r, s); sh.quadraticCurveTo(-s, s, -s, s - r);
+    sh.lineTo(-s, -s + r); sh.quadraticCurveTo(-s, -s, -s + r, -s);
+    var geo = new THREE.ExtrudeGeometry(sh, {
+      depth: 0.6, bevelEnabled: true, bevelThickness: 0.15,
+      bevelSize: 0.07, bevelSegments: 3, steps: 1, curveSegments: 6
+    });
+    geo.translate(0, 0, -0.3);
+    return geo;
+  }
+  function tt3BackTexture(){
+    var c = document.createElement('canvas'); c.width = 512; c.height = 1024;
+    var g = c.getContext('2d');
+    var grad = g.createLinearGradient(0, 0, 0, 1024);
+    grad.addColorStop(0, '#131a3e'); grad.addColorStop(0.55, '#0b1029'); grad.addColorStop(1, '#070a1c');
+    g.fillStyle = grad; g.fillRect(0, 0, 512, 1024);
+    for(var i = 0; i < COLS; i++){
+      if(i % 2 === 0){ g.fillStyle = 'rgba(120,160,255,0.045)'; g.fillRect(i * 51.2, 0, 51.2, 1024); }
+    }
+    g.strokeStyle = 'rgba(160,190,255,0.13)'; g.lineWidth = 1;
+    for(var x = 1; x < COLS; x++){ g.beginPath(); g.moveTo(x * 51.2 + 0.5, 0); g.lineTo(x * 51.2 + 0.5, 1024); g.stroke(); }
+    for(var y = 1; y < ROWS; y++){ g.beginPath(); g.moveTo(0, y * 51.2 + 0.5); g.lineTo(512, y * 51.2 + 0.5); g.stroke(); }
+    var vg = g.createRadialGradient(256, 430, 120, 256, 512, 760);
+    vg.addColorStop(0, 'rgba(90,140,255,0.10)'); vg.addColorStop(1, 'rgba(0,0,0,0.34)');
+    g.fillStyle = vg; g.fillRect(0, 0, 512, 1024);
+    var tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+  function tt3ShineTexture(){
+    var c = document.createElement('canvas'); c.width = 256; c.height = 512;
+    var g = c.getContext('2d');
+    var grad = g.createLinearGradient(0, 0, 256, 512);
+    grad.addColorStop(0, 'rgba(255,255,255,0.10)');
+    grad.addColorStop(0.28, 'rgba(255,255,255,0.015)');
+    grad.addColorStop(0.55, 'rgba(255,255,255,0)');
+    grad.addColorStop(1, 'rgba(140,200,255,0.05)');
+    g.fillStyle = grad; g.fillRect(0, 0, 256, 512);
+    return new THREE.CanvasTexture(c);
+  }
+
+  function tt3Init(T){
+    THREE = T;
+    renderer = new THREE.WebGLRenderer({ canvas: cv3, antialias: true, alpha: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.NoToneMapping; /* ゲームらしい発色を優先（ACESは彩度が落ちる） */
+    scene = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(42, 0.5, 0.1, 100);
+    camera.position.set(0, 2.4, 30);
+    dummy = new THREE.Object3D();
+    tmpColor = new THREE.Color(); tmpColor2 = new THREE.Color();
+
+    /* ライティング: 環境光＋主光源＋左右ネオンの色光＋上部リム */
+    scene.add(new THREE.HemisphereLight(0xbdd4ff, 0x1a1030, 0.5));
+    var key = new THREE.DirectionalLight(0xffffff, 0.8);
+    key.position.set(6, 12, 14); scene.add(key);
+    var fill = new THREE.DirectionalLight(0x9fd8ff, 0.22);
+    fill.position.set(-8, 2, 10); scene.add(fill);
+    var neonL = new THREE.PointLight(0x22d3ee, 0.5, 34); neonL.position.set(-9, 3, 7); scene.add(neonL);
+    var neonR = new THREE.PointLight(0xfb4d6d, 0.38, 34); neonR.position.set(9, -3, 7); scene.add(neonR);
+    var topLight = new THREE.PointLight(0xcfe9ff, 0.42, 26); topLight.position.set(0, 12.5, 5); scene.add(topLight);
+
+    /* 井戸: 背面板（グリッド焼き込み） */
+    var back = new THREE.Mesh(
+      new THREE.PlaneGeometry(10.7, 20.7),
+      new THREE.MeshStandardMaterial({ map: tt3BackTexture(), roughness: 0.92, metalness: 0.05 })
+    );
+    back.position.set(0, 0, -0.68); scene.add(back);
+
+    /* 井戸: 半透明ガラスの側壁＋前面の光沢 */
+    var glassMat = new THREE.MeshStandardMaterial({
+      color: 0x7fd8ff, transparent: true, opacity: 0.13, roughness: 0.08,
+      metalness: 0.1, side: THREE.DoubleSide, depthWrite: false
+    });
+    [-1, 1].forEach(function(side){
+      var wall = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 20.7), glassMat);
+      wall.rotation.y = Math.PI / 2;
+      wall.position.set(side * 5.34, 0, 0.18);
+      scene.add(wall);
+    });
+    var shine = new THREE.Mesh(
+      new THREE.PlaneGeometry(10.7, 20.7),
+      new THREE.MeshBasicMaterial({ map: tt3ShineTexture(), transparent: true, depthWrite: false })
+    );
+    shine.position.set(0, 0, 1.06); scene.add(shine);
+
+    /* 井戸: フレーム（発光ポスト＋上下バー） */
+    frameMat = new THREE.MeshStandardMaterial({
+      color: 0x0d2b3a, roughness: 0.35, metalness: 0.4,
+      emissive: 0x18b7d8, emissiveIntensity: 0.85
+    });
+    var postGeo = new THREE.BoxGeometry(0.17, 20.95, 0.17);
+    [-5.34, 5.34].forEach(function(x){
+      [1.02, -0.66].forEach(function(z){
+        var post = new THREE.Mesh(postGeo, frameMat);
+        post.position.set(x, 0, z); scene.add(post);
+      });
+    });
+    var barGeo = new THREE.BoxGeometry(10.85, 0.17, 0.17);
+    [-10.44, 10.44].forEach(function(y){
+      var bar = new THREE.Mesh(barGeo, frameMat);
+      bar.position.set(0, y, 1.02); scene.add(bar);
+    });
+    /* 上部の照明バー */
+    var lamp = new THREE.Mesh(
+      new THREE.BoxGeometry(9.6, 0.1, 0.1),
+      new THREE.MeshBasicMaterial({ color: 0xdff4ff })
+    );
+    lamp.position.set(0, 10.28, 0.35); scene.add(lamp);
+
+    /* 床＋7色マーキー・ストリップ（筐体の署名要素） */
+    var floor = new THREE.Mesh(
+      new THREE.BoxGeometry(11.0, 0.5, 2.3),
+      new THREE.MeshStandardMaterial({ color: 0x111736, roughness: 0.28, metalness: 0.55 })
+    );
+    floor.position.set(0, -10.62, 0.18); scene.add(floor);
+    var stripTypes = ['I', 'O', 'T', 'S', 'Z', 'J', 'L'];
+    stripTypes.forEach(function(t, i){
+      var seg = new THREE.Mesh(
+        new THREE.BoxGeometry(1.44, 0.13, 0.06),
+        new THREE.MeshStandardMaterial({ color: 0x111111, emissive: new THREE.Color(COLORS[t]).convertSRGBToLinear(), emissiveIntensity: 1.1, roughness: 0.4 })
+      );
+      seg.position.set(-4.5 + i * 1.5, -10.52, 1.36); scene.add(seg);
+    });
+
+    /* ブロック本体（角丸ベベル形状を InstancedMesh で一括描画） */
+    var blockGeo = tt3RoundedBoxGeo();
+    var blockMat = new THREE.MeshStandardMaterial({
+      roughness: 0.3, metalness: 0.1, emissive: 0x0b0b1c, emissiveIntensity: 1
+    });
+    var insetMat = new THREE.MeshStandardMaterial({
+      roughness: 0.16, metalness: 0.05, emissive: 0x1c1c30, emissiveIntensity: 1
+    });
+    function makeInstanced(geo, mat, n){
+      var m = new THREE.InstancedMesh(geo, mat, n);
+      m.frustumCulled = false;
+      /* setColorAt は初回に count 分の色バッファを確保するので、count を
+         0 にする前に全件分呼ぶこと（先に0にすると長さ0のバッファになる） */
+      for(var i = 0; i < n; i++) m.setColorAt(i, tmpColor.setHex(0xffffff));
+      m.count = 0;
+      scene.add(m);
+      return m;
+    }
+    settledMesh = makeInstanced(blockGeo, blockMat, COLS * ROWS);
+    insetMesh = makeInstanced(blockGeo, insetMat, COLS * ROWS);
+    curMesh = makeInstanced(blockGeo, blockMat, 4);
+    curInsetMesh = makeInstanced(blockGeo, insetMat, 4);
+    ghostMesh = makeInstanced(blockGeo, new THREE.MeshStandardMaterial({
+      transparent: true, opacity: 0.16, roughness: 0.2, metalness: 0,
+      emissive: 0x333344, depthWrite: false
+    }), 4);
+    trailMesh = makeInstanced(
+      new THREE.BoxGeometry(0.78, 1, 0.66),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.15, depthWrite: false }), 40);
+
+    /* ゴーストの輪郭 */
+    var edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(0.97, 0.97, 0.92));
+    var edgeMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
+    for(var gi = 0; gi < 4; gi++){
+      var eg = new THREE.LineSegments(edgeGeo, edgeMat);
+      eg.visible = false; scene.add(eg); ghostEdges.push(eg);
+    }
+    ghostEdges.mat = edgeMat;
+
+    /* ブロブ影（床）＋落下中ピースの背面板への落ち影 */
+    var blobGeo = new THREE.CircleGeometry(0.46, 24);
+    var blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.42, depthWrite: false });
+    var contactGeo = new THREE.PlaneGeometry(0.98, 0.98);
+    var contactMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false });
+    for(var bi = 0; bi < 4; bi++){
+      var blob = new THREE.Mesh(blobGeo, blobMat);
+      blob.rotation.x = -Math.PI / 2;
+      blob.scale.set(1.15, 0.62, 1);
+      blob.position.set(0, -10.35, 0.25);
+      blob.visible = false; scene.add(blob); blobShadows.push(blob);
+      var contact = new THREE.Mesh(contactGeo, contactMat);
+      contact.position.set(0, 0, -0.6);
+      contact.visible = false; scene.add(contact); contactShadows.push(contact);
+    }
+
+    /* パーティクル（ライン消去・着地・既存2Dパーティクルの立体表示） */
+    pPos = new Float32Array(PMAX * 3);
+    pCol = new Float32Array(PMAX * 3);
+    pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+    pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+    var pts = new THREE.Points(pGeo, new THREE.PointsMaterial({
+      size: 0.2, vertexColors: true, transparent: true, opacity: 0.95,
+      depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true
+    }));
+    pts.frustumCulled = false;
+    scene.add(pts);
+
+    /* 背景の浮遊ダスト */
+    var dn = 130, dPos = new Float32Array(dn * 3);
+    for(var di = 0; di < dn; di++){
+      dPos[di * 3] = (Math.random() - 0.5) * 15;
+      dPos[di * 3 + 1] = (Math.random() - 0.5) * 23;
+      dPos[di * 3 + 2] = -0.4 + Math.random() * 2.4;
+    }
+    var dGeo = new THREE.BufferGeometry();
+    dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+    dustPts = new THREE.Points(dGeo, new THREE.PointsMaterial({
+      color: 0x7fb8ff, size: 0.07, transparent: true, opacity: 0.5,
+      depthWrite: false, blending: THREE.AdditiveBlending
+    }));
+    dustPts.frustumCulled = false;
+    scene.add(dustPts);
+  }
+
+  function tt3SyncSize(force){
+    if(!ready) return;
+    var w = boardEl.offsetWidth, h = boardEl.offsetHeight;
+    var x = boardEl.offsetLeft, y = boardEl.offsetTop;
+    if(!force && w === viewW && h === viewH && x === viewX && y === viewY) return;
+    viewW = w; viewH = h; viewX = x; viewY = y;
+    [cv3, fxCv].forEach(function(c){
+      c.style.left = x + 'px'; c.style.top = y + 'px';
+      c.style.width = w + 'px'; c.style.height = h + 'px';
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setSize(w, h, false);
+    var pr = Math.min(window.devicePixelRatio || 1, 1.75);
+    fxCv.width = Math.round(w * pr); fxCv.height = Math.round(h * pr);
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', function(){ tt3SyncSize(false); });
+
+  function tt3Burst(cx, cy, cz, hex, n, speed, up){
+    tmpColor.set(hex).convertSRGBToLinear();
+    for(var i = 0; i < n; i++){
+      if(ownParticles.length >= 420) ownParticles.shift();
+      ownParticles.push({
+        x: cx, y: cy, z: cz,
+        vx: (Math.random() - 0.5) * speed * 2,
+        vy: Math.random() * up + up * 0.25,
+        vz: Math.random() * 2.2 + 0.4,
+        t: 0, life: 0.55 + Math.random() * 0.45,
+        r: tmpColor.r, g: tmpColor.g, b: tmpColor.b
+      });
+    }
+  }
+
+  function tt3SetInst(mesh, i, x, y, z, sx, sy, sz, color){
+    dummy.position.set(x, y, z);
+    dummy.scale.set(sx, sy, sz);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+    if(color) mesh.setColorAt(i, color);
+  }
+
+  function tt3Frame(ts){
+    requestAnimationFrame(tt3Frame);
+    var dt = Math.min(0.05, (ts - (lastTs || ts)) / 1000); lastTs = ts;
+    if(mode !== '3d' || !ready) return;
+    tt3ApplyVisibility(); /* Pixi盤面が後から生えても隠し続ける */
+    tt3SyncSize(false);
+    if(viewW < 10 || viewH < 10) return;
+    var now = ts / 1000;
+
+    /* 演出トリガ検出（状態オブジェクトの同一性で拾う。ロジックには触れない） */
+    if(clearAnim && clearAnim !== prevClear){
+      clearAnim.rows.forEach(function(r){
+        for(var c = 0; c < COLS; c++){
+          var v = grid && grid[r] && grid[r][c];
+          tt3Burst(cellX(c), cellY(r), 0.55, COLORS[v] || '#ffffff', 3, 2.6, 3.4);
+        }
+      });
+      if(clearAnim.rows.length === 4) shakeAmp = Math.max(shakeAmp, 0.16);
+    }
+    prevClear = clearAnim;
+    if(landFlash && landFlash !== prevLand){
+      landFlash.cells.forEach(function(cell){
+        tt3Burst(cellX(cell.x), cellY(cell.y) - 0.45, 0.6, '#cbd5eb', 2, 1.9, 0.9);
+      });
+      shakeAmp = Math.max(shakeAmp, 0.07);
+    }
+    prevLand = landFlash;
+
+    /* 固定ブロック */
+    var sqSet = squashT > 0 ? new Set(lockedCells.map(function(o){ return o.x + ',' + o.y; })) : null;
+    var sqK = squashT > 0 ? squashT / SQUASH_DUR : 0;
+    var clearSet = clearAnim ? new Set(clearAnim.rows) : null;
+    var bi = 0, topRow = ROWS;
+    if(grid){
+      for(var r = 0; r < ROWS; r++) for(var c = 0; c < COLS; c++){
+        var v = grid[r][c];
+        if(!v) continue;
+        if(r < topRow) topRow = r;
+        var sx = 1, sy = 1, yOff = 0;
+        if(sqSet && sqSet.has(c + ',' + r)){
+          sx = 1 + 0.14 * sqK; sy = 1 - 0.2 * sqK; yOff = -(1 - sy) / 2;
+        }
+        tmpColor.copy(colOf(v));
+        if(clearSet && clearSet.has(r)){
+          var flash = clearAnim.t < 0 ? 1 : 0.45 + 0.55 * Math.abs(Math.sin(clearAnim.t * 22));
+          tmpColor.lerp(tmpColor2.setHex(0xffffff), flash * 0.85);
+          sx *= 1 + 0.1 * flash; sy *= 1 + 0.1 * flash;
+        }
+        tt3SetInst(settledMesh, bi, cellX(c), cellY(r) + yOff, 0, sx, sy, 1, tmpColor);
+        tmpColor.lerp(tmpColor2.setHex(0xffffff), 0.12);
+        tt3SetInst(insetMesh, bi, cellX(c), cellY(r) + yOff, 0.42, sx * 0.56, sy * 0.56, 0.3, tmpColor);
+        bi++;
+      }
+    }
+    settledMesh.count = bi; insetMesh.count = bi;
+    settledMesh.instanceMatrix.needsUpdate = true;
+    insetMesh.instanceMatrix.needsUpdate = true;
+    if(settledMesh.instanceColor) settledMesh.instanceColor.needsUpdate = true;
+    if(insetMesh.instanceColor) insetMesh.instanceColor.needsUpdate = true;
+
+    /* 危険域: 積み上がるとフレームが赤く脈打つ */
+    var danger = topRow < 5 ? (5 - topRow) / 5 : 0;
+    if(danger > 0){
+      var pulse = 0.65 + 0.35 * Math.sin(now * 7);
+      frameMat.emissive.setHex(0x18b7d8).convertSRGBToLinear().lerp(tmpColor.setHex(0xff2a44).convertSRGBToLinear(), danger * pulse);
+      frameMat.emissiveIntensity = 0.85 + danger * 0.9 * pulse;
+    } else {
+      frameMat.emissive.setHex(0x18b7d8).convertSRGBToLinear();
+      frameMat.emissiveIntensity = 1.15;
+    }
+
+    /* ハードドロップ残像 */
+    var ti = 0;
+    trails.forEach(function(tr){
+      if(ti >= 40) return;
+      var len = Math.abs(tr.y1 - tr.y0) + 1;
+      tt3SetInst(trailMesh, ti++, cellX(tr.x), cellY((tr.y0 + tr.y1) / 2), 0, 1, len, 1, colOf(tr.type));
+    });
+    trailMesh.count = ti;
+    trailMesh.instanceMatrix.needsUpdate = true;
+    if(trailMesh.instanceColor) trailMesh.instanceColor.needsUpdate = true;
+
+    /* 落下中ピース＋ゴースト＋影 */
+    var ci = 0;
+    blobShadows.forEach(function(b){ b.visible = false; });
+    contactShadows.forEach(function(b){ b.visible = false; });
+    ghostEdges.forEach(function(b){ b.visible = false; });
+    if(cur && state !== 'over'){
+      var gy = ghostY();
+      var s = cur.shape;
+      var lockWarn = collides(cur, cur.x, cur.y + 1) && lockTimer > 320;
+      var glow = lockWarn ? 0.72 + 0.28 * Math.sin(now * 25) : 1;
+      ghostEdges.mat.color.copy(colOf(cur.type));
+      var blobCols = {};
+      for(var pr = 0; pr < s.length; pr++) for(var pc = 0; pc < s[pr].length; pc++){
+        if(!s[pr][pc]) continue;
+        var bx = cur.x + pc, by = cur.y + pr;
+        if(gy + pr >= 0 && gy !== cur.y){
+          tt3SetInst(ghostMesh, ci, cellX(bx), cellY(gy + pr), 0, 1, 1, 1, colOf(cur.type));
+          var eg = ghostEdges[ci];
+          if(eg){ eg.visible = true; eg.position.set(cellX(bx), cellY(gy + pr), 0); }
+        } else {
+          tt3SetInst(ghostMesh, ci, 0, -99, 0, 0.001, 0.001, 0.001, colOf(cur.type));
+        }
+        if(by >= 0){
+          tmpColor.copy(colOf(cur.type)).lerp(tmpColor2.setHex(0xffffff), 0.05 * glow);
+          if(lockWarn) tmpColor.multiplyScalar(glow);
+          tt3SetInst(curMesh, ci, cellX(bx), cellY(by), 0.04, 1.015, 1.015, 1.02, tmpColor);
+          tmpColor.lerp(tmpColor2.setHex(0xffffff), 0.14);
+          tt3SetInst(curInsetMesh, ci, cellX(bx), cellY(by), 0.46, 0.57, 0.57, 0.3, tmpColor);
+          var cs2 = contactShadows[ci];
+          if(cs2){ cs2.visible = true; cs2.position.set(cellX(bx) + 0.16, cellY(by) - 0.16, -0.6); }
+        } else {
+          tt3SetInst(curMesh, ci, cellX(bx), cellY(by), 0.04, 1.015, 1.015, 1.02, colOf(cur.type));
+          tt3SetInst(curInsetMesh, ci, cellX(bx), cellY(by), 0.46, 0.57, 0.57, 0.3, colOf(cur.type));
+        }
+        if(!blobCols[bx]){
+          blobCols[bx] = true;
+          var blob = blobShadows[Object.keys(blobCols).length - 1];
+          if(blob){ blob.visible = true; blob.position.x = cellX(bx); }
+        }
+        ci++;
+      }
+    }
+    curMesh.count = ci; curInsetMesh.count = ci; ghostMesh.count = ci;
+    [curMesh, curInsetMesh, ghostMesh].forEach(function(m){
+      m.instanceMatrix.needsUpdate = true;
+      if(m.instanceColor) m.instanceColor.needsUpdate = true;
+    });
+
+    /* パーティクル: 自前バースト＋既存2Dパーティクルを立体座標へ写像 */
+    ownParticles = ownParticles.filter(function(p){
+      p.t += dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      p.vy -= 9.5 * dt; p.vz -= 1.6 * dt;
+      return p.t < p.life;
+    });
+    var pi = 0;
+    ownParticles.forEach(function(p){
+      if(pi >= PMAX) return;
+      var fade = Math.max(0, 1 - p.t / p.life);
+      pPos[pi * 3] = p.x; pPos[pi * 3 + 1] = p.y; pPos[pi * 3 + 2] = p.z;
+      pCol[pi * 3] = p.r * fade; pCol[pi * 3 + 1] = p.g * fade; pCol[pi * 3 + 2] = p.b * fade;
+      pi++;
+    });
+    particles.forEach(function(p){
+      if(pi >= PMAX) return;
+      try{ tmpColor.set(p.col).convertSRGBToLinear(); }catch(e){ tmpColor.setHex(0xffffff); }
+      var fade = Math.max(0, 1 - p.t / p.life);
+      pPos[pi * 3] = p.x / CELL - COLS / 2;
+      pPos[pi * 3 + 1] = ROWS / 2 - p.y / CELL;
+      pPos[pi * 3 + 2] = 0.85;
+      pCol[pi * 3] = tmpColor.r * fade; pCol[pi * 3 + 1] = tmpColor.g * fade; pCol[pi * 3 + 2] = tmpColor.b * fade;
+      pi++;
+    });
+    pGeo.setDrawRange(0, pi);
+    pGeo.attributes.position.needsUpdate = true;
+    pGeo.attributes.color.needsUpdate = true;
+    dustPts.position.y = Math.sin(now * 0.22) * 0.35;
+    dustPts.rotation.z = Math.sin(now * 0.05) * 0.01;
+
+    /* カメラ: 緩やかな揺れ＋着地/消去のシェイク（盤面の読み取りを邪魔しない範囲） */
+    shakeAmp *= Math.pow(0.0015, dt);
+    if(shakeAmp < 0.001) shakeAmp = 0;
+    var shX = (Math.random() - 0.5) * shakeAmp, shY = (Math.random() - 0.5) * shakeAmp;
+    camera.position.set(Math.sin(now * 0.3) * 0.28 + shX, 2.4 + Math.sin(now * 0.23) * 0.16 + shY, 30);
+    camera.lookAt(0, -0.25, 0);
+    renderer.render(scene, camera);
+    tt3DrawFx();
+  }
+
+  /* スコアポップ／吸い込み粒は3Dの上の2Dオーバーレイで従来どおり描く */
+  function tt3DrawFx(){
+    var w = fxCv.width, h = fxCv.height;
+    if(!w || !h) return;
+    fxCtx.setTransform(1, 0, 0, 1, 0, 0);
+    fxCtx.clearRect(0, 0, w, h);
+    var k = w / (COLS * CELL);
+    fxCtx.setTransform(k, 0, 0, k, 0, 0);
+    flies.forEach(function(f){
+      if(f.t < 0) return;
+      var t = Math.min(1, f.t / f.dur), e = t * t * (3 - 2 * t);
+      var cx = (f.x0 + f.x1) / 2, cy = Math.min(f.y0, f.y1) - 60;
+      var x = (1 - e) * (1 - e) * f.x0 + 2 * (1 - e) * e * cx + e * e * f.x1;
+      var y = (1 - e) * (1 - e) * f.y0 + 2 * (1 - e) * e * cy + e * e * f.y1;
+      fxCtx.save();
+      fxCtx.globalAlpha = 0.95; fxCtx.fillStyle = f.col;
+      fxCtx.shadowColor = f.col; fxCtx.shadowBlur = 6;
+      fxCtx.beginPath(); fxCtx.arc(x, y, 3.4 - 1.4 * t, 0, Math.PI * 2); fxCtx.fill();
+      fxCtx.restore();
+    });
+    pops.forEach(function(p){
+      var t = p.t / p.life;
+      var scale = p.t < 0.14 ? 0.6 + (p.t / 0.14) * 0.55 : 1.15 - 0.15 * Math.min(1, (p.t - 0.14) / 0.2);
+      fxCtx.save();
+      fxCtx.globalAlpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+      fxCtx.translate(p.x, p.y - 26 * t);
+      fxCtx.scale(scale, scale);
+      fxCtx.font = '900 ' + p.size + 'px "Hiragino Kaku Gothic ProN",sans-serif';
+      fxCtx.textAlign = 'center'; fxCtx.textBaseline = 'middle';
+      fxCtx.lineWidth = 4; fxCtx.strokeStyle = 'rgba(5,6,18,.75)';
+      fxCtx.strokeText(p.text, 0, 0);
+      fxCtx.fillStyle = p.col; fxCtx.fillText(p.text, 0, 0);
+      fxCtx.restore();
+    });
+  }
+
+  tt3UpdateBtn();
+  if(mode === '3d') tt3Load();
+  requestAnimationFrame(tt3Frame);
+  window.__tt3 = {
+    get mode(){ return mode; },
+    get ready(){ return ready; },
+    setMode: tt3SetMode
+  };
+})();
 </script>
 <script>window.PW_GAME='tetris';window.PW_JOIN_CFG={openers:[{click:'#vsBtn'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>
 <script src="friends.js"></script>

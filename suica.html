@@ -9,6 +9,7 @@
 <script src="arcade_live.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
   /* ===== 夏の果物屋: 木箱とみずみずしいフルーツ =====
      トークン: 空=背景 / 紙=パネル面 / 木=ステージ枠 / 墨茶=本文 /
@@ -134,6 +135,12 @@
   /* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける。
      位置・サイズは ScPixi.onResize() が #game に完全一致させる） */
   #pixiCanvas{position:absolute;box-shadow:none;pointer-events:none;display:none;border-radius:10px}
+  /* Three.js 3D描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
+  #threeCanvas{position:absolute;box-shadow:none;pointer-events:none;display:none;border-radius:10px}
+  #viewBtn{position:absolute;right:14px;top:14px;z-index:7;min-width:66px;min-height:44px;padding:8px 13px;
+    border-radius:999px;border:2px solid var(--line);background:rgba(255,253,246,.92);color:var(--txt);
+    font-family:inherit;font-size:14px;font-weight:900;cursor:pointer;box-shadow:0 3px 0 #dcc08a}
+  #viewBtn:active{transform:translateY(2px);box-shadow:0 1px 0 #dcc08a}
   .next-cv-wrap{position:relative;width:74px;height:74px;flex:0 0 74px}
   #nextPixiCanvas{position:absolute;left:0;top:0;width:74px;height:74px;pointer-events:none;display:none}
   /* 大きな画面ではプレイ領域を比例拡大する（論理座標は 440×660 のまま。
@@ -360,6 +367,8 @@ html,body{overscroll-behavior:none;}
     <div class="stage-shell">
       <canvas id="game" width="440" height="660"></canvas>
       <canvas id="pixiCanvas"></canvas>
+      <canvas id="threeCanvas"></canvas>
+      <button id="viewBtn" type="button" aria-label="3Dと2Dの表示切替" title="3D / 2D 切替">🧊 3D</button>
       <div class="race-banner" id="raceBanner"></div>
       <div class="overlay" id="raceResultOverlay">
         <div style="font-size:52px" id="raceResultEmoji">🏆</div>
@@ -510,6 +519,10 @@ const ctx = cv.getContext("2d");
 /* PixiJS 描画ハンドル（読込成功後に代入。それまでは null で Canvas2D 描画） */
 var scPixi = null;
 var scNextPixi = null;
+/* 3D表示（Three.js）ハンドルと表示モード。初期は3D、切替は localStorage に保存 */
+var scThree = null;
+var viewMode = '3d';
+try { if (localStorage.getItem('pw_view_suica') === '2d') viewMode = '2d'; } catch(e) {}
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
 function fitCanvas(){
   /* 表示サイズ（CSS）に応じて解像度を引き上げ、拡大表示でもぼやけないようにする */
@@ -1157,6 +1170,7 @@ function paintCrateBg(g){
   }
 }
 function draw(){
+  if (viewMode === '3d' && scThree){ scThree.draw(); return; }
   if (scPixi){ scPixi.draw(); return; }
   ctx.save();
   ctx.clearRect(0,0,W,H);
@@ -1540,7 +1554,7 @@ ScNextPixi.prototype.drawNext = function(){
       if (!st) return;
       scPixi = new ScPixi(st, pcv);
       scPixi.onResize();
-      pcv.style.display = 'block';
+      pcv.style.display = (viewMode === '3d' && scThree) ? 'none' : 'block';
     }catch(e){ scPixi = null; }
     try{
       /* NEXT は透過背景が必須。createStage は backgroundAlpha を渡せないため、
@@ -2204,6 +2218,521 @@ $("rematchBtn").addEventListener("click", ()=>{
 });
 
 refreshHUD();
+</script>
+<script>
+/* =========================================================
+   Three.js 3D描画層（ガラス水槽＋球体フルーツ）
+   物理・ルール・セーブ・マルチ・入力は従来の2D平面のままで、
+   既存状態（fruits / particles / popups 等）を毎フレーム読んで
+   3D描画するだけ。入力は pointer-events:none の下の #game が受ける。
+   論理座標→ワールド: X=(x-220)*0.01, Y=(644-y)*0.01（床面 y=0）, Z=0 平面
+   ========================================================= */
+(function(){
+"use strict";
+var btn = document.getElementById('viewBtn');
+var tcv = document.getElementById('threeCanvas');
+var pcv = document.getElementById('pixiCanvas');
+var loading = false;
+
+function syncBtn(){ btn.textContent = viewMode === '3d' ? '🧊 3D' : '🖼️ 2D'; }
+function applyVisibility(){
+  var show3d = viewMode === '3d' && !!scThree;
+  tcv.style.display = show3d ? 'block' : 'none';
+  if (scPixi) pcv.style.display = show3d ? 'none' : 'block';
+  syncBtn();
+}
+function ensureThree(){
+  if (scThree || loading || !window.PWLoadThree) return;
+  loading = true;
+  window.PWLoadThree().then(function(THREE){
+    loading = false;
+    try { scThree = buildScene(THREE); }
+    catch(e){ scThree = null; }
+    if (!scThree && viewMode === '3d') viewMode = '2d'; /* 読込失敗時は2Dへフォールバック */
+    applyVisibility();
+  }).catch(function(){
+    loading = false;
+    if (viewMode === '3d') viewMode = '2d';
+    applyVisibility();
+  });
+}
+function setView(mode){
+  viewMode = mode;
+  try { localStorage.setItem('pw_view_suica', mode); } catch(e) {}
+  if (mode === '3d') ensureThree();
+  applyVisibility();
+}
+btn.addEventListener('click', function(){ setView(viewMode === '3d' ? '2d' : '3d'); });
+window.__pwSuicaView = function(){ return viewMode; };
+window.__pwSuicaSetView = setView;
+syncBtn();
+if (viewMode === '3d') ensureThree();
+
+/* ---------- フルーツ球体テクスチャ（equirectangular 512×256） ----------
+   顔は +Z（カメラ側）= u 0.25 に描く。模様は横方向に周期的に繰り返す */
+function fruitTexCanvas(tier){
+  var f = FRUITS[tier];
+  var c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  var g = c.getContext('2d');
+  var grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, f.c1); grad.addColorStop(0.45, f.c2); grad.addColorStop(1, f.dark);
+  g.fillStyle = grad; g.fillRect(0, 0, 512, 256);
+  var i, j, x, y;
+  if (tier === 10){ /* すいか: 縦ストライプ */
+    g.strokeStyle = 'rgba(8,80,30,.55)'; g.lineWidth = 17; g.lineCap = 'round';
+    for (i = 0; i < 8; i++){ x = i * 64 + 32;
+      g.beginPath(); g.moveTo(x, -6);
+      g.bezierCurveTo(x + 13, 70, x - 13, 186, x, 262); g.stroke(); }
+  } else if (tier === 9){ /* メロン: 網目 */
+    g.strokeStyle = 'rgba(255,255,240,.55)'; g.lineWidth = 3;
+    for (i = -8; i < 16; i++){
+      g.beginPath(); g.moveTo(i * 42, -4); g.lineTo(i * 42 + 90, 260); g.stroke();
+      g.beginPath(); g.moveTo(i * 42 + 90, -4); g.lineTo(i * 42, 260); g.stroke(); }
+  } else if (tier === 8){ /* パイナップル: ダイヤ格子 */
+    g.strokeStyle = 'rgba(160,95,5,.55)'; g.lineWidth = 5;
+    for (i = -6; i < 14; i++){
+      g.beginPath(); g.moveTo(i * 52, -4); g.lineTo(i * 52 + 130, 260); g.stroke();
+      g.beginPath(); g.moveTo(i * 52 + 130, -4); g.lineTo(i * 52, 260); g.stroke(); }
+    g.fillStyle = 'rgba(120,70,5,.5)';
+    for (i = 0; i < 10; i++) for (j = 0; j < 5; j++){
+      g.beginPath(); g.arc(i * 52 + (j % 2) * 26, 28 + j * 52, 4, 0, 7); g.fill(); }
+  } else if (tier === 2){ /* ぶどう: 粒感 */
+    for (j = 0; j < 4; j++) for (i = 0; i < 8; i++){
+      x = i * 64 + (j % 2) * 32; y = 36 + j * 62;
+      var rg = g.createRadialGradient(x - 9, y - 11, 3, x, y, 34);
+      rg.addColorStop(0, 'rgba(255,255,255,.38)'); rg.addColorStop(0.6, 'rgba(255,255,255,.08)');
+      rg.addColorStop(1, 'rgba(40,10,80,.20)');
+      g.fillStyle = rg; g.beginPath(); g.arc(x, y, 33, 0, 7); g.fill();
+      g.beginPath(); g.arc(x + 512, y, 33, 0, 7); g.fill();
+      g.beginPath(); g.arc(x - 512, y, 33, 0, 7); g.fill(); }
+  } else if (tier === 1){ /* いちご: 種 */
+    g.fillStyle = 'rgba(255,240,200,.9)';
+    for (j = 0; j < 6; j++) for (i = 0; i < 12; i++){
+      x = i * 43 + (j % 2) * 21 + 10; y = 26 + j * 42;
+      g.beginPath(); g.ellipse(x, y, 3.4, 5.6, 0, 0, 7); g.fill(); }
+  } else if (tier === 6){ /* なし: 斑点 */
+    g.fillStyle = 'rgba(150,120,40,.4)';
+    for (i = 0; i < 130; i++){
+      x = (i * 137.5) % 512; y = 14 + (i * 61.7) % 228;
+      g.beginPath(); g.arc(x, y, 2.4, 0, 7); g.fill(); }
+  } else if (tier === 7){ /* もも: 縦の溝（背面 u=0.75 と側面） */
+    g.strokeStyle = 'rgba(214,87,127,.5)'; g.lineWidth = 7; g.lineCap = 'round';
+    [384, 0, 256].forEach(function(gx){
+      g.beginPath(); g.moveTo(gx, 8);
+      g.bezierCurveTo(gx + 16, 80, gx + 16, 176, gx, 248); g.stroke(); });
+  } else { /* その他: 淡い斑点で質感 */
+    g.fillStyle = 'rgba(255,255,255,.10)';
+    for (i = 0; i < 70; i++){
+      x = (i * 149.3) % 512; y = 16 + (i * 83.1) % 224;
+      g.beginPath(); g.arc(x, y, 3.2, 0, 7); g.fill(); }
+  }
+  /* へたの窪み（上極） */
+  var top = g.createLinearGradient(0, 0, 0, 30);
+  top.addColorStop(0, 'rgba(60,35,10,.45)'); top.addColorStop(1, 'rgba(60,35,10,0)');
+  g.fillStyle = top; g.fillRect(0, 0, 512, 30);
+  /* 顔（+Z = x 128, 赤道 y 128） */
+  g.fillStyle = 'rgba(255,120,140,.55)';
+  [-1, 1].forEach(function(s){
+    g.beginPath(); g.ellipse(128 + s * 46, 140, 13, 7.5, 0, 0, 7); g.fill(); });
+  g.fillStyle = '#40260f';
+  [-1, 1].forEach(function(s){
+    g.beginPath(); g.arc(128 + s * 28, 121, 6.4, 0, 7); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.92)';
+    g.beginPath(); g.arc(128 + s * 28 - 2, 118.6, 2.4, 0, 7); g.fill();
+    g.fillStyle = '#40260f'; });
+  g.strokeStyle = '#40260f'; g.lineWidth = 3.6; g.lineCap = 'round';
+  g.beginPath(); g.arc(128, tier >= 8 ? 132 : 130, tier >= 8 ? 13 : 10.5, Math.PI * 0.15, Math.PI * 0.85); g.stroke();
+  return c;
+}
+function buildScene(THREE){
+  var renderer = new THREE.WebGLRenderer({ canvas: tcv, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.shadowMap.enabled = false;
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xa8dff2);
+  scene.fog = new THREE.Fog(0xa8dff2, 18, 34);
+  var camera = new THREE.PerspectiveCamera(38, W / H, 0.1, 60);
+  var CAM = { x: 0, y: 4.45, z: 11.6, lx: 0, ly: 2.9, lz: 0 };
+
+  scene.add(new THREE.HemisphereLight(0xeaf7ff, 0x9a7a4a, 0.75));
+  var sun = new THREE.DirectionalLight(0xffffff, 0.95);
+  sun.position.set(5, 10, 7); scene.add(sun);
+
+  function X(lx){ return (lx - 220) * 0.01; }
+  function Y(ly){ return (644 - ly) * 0.01; }
+
+  /* 背景（空・雲・丘） */
+  (function(){
+    var c = document.createElement('canvas'); c.width = 1024; c.height = 640;
+    var g = c.getContext('2d');
+    var gr = g.createLinearGradient(0, 0, 0, 640);
+    gr.addColorStop(0, '#6ec6ee'); gr.addColorStop(0.55, '#cdeffd'); gr.addColorStop(1, '#fff3d6');
+    g.fillStyle = gr; g.fillRect(0, 0, 1024, 640);
+    var sg = g.createRadialGradient(880, 90, 8, 880, 90, 190);
+    sg.addColorStop(0, 'rgba(255,224,120,.95)'); sg.addColorStop(1, 'rgba(255,224,120,0)');
+    g.fillStyle = sg; g.fillRect(640, 0, 384, 340);
+    g.fillStyle = 'rgba(255,255,255,.85)';
+    [[150,110,64],[230,92,46],[760,150,52],[90,240,40],[930,260,44]].forEach(function(cl){
+      g.beginPath();
+      g.ellipse(cl[0], cl[1], cl[2], cl[2] * 0.42, 0, 0, 7);
+      g.ellipse(cl[0] + cl[2] * 0.55, cl[1] + 8, cl[2] * 0.7, cl[2] * 0.36, 0, 0, 7);
+      g.fill(); });
+    g.fillStyle = 'rgba(110,190,105,.75)';
+    g.beginPath(); g.ellipse(120, 560, 420, 190, 0, Math.PI, 7); g.fill();
+    g.fillStyle = 'rgba(80,165,85,.8)';
+    g.beginPath(); g.ellipse(920, 580, 460, 210, 0, Math.PI, 7); g.fill();
+    var tex = new THREE.CanvasTexture(c);
+    var back = new THREE.Mesh(new THREE.PlaneGeometry(30, 18.75),
+      new THREE.MeshBasicMaterial({ map: tex, fog: false }));
+    back.position.set(0, 4.4, -5.2); scene.add(back);
+    var ground = new THREE.Mesh(new THREE.PlaneGeometry(34, 16),
+      new THREE.MeshLambertMaterial({ color: 0x9fd07e }));
+    ground.rotation.x = -Math.PI / 2; ground.position.set(0, -0.34, 1.5); scene.add(ground);
+  })();
+
+  /* ---------- ガラス水槽 ---------- */
+  var TANK = { hw: 2.2, hd: 1.35, top: 6.05 };
+  var woodMat = new THREE.MeshLambertMaterial({ color: 0xa96f35 });
+  var woodDark = new THREE.MeshLambertMaterial({ color: 0x7c4c1e });
+  var glassMat = new THREE.MeshBasicMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.09,
+    depthWrite: false, side: THREE.DoubleSide });
+  var glassSide = glassMat.clone(); glassSide.opacity = 0.16;
+  var glassBack = glassMat.clone(); glassBack.opacity = 0.22; glassBack.color = new THREE.Color(0xe4f5ff);
+  (function buildTank(){
+    var tank = new THREE.Group(); scene.add(tank);
+    function box(w, h, d, mat, x, y, z){
+      var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z); tank.add(m); return m; }
+    /* 台座・床 */
+    box(TANK.hw * 2 + 0.34, 0.34, TANK.hd * 2 + 0.34, woodMat, 0, -0.18, 0);
+    box(TANK.hw * 2 + 0.1, 0.1, TANK.hd * 2 + 0.1, woodDark, 0, -0.36, 0);
+    var floor = new THREE.Mesh(new THREE.PlaneGeometry(TANK.hw * 2, TANK.hd * 2),
+      new THREE.MeshLambertMaterial({ color: 0xffefc9 }));
+    floor.rotation.x = -Math.PI / 2; floor.position.y = 0.005; tank.add(floor);
+    /* ガラス面 */
+    function glass(w, h, mat, x, y, z, ry, order){
+      var m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      m.position.set(x, y, z); m.rotation.y = ry || 0; m.renderOrder = order || 10;
+      tank.add(m); return m; }
+    glass(TANK.hw * 2, TANK.top, glassBack, 0, TANK.top / 2, -TANK.hd, 0, 1);
+    glass(TANK.hd * 2, TANK.top, glassSide, -TANK.hw, TANK.top / 2, 0, Math.PI / 2, 9);
+    glass(TANK.hd * 2, TANK.top, glassSide, TANK.hw, TANK.top / 2, 0, Math.PI / 2, 9);
+    glass(TANK.hw * 2, TANK.top, glassMat, 0, TANK.top / 2, TANK.hd, 0, 12);
+    /* 前面ガラスの斜めハイライト */
+    var streak = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 5.4),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.06, depthWrite: false }));
+    streak.position.set(-1.25, 3.1, TANK.hd + 0.01); streak.rotation.z = 0.32; streak.renderOrder = 13;
+    tank.add(streak);
+    var streak2 = streak.clone(); streak2.scale.set(0.45, 0.8, 1);
+    streak2.position.set(1.55, 3.6, TANK.hd + 0.01); tank.add(streak2);
+    /* 枠（四隅の柱・上下リム） */
+    [-1, 1].forEach(function(sx){ [-1, 1].forEach(function(sz){
+      box(0.1, TANK.top + 0.06, 0.1, woodDark, sx * TANK.hw, TANK.top / 2, sz * TANK.hd); }); });
+    [-1, 1].forEach(function(sz){
+      box(TANK.hw * 2 + 0.12, 0.11, 0.12, woodMat, 0, TANK.top + 0.03, sz * TANK.hd);
+      box(TANK.hw * 2 + 0.12, 0.12, 0.12, woodMat, 0, 0.04, sz * TANK.hd); });
+    [-1, 1].forEach(function(sx){
+      box(0.12, 0.11, TANK.hd * 2 + 0.12, woodMat, sx * TANK.hw, TANK.top + 0.03, 0);
+      box(0.12, 0.12, TANK.hd * 2 + 0.12, woodMat, sx * TANK.hw, 0.04, 0); });
+  })();
+
+  /* 危険ライン＋札＋危険面 */
+  var dangerY = Y(LINE_Y);
+  var dangerFill = new THREE.Mesh(new THREE.PlaneGeometry(4.12, TANK.top - dangerY),
+    new THREE.MeshBasicMaterial({ color: 0xe63b4e, transparent: true, opacity: 0, depthWrite: false }));
+  dangerFill.position.set(0, (TANK.top + dangerY) / 2, TANK.hd - 0.02);
+  dangerFill.renderOrder = 8; scene.add(dangerFill);
+  var dangerLine;
+  (function(){
+    var geo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(X(WALL), dangerY, TANK.hd + 0.02),
+      new THREE.Vector3(X(W - WALL), dangerY, TANK.hd + 0.02)]);
+    dangerLine = new THREE.Line(geo, new THREE.LineDashedMaterial({
+      color: 0xd81f36, dashSize: 0.11, gapSize: 0.075, transparent: true, opacity: 0.85 }));
+    dangerLine.computeLineDistances(); dangerLine.renderOrder = 14; scene.add(dangerLine);
+    var c = document.createElement('canvas'); c.width = 384; c.height = 76;
+    var g = c.getContext('2d');
+    g.fillStyle = 'rgba(216,31,54,.92)';
+    g.beginPath(); g.roundRect ? g.roundRect(3, 3, 378, 70, 34) : g.rect(3, 3, 378, 70); g.fill();
+    g.fillStyle = '#fff'; g.font = '900 40px sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('⚠ こえたらアウト', 192, 40);
+    var sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+    sp.scale.set(1.28, 0.253, 1); sp.position.set(1.32, dangerY + 0.24, TANK.hd + 0.05);
+    sp.renderOrder = 15; scene.add(sp);
+  })();
+
+  /* ---------- フルーツ（球体＋へたパーツ）プール ---------- */
+  var sphereGeo = new THREE.SphereGeometry(1, 28, 20);
+  var tierTex = FRUITS.map(function(_, t){
+    var tex = new THREE.CanvasTexture(fruitTexCanvas(t));
+    tex.anisotropy = 4; return tex; });
+  function makeFruitGroup(){
+    var grp = new THREE.Group();
+    var mat = new THREE.MeshPhongMaterial({ shininess: 40, specular: 0x383838 });
+    var body = new THREE.Mesh(sphereGeo, mat); grp.add(body);
+    var stemMat = new THREE.MeshLambertMaterial({ color: 0x6b4423 });
+    var leafMat = new THREE.MeshLambertMaterial({ color: 0x3fae5a });
+    var parts = {};
+    var stem = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.055, 0.46, 8), stemMat);
+    stem.position.set(0.05, 1.1, 0); stem.rotation.z = -0.22; grp.add(stem); parts.stem = stem;
+    var leaf = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 12), leafMat);
+    leaf.scale.set(0.36, 0.09, 0.17); leaf.position.set(0.3, 1.24, 0); leaf.rotation.z = -0.45;
+    grp.add(leaf); parts.leaf = leaf;
+    var calyx = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.2, 0.2, 10), leafMat);
+    calyx.position.y = 0.92; grp.add(calyx); parts.calyx = calyx;
+    var bump = new THREE.Mesh(sphereGeo, mat);
+    bump.scale.setScalar(0.31); bump.position.y = 0.93; grp.add(bump); parts.bump = bump;
+    var cap = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.28, 0.18, 12),
+      new THREE.MeshLambertMaterial({ color: 0x7a4a21 }));
+    cap.position.y = 0.9; cap.rotation.z = 0.16; grp.add(cap); parts.cap = cap;
+    var crown = new THREE.Group();
+    for (var i = -2; i <= 2; i++){
+      var cone = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.56, 7), leafMat);
+      cone.position.set(i * 0.15, 1.12, 0); cone.rotation.z = -i * 0.34; crown.add(cone); }
+    grp.add(crown); parts.crown = crown;
+    grp.userData = { mat: mat, parts: parts, tier: -1 };
+    scene.add(grp);
+    return grp;
+  }
+  function setTier(grp, tier){
+    var u = grp.userData;
+    if (u.tier === tier) return;
+    u.tier = tier;
+    u.mat.map = tierTex[tier]; u.mat.needsUpdate = true;
+    var p = u.parts;
+    p.stem.visible = [0, 2, 5, 6, 9, 10].indexOf(tier) >= 0;
+    p.leaf.visible = [0, 2, 3, 5, 7].indexOf(tier) >= 0;
+    p.calyx.visible = tier === 1;
+    p.bump.visible = tier === 3;
+    p.cap.visible = tier === 4;
+    p.crown.visible = tier === 8;
+  }
+  var pool = [], shadows = [];
+  var shadowGeo = new THREE.CircleGeometry(1, 28);
+  for (var pi = 0; pi < 72; pi++){
+    var grp0 = makeFruitGroup(); grp0.visible = false; pool.push(grp0);
+    var sh = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({
+      color: 0x5a3410, transparent: true, opacity: 0, depthWrite: false }));
+    sh.rotation.x = -Math.PI / 2; sh.position.y = 0.012; sh.renderOrder = 2;
+    scene.add(sh); shadows.push(sh);
+  }
+  /* 照準フルーツ・ゴースト・ガイド・レール */
+  var aim = makeFruitGroup();
+  var ghost = new THREE.Mesh(sphereGeo, new THREE.MeshPhongMaterial({
+    transparent: true, opacity: 0.18, shininess: 40, depthWrite: false }));
+  ghost.renderOrder = 3; scene.add(ghost);
+  var guideGeo = new THREE.BufferGeometry().setFromPoints(
+    [new THREE.Vector3(), new THREE.Vector3(0, -1, 0)]);
+  var guide = new THREE.Line(guideGeo, new THREE.LineDashedMaterial({
+    color: 0x6e451a, dashSize: 0.07, gapSize: 0.09, transparent: true, opacity: 0.65 }));
+  guide.renderOrder = 4; scene.add(guide);
+  var floorRing = new THREE.Mesh(new THREE.TorusGeometry(1, 0.035, 8, 40),
+    new THREE.MeshBasicMaterial({ color: 0xd81f36, transparent: true, opacity: 0.85 }));
+  floorRing.rotation.x = Math.PI / 2; floorRing.position.y = 0.03; scene.add(floorRing);
+  var rail = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 4.3, 10), woodMat);
+  rail.rotation.z = Math.PI / 2; rail.position.set(0, Y(38), 0); scene.add(rail);
+  var hook = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 6),
+    new THREE.MeshBasicMaterial({ color: 0x6e451a }));
+  scene.add(hook);
+  var knob = new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 12),
+    new THREE.MeshLambertMaterial({ color: 0x2f9e4f }));
+  knob.position.y = Y(38); scene.add(knob);
+  /* 合体パーティクル（既存 particles を Points で描く） */
+  var PMAX = 260;
+  var pPos = new Float32Array(PMAX * 3), pCol = new Float32Array(PMAX * 3);
+  var pGeo = new THREE.BufferGeometry();
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+  pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+  var points = new THREE.Points(pGeo, new THREE.PointsMaterial({
+    size: 0.09, vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false }));
+  points.renderOrder = 6; points.frustumCulled = false; scene.add(points);
+  var colCache = {};
+  function colOf(hex){
+    if (!colCache[hex]) colCache[hex] = new THREE.Color(hex);
+    return colCache[hex];
+  }
+  /* 合体リング */
+  var ringPool = [];
+  for (var ri = 0; ri < 10; ri++){
+    var rm = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 44),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    rm.visible = false; rm.renderOrder = 6; scene.add(rm); ringPool.push(rm);
+  }
+  /* スコア吸い込みの粒 */
+  var flyPool = [];
+  for (var fi2 = 0; fi2 < 24; fi2++){
+    var fm = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95 }));
+    fm.visible = false; fm.renderOrder = 7; scene.add(fm); flyPool.push(fm);
+  }
+  /* スコア／コンボ ポップアップ（スプライト） */
+  var popPool = [];
+  for (var qi = 0; qi < 8; qi++){
+    var pc = document.createElement('canvas'); pc.width = 384; pc.height = 112;
+    var ptex = new THREE.CanvasTexture(pc);
+    var sp2 = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: ptex, transparent: true, depthWrite: false }));
+    sp2.visible = false; sp2.renderOrder = 16; scene.add(sp2);
+    popPool.push({ sp: sp2, canvas: pc, tex: ptex, key: '' });
+  }
+  function drawPopup(slot, p){
+    var key = p.text + '|' + p.color;
+    if (slot.key !== key){
+      slot.key = key;
+      var g = slot.canvas.getContext('2d');
+      g.clearRect(0, 0, 384, 112);
+      g.font = '900 56px "Hiragino Maru Gothic ProN", sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      g.lineWidth = 13; g.strokeStyle = 'rgba(255,248,234,.94)';
+      g.strokeText(p.text, 192, 58);
+      g.fillStyle = p.color; g.fillText(p.text, 192, 58);
+      slot.tex.needsUpdate = true;
+    }
+    var h = Math.max(0.24, p.size * 0.017);
+    slot.sp.scale.set(h * 384 / 112, h, 1);
+    slot.sp.position.set(X(p.x), Y(p.y), TANK.hd + 0.12);
+    slot.sp.material.opacity = Math.min(1, (p.life / p.maxLife) * 1.6);
+    slot.sp.visible = true;
+  }
+
+  var lastW = 0, lastH = 0;
+  function onResize(){
+    var w = cv.clientWidth || W, h = cv.clientHeight || H;
+    tcv.style.left = cv.offsetLeft + 'px';
+    tcv.style.top = cv.offsetTop + 'px';
+    tcv.style.width = w + 'px';
+    tcv.style.height = h + 'px';
+    if (w !== lastW || h !== lastH){
+      lastW = w; lastH = h;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h; camera.updateProjectionMatrix();
+    }
+  }
+
+  function draw(){
+    onResize();
+    var now = performance.now();
+    /* カメラ（シェイクは2D版と同じ減衰） */
+    var sx = 0, sy = 0;
+    if (shake > 0.2){
+      sx = (Math.random() - 0.5) * shake * 0.012;
+      sy = (Math.random() - 0.5) * shake * 0.012;
+      shake *= 0.88;
+    }
+    camera.position.set(CAM.x + sx, CAM.y + sy, CAM.z);
+    camera.lookAt(CAM.lx, CAM.ly, CAM.lz);
+
+    /* 危険表示 */
+    var dangerRatio = Math.min(1, overTimer / OVER_TIME);
+    var blink = dangerRatio > 0 && (now % 400 < 220);
+    dangerFill.material.opacity = dangerRatio > 0 ? 0.05 + dangerRatio * 0.12 : 0;
+    dangerLine.material.opacity = blink ? 1 : 0.55 + dangerRatio * 0.45;
+
+    /* フルーツ本体＋ブロブ影 */
+    var floorY = H - FLOOR_H;
+    for (var i = 0; i < pool.length; i++){
+      var g3 = pool[i], sh3 = shadows[i];
+      if (i >= fruits.length){ g3.visible = false; sh3.visible = false; continue; }
+      var b = fruits[i];
+      setTier(g3, b.tier);
+      var r = b.r * 0.01 * b.scale;
+      var sq = Math.abs(b.sq) > 0.015 ? b.sq : 0;
+      g3.visible = true;
+      g3.position.set(X(b.x), Y(b.y), 0);
+      g3.rotation.set(0, Math.sin(b.seed) * 0.16, -b.angle);
+      g3.scale.set(r * (1 + sq), r * (1 - sq), r * (1 + sq * 0.4));
+      g3.userData.mat.emissive.setScalar(b.flash > 0.02 ? b.flash * 0.5 : 0);
+      var hRatio = Math.max(0, 1 - (floorY - (b.y + b.r)) / 420);
+      sh3.visible = hRatio > 0.02;
+      sh3.position.x = X(b.x); sh3.position.z = 0.08;
+      var sr = b.r * 0.01 * 0.92 * Math.max(0.3, hRatio);
+      sh3.scale.set(sr, sr * 0.62, 1);
+      sh3.material.opacity = 0.3 * hRatio;
+    }
+
+    /* 照準・ガイド・ゴースト・レール */
+    var playing = gameState === 'play';
+    aim.visible = ghost.visible = guide.visible = floorRing.visible = playing;
+    rail.visible = hook.visible = knob.visible = playing;
+    if (playing){
+      var t = FRUITS[curTier];
+      var gx = Math.max(WALL + t.r, Math.min(W - WALL - t.r, dropX));
+      var coolOk = now - lastDrop >= DROP_COOL;
+      var aimY = DROP_Y + Math.sin(now / 300) * 2.5;
+      setTier(aim, curTier);
+      aim.position.set(X(gx), Y(aimY), 0);
+      aim.rotation.set(0, 0, 0);
+      aim.scale.setScalar(t.r * 0.01);
+      aim.traverse(function(o){
+        if (o.material){ o.material.transparent = !coolOk; o.material.opacity = coolOk ? 1 : 0.45; } });
+      ghost.material.color.set(t.c2);
+      ghost.material.opacity = coolOk ? 0.18 : 0.08;
+      ghost.position.set(X(gx), Y(floorY - t.r), 0);
+      ghost.scale.setScalar(t.r * 0.01);
+      var gp = guideGeo.attributes.position;
+      gp.setXYZ(0, X(gx), Y(aimY + t.r + 4), 0.95);
+      gp.setXYZ(1, X(gx), 0.02, 0.95);
+      gp.needsUpdate = true;
+      guide.computeLineDistances();
+      guide.material.opacity = coolOk ? 0.65 : 0.2;
+      floorRing.position.x = X(gx); floorRing.position.z = 0.1;
+      floorRing.scale.set(Math.max(0.12, t.r * 0.0072), Math.max(0.12, t.r * 0.0072) * 0.55, 1);
+      floorRing.material.opacity = coolOk ? 0.85 : 0.3;
+      knob.position.x = X(gx);
+      var hookTop = Y(43), hookBot = Y(aimY - t.r - 2);
+      hook.position.set(X(gx), (hookTop + hookBot) / 2, 0);
+      hook.scale.y = Math.max(0.01, hookTop - hookBot);
+    }
+
+    /* パーティクル */
+    var pn = Math.min(particles.length, PMAX);
+    for (var j = 0; j < pn; j++){
+      var p = particles[j];
+      pPos[j * 3] = X(p.x); pPos[j * 3 + 1] = Y(p.y); pPos[j * 3 + 2] = 0.55;
+      var cc = colOf(p.color), k = Math.max(0, 1 - p.life / p.maxLife);
+      pCol[j * 3] = cc.r * k + (1 - k) * 0.9;
+      pCol[j * 3 + 1] = cc.g * k + (1 - k) * 0.9;
+      pCol[j * 3 + 2] = cc.b * k + (1 - k) * 0.9;
+    }
+    pGeo.setDrawRange(0, pn);
+    pGeo.attributes.position.needsUpdate = true;
+    pGeo.attributes.color.needsUpdate = true;
+    /* リング */
+    for (var r2 = 0; r2 < ringPool.length; r2++){
+      var rm2 = ringPool[r2];
+      if (r2 >= rings.length){ rm2.visible = false; continue; }
+      var rg2 = rings[r2];
+      rm2.visible = true;
+      rm2.position.set(X(rg2.x), Y(rg2.y), 0.7);
+      rm2.scale.setScalar(Math.max(0.01, rg2.r * 0.01));
+      rm2.material.color.set(rg2.color);
+      rm2.material.opacity = Math.max(0, 1 - rg2.life / rg2.maxLife) * 0.75;
+    }
+    /* 吸い込み粒 */
+    for (var f2 = 0; f2 < flyPool.length; f2++){
+      var fm2 = flyPool[f2];
+      if (f2 >= flyers.length){ fm2.visible = false; continue; }
+      var fl = flyers[f2], u = 1 - fl.t;
+      fm2.visible = true;
+      fm2.position.set(
+        X(u * u * fl.sx + 2 * u * fl.t * fl.cx + fl.t * fl.t * fl.tx),
+        Y(u * u * fl.sy + 2 * u * fl.t * fl.cy + fl.t * fl.t * fl.ty), 1.0);
+      fm2.scale.setScalar(0.06 - 0.03 * fl.t);
+      fm2.material.color.set(fl.color);
+    }
+    /* ポップアップ */
+    for (var q = 0; q < popPool.length; q++){
+      if (q >= popups.length){ popPool[q].sp.visible = false; continue; }
+      drawPopup(popPool[q], popups[q]);
+    }
+    renderer.render(scene, camera);
+  }
+  onResize();
+  return { draw: draw, onResize: onResize };
+}
+})();
 </script>
 <script>window.PW_GAME='suica';window.PW_JOIN_CFG={openers:[{click:'#modeOnlineBtn'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>
 <script src="friends.js"></script>

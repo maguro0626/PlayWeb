@@ -2000,5 +2000,680 @@ requestAnimationFrame(loop);
 </script>
 <script>window.PW_GAME='blockblast';window.PW_JOIN_CFG={openers:[{click:'#onlineBtn'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>
 <script src="friends.js"></script>
+<script src="lib/three_loader.js"></script>
+<style>
+  #pw3dCv{position:absolute;left:0;top:0;width:100%;touch-action:none;cursor:grab;border-radius:18px;z-index:2;display:none}
+  #pw3dCv.dragging{cursor:grabbing}
+  #pw3dFx{position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden;border-radius:18px;display:none}
+  .pw3float{position:absolute;transform:translate(-50%,-50%);font-weight:900;white-space:nowrap;text-shadow:0 2px 0 rgba(40,20,0,.55),0 0 12px rgba(245,185,66,.35);display:none}
+  #pw3dBanner{position:absolute;left:50%;top:30%;transform:translate(-50%,-50%);font-size:40px;font-weight:900;white-space:nowrap;background:linear-gradient(180deg,#fff3c4,#f5b942 55%,#e07a3f);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 3px 0 rgba(70,35,0,.55));display:none}
+  #pw3dChip{position:absolute;right:10px;top:10px;background:rgba(43,24,8,.92);border:1px solid rgba(255,214,130,.85);color:#ffe3a1;border-radius:8px;padding:4px 10px;font-size:13px;font-weight:900;display:none}
+  #viewBtn{position:absolute;left:8px;top:8px;z-index:6;min-width:64px;min-height:44px;background:rgba(43,26,12,.88);backdrop-filter:blur(6px)}
+  #viewBtn[aria-pressed="true"]{background:linear-gradient(180deg,rgba(138,90,30,.94),rgba(93,60,16,.94));border-color:rgba(255,214,130,.7)}
+</style>
+<script>
+/* ================================================================
+   3D表示レイヤー（Three.js r128 / PWLoadThree）
+   - ルール・セーブ・マルチ・入力ロジックは既存のまま。ここは既存状態
+     （board / tray / drag 等）を読んで描画し、ドラッグ配置はレイキャストで
+     セルを決めて既存 doPlace() を呼ぶだけ。
+   - 配置バウンド／消去パーティクルは盤面の差分検知で出す（ロジック無改変）。
+   - 技法参考: 光沢ブロック＋消去パーティクル、半透明ガラスの容器表現
+     （いずれも技法のみ・コード流用なし）。
+================================================================ */
+(function(){
+'use strict';
+var PREF_KEY = 'pw_view_blockblast';
+var pref = '3d';
+try{ pref = localStorage.getItem(PREF_KEY) || '3d'; }catch(e){}
+if(pref !== '2d') pref = '3d';
+var active = false, ready = false, loading = false;
+var stage = document.getElementById('stage');
+var cv2d = document.getElementById('cv');
+
+/* 切替ボタン（ヘッダー右のボタン群へ追加） */
+var btn = document.createElement('button');
+btn.className = 'hbtn'; btn.id = 'viewBtn'; btn.type = 'button';
+btn.setAttribute('aria-label', '3D / 2D 表示切替');
+stage.appendChild(btn);
+function syncBtn(){
+  btn.textContent = active ? '🧊 3D' : '▦ 2D';
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  btn.title = active ? 'タップで2D表示' : 'タップで3D表示';
+}
+btn.addEventListener('click', function(){
+  pref = (pref === '3d') ? '2d' : '3d';
+  try{ localStorage.setItem(PREF_KEY, pref); }catch(e){}
+  try{ sfx.click(); }catch(e){}
+  applyView();
+});
+
+/* 3D canvas と DOM エフェクト層（2D盤面と同位置・同サイズに重ねる） */
+var cv3 = document.createElement('canvas');
+cv3.id = 'pw3dCv';
+stage.insertBefore(cv3, stage.firstChild.nextSibling);
+var fxLayer = document.createElement('div');
+fxLayer.id = 'pw3dFx';
+var bannerEl = document.createElement('div'); bannerEl.id = 'pw3dBanner';
+var chipEl = document.createElement('div'); chipEl.id = 'pw3dChip';
+fxLayer.appendChild(bannerEl); fxLayer.appendChild(chipEl);
+var floatEls = [];
+for(var fi = 0; fi < 10; fi++){
+  var fd = document.createElement('div'); fd.className = 'pw3float';
+  fxLayer.appendChild(fd); floatEls.push(fd);
+}
+stage.insertBefore(fxLayer, cv3.nextSibling);
+
+var THREE = null, renderer = null, scene = null, camera = null, raycaster = null;
+var boardGroups = [], ghostGroups = [], hlMeshes = [], dragGroups = [], blobShadow = null;
+var trayRoot = null, trayGroups = [], traySig = '', slotHitMeshes = [];
+var particles = [], partPool = [];
+var matsByColor = {}, greyMatsByColor = {}, ghostMats = {};
+var prevFlat = null, cellAnim = {}, firstSync = true;
+var d3 = null;               /* 3Dドラッグ状態 */
+var heatLight = null;
+var TRAY_Z = 7.05, TRAY_TOP = -0.72, TRAY_S = 0.60;
+var SLOT_X = [-3.15, 0, 3.15];
+
+function applyView(){
+  if(pref === '3d' && ready){
+    active = true;
+    cv3.style.display = 'block'; fxLayer.style.display = 'block';
+    cv2d.style.visibility = 'hidden';
+    resize3();
+  } else {
+    active = false;
+    cv3.style.display = 'none'; fxLayer.style.display = 'none';
+    cv2d.style.visibility = '';
+    if(pref === '3d') loadThree();
+  }
+  syncBtn();
+}
+function loadThree(){
+  if(loading || ready || !window.PWLoadThree) return;
+  loading = true;
+  window.PWLoadThree().then(function(T){
+    THREE = T;
+    try{ initScene(); ready = true; }
+    catch(e){ ready = false; }
+    loading = false;
+    applyView();
+  }).catch(function(){ loading = false; applyView(); });
+}
+
+function grainTexture(){
+  var c = document.createElement('canvas'); c.width = c.height = 128;
+  var g = c.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 128, 128);
+  for(var i = 0; i < 9; i++){
+    var y = 10 + i * 13 + Math.sin(i * 7.3) * 4;
+    g.strokeStyle = 'rgba(90,50,15,' + (0.10 + (i % 3) * 0.05) + ')';
+    g.lineWidth = 1.6 + (i % 2);
+    g.beginPath(); g.moveTo(0, y);
+    g.bezierCurveTo(40, y - 5, 88, y + 5, 128, y - 2); g.stroke();
+  }
+  var hi = g.createLinearGradient(0, 0, 128, 128);
+  hi.addColorStop(0, 'rgba(255,255,255,0.20)'); hi.addColorStop(0.45, 'rgba(255,255,255,0)');
+  hi.addColorStop(1, 'rgba(60,30,5,0.14)');
+  g.fillStyle = hi; g.fillRect(0, 0, 128, 128);
+  var tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
+  return tex;
+}
+function boardTexture(){
+  var S = 1024, c = document.createElement('canvas'); c.width = c.height = S;
+  var g = c.getContext('2d');
+  var bg = g.createLinearGradient(0, 0, S, S);
+  bg.addColorStop(0, '#2a1a0c'); bg.addColorStop(1, '#1a1007');
+  g.fillStyle = bg; g.fillRect(0, 0, S, S);
+  var cellPx = S / 9;
+  for(var y = 0; y < 9; y++) for(var x = 0; x < 9; x++){
+    var parity = (Math.floor(x / 3) + Math.floor(y / 3)) % 2;
+    var px = x * cellPx + 5, py = y * cellPx + 5, ps = cellPx - 10;
+    g.fillStyle = parity ? '#33200f' : '#281809';
+    g.beginPath();
+    if(g.roundRect) g.roundRect(px, py, ps, ps, 14); else g.rect(px, py, ps, ps);
+    g.fill();
+    g.strokeStyle = 'rgba(0,0,0,0.65)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(px + 8, py + 2); g.lineTo(px + ps - 8, py + 2); g.stroke();
+    g.strokeStyle = 'rgba(255,224,170,0.14)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(px + 8, py + ps - 2); g.lineTo(px + ps - 8, py + ps - 2); g.stroke();
+  }
+  /* 3x3 の溝＋真鍮の稜線 */
+  for(var i = 1; i < 3; i++){
+    var p = i * 3 * cellPx;
+    g.strokeStyle = 'rgba(0,0,0,0.85)'; g.lineWidth = 7;
+    g.beginPath(); g.moveTo(p, 4); g.lineTo(p, S - 4); g.stroke();
+    g.beginPath(); g.moveTo(4, p); g.lineTo(S - 4, p); g.stroke();
+    g.strokeStyle = 'rgba(232,196,138,0.38)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(p + 5, 4); g.lineTo(p + 5, S - 4); g.stroke();
+    g.beginPath(); g.moveTo(4, p + 5); g.lineTo(S - 4, p + 5); g.stroke();
+  }
+  var tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
+  tex.anisotropy = 4;
+  return tex;
+}
+function blobTexture(){
+  var c = document.createElement('canvas'); c.width = c.height = 128;
+  var g = c.getContext('2d');
+  var rg = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  rg.addColorStop(0, 'rgba(0,0,0,0.55)'); rg.addColorStop(0.65, 'rgba(0,0,0,0.28)');
+  rg.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = rg; g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+function bgTexture(){
+  var c = document.createElement('canvas'); c.width = 16; c.height = 256;
+  var g = c.getContext('2d');
+  var lg = g.createLinearGradient(0, 0, 0, 256);
+  lg.addColorStop(0, '#2e1d0f'); lg.addColorStop(0.5, '#1d1208'); lg.addColorStop(1, '#120b05');
+  g.fillStyle = lg; g.fillRect(0, 0, 16, 256);
+  var tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
+  return tex;
+}
+
+var blockGeo = null, topGeo = null;
+function makeBlock(){
+  var grp = new THREE.Group();
+  var base = new THREE.Mesh(blockGeo);
+  var top = new THREE.Mesh(topGeo);
+  top.position.y = 0.30;
+  grp.add(base); grp.add(top);
+  grp.userData.base = base; grp.userData.top = top;
+  return grp;
+}
+function setBlockMats(grp, mats){
+  grp.userData.base.material = mats.side;
+  grp.userData.top.material = mats.top;
+}
+function matsFor(colorIdx, grey){
+  var cache = grey ? greyMatsByColor : matsByColor;
+  if(cache[colorIdx]) return cache[colorIdx];
+  var c = COLORS[colorIdx] || COLORS[1];
+  var pal = grey ? c.grey : c;
+  var m = {
+    side: new THREE.MeshStandardMaterial({ color: pal.dark, roughness: 0.42, metalness: 0.05, map: grainTex }),
+    top: new THREE.MeshStandardMaterial({ color: pal.base, roughness: 0.30, metalness: 0.06, map: grainTex }),
+  };
+  cache[colorIdx] = m;
+  return m;
+}
+function ghostMatFor(colorIdx, ok){
+  var k = colorIdx + (ok ? 'o' : 'x');
+  if(ghostMats[k]) return ghostMats[k];
+  var c = COLORS[colorIdx] || COLORS[1];
+  var m = {
+    side: new THREE.MeshStandardMaterial({ color: ok ? c.base : '#e0402e', transparent: true, opacity: 0.42, roughness: 0.35, depthWrite: false }),
+    top: new THREE.MeshStandardMaterial({ color: ok ? c.light : '#ff7a66', transparent: true, opacity: 0.55, roughness: 0.3, depthWrite: false }),
+  };
+  ghostMats[k] = m;
+  return m;
+}
+var grainTex = null;
+
+function initScene(){
+  renderer = new THREE.WebGLRenderer({ canvas: cv3, antialias: true, alpha: false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.shadowMap.enabled = false;
+  scene = new THREE.Scene();
+  scene.background = bgTexture();
+  camera = new THREE.PerspectiveCamera(44, 1 / 1.3, 0.1, 100);
+  raycaster = new THREE.Raycaster();
+  grainTex = grainTexture();
+  blockGeo = new THREE.BoxGeometry(0.92, 0.55, 0.92);
+  topGeo = new THREE.BoxGeometry(0.76, 0.10, 0.76);
+
+  scene.add(new THREE.HemisphereLight(0xfff0d0, 0x2a1808, 0.48));
+  var key = new THREE.DirectionalLight(0xffe6bb, 0.72);
+  key.position.set(-6, 12, 7); scene.add(key);
+  var rim = new THREE.DirectionalLight(0xffc98a, 0.24);
+  rim.position.set(7, 5, -8); scene.add(rim);
+  heatLight = new THREE.PointLight(0xf59632, 0, 22);
+  heatLight.position.set(0, 4.5, 1.5); scene.add(heatLight);
+
+  /* 木ケース＋盤面 */
+  var caseMat = new THREE.MeshStandardMaterial({ color: 0x38220f, roughness: 0.55, metalness: 0.04, map: grainTex });
+  var caseBox = new THREE.Mesh(new THREE.BoxGeometry(10.1, 0.62, 10.1), caseMat);
+  caseBox.position.set(0, -0.33, 0); scene.add(caseBox);
+  var trim = new THREE.Mesh(new THREE.BoxGeometry(10.3, 0.16, 10.3),
+    new THREE.MeshStandardMaterial({ color: 0xc9963c, roughness: 0.32, metalness: 0.55 }));
+  trim.position.set(0, -0.58, 0); scene.add(trim);
+  var boardPlane = new THREE.Mesh(new THREE.PlaneGeometry(9.06, 9.06),
+    new THREE.MeshStandardMaterial({ map: boardTexture(), roughness: 0.62, metalness: 0.03 }));
+  boardPlane.rotation.x = -Math.PI / 2; boardPlane.position.y = 0.005;
+  scene.add(boardPlane);
+
+  /* 半透明ガラスの縁（容器感） */
+  var glassMat = new THREE.MeshStandardMaterial({ color: 0xffe2b0, transparent: true, opacity: 0.14,
+    roughness: 0.12, metalness: 0.1, depthWrite: false });
+  [[0, -4.83, 9.9, 0.1], [0, 4.83, 9.9, 0.1], [-4.83, 0, 0.1, 9.9], [4.83, 0, 0.1, 9.9]].forEach(function(r){
+    var wall = new THREE.Mesh(new THREE.BoxGeometry(r[2], 0.78, r[3]), glassMat);
+    wall.position.set(r[0], 0.36, r[1]); scene.add(wall);
+  });
+
+  /* 手元トレイ棚 */
+  var shelf = new THREE.Mesh(new THREE.BoxGeometry(10.1, 0.5, 3.0), caseMat);
+  shelf.position.set(0, TRAY_TOP - 0.25, TRAY_Z); scene.add(shelf);
+  var shelfTrim = new THREE.Mesh(new THREE.BoxGeometry(10.3, 0.14, 3.2),
+    new THREE.MeshStandardMaterial({ color: 0xc9963c, roughness: 0.32, metalness: 0.55 }));
+  shelfTrim.position.set(0, TRAY_TOP - 0.52, TRAY_Z); scene.add(shelfTrim);
+  SLOT_X.forEach(function(sx, i){
+    var plate = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.07, 2.6),
+      new THREE.MeshStandardMaterial({ color: i % 2 ? 0x241709 : 0x2d1d0f, roughness: 0.6, map: grainTex }));
+    plate.position.set(sx, TRAY_TOP + 0.02, TRAY_Z); scene.add(plate);
+    var hit = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 2.9),
+      new THREE.MeshBasicMaterial({ visible: false }));
+    hit.rotation.x = -Math.PI / 2;
+    hit.position.set(sx, TRAY_TOP + 0.45, TRAY_Z);
+    hit.userData.slot = i;
+    scene.add(hit); slotHitMeshes.push(hit);
+  });
+  [-1.58, 1.58].forEach(function(dx){
+    var div = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.34, 2.7),
+      new THREE.MeshStandardMaterial({ color: 0x241608, roughness: 0.55 }));
+    div.position.set(dx, TRAY_TOP + 0.17, TRAY_Z); scene.add(div);
+  });
+
+  /* 床のブロブ影 */
+  var blobTex = blobTexture();
+  var floorShadow = new THREE.Mesh(new THREE.PlaneGeometry(14, 17),
+    new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, opacity: 0.85 }));
+  floorShadow.rotation.x = -Math.PI / 2;
+  floorShadow.position.set(0, -1.35, 2.2); scene.add(floorShadow);
+  blobShadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false }));
+  blobShadow.rotation.x = -Math.PI / 2;
+  blobShadow.position.y = 0.07; blobShadow.visible = false;
+  scene.add(blobShadow);
+
+  /* 盤面ブロック（81個プール） */
+  for(var y = 0; y < 9; y++) for(var x = 0; x < 9; x++){
+    var grp = makeBlock();
+    grp.position.set(x - 4, 0.28, y - 4);
+    grp.visible = false;
+    scene.add(grp); boardGroups.push(grp);
+  }
+  /* ゴースト／消去予告／ドラッグ中ピース */
+  for(var i2 = 0; i2 < 5; i2++){
+    var gh = makeBlock(); gh.visible = false; scene.add(gh); ghostGroups.push(gh);
+    var dg = makeBlock(); dg.visible = false; scene.add(dg); dragGroups.push(dg);
+  }
+  var hlGeo = new THREE.BoxGeometry(0.97, 0.07, 0.97);
+  for(var i3 = 0; i3 < 81; i3++){
+    var hl = new THREE.Mesh(hlGeo, new THREE.MeshBasicMaterial({
+      color: 0xffc14d, transparent: true, opacity: 0.5, depthWrite: false,
+      blending: THREE.AdditiveBlending }));
+    hl.position.y = 0.66; hl.visible = false;
+    scene.add(hl); hlMeshes.push(hl);
+  }
+  /* パーティクルプール */
+  var partGeo = new THREE.BoxGeometry(0.11, 0.06, 0.2);
+  for(var i4 = 0; i4 < 180; i4++){
+    var pm = new THREE.Mesh(partGeo, new THREE.MeshStandardMaterial({ roughness: 0.4 }));
+    pm.visible = false; scene.add(pm); partPool.push(pm);
+  }
+  trayRoot = new THREE.Group(); scene.add(trayRoot);
+  resize3();
+}
+
+var camTarget = null, camDir = null, camDist = 19;
+function resize3(){
+  if(!renderer) return;
+  var w = stage.clientWidth || 360;
+  var h = Math.round(w * 1.30);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.setSize(w, h, false);
+  cv3.style.height = h + 'px';
+  camera.aspect = w / h;
+  /* 盤面＋トレイ全体が収まる距離を投影で自動フィット */
+  camTarget = new THREE.Vector3(0, 0, 1.7);
+  camDir = new THREE.Vector3(0, 0.86, 0.51).normalize();
+  camDist = 19;
+  var pts = [];
+  [[-5.2,-5.2],[5.2,-5.2],[-5.2,8.7],[5.2,8.7],[-5.2,1.5],[5.2,1.5]].forEach(function(p){
+    pts.push(new THREE.Vector3(p[0], 0, p[1]));
+  });
+  pts.push(new THREE.Vector3(0, 1.2, -5.2));
+  for(var it = 0; it < 7; it++){
+    camera.position.copy(camTarget).addScaledVector(camDir, camDist);
+    camera.lookAt(camTarget);
+    camera.updateMatrixWorld();
+    camera.updateProjectionMatrix();
+    var mx = 0;
+    pts.forEach(function(p){
+      var v = p.clone().project(camera);
+      mx = Math.max(mx, Math.abs(v.x) / 0.985, Math.abs(v.y) / 0.99);
+    });
+    if(Math.abs(mx - 1) < 0.004) break;
+    camDist *= mx;
+  }
+  camera.position.copy(camTarget).addScaledVector(camDir, camDist);
+  camera.lookAt(camTarget);
+}
+window.addEventListener('resize', function(){ if(active) resize3(); });
+
+function spawnParticles(cx, cz, colorIdx, n){
+  var c = COLORS[colorIdx] || COLORS[1];
+  var cols = [c.base, c.light, c.dark];
+  for(var i = 0; i < n; i++){
+    var mesh = null;
+    for(var j = 0; j < partPool.length; j++) if(!partPool[j].visible){ mesh = partPool[j]; break; }
+    if(!mesh) return;
+    mesh.material.color.set(cols[i % 3]);
+    mesh.position.set(cx + (Math.random() - 0.5) * 0.6, 0.55, cz + (Math.random() - 0.5) * 0.6);
+    var ang = Math.random() * Math.PI * 2, sp = 1.2 + Math.random() * 2.6;
+    mesh.visible = true;
+    particles.push({ mesh: mesh, vx: Math.cos(ang) * sp, vz: Math.sin(ang) * sp,
+      vy: 3.2 + Math.random() * 2.8, rx: (Math.random() - 0.5) * 14,
+      rz: (Math.random() - 0.5) * 14, t0: performance.now(), life: 620 + Math.random() * 320 });
+  }
+}
+
+function rebuildTray(){
+  while(trayRoot.children.length) trayRoot.remove(trayRoot.children[0]);
+  trayGroups = [];
+  for(var i = 0; i < 3; i++){
+    var p = tray[i];
+    if(!p || p.used || (d3 && d3.slot === i)){ trayGroups.push(null); continue; }
+    var grp = new THREE.Group();
+    var placeable = anyPlacement(board, p.shape);
+    var mats = matsFor(p.color, !placeable);
+    var ox = SLOT_X[i] - (p.shape.w - 1) * TRAY_S / 2;
+    var oz = TRAY_Z - (p.shape.h - 1) * TRAY_S / 2;
+    p.shape.cells.forEach(function(cell){
+      var b = makeBlock();
+      if(placeable) setBlockMats(b, mats);
+      else{
+        var dim = {
+          side: mats.side.clone(), top: mats.top.clone() };
+        dim.side.transparent = true; dim.side.opacity = 0.55;
+        dim.top.transparent = true; dim.top.opacity = 0.55;
+        setBlockMats(b, dim);
+      }
+      b.position.set(ox + cell[0] * TRAY_S, TRAY_TOP + 0.24, oz + cell[1] * TRAY_S);
+      b.scale.setScalar(TRAY_S);
+      grp.add(b);
+    });
+    grp.userData.piece = p;
+    trayRoot.add(grp);
+    trayGroups.push(grp);
+  }
+}
+
+function syncBoard(now){
+  var flat = [];
+  for(var y = 0; y < 9; y++) for(var x = 0; x < 9; x++) flat.push(board[y][x]);
+  if(prevFlat && !firstSync){
+    var gone = [], born = [];
+    for(var i = 0; i < 81; i++){
+      if(prevFlat[i] && !flat[i]) gone.push(i);
+      if(!prevFlat[i] && flat[i]) born.push(i);
+    }
+    if(gone.length && gone.length <= 40){
+      gone.forEach(function(idx){
+        spawnParticles((idx % 9) - 4, Math.floor(idx / 9) - 4, prevFlat[idx], 4);
+      });
+    }
+    if(born.length && born.length <= 6){
+      born.forEach(function(idx){ cellAnim[idx] = now; });
+    }
+    if(gone.length > 40) cellAnim = {};
+  }
+  prevFlat = flat;
+  firstSync = false;
+  for(var y2 = 0; y2 < 9; y2++) for(var x2 = 0; x2 < 9; x2++){
+    var idx2 = y2 * 9 + x2, v = flat[idx2], grp = boardGroups[idx2];
+    if(!v){ grp.visible = false; continue; }
+    grp.visible = true;
+    var grey = false;
+    if(overFxAt) grey = (fxNow - overFxAt - (x2 + y2) * 40) > 160;
+    setBlockMats(grp, matsFor(v, grey));
+    var t0 = cellAnim[idx2];
+    if(t0 !== undefined){
+      var t = (now - t0) / 340;
+      if(t >= 1){ delete cellAnim[idx2]; grp.position.y = 0.28; grp.scale.set(1, 1, 1); }
+      else{
+        var drop = (1 - t) * (1 - t) * 1.15;
+        var sq = Math.sin(Math.PI * Math.min(1, Math.max(0, (t - 0.45) / 0.55)));
+        grp.position.y = 0.28 + drop;
+        grp.scale.set(1 + 0.13 * sq, 1 - 0.20 * sq, 1 + 0.13 * sq);
+      }
+    } else { grp.position.y = 0.28; grp.scale.set(1, 1, 1); }
+  }
+}
+
+function syncTray(now){
+  var sig = tray.map(function(p, i){
+    if(!p) return '-';
+    return p.id + (p.used ? 'u' : '') + (anyPlacement(board, p.shape) ? 'o' : 'x') +
+      ((d3 && d3.slot === i) ? 'd' : '');
+  }).join('|');
+  if(sig !== traySig){ traySig = sig; rebuildTray(); }
+  trayGroups.forEach(function(grp){
+    if(!grp) return;
+    var p = grp.userData.piece;
+    var born = Math.max(0, Math.min(1, (fxNow - p.bornAt) / 300));
+    var pop = 0.5 + 0.5 * easeOutBack(born);
+    grp.scale.setScalar(pop);
+    grp.position.y = (1 - pop) * 0.3;
+  });
+}
+
+function syncDragVisual(now){
+  var show = !!d3;
+  dragGroups.forEach(function(g){ g.visible = false; });
+  ghostGroups.forEach(function(g){ g.visible = false; });
+  hlMeshes.forEach(function(m){ m.visible = false; });
+  blobShadow.visible = false;
+  chipEl.style.display = 'none';
+  if(!show) return;
+  var p = d3.piece;
+  var mats = matsFor(p.color, false);
+  var gm = ghostMatFor(p.color, d3.ok);
+  /* スナップ磁石: 置ける時はセル中心へ寄せる */
+  var fx = d3.ofx, fy = d3.ofy;
+  if(d3.ok){ fx += (d3.gx - fx) * 0.6; fy += (d3.gy - fy) * 0.6; }
+  var bob = Math.sin(now / 160) * 0.045;
+  p.shape.cells.forEach(function(cell, i){
+    var dg = dragGroups[i];
+    setBlockMats(dg, mats);
+    dg.position.set(fx + cell[0] - 4, 1.25 + bob, fy + cell[1] - 4);
+    dg.scale.setScalar(1.04);
+    dg.visible = true;
+    var bx = d3.gx + cell[0], by = d3.gy + cell[1];
+    if(bx >= 0 && by >= 0 && bx < 9 && by < 9){
+      var gh = ghostGroups[i];
+      setBlockMats(gh, gm);
+      gh.position.set(bx - 4, 0.28, by - 4);
+      gh.scale.setScalar(1);
+      gh.visible = true;
+    }
+  });
+  blobShadow.visible = true;
+  blobShadow.position.x = fx + (p.shape.w - 1) / 2 - 4;
+  blobShadow.position.z = fy + (p.shape.h - 1) / 2 - 4;
+  blobShadow.scale.set(p.shape.w + 1.1, p.shape.h + 1.1, 1);
+  /* 消去予告ハイライト */
+  if(d3.ok){
+    var bd2 = board.map(function(r){ return r.slice(); });
+    p.shape.cells.forEach(function(cell){ bd2[d3.gy + cell[1]][d3.gx + cell[0]] = p.color; });
+    var cl = findClears(bd2);
+    if(clearUnits(cl) > 0){
+      var pulse = 0.38 + 0.22 * Math.sin(now / 130);
+      clearCellSet(cl).forEach(function(k){
+        var xy = k.split(','), hx = +xy[0], hy = +xy[1];
+        var hl = hlMeshes[hy * 9 + hx];
+        hl.position.x = hx - 4; hl.position.z = hy - 4;
+        hl.material.opacity = pulse;
+        hl.visible = true;
+      });
+      chipEl.textContent = clearUnits(cl) + '列・マス消える';
+      chipEl.style.display = 'block';
+    }
+  }
+}
+
+function syncFxDom(now){
+  var shown = 0;
+  floats.forEach(function(f){
+    if(shown >= floatEls.length) return;
+    var t = (fxNow - f.t0) / 900;
+    if(t < 0 || t >= 1) return;
+    var el = floatEls[shown++];
+    el.textContent = f.text;
+    el.style.display = 'block';
+    el.style.left = (f.x / VW * 100) + '%';
+    el.style.top = ((f.y - easeOutCubic(t) * 50) / VH * 100) + '%';
+    el.style.fontSize = f.size + 'px';
+    el.style.color = f.color;
+    el.style.opacity = t < 0.65 ? '1' : String(1 - (t - 0.65) / 0.35);
+  });
+  for(var i = shown; i < floatEls.length; i++) floatEls[i].style.display = 'none';
+  if(bannerFx){
+    var bt = (fxNow - bannerFx.t0) / 950;
+    if(bt >= 0 && bt < 1){
+      bannerEl.textContent = bannerFx.text;
+      bannerEl.style.display = 'block';
+      bannerEl.style.opacity = bt > 0.72 ? String(1 - (bt - 0.72) / 0.28) : '1';
+      var pop = bt < 0.2 ? easeOutBack(bt / 0.2) : 1;
+      bannerEl.style.transform = 'translate(-50%,-50%) scale(' + pop + ')';
+    } else bannerEl.style.display = 'none';
+  } else bannerEl.style.display = 'none';
+}
+
+function frame(){
+  requestAnimationFrame(frame);
+  if(!active || !ready) return;
+  var now = performance.now();
+  syncBoard(now);
+  syncTray(now);
+  syncDragVisual(now);
+  syncFxDom(now);
+  /* パーティクル更新 */
+  particles = particles.filter(function(pt){
+    var age = (now - pt.t0) / 1000;
+    if(now - pt.t0 >= pt.life){ pt.mesh.visible = false; return false; }
+    pt.vy -= 11.5 * 0.016;
+    pt.mesh.position.x += pt.vx * 0.016;
+    pt.mesh.position.y += pt.vy * 0.016;
+    pt.mesh.position.z += pt.vz * 0.016;
+    if(pt.mesh.position.y < 0.08){ pt.mesh.position.y = 0.08; pt.vy *= -0.35; pt.vx *= 0.7; pt.vz *= 0.7; }
+    pt.mesh.rotation.x += pt.rx * 0.016;
+    pt.mesh.rotation.z += pt.rz * 0.016;
+    var s = 1 - (now - pt.t0) / pt.life * 0.5;
+    pt.mesh.scale.setScalar(s);
+    return true;
+  });
+  if(heatLight) heatLight.intensity = Math.min(streak, 5) / 5 * 0.85;
+  /* ごく弱い視差で立体感を出す（読み取りを邪魔しない範囲） */
+  var sway = d3 ? 0 : Math.sin(now / 2600) * 0.35;
+  camera.position.copy(camTarget).addScaledVector(camDir, camDist);
+  camera.position.x += sway;
+  camera.lookAt(camTarget);
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(frame);
+
+/* ---------- 3D入力（レイキャスト→既存 doPlace） ---------- */
+function pointerRay(e){
+  var r = cv3.getBoundingClientRect();
+  var nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+  var ny = -(((e.clientY - r.top) / r.height) * 2 - 1);
+  raycaster.setFromCamera(new THREE.Vector2(nx, ny), camera);
+  return raycaster.ray;
+}
+function rayPlaneY(e, y){
+  var ray = pointerRay(e);
+  var plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -y);
+  var out = new THREE.Vector3();
+  return ray.intersectPlane(plane, out) ? out : null;
+}
+function updateDragTarget(e){
+  if(!d3) return;
+  var hit = rayPlaneY(e, 0.3);
+  if(!hit) return;
+  var lift = e.pointerType === 'touch' ? 1.0 : 0.35;
+  d3.ofx = (hit.x + 4) - d3.grabX;
+  d3.ofy = (hit.z + 4) - d3.grabY - lift;
+  d3.gx = Math.round(d3.ofx);
+  d3.gy = Math.round(d3.ofy);
+  d3.ok = canPlaceAt(board, d3.piece.shape, d3.gx, d3.gy);
+  /* 既存 drag にも同期（2D側の状態整合のため） */
+  drag = { slot: d3.slot, piece: d3.piece, grabDX: d3.grabX, grabDY: d3.grabY,
+    px: boardX + (d3.gx + d3.grabX) * cell, py: boardY + (d3.gy + d3.grabY) * cell,
+    pointerId: d3.pointerId };
+}
+cv3.addEventListener('pointerdown', function(e){
+  if(!active || !ready || gameOver || performance.now() < inputLockUntil) return;
+  var ray = pointerRay(e);
+  var hits = raycaster.intersectObjects(slotHitMeshes);
+  if(!hits.length) return;
+  var slot = hits[0].object.userData.slot;
+  var p = tray[slot];
+  if(!p || p.used) return;
+  var hit = rayPlaneY(e, TRAY_TOP + 0.45);
+  var ox = SLOT_X[slot] - (p.shape.w - 1) * TRAY_S / 2;
+  var oz = TRAY_Z - (p.shape.h - 1) * TRAY_S / 2;
+  var grabX = hit ? (hit.x - ox) / TRAY_S : (p.shape.w - 1) / 2;
+  var grabY = hit ? (hit.z - oz) / TRAY_S : (p.shape.h - 1) / 2;
+  grabX = Math.max(0, Math.min(p.shape.w - 1, grabX));
+  grabY = Math.max(0, Math.min(p.shape.h - 1, grabY));
+  returning = null;
+  d3 = { slot: slot, piece: p, grabX: grabX, grabY: grabY,
+    ofx: 0, ofy: 0, gx: -99, gy: -99, ok: false, pointerId: e.pointerId };
+  traySig = '';   /* トレイ側の表示を消すため再構築 */
+  updateDragTarget(e);
+  try{ cv3.setPointerCapture(e.pointerId); }catch(err){}
+  cv3.classList.add('dragging');
+  try{ sfx.pickup(); vibrate(8); }catch(err){}
+  e.preventDefault();
+});
+cv3.addEventListener('pointermove', function(e){
+  if(!d3 || e.pointerId !== d3.pointerId) return;
+  updateDragTarget(e);
+  e.preventDefault();
+});
+function endDrag3(e, commit){
+  if(!d3 || (e && e.pointerId !== d3.pointerId)) return;
+  if(commit && e) updateDragTarget(e);
+  var d = d3; d3 = null; drag = null;
+  cv3.classList.remove('dragging');
+  traySig = '';
+  if(commit && d.ok){
+    doPlace(d.slot, d.gx, d.gy);
+  } else if(commit){
+    var overlap = d.piece.shape.cells.filter(function(c){
+      var x = d.gx + c[0], y = d.gy + c[1];
+      return x >= 0 && y >= 0 && x < 9 && y < 9;
+    });
+    if(overlap.length){
+      invalidFx = { cells: overlap.map(function(c){ return [d.gx + c[0], d.gy + c[1]]; }), t0: fxNow };
+      var cc = cellXY(d.gx + d.piece.shape.w / 2 - 0.5, d.gy);
+      addFloat('置けない！', cc.x + cell / 2, Math.max(boardY + 26, cc.y), 20, '#f87171');
+      try{ sfx.invalid(); vibrate([30, 40, 30]); }catch(err){}
+    }
+  }
+}
+cv3.addEventListener('pointerup', function(e){ endDrag3(e, true); });
+cv3.addEventListener('pointercancel', function(e){ endDrag3(e, false); });
+
+window.__pw3d = {
+  get active(){ return active; },
+  get ready(){ return ready; },
+  get pref(){ return pref; },
+  canvas: cv3, button: btn,
+  project: function(x, y, z){
+    if(!camera) return null;
+    var v = new THREE.Vector3(x, y, z).project(camera);
+    var r = cv3.getBoundingClientRect();
+    return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+  },
+};
+applyView();
+})();
+</script>
 </body>
 </html>

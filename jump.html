@@ -9,6 +9,7 @@
 <script src="arcade_live.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
   :root{
     --ink:#14213d; --sub:#5d6b82; --line:rgba(20,33,61,.14);
@@ -98,6 +99,12 @@
   canvas{display:block; width:100%; height:100%}
   /* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
   #pixiCanvas{position:absolute;left:0;top:0;box-shadow:none;pointer-events:none;display:none}
+  #threeCanvas{position:absolute;left:0;top:0;width:100%;height:100%;box-shadow:none;pointer-events:none;display:none}
+  #view-btn{position:absolute;top:10px;right:10px;z-index:9;min-width:76px;min-height:44px;padding:8px 12px;
+    border:2px solid rgba(255,255,255,.8);border-radius:13px;background:rgba(20,33,61,.82);color:#fff;
+    font-family:inherit;font-size:13px;font-weight:900;letter-spacing:.04em;cursor:pointer;
+    box-shadow:0 3px 0 rgba(0,0,0,.35);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  #view-btn:active{transform:translateY(2px) scale(.97)}
   #toast{
     position:absolute; top:13%; left:50%; transform:translate(-50%,-50%) scale(.6); opacity:0; pointer-events:none;
     background:var(--paper); color:var(--ink); border:3px solid var(--ink); font-weight:900; padding:9px 20px; border-radius:14px; font-size:17px;
@@ -386,6 +393,7 @@ html,body{overscroll-behavior:none;}
   <div id="game-container">
     <canvas id="gameCanvas" width="1200" height="600"></canvas>
     <canvas id="pixiCanvas"></canvas>
+    <canvas id="threeCanvas"></canvas>
     <div id="big-center" class="hidden"><div class="big" id="big-text">3</div><div class="small" id="big-sub"></div></div>
     <div id="toast"></div>
     <div id="overlay">
@@ -395,6 +403,7 @@ html,body{overscroll-behavior:none;}
       <div class="stats" id="ov-stats"></div>
       <div class="btn-row" id="ov-btns"></div>
     </div>
+    <button id="view-btn" type="button" aria-label="3Dと2D表示を切り替える">3D ⇄ 2D</button>
   </div>
 
   <button id="jump-btn"><span>ジャンプ！<small>長押しで高く跳ぶ</small></span><span aria-hidden="true">↑</span></button>
@@ -513,6 +522,10 @@ const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 /* PixiJS 描画ハンドル（読込成功後に代入。それまでは null で Canvas2D 描画） */
 var jpPixi = null;
+/* 3D/2D 表示切替（基本3D。状態は描画層と分離しているため切替で失われない） */
+var jp3d = null;
+var pwView = '3d';
+try { if (localStorage.getItem('pw_view_jump') === '2d') pwView = '2d'; } catch(e) {}
 const CW = 1200, CH = 600, GROUND_Y = CH - 120;
 const PLAYER_X = CW * 0.15;
 const STEP_MS = 1000 / 60;
@@ -1323,6 +1336,7 @@ function drawAmbient(theme){
   ctx.globalAlpha = 1;
 }
 function draw(){
+  if (pwView === '3d' && jp3d){ jp3d.draw(); return; }
   if (jpPixi){ jpPixi.draw(); return; }
   const st = level || STAGES.find(s => s.id === selectedStageId);
   const th = THEMES[st.theme];
@@ -2195,9 +2209,698 @@ JpPixi.prototype.draw = function(){
   this.drawAmbient(st.theme);
   this.stage.render();
 };
-/* Pixi 読込（失敗時は jpPixi = null のまま 2D フォールバック） */
-(function jpBootPixi(){
-  if (!window.PWLoadPixi || !window.PWPixi) return;
+/* ══════════════ Three.js 3D 描画層 ══════════════
+   物理・判定・セーブ・マルチは従来どおり 2D 座標系（1200×600）で回し、
+   ここではその状態を透視投影の立体コースへ写すだけにする。
+   横位置と高さの対応は 2D と一致させ（100px = 1unit、プレイヤー x=0、
+   地面 y=0）、カメラは少し上から見下ろして奥行きと天面を見せる。
+   これによりジャンプのタイミングの読みは 2D と同じままになる。
+   障害物・コイン・沿道の小物は全てプール再利用（ランナー定石の
+   leapfrog / object pooling）で、走行距離によらず生成コスト一定。
+   影はシャドウマップを使わずブロブ影（高さで濃さ・大きさが変わる）。 */
+function Jp3d(view){
+  const T = window.THREE;
+  this.view = view;
+  this.renderer = new T.WebGLRenderer({ canvas: view, antialias: true });
+  this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  this.renderer.shadowMap.enabled = false;
+  this.scene = new T.Scene();
+  this.scene.fog = new T.Fog(0x38bdf8, 14, 34);
+  this.camera = new T.PerspectiveCamera(43, 2, 0.1, 80);
+  this.fov = 43;
+  this.scene.add(new T.HemisphereLight(0xffffff, 0x334155, 0.95));
+  const sun = new T.DirectionalLight(0xfff2d9, 1.05);
+  sun.position.set(4, 9, 7); this.scene.add(sun);
+  const rim = new T.DirectionalLight(0x93c5fd, 0.35);
+  rim.position.set(-6, 4, -5); this.scene.add(rim);
+  this.X = sx => (sx - PLAYER_X) / 100;
+  this.Y = sy => (GROUND_Y - sy) / 100;
+  const std = (c, o) => new T.MeshStandardMaterial(Object.assign({ color: c, roughness: 0.78, metalness: 0.02 }, o || {}));
+  this.std = std;
+  const box = new T.BoxGeometry(1, 1, 1);
+  this.boxGeo = box;
+  const pool = (n, make) => { const a = []; for (let i = 0; i < n; i++){ const m = make(i); m.visible = false; this.scene.add(m); a.push(m); } return a; };
+  this.pool = pool;
+
+  /* 背景グラデーション面＋遠景の地面＋奈落 */
+  this.bgCanvas = document.createElement('canvas'); this.bgCanvas.width = 16; this.bgCanvas.height = 256;
+  this.bgTex = new T.CanvasTexture(this.bgCanvas);
+  const bg = new T.Mesh(new T.PlaneGeometry(110, 42), new T.MeshBasicMaterial({ map: this.bgTex, fog: false }));
+  bg.position.set(2, 8, -26); this.scene.add(bg);
+  this.farGroundMat = std(0x22c55e, { roughness: 1 });
+  const fg = new T.Mesh(new T.PlaneGeometry(110, 22), this.farGroundMat);
+  fg.rotation.x = -Math.PI / 2; fg.position.set(2, -0.42, -14.5); this.scene.add(fg);
+  this.abyssMat = std(0x0f172a, { roughness: 1 });
+  const ab = new T.Mesh(new T.PlaneGeometry(110, 18), this.abyssMat);
+  ab.rotation.x = -Math.PI / 2; ab.position.set(2, -2.6, 1); this.scene.add(ab);
+
+  /* 太陽／月＋グロー */
+  this.sunMesh = new T.Mesh(new T.SphereGeometry(0.85, 20, 16), new T.MeshBasicMaterial({ color: 0xfde047, fog: false }));
+  this.sunMesh.position.set(9.2, 5.6, -18); this.scene.add(this.sunMesh);
+  const glowC = document.createElement('canvas'); glowC.width = glowC.height = 128;
+  const gg = glowC.getContext('2d'), grd = gg.createRadialGradient(64, 64, 4, 64, 64, 64);
+  grd.addColorStop(0, 'rgba(255,236,170,.9)'); grd.addColorStop(1, 'rgba(255,236,170,0)');
+  gg.fillStyle = grd; gg.fillRect(0, 0, 128, 128);
+  this.sunGlow = new T.Sprite(new T.SpriteMaterial({ map: new T.CanvasTexture(glowC), transparent: true, depthWrite: false, fog: false }));
+  this.sunGlow.scale.set(6, 6, 1); this.sunGlow.position.copy(this.sunMesh.position); this.scene.add(this.sunGlow);
+
+  /* 星 */
+  {
+    const n = 170, pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++){ pos[i * 3] = -16 + hash(i * 1.7) * 38; pos[i * 3 + 1] = 1.5 + hash(i * 2.9) * 8; pos[i * 3 + 2] = -19; }
+    const geo = new T.BufferGeometry(); geo.setAttribute('position', new T.BufferAttribute(pos, 3));
+    this.stars = new T.Points(geo, new T.PointsMaterial({ color: 0xffffff, size: 0.07, transparent: true, opacity: 0.85, fog: false }));
+    this.scene.add(this.stars);
+  }
+  /* 雲（球の塊） */
+  this.cloudMat = std(0xffffff, { transparent: true, opacity: 0.88, roughness: 1 });
+  this.clouds3d = pool(8, () => {
+    const g = new T.Group();
+    [[0, 0, 0, 0.55], [0.55, -0.08, 0.1, 0.42], [-0.55, -0.1, -0.05, 0.38], [0.1, 0.22, -0.1, 0.4]].forEach(s => {
+      const m = new T.Mesh(new T.SphereGeometry(s[3], 14, 10), this.cloudMat);
+      m.position.set(s[0], s[1], s[2]); m.scale.y = 0.62; g.add(m);
+    });
+    g.visible = true; return g;
+  });
+  /* 遠景の丘／山 */
+  this.hillMat = std(0x22c55e, { roughness: 1, flatShading: true });
+  this.hills = pool(10, i => {
+    const m = new T.Mesh(new T.ConeGeometry(1, 1, 7), this.hillMat);
+    m.visible = true; m.userData = { s: 2.6 + hash(i * 3.3) * 3.4, h: 1.6 + hash(i * 5.1) * 2.2 };
+    return m;
+  });
+  /* 沿道の小物（テーマで姿を変える） */
+  this.propMats = { trunk: std(0x8a5a33), leaf: std(0x1f9d55, { flatShading: true }), rock: std(0x94a3b8, { flatShading: true }),
+    crystal: std(0x7dd3fc, { flatShading: true, emissive: 0x155e75 }), pillar: std(0xd6c39a, { flatShading: true }) };
+  const makeProp = () => {
+    const g = new T.Group(), P = this.propMats;
+    const trunk = new T.Mesh(new T.CylinderGeometry(0.07, 0.1, 0.7, 7), P.trunk); trunk.position.y = 0.35; g.add(trunk);
+    const cone = new T.Mesh(new T.ConeGeometry(0.52, 1.25, 8), P.leaf); cone.position.y = 1.25; g.add(cone);
+    const ball = new T.Mesh(new T.SphereGeometry(0.46, 12, 9), P.leaf); ball.position.y = 1.18; g.add(ball);
+    const rock = new T.Mesh(new T.DodecahedronGeometry(0.42), P.rock); rock.position.y = 0.3; rock.scale.y = 0.75; g.add(rock);
+    const crystal = new T.Mesh(new T.OctahedronGeometry(0.42), P.crystal); crystal.position.y = 0.62; crystal.scale.y = 1.9; g.add(crystal);
+    const pillar = new T.Mesh(box, P.pillar); pillar.scale.set(0.42, 1.7, 0.42); pillar.position.y = 0.85; g.add(pillar);
+    const cap = new T.Mesh(box, P.pillar); cap.scale.set(0.66, 0.16, 0.66); cap.position.y = 1.78; g.add(cap);
+    g.userData.parts = { trunk, cone, ball, rock, crystal, pillar, cap };
+    g.visible = true; return g;
+  };
+  this.propsNear = pool(26, makeProp);
+  this.propsFar = pool(18, makeProp);
+
+  /* コース（地面セグメント・天面・レール・枕木・支柱・穴・縁キャップ） */
+  this.groundMat = std(0x4ade80); this.topMat = std(0x86efac); this.railMat = std(0x22c55e, { emissive: 0x14532d });
+  this.sleeperMat = std(0x166534); this.pillarMat = std(0x475569, { flatShading: true });
+  this.pitMat = std(0x111827, { roughness: 1 });
+  this.segs = pool(14, () => new T.Mesh(box, this.groundMat));
+  this.tops = pool(14, () => new T.Mesh(box, this.topMat));
+  this.rails = pool(28, () => new T.Mesh(box, this.railMat));
+  this.sleepers = pool(42, () => new T.Mesh(box, this.sleeperMat));
+  this.underPillars = pool(16, () => new T.Mesh(new T.CylinderGeometry(0.16, 0.24, 1, 8), this.pillarMat));
+  this.pitBoxes = pool(8, () => new T.Mesh(box, this.pitMat));
+  this.caps = pool(16, i => new T.Mesh(box, std(i % 2 ? 0xe63946 : 0xfff8e7)));
+
+  /* 障害物・コイン・旗 */
+  this.spikeMat = std(0xdc2626, { flatShading: true, emissive: 0x450a0a });
+  this.spikes = pool(24, () => {
+    const g = new T.Group();
+    const cone = new T.Mesh(new T.ConeGeometry(0.62, 1, 4), this.spikeMat);
+    cone.rotation.y = Math.PI / 4; cone.position.y = 0.5; g.add(cone);
+    const base = new T.Mesh(box, this.pillarMat); base.scale.set(1, 0.09, 0.8); base.position.y = 0.045; g.add(base);
+    return g;
+  });
+  this.blockMat = std(0x4ade80); this.blockTopMat = std(0x22c55e, { emissive: 0x14532d });
+  this.blocks = pool(12, () => {
+    const g = new T.Group();
+    g.add(new T.Mesh(box, this.blockMat));
+    const top = new T.Mesh(box, this.blockTopMat); top.scale.set(1.04, 0.16, 1.06); top.position.y = 0.55; g.add(top);
+    const gem = new T.Mesh(new T.OctahedronGeometry(0.11), this.propMats.crystal); gem.position.y = 0.78; g.add(gem);
+    g.userData.gem = gem; return g;
+  });
+  this.coinMat = std(0xfbbf24, { emissive: 0x92600a, metalness: 0.55, roughness: 0.3 });
+  const makeCoin = () => {
+    const g = new T.Group();
+    const disc = new T.Mesh(new T.CylinderGeometry(0.135, 0.135, 0.045, 20), this.coinMat);
+    disc.rotation.x = Math.PI / 2; g.add(disc);
+    const ring = new T.Mesh(new T.TorusGeometry(0.135, 0.018, 8, 22), this.coinMat); g.add(ring);
+    return g;
+  };
+  this.coins3d = pool(42, makeCoin);
+  this.coinFlies3d = pool(14, makeCoin);
+  const makeFlag = (checkered) => {
+    const g = new T.Group();
+    const pole = new T.Mesh(new T.CylinderGeometry(0.03, 0.03, 1, 8), std(0xe2e8f0)); pole.position.y = 0.5; g.add(pole);
+    let flagMat;
+    if (checkered){
+      const c = document.createElement('canvas'); c.width = 50; c.height = 40;
+      const x2 = c.getContext('2d');
+      for (let r = 0; r < 4; r++) for (let col = 0; col < 5; col++){ x2.fillStyle = (r + col) % 2 ? '#111827' : '#f8fafc'; x2.fillRect(col * 10, r * 10, 10, 10); }
+      flagMat = new T.MeshStandardMaterial({ map: new T.CanvasTexture(c), side: T.DoubleSide, roughness: 0.8 });
+    } else flagMat = std(0x94a3b8, { side: T.DoubleSide });
+    const flag = new T.Mesh(new T.PlaneGeometry(0.42, 0.26, 4, 1), flagMat);
+    flag.position.set(0.23, 0.86, 0); g.add(flag);
+    const ball = new T.Mesh(new T.SphereGeometry(0.055, 10, 8), this.coinMat); ball.position.y = 1.02; g.add(ball);
+    g.userData = { flag, flagMat };
+    return g;
+  };
+  this.cpFlags = pool(2, () => makeFlag(false));
+  this.goalFlag = makeFlag(true); this.goalFlag.visible = false; this.scene.add(this.goalFlag);
+  this.goalBeam = new T.Mesh(new T.CylinderGeometry(0.3, 0.5, 5.4, 16, 1, true),
+    new T.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.14, side: T.DoubleSide, depthWrite: false }));
+  this.goalBeam.visible = false; this.scene.add(this.goalBeam);
+
+  /* キャラ・ゴースト・ブロブ影・リング */
+  this.char = null; this.charId = null;
+  this.ghost = this.makeChar('ninja', '#f87171');
+  this.ghost.g.traverse(o => { if (o.material){ o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.45; o.material.depthWrite = false; } });
+  this.ghost.g.visible = false; this.scene.add(this.ghost.g);
+  this.blob = new T.Mesh(new T.CircleGeometry(0.24, 20), new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }));
+  this.blob.rotation.x = -Math.PI / 2; this.blob.position.y = 0.085; this.scene.add(this.blob);
+  this.shieldRing = new T.Mesh(new T.TorusGeometry(0.36, 0.022, 8, 28),
+    new T.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.9 }));
+  this.shieldRing.visible = false; this.scene.add(this.shieldRing);
+  this.trail3d = pool(5, () => new T.Mesh(box, new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.18, depthWrite: false })));
+
+  /* パーティクル（既存 particles を写す）＋環境粒子＋スピードライン */
+  this.pGeo = new T.BufferGeometry();
+  this.pPos = new Float32Array(420 * 3); this.pCol = new Float32Array(420 * 3);
+  this.pGeo.setAttribute('position', new T.BufferAttribute(this.pPos, 3));
+  this.pGeo.setAttribute('color', new T.BufferAttribute(this.pCol, 3));
+  this.points = new T.Points(this.pGeo, new T.PointsMaterial({ size: 0.1, vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false }));
+  this.points.frustumCulled = false; this.scene.add(this.points);
+  this.aGeo = new T.BufferGeometry(); this.aPos = new Float32Array(90 * 3);
+  this.aGeo.setAttribute('position', new T.BufferAttribute(this.aPos, 3));
+  this.ambientPts = new T.Points(this.aGeo, new T.PointsMaterial({ color: 0xffffff, size: 0.06, transparent: true, opacity: 0.7, depthWrite: false }));
+  this.ambientPts.frustumCulled = false; this.scene.add(this.ambientPts);
+  this.speedMat = new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false });
+  this.speedLines = pool(30, i => {
+    const m = new T.Mesh(box, this.speedMat);
+    m.userData = { x: -6 + hash(i * 7.7) * 17, y: 0.3 + hash(i * 3.1) * 3.9, z: (i % 2 ? 1 : -1) * (1 + hash(i * 5.3) * 0.7), len: 0.5 + hash(i * 9.2) * 0.9 };
+    return m;
+  });
+  /* フローター／名前スプライト */
+  const makeTextSprite = () => {
+    const c = document.createElement('canvas'); c.width = 320; c.height = 80;
+    const tex = new T.CanvasTexture(c);
+    const sp = new T.Sprite(new T.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+    sp.scale.set(1.7, 0.425, 1); sp.userData = { canvas: c, tex, text: '' };
+    sp.visible = false; this.scene.add(sp); return sp;
+  };
+  this.floatSprites = []; for (let i = 0; i < 8; i++) this.floatSprites.push(makeTextSprite());
+  this.nameSprite = makeTextSprite(); this.nameSprite.scale.set(2.2, 0.55, 1);
+  this.themeKey = '';
+  this.onResize();
+}
+Jp3d.prototype.makeChar = function(id, color){
+  const T = window.THREE, std = this.std;
+  const g = new T.Group();
+  const bodyMat = std(new T.Color(color).getHex(), { roughness: 0.55, emissive: new T.Color(color).multiplyScalar(0.14).getHex() });
+  let body;
+  if (id === 'slime'){
+    body = new T.Mesh(new T.SphereGeometry(0.24, 20, 16), bodyMat);
+    body.scale.set(1, 0.86, 0.92); body.position.y = -0.03;
+  } else if (id === 'ghost'){
+    body = new T.Group();
+    const head = new T.Mesh(new T.SphereGeometry(0.23, 20, 16), bodyMat); head.position.y = 0.07; body.add(head);
+    const skirt = new T.Mesh(new T.CylinderGeometry(0.22, 0.13, 0.3, 14, 1, true), bodyMat); skirt.position.y = -0.14; body.add(skirt);
+    bodyMat.transparent = true; bodyMat.opacity = 0.9;
+  } else {
+    body = new T.Mesh(new T.BoxGeometry(0.43, 0.43, 0.39), bodyMat);
+  }
+  g.add(body);
+  const belly = new T.Mesh(new T.BoxGeometry(0.24, 0.22, 0.03), std(0xffffff, { roughness: 0.9 }));
+  belly.position.set(0.05, -0.09, 0.2); if (id !== 'ghost') g.add(belly);
+  const eye = new T.Mesh(new T.SphereGeometry(0.075, 14, 10), std(0xffffff, { roughness: 0.35 }));
+  eye.position.set(0.11, 0.06, 0.19); eye.scale.z = 0.55; g.add(eye);
+  const pupil = new T.Mesh(new T.SphereGeometry(0.034, 10, 8), std(0x111827));
+  pupil.position.set(0.155, 0.06, 0.24); g.add(pupil);
+  const cheek = new T.Mesh(new T.SphereGeometry(0.045, 10, 8), std(0xfda4af, { emissive: 0x881337 }));
+  cheek.position.set(0.19, -0.05, 0.18); cheek.scale.z = 0.4; g.add(cheek);
+  const feet = [], arms = [], tails = [];
+  [-0.11, 0.11].forEach(x => {
+    const f = new T.Mesh(new T.BoxGeometry(0.17, 0.08, 0.13), std(0x1f2937));
+    f.position.set(x, -0.25, 0.04); g.add(f); feet.push(f);
+  });
+  [0.25, -0.25].forEach(z => {
+    const a = new T.Mesh(new T.BoxGeometry(0.1, 0.26, 0.1), bodyMat);
+    a.position.set(-0.04, -0.02, z); g.add(a); arms.push(a);
+  });
+  if (id === 'ninja'){
+    const band = new T.Mesh(new T.BoxGeometry(0.46, 0.1, 0.42), std(0xf8fafc));
+    band.position.y = 0.14; g.add(band);
+    const knot = new T.Mesh(new T.SphereGeometry(0.05, 8, 8), std(0xe63946)); knot.position.set(0.05, 0.14, 0.22); g.add(knot);
+    [-0.07, 0.07].forEach(z => {
+      const t = new T.Mesh(new T.BoxGeometry(0.3, 0.055, 0.03), bodyMat);
+      t.position.set(-0.34, 0.1, z); g.add(t); tails.push(t);
+    });
+  } else if (id === 'slime'){
+    const stem = new T.Mesh(new T.CylinderGeometry(0.018, 0.018, 0.14, 6), std(0x166534));
+    stem.position.y = 0.24; stem.rotation.z = -0.3; g.add(stem);
+    const leaf = new T.Mesh(new T.SphereGeometry(0.09, 10, 8), std(0x4ade80));
+    leaf.scale.set(1.3, 0.45, 0.7); leaf.position.set(0.07, 0.32, 0); leaf.rotation.z = 0.5; g.add(leaf);
+  } else if (id === 'runner'){
+    const cap = new T.Mesh(new T.SphereGeometry(0.24, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), std(0xe63946));
+    cap.position.y = 0.13; g.add(cap);
+    const brim = new T.Mesh(new T.BoxGeometry(0.24, 0.035, 0.3), std(0xe63946));
+    brim.position.set(0.3, 0.14, 0); g.add(brim);
+  } else if (id === 'knight'){
+    const helm = new T.Mesh(new T.BoxGeometry(0.47, 0.2, 0.43), std(0xcbd5e1, { metalness: 0.55, roughness: 0.35 }));
+    helm.position.y = 0.16; g.add(helm);
+    const plume = new T.Mesh(new T.ConeGeometry(0.09, 0.34, 8), std(0xe63946, { flatShading: true }));
+    plume.position.set(-0.05, 0.42, 0); plume.rotation.z = 0.45; g.add(plume);
+    const shield = new T.Mesh(new T.CylinderGeometry(0.19, 0.19, 0.04, 18), std(0x93c5fd, { metalness: 0.4, roughness: 0.35 }));
+    shield.rotation.x = Math.PI / 2; shield.position.set(0.08, -0.06, 0.3); g.add(shield);
+  } else if (id === 'ghost'){
+    const mouth = new T.Mesh(new T.SphereGeometry(0.04, 10, 8), std(0x312e81));
+    mouth.position.set(0.18, -0.06, 0.18); mouth.scale.z = 0.5; g.add(mouth);
+  }
+  return { g, bodyMat, eye, pupil, feet, arms, tails, id };
+};
+Jp3d.prototype.onResize = function(){
+  const c = document.getElementById('game-container');
+  const w = c.clientWidth || 800, h = c.clientHeight || 400;
+  this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  this.renderer.setSize(w, h, false);
+  this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+};
+Jp3d.prototype.applyTheme = function(st){
+  const T = window.THREE;
+  const key = st.id + ':' + st.theme;
+  if (key === this.themeKey) return;
+  this.themeKey = key;
+  const x2 = this.bgCanvas.getContext('2d');
+  const grd = x2.createLinearGradient(0, 0, 0, 256);
+  grd.addColorStop(0, st.bg[0]); grd.addColorStop(1, st.bg[1]);
+  x2.fillStyle = grd; x2.fillRect(0, 0, 16, 256);
+  this.bgTex.needsUpdate = true;
+  this.scene.fog.color.set(st.bg[1]);
+  const ground = new T.Color(st.ground), line = new T.Color(st.groundLine);
+  this.groundMat.color.copy(ground).multiplyScalar(0.82);
+  this.topMat.color.copy(ground).lerp(new T.Color(0xffffff), 0.07);
+  this.railMat.color.copy(line); this.railMat.emissive.copy(line).multiplyScalar(0.35);
+  this.sleeperMat.color.copy(ground).multiplyScalar(0.68);
+  this.blockMat.color.copy(ground); this.blockTopMat.color.copy(line);
+  this.blockTopMat.emissive.copy(line).multiplyScalar(0.3);
+  this.farGroundMat.color.copy(ground).multiplyScalar(0.48);
+  this.hillMat.color.copy(ground).multiplyScalar(0.72);
+  this.abyssMat.color.set(st.bg[1]).multiplyScalar(0.55);
+  const night = st.theme === 'night' || st.theme === 'sky' || st.theme === 'castle';
+  this.stars.visible = night;
+  this.sunMesh.material.color.set(night ? 0xf1f5f9 : st.theme === 'volcano' ? 0xfb923c : 0xfde047);
+  this.sunMesh.scale.setScalar(night ? 0.62 : 1);
+  this.sunGlow.material.opacity = night ? 0.35 : 0.9;
+  this.cloudMat.opacity = night ? 0.35 : 0.88;
+  const P = this.propMats;
+  const conf = {
+    plains:  { leaf: 0x1f9d55, parts: ['trunk', 'cone', 'ball'] },
+    night:   { leaf: 0x14532d, parts: ['trunk', 'cone', 'crystal'] },
+    ruins:   { leaf: 0xb45309, parts: ['pillar', 'cap', 'rock'] },
+    sky:     { leaf: 0x6366f1, parts: ['crystal', 'rock'] },
+    ice:     { leaf: 0xe0f2fe, parts: ['trunk', 'cone', 'crystal'] },
+    volcano: { leaf: 0x7f1d1d, parts: ['rock', 'crystal'] },
+    castle:  { leaf: 0xa21caf, parts: ['pillar', 'cap', 'cone'] },
+  }[st.theme] || { leaf: 0x1f9d55, parts: ['trunk', 'cone'] };
+  P.leaf.color.set(conf.leaf);
+  P.crystal.color.set(st.theme === 'volcano' ? 0xfb923c : st.theme === 'castle' ? 0xe879f9 : 0x7dd3fc);
+  P.crystal.emissive.set(st.theme === 'volcano' ? 0x7c2d12 : 0x155e75);
+  this.propParts = conf.parts;
+};
+Jp3d.prototype.setTextSprite = function(sp, text, color){
+  if (sp.userData.text === text + color) return;
+  sp.userData.text = text + color;
+  const c = sp.userData.canvas, x2 = c.getContext('2d');
+  x2.clearRect(0, 0, 320, 80);
+  x2.font = '900 40px "Hiragino Maru Gothic ProN", sans-serif';
+  x2.textAlign = 'center'; x2.textBaseline = 'middle';
+  x2.lineWidth = 9; x2.strokeStyle = 'rgba(10,16,32,.75)';
+  x2.strokeText(text, 160, 42);
+  x2.fillStyle = color; x2.fillText(text, 160, 42);
+  sp.userData.tex.needsUpdate = true;
+};
+Jp3d.prototype.draw = function(){
+  const T = window.THREE;
+  const st = level || STAGES.find(s => s.id === selectedStageId);
+  this.applyTheme(st);
+  const menu = gameState === 'MENU';
+  const effScroll = menu ? frame * 1.4 : scrollX;
+  const playing = gameState === 'PLAYING' || gameState === 'COUNTDOWN';
+
+  /* カメラ: 少し上から見下ろし、進行方向（右）を広く取る。速度で僅かにFOVキック */
+  const targetFov = playing && level ? 43 + Math.max(0, Math.min(4.5, (level.speed - 6) * 1.1)) - (goalSlow ? 3.5 : 0) : 43;
+  this.fov += (targetFov - this.fov) * 0.05;
+  if (Math.abs(this.camera.fov - this.fov) > 0.01){ this.camera.fov = this.fov; this.camera.updateProjectionMatrix(); }
+  let shX = 0, shY = 0;
+  if (shakeT > 0){ shX = (Math.random() - 0.5) * shakeMag / 100; shY = (Math.random() - 0.5) * shakeMag / 100; }
+  const sway = menu ? Math.sin(frame * 0.012) * 0.3 : 0;
+  const camOffY = -(camY + camDip) / 100;
+  this.camera.position.set(2.15 + sway + shX, 2.42 + camOffY + shY, 8.1);
+  this.camera.lookAt(2.15 + sway * 0.6 + shX, 1.5 + camOffY + shY, 0);
+
+  /* 雲・丘・沿道（パララックス＋プール再利用で無限に流れる） */
+  this.clouds3d.forEach((c, i) => { c.visible = true;
+    const span = 34;
+    let x = (i * 4.6 - effScroll * 0.18 / 100) % span; if (x < 0) x += span;
+    c.position.set(x - 8, 4.1 + hash(i * 7.1) * 1.5, -11 - hash(i * 3.7) * 3);
+    c.scale.setScalar(0.9 + hash(i * 5.7) * 0.9);
+  });
+  this.hills.forEach((h, i) => { h.visible = true;
+    const span = 52;
+    let x = (i * 5.4 - effScroll * 0.3 / 100) % span; if (x < 0) x += span;
+    h.position.set(x - 11, -0.42 + h.userData.h / 2, -9.5 - (i % 3) * 1.8);
+    h.scale.set(h.userData.s, h.userData.h, h.userData.s * 0.7);
+    h.rotation.y = hash(i * 9.1) * 3;
+  });
+  const placeProps = (arr, spacing, parallax, z, baseScale) => {
+    const span = spacing * arr.length;
+    arr.forEach((p, i) => { p.visible = true;
+      let x = (i * spacing - effScroll * parallax / 100) % span; if (x < 0) x += span;
+      const v = hash(i * 13.7 + spacing);
+      p.position.set(x - 7, -0.4, z - v * 0.9);
+      p.scale.setScalar(baseScale * (0.75 + v * 0.65));
+      p.rotation.y = v * 6.28;
+      const parts = p.userData.parts;
+      for (const k in parts) parts[k].visible = this.propParts.indexOf(k) >= 0 && !(k === 'ball' && v > 0.55) && !(k === 'cone' && v <= 0.55 && this.propParts.indexOf('ball') >= 0);
+      if (parts.crystal.visible) parts.crystal.rotation.y = frame * 0.02 + i;
+    });
+  };
+  placeProps(this.propsNear, 1.75, 1, -2.5, 1);
+  placeProps(this.propsFar, 2.7, 0.5, -6.2, 1.55);
+
+  /* コース: 穴を除いた区間だけに地面セグメントを敷く */
+  const pits = (!menu && level) ? level.obs.filter(o => o.type === 'pit').map(o => [o.x - scrollX, o.x - scrollX + o.w]) : [];
+  let intervals = [[-560, 1560]];
+  for (const p of pits){
+    const next = [];
+    for (const iv of intervals){
+      if (p[1] <= iv[0] || p[0] >= iv[1]){ next.push(iv); continue; }
+      if (p[0] > iv[0]) next.push([iv[0], p[0]]);
+      if (p[1] < iv[1]) next.push([p[1], iv[1]]);
+    }
+    intervals = next;
+  }
+  const inPit = sx => pits.some(p => sx > p[0] - 4 && sx < p[1] + 4);
+  this.segs.forEach((m, i) => {
+    const iv = intervals[i];
+    m.visible = !!iv; this.tops[i].visible = !!iv;
+    if (!iv) return;
+    const cx = this.X((iv[0] + iv[1]) / 2), len = (iv[1] - iv[0]) / 100;
+    m.position.set(cx, -0.3, 0); m.scale.set(len, 0.6, 3.2);
+    this.tops[i].position.set(cx, 0.02, 0); this.tops[i].scale.set(len, 0.07, 3.3);
+  });
+  this.rails.forEach((m, i) => {
+    const iv = intervals[Math.floor(i / 2)];
+    m.visible = !!iv; if (!iv) return;
+    m.position.set(this.X((iv[0] + iv[1]) / 2), 0.1, i % 2 ? 1.58 : -1.58);
+    m.scale.set((iv[1] - iv[0]) / 100, 0.09, 0.12);
+  });
+  let si = 0;
+  const startI = Math.floor((effScroll - 560) / 90);
+  for (let i = startI; i < startI + 26 && si < this.sleepers.length; i++){
+    const sx = i * 90 - effScroll;
+    if (inPit(sx)) continue;
+    const m = this.sleepers[si++];
+    m.visible = true; m.position.set(this.X(sx), 0.065, 0); m.scale.set(0.09, 0.04, 2.9);
+  }
+  for (; si < this.sleepers.length; si++) this.sleepers[si].visible = false;
+  let ui = 0;
+  const startU = Math.floor((effScroll - 560) / 380);
+  for (let i = startU; i < startU + 8 && ui < this.underPillars.length; i++){
+    const sx = i * 380 + 120 - effScroll;
+    if (inPit(sx)) continue;
+    const m = this.underPillars[ui++];
+    m.visible = true; m.position.set(this.X(sx), -1.55, -0.7); m.scale.set(1, 2.1, 1);
+  }
+  for (; ui < this.underPillars.length; ui++) this.underPillars[ui].visible = false;
+  this.pitBoxes.forEach((m, i) => {
+    const p = pits[i];
+    m.visible = !!p && p[1] > -560 && p[0] < 1560;
+    if (!m.visible) return;
+    m.position.set(this.X((p[0] + p[1]) / 2), -1.5, 0);
+    m.scale.set((p[1] - p[0]) / 100, 3, 3.2);
+  });
+  let ci = 0;
+  for (const p of pits){
+    for (const edge of [p[0], p[1]]){
+      if (edge < -560 || edge > 1560 || ci + 1 >= this.caps.length) continue;
+      const a = this.caps[ci++], b = this.caps[ci++];
+      a.visible = b.visible = true;
+      a.position.set(this.X(edge), 0.1, 1.35); a.scale.set(0.13, 0.14, 0.5);
+      b.position.set(this.X(edge), 0.1, -1.35); b.scale.set(0.13, 0.14, 0.5);
+    }
+  }
+  for (; ci < this.caps.length; ci++) this.caps[ci].visible = false;
+
+  /* 障害物・コイン・旗 */
+  let spi = 0, bli = 0;
+  if (!menu && level) for (const o of level.obs){
+    if (o.broken) continue;
+    const ox = o.x - scrollX;
+    if (ox < -260 || ox > 1500) continue;
+    if (o.type === 'spike' && spi < this.spikes.length){
+      const m = this.spikes[spi++];
+      m.visible = true;
+      m.position.set(this.X(ox + o.w / 2), this.Y(GROUND_Y - (o.y || 0)), 0);
+      m.scale.set(o.w / 100 * 1.25, o.h / 100, 0.85);
+    } else if (o.type === 'block' && bli < this.blocks.length){
+      const m = this.blocks[bli++];
+      m.visible = true;
+      m.position.set(this.X(ox + o.w / 2), this.Y(GROUND_Y - (o.y || 0) - o.h / 2), 0);
+      m.scale.set(o.w / 100, o.h / 100, 1.15);
+      m.userData.gem.rotation.y = frame * 0.05;
+      m.userData.gem.position.y = 0.55 + Math.sin(frame * 0.08 + ox * 0.01) * 0.07;
+    }
+  }
+  for (; spi < this.spikes.length; spi++) this.spikes[spi].visible = false;
+  for (; bli < this.blocks.length; bli++) this.blocks[bli].visible = false;
+  let coi = 0;
+  if (!menu) for (const c of coins){
+    if (c.taken) continue;
+    const cx = c.x - scrollX;
+    if (cx < -80 || cx > 1400 || coi >= this.coins3d.length) continue;
+    const m = this.coins3d[coi++];
+    m.visible = true;
+    m.position.set(this.X(cx), this.Y(c.y + Math.sin(frame * 0.05 + c.ph) * 3), 0);
+    m.rotation.y = frame * 0.09 + c.ph;
+    const pulse = 1 + Math.sin(frame * 0.12 + c.ph) * 0.08;
+    m.scale.setScalar(pulse);
+  }
+  for (; coi < this.coins3d.length; coi++) this.coins3d[coi].visible = false;
+  this.cpFlags.forEach((m, i) => {
+    const cp = !menu ? checkpoints[i] : null;
+    const cx = cp ? cp.x - scrollX : -9999;
+    m.visible = !!cp && cx > -120 && cx < 1400;
+    if (!m.visible) return;
+    m.position.set(this.X(cx), 0, -0.9); m.scale.setScalar(1.05);
+    m.userData.flagMat.color.set(cp.on ? 0x22c55e : 0x94a3b8);
+    m.userData.flag.rotation.y = Math.sin(frame * 0.18) * 0.35;
+  });
+  const gx = (!menu && level && !level.isEndless) ? level.length - scrollX : -9999;
+  this.goalFlag.visible = gx > -160 && gx < 1500;
+  this.goalBeam.visible = this.goalFlag.visible;
+  if (this.goalFlag.visible){
+    this.goalFlag.position.set(this.X(gx + 8), 0, -0.7);
+    this.goalFlag.scale.setScalar(2.1);
+    this.goalFlag.userData.flag.rotation.y = Math.sin(frame * 0.15) * 0.3;
+    this.goalBeam.position.set(this.X(gx + 8), 2.7, -0.7);
+    this.goalBeam.material.opacity = 0.1 + Math.sin(frame * 0.1) * 0.04;
+  }
+
+  /* キャラ */
+  const charData = menu ? CHARACTERS.find(c => c.id === selectedCharId)
+    : (player ? CHARACTERS.find(c => c.id === player.id) : CHARACTERS[0]);
+  if (!this.char || this.charId !== charData.id){
+    if (this.char) this.scene.remove(this.char.g);
+    this.char = this.makeChar(charData.id, charData.color);
+    this.charId = charData.id;
+    this.scene.add(this.char.g);
+  }
+  const ch = this.char;
+  const animateChar = (c, p, scaleBase) => {
+    const run = p.grounded ? Math.sin(p.runPhase * 1.6) : 0;
+    c.feet[0].position.x = -0.11 + run * 0.13;
+    c.feet[1].position.x = 0.11 - run * 0.13;
+    c.feet[0].position.y = -0.25 + Math.max(0, run) * 0.07 + (p.grounded ? 0 : 0.05);
+    c.feet[1].position.y = -0.25 + Math.max(0, -run) * 0.07 + (p.grounded ? 0 : -0.02);
+    c.arms[0].rotation.z = p.grounded ? -run * 0.8 : -2.4;
+    c.arms[1].rotation.z = p.grounded ? run * 0.8 : -2.0;
+    c.tails.forEach((t, i) => { t.rotation.z = 0.25 + Math.sin(frame * 0.3 + i * 1.7) * 0.22 + (p.grounded ? 0 : -p.vy * 0.02); });
+    const blink = (p.blinkT > 196 && p.blinkT < 204) ? 0.12 : 1;
+    c.eye.scale.y = blink; c.pupil.visible = blink > 0.5;
+    const runSquash = p.grounded ? Math.sin(p.runPhase) * 0.05 : 0;
+    c.g.scale.set(scaleBase * p.squashX * (1 - runSquash), scaleBase * p.squashY * (1 + runSquash), scaleBase / Math.sqrt(p.squashX));
+  };
+  this.nameSprite.visible = menu;
+  if (menu){
+    const bob = Math.sin(frame * 0.06) * 5;
+    const p = { grounded: true, runPhase: frame * 0.16, squashX: 1, squashY: 1, blinkT: frame % 210, vy: 0 };
+    ch.g.visible = true;
+    ch.g.position.set(2.15, charData.size * 2 / 100 - 0.22 + bob / 100, 0);
+    ch.g.rotation.set(0, Math.sin(frame * 0.02) * 0.35, 0);
+    animateChar(ch, p, charData.size / 40 * 2);
+    this.blob.visible = true;
+    this.blob.position.x = 2.15; this.blob.scale.setScalar(2.1);
+    this.blob.material.opacity = 0.24;
+    this.setTextSprite(this.nameSprite, charData.name, '#ffffff');
+    this.nameSprite.position.set(2.15, charData.size * 2 / 100 + 0.78 + bob / 100, 0);
+    this.shieldRing.visible = false;
+  } else if (player){
+    const p = player;
+    const invincible = frame <= p.invincibleUntil;
+    ch.g.visible = !p.dead && gameState !== 'OVER' && !(invincible && Math.floor(frame / 4) % 2 === 0 && gameState === 'PLAYING');
+    ch.g.position.set(0, this.Y(p.y + p.size / 2), 0);
+    /* 3Dでは転がさず、上昇で鼻上げ・落下で鼻下げの傾きにして姿勢を読めるようにする */
+    ch.g.rotation.set(0, 0, p.id === 'slime' ? 0 : (p.grounded ? -0.08 : Math.max(-0.5, Math.min(0.45, -p.vy * 0.035))));
+    animateChar(ch, p, p.size / 40);
+    const flash = frame <= (p.flashUntil || -1) && gameState === 'PLAYING';
+    ch.bodyMat.emissive.set(flash ? 0xffffff : new T.Color(p.color).multiplyScalar(0.14).getHex());
+    const airH = Math.max(0, GROUND_Y - (p.y + p.size));
+    this.blob.visible = ch.g.visible;
+    this.blob.position.x = 0;
+    this.blob.scale.setScalar(Math.max(0.45, 1.05 - airH * 0.0016) * p.size / 40);
+    this.blob.material.opacity = (inPit(PLAYER_X) ? 0.06 : Math.max(0.07, 0.3 - airH * 0.0007));
+    this.shieldRing.visible = ch.g.visible && (p.shield > 0 || invincible);
+    if (this.shieldRing.visible){
+      this.shieldRing.position.copy(ch.g.position);
+      this.shieldRing.rotation.y = frame * 0.06;
+      this.shieldRing.rotation.x = Math.sin(frame * 0.05) * 0.4;
+      this.shieldRing.material.color.set(p.shield > 0 ? 0xbae6fd : 0x7dd3fc);
+      this.shieldRing.scale.setScalar(p.size / 40);
+    }
+  }
+  /* 残像 */
+  this.trail3d.forEach((m, i) => {
+    const t = (!menu && player && player.trail) ? player.trail[i] : null;
+    m.visible = !!t;
+    if (!t) return;
+    m.position.set(this.X(t.x + player.size / 2), this.Y(t.y + player.size / 2), -0.05);
+    m.rotation.z = -t.rot;
+    m.scale.set(player.size / 100, player.size / 100 * 0.85, 0.3);
+    m.material.color.set(player.color);
+    m.material.opacity = 0.2 - i * 0.035;
+  });
+  /* 相手ゴースト */
+  const ghostOn = !menu && raceActive && oppProg.wx > 0 && gameState !== 'OVER';
+  this.ghost.g.visible = ghostOn;
+  if (ghostOn){
+    const gc = CHARACTERS.find(c => c.id === oppProg.char) || CHARACTERS[0];
+    if (this.ghost.id !== gc.id){
+      this.scene.remove(this.ghost.g);
+      this.ghost = this.makeChar(gc.id, gc.color);
+      this.ghost.g.traverse(o => { if (o.material){ o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.45; o.material.depthWrite = false; } });
+      this.scene.add(this.ghost.g);
+    }
+    const sx = oppProg.wx - scrollX;
+    this.ghost.g.visible = sx > -140 && sx < 1400;
+    this.ghost.g.position.set(this.X(sx + gc.size / 2), this.Y(oppProg.y + gc.size / 2), -0.55);
+    this.ghost.g.rotation.set(0, 0, 0);
+    animateChar(this.ghost, { grounded: oppProg.y >= GROUND_Y - gc.size - 2, runPhase: frame * 0.3, squashX: 1, squashY: 1, blinkT: frame % 210, vy: 0 }, gc.size / 40);
+  }
+
+  /* パーティクル・吸い込みコイン・フローター */
+  const n = Math.min(particles.length, 420);
+  for (let i = 0; i < n; i++){
+    const pt = particles[i];
+    this.pPos[i * 3] = this.X(pt.x); this.pPos[i * 3 + 1] = this.Y(pt.y); this.pPos[i * 3 + 2] = 0.4;
+    const col = jpParseColor(pt.color);
+    this.pCol[i * 3] = col[0]; this.pCol[i * 3 + 1] = col[1]; this.pCol[i * 3 + 2] = col[2];
+  }
+  this.pGeo.setDrawRange(0, n);
+  this.pGeo.attributes.position.needsUpdate = true;
+  this.pGeo.attributes.color.needsUpdate = true;
+  this.coinFlies3d.forEach((m, i) => {
+    const f = coinFlies[i];
+    m.visible = !!f;
+    if (!f) return;
+    m.position.set(this.X(f.x), this.Y(f.y), 0.6);
+    m.rotation.y = frame * 0.25;
+  });
+  this.floatSprites.forEach((sp, i) => {
+    const f = floaters[i];
+    sp.visible = !!f;
+    if (!f) return;
+    this.setTextSprite(sp, f.text, f.color);
+    sp.position.set(this.X(f.x), this.Y(f.y), 0.7);
+    sp.material.opacity = Math.max(0, f.life / f.maxLife);
+    const s = f.size / 20;
+    sp.scale.set(1.7 * s, 0.425 * s, 1);
+  });
+
+  /* 環境粒子（雪・火の粉・花粉）＋スピードライン */
+  const ambKind = st.theme === 'ice' ? 0xe0f2fe : st.theme === 'volcano' ? 0xfb923c : st.theme === 'plains' ? 0xfef9c3 : null;
+  this.ambientPts.visible = !!ambKind;
+  if (ambKind){
+    this.ambientPts.material.color.set(ambKind);
+    for (let i = 0; i < 90; i++){
+      const fall = st.theme === 'volcano' ? -1 : 1;
+      let y = (hash(i * 3.9) * 6 + fall * frame * (0.008 + hash(i) * 0.01)) % 6; if (y < 0) y += 6;
+      let x = (hash(i * 7.3) * 18 - effScroll * 0.25 / 100) % 18; if (x < 0) x += 18;
+      this.aPos[i * 3] = x - 6 + Math.sin(frame * 0.03 + i) * 0.15;
+      this.aPos[i * 3 + 1] = y - 0.3;
+      this.aPos[i * 3 + 2] = -1 + hash(i * 5.5) * 2.4;
+    }
+    this.aGeo.attributes.position.needsUpdate = true;
+  }
+  const speedOn = gameState === 'PLAYING' && level;
+  this.speedMat.opacity = speedOn ? Math.min(0.5, 0.16 + level.speed * 0.035) : 0;
+  this.speedLines.forEach(m => {
+    m.visible = !!speedOn;
+    if (!speedOn) return;
+    m.userData.x -= 0.22 + level.speed * 0.028;
+    if (m.userData.x < -7){ m.userData.x = 11 + Math.random() * 2; m.userData.y = 0.3 + Math.random() * 3.9; }
+    m.position.set(m.userData.x, m.userData.y, m.userData.z);
+    m.scale.set(m.userData.len * (0.7 + level.speed * 0.07), 0.022, 0.022);
+  });
+  this.renderer.render(this.scene, this.camera);
+};
+const jpColorCache = {};
+function jpParseColor(c){
+  if (jpColorCache[c]) return jpColorCache[c];
+  let rgb = [1, 1, 1];
+  const hex = /^#([0-9a-f]{6})$/i.exec(c);
+  const rgba = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c);
+  if (hex){ const v = parseInt(hex[1], 16); rgb = [(v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255]; }
+  else if (rgba) rgb = [rgba[1] / 255, rgba[2] / 255, rgba[3] / 255];
+  jpColorCache[c] = rgb;
+  return rgb;
+}
+/* 3D/2D 切替（いつでも可・状態は保持。3D読込失敗時は2Dのまま） */
+let jp3dLoading = false;
+function jpApplyView(){
+  const btn = document.getElementById('view-btn');
+  btn.textContent = pwView === '3d' ? '3D ⇄ 2D' : '2D ⇄ 3D';
+  btn.setAttribute('aria-pressed', pwView === '3d' ? 'true' : 'false');
+  document.getElementById('threeCanvas').style.display = (pwView === '3d' && jp3d) ? 'block' : 'none';
+  document.getElementById('pixiCanvas').style.display = (jpPixi && !(pwView === '3d' && jp3d)) ? 'block' : 'none';
+}
+function jpBoot3d(){
+  if (jp3d || jp3dLoading || !window.PWLoadThree) return;
+  jp3dLoading = true;
+  window.PWLoadThree().then(() => {
+    try {
+      jp3d = new Jp3d(document.getElementById('threeCanvas'));
+      jp3d.onResize();
+    } catch(e){ jp3d = null; }
+    jp3dLoading = false;
+    jpApplyView();
+  }).catch(() => { jp3dLoading = false; jpApplyView(); });
+}
+document.getElementById('view-btn').addEventListener('click', e => {
+  e.stopPropagation();
+  pwView = pwView === '3d' ? '2d' : '3d';
+  try { localStorage.setItem('pw_view_jump', pwView); } catch(err) {}
+  if (pwView === '3d') jpBoot3d();
+  else if (typeof jpBootPixi === 'function') jpBootPixi();
+  jpApplyView();
+  if (typeof sfx !== 'undefined') sfx.click();
+});
+jpApplyView();
+if (pwView === '3d') jpBoot3d();
+
+/* Pixi 読込（失敗時は jpPixi = null のまま 2D フォールバック）。
+   3D表示中は WebGL コンテキストを二重に持たないよう、2D選択時のみ起動する */
+let jpPixiBooted = false;
+function jpBootPixi(){
+  if (jpPixiBooted || !window.PWLoadPixi || !window.PWPixi) return;
+  jpPixiBooted = true;
   window.PWLoadPixi().then(function(){
     try {
       const cv = document.getElementById('pixiCanvas');
@@ -2205,10 +2908,11 @@ JpPixi.prototype.draw = function(){
       if (!st) return;
       jpPixi = new JpPixi(st, cv);
       jpPixi.onResize();
-      cv.style.display = 'block';
+      cv.style.display = (pwView === '3d' && jp3d) ? 'none' : 'block';
     } catch(e){ jpPixi = null; }
   }).catch(function(){ /* Canvas2D のまま */ });
-})();
+}
+if (pwView === '2d') jpBootPixi();
 
 /* ---------- メインループ ---------- */
 function loop(ts){
@@ -2323,6 +3027,7 @@ function fitCanvas(){
   canvas.height = Math.round(r.width / 2 * dpr);
   ctx.setTransform(canvas.width / CW, 0, 0, canvas.width / CW, 0, 0);
   if (jpPixi) jpPixi.onResize();
+  if (jp3d) jp3d.onResize();
 }
 window.addEventListener('resize', fitCanvas);
 

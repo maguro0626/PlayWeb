@@ -9,6 +9,7 @@
 <script src="arcade_live.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
   /* ── 筐体トークン（夜の路地のアーケード筐体） ── */
   :root{
@@ -88,6 +89,20 @@
     box-shadow:0 0 0 2px #33334d,0 0 0 6px #0d0d17,0 0 0 7px rgba(255,178,36,.16),0 22px 55px rgba(0,0,0,.65)}
   /* PixiJS 描画用（2Dキャンバスの上に重ねる。入力は下の2Dキャンバスが受ける） */
   #pixiCanvas{position:absolute;left:0;top:0;box-shadow:none;pointer-events:none;display:none}
+  /* Three.js 3D描画用（2D盤面と同位置・同サイズに重ねる。3D時は入力もこちらが受ける） */
+  #threeCanvas{position:absolute;left:0;top:0;z-index:2;display:none;touch-action:none;box-shadow:none}
+  body.view3d #threeCanvas{display:block}
+  /* ベゼルの影は静的な #stage 側に付ける（WebGL canvas 自体に付けると毎フレーム影を再描画して激重になる） */
+  body.view3d #stage{border-radius:14px;box-shadow:0 0 0 2px #33334d,0 0 0 6px #0d0d17,0 0 0 7px rgba(255,178,36,.16),0 22px 55px rgba(0,0,0,.65)}
+  body.view3d #pixiCanvas{display:none !important}
+  body.view3d #gameCanvas{opacity:0}
+  #viewBtn{min-width:52px;padding:8px 7px}
+  @media (max-width:480px){
+    header{padding:6px 8px 0;gap:5px}
+    .logo{font-size:15px}
+    .hbtns{gap:5px}
+    .hbtn{padding:8px 7px;font-size:11.5px}
+  }
 
   /* インストラクションカード: 筐体の画面に貼られた案内。背後のブロック壁は薄く見せる */
   .overlay{position:absolute;inset:0;border-radius:14px;background-color:rgba(5,5,12,.84);backdrop-filter:blur(3px);
@@ -204,6 +219,7 @@ html,body{overscroll-behavior:none;}
 <header>
   <div class="logo">🧱 ブロック崩し</div>
   <div class="hbtns">
+    <button class="hbtn" id="viewBtn" aria-label="3D/2D表示切替">🧊 3D</button>
     <button class="hbtn" id="soundBtn">🔊 サウンド</button>
     <button class="hbtn" id="pauseBtn">⏸ 一時停止</button>
   </div>
@@ -231,6 +247,7 @@ html,body{overscroll-behavior:none;}
   <div id="stage">
     <canvas id="gameCanvas"></canvas>
     <canvas id="pixiCanvas"></canvas>
+    <canvas id="threeCanvas"></canvas>
 
     <div class="overlay" id="titleOv">
       <div class="icon">🧱</div>
@@ -1116,6 +1133,7 @@ function drawScoreDom(){
   }
 }
 function draw(now){
+  if(window.__bz3dActive && window.__bz3dActive()){ drawScoreDom(); return; } /* 3D描画は専用ループが担当 */
   if(bzPixi){ bzPixi.draw(now); drawScoreDom(); return; }
   ctx.clearRect(0, 0, VW, VH);
   ctx.save();
@@ -1442,6 +1460,7 @@ function drawBanner(now){
   ctx.restore();
 }
 function drawIdle(now){
+  if(window.__bz3dActive && window.__bz3dActive()) return; /* 3D描画は専用ループが担当 */
   if(bzPixi){ bzPixi.drawBg(now); bzPixi.render(); return; }
   ctx.clearRect(0, 0, VW, VH);
   drawBg(now);
@@ -2511,6 +2530,774 @@ resize();
 initPaddle();
 drawIdle(performance.now());
 (function idleLoop(ts){ if(gameState === 'title') { drawIdle(ts); requestAnimationFrame(idleLoop); } })(performance.now());
+</script>
+<script>
+/* ══════════════ Three.js 3D描画層 ══════════════
+   ルール・物理・セーブ・マルチは従来どおりで、状態（blocks / balls / paddle /
+   items / particles 等）を読み取って立体描画するだけ。入力は3D canvas 上で
+   レイキャストして盤面座標へ変換し、既存のパドル目標 paddle.tx と発射処理へ渡す。
+   参考技法: 光沢ブロック＋消去パーティクル（abhirupvg/tetris）、
+   半透明ガラス容器（threejsdemos tetris）。コード流用なし。
+   読込失敗時は2D（Pixi/Canvas2D）のまま遊べる。 */
+(function(){
+'use strict';
+var view = '3d';
+try{ var sv = localStorage.getItem('pw_view_blockzushi'); if(sv === '2d' || sv === '3d') view = sv; }catch(e){}
+var ready = false, loading = false;
+var btn = document.getElementById('viewBtn');
+var cv = document.getElementById('threeCanvas');
+window.__bz3dActive = function(){ return view === '3d' && ready; };
+function syncBtn(){
+  btn.textContent = view === '3d' ? '🧊 3D' : '▦ 2D';
+  btn.setAttribute('aria-pressed', view === '3d' ? 'true' : 'false');
+}
+function applyView(){
+  syncBtn();
+  if(view === '3d'){ if(ready) document.body.classList.add('view3d'); else loadThree(); }
+  else document.body.classList.remove('view3d');
+}
+btn.addEventListener('click', function(){
+  view = view === '3d' ? '2d' : '3d';
+  try{ localStorage.setItem('pw_view_blockzushi', view); }catch(e){}
+  applyView();
+});
+function loadFailed(){
+  loading = false;
+  document.body.classList.remove('view3d');
+  if(view === '3d'){ view = '2d'; syncBtn(); }  /* 実効表示に合わせる（再タップで再試行） */
+}
+function loadThree(){
+  if(loading || ready) return;
+  if(!window.PWLoadThree){ loadFailed(); return; }
+  loading = true;
+  window.PWLoadThree().then(function(THREE){
+    loading = false;
+    try{ init3d(THREE); ready = true; applyView(); }
+    catch(e){ loadFailed(); }
+  }).catch(loadFailed);
+}
+
+/* ── 3Dシーン ── */
+var T = null, renderer = null, camera = null, scene = null;
+var lastW = 0, lastH = 0, camDist = 900, lastFrameTs = 0;
+var backWall = null, glassL = null, glassR = null, glassT = null, dangerBase = null;
+var rimL = null, rimR = null, rimT = null, rimB = null, shieldMesh = null, starPoints = null;
+var unitBox = null, unitSphere = null, unitPlane = null, unitCyl = null;
+var glowTex = null, starTex = null;
+var blockPool = [], ballPool = [], itemPool = [], laserPool = [], floaterPool = [], ringPool = [], aimDots = [];
+var paddleG = null, paddleMain = null, paddleStrip = null, paddleCapL = null, paddleCapR = null;
+var cannonL = null, cannonR = null, paddleGlow = null, paddleShadow = null;
+var aimLabel = null, bannerSprite = null, comboSprite = null;
+var partMesh = null, trailMesh = null, burstMesh = null;
+var burst = [], burstIdx = 0;
+var trackMap = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+var dummy = null, tmpColor = null;
+
+function wx(x){ return x - VW / 2; }
+function wy(y){ return VH / 2 - y; }
+function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
+
+function makeGlowTex(){
+  var c = document.createElement('canvas'); c.width = c.height = 128;
+  var g = c.getContext('2d');
+  var gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,0.9)');
+  gr.addColorStop(0.35, 'rgba(255,255,255,0.35)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  return new T.CanvasTexture(c);
+}
+function makeStarTex(){
+  var c = document.createElement('canvas'); c.width = c.height = 96;
+  var g = c.getContext('2d');
+  g.font = '900 76px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = 10; g.strokeStyle = 'rgba(5,5,12,0.9)';
+  g.strokeText('★', 48, 52);
+  g.fillStyle = '#ffffff'; g.fillText('★', 48, 52);
+  return new T.CanvasTexture(c);
+}
+function makeBackTex(){
+  var c = document.createElement('canvas'); c.width = 512; c.height = 728;
+  var g = c.getContext('2d');
+  var gr = g.createLinearGradient(0, 0, 0, 728);
+  gr.addColorStop(0, '#0a0a1c'); gr.addColorStop(0.55, '#0d0d22'); gr.addColorStop(1, '#13102a');
+  g.fillStyle = gr; g.fillRect(0, 0, 512, 728);
+  /* 奥壁の継ぎ目＋縦の薄い光 */
+  g.strokeStyle = 'rgba(255,255,255,0.045)'; g.lineWidth = 1;
+  g.beginPath();
+  for(var y = 56; y < 728; y += 56){ g.moveTo(0, y + 0.5); g.lineTo(512, y + 0.5); }
+  for(var x = 64; x < 512; x += 64){ g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, 728); }
+  g.stroke();
+  var vg = g.createRadialGradient(256, 300, 40, 256, 360, 520);
+  vg.addColorStop(0, 'rgba(120,140,255,0.10)'); vg.addColorStop(1, 'rgba(0,0,0,0.28)');
+  g.fillStyle = vg; g.fillRect(0, 0, 512, 728);
+  /* 下部の危険ゾーン */
+  var dg = g.createLinearGradient(0, 728 - 44, 0, 728);
+  dg.addColorStop(0, 'rgba(255,77,94,0)'); dg.addColorStop(1, 'rgba(255,77,94,0.20)');
+  g.fillStyle = dg; g.fillRect(0, 728 - 44, 512, 44);
+  g.save(); g.beginPath(); g.rect(0, 728 - 16, 512, 16); g.clip();
+  g.strokeStyle = 'rgba(255,77,94,0.35)'; g.lineWidth = 4; g.beginPath();
+  for(var hx = -16; hx < 528; hx += 22){ g.moveTo(hx, 728); g.lineTo(hx + 16, 712); }
+  g.stroke(); g.restore();
+  return new T.CanvasTexture(c);
+}
+function makeTextSprite(cw, ch){
+  var c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  var tex = new T.CanvasTexture(c);
+  var mat = new T.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  var sp = new T.Sprite(mat);
+  sp.renderOrder = 30;
+  return { sprite: sp, canvas: c, ctx: c.getContext('2d'), tex: tex, key: '' };
+}
+function setText(ts, text, color, px, bg){
+  var key = text + '|' + color + '|' + px + '|' + (bg ? 1 : 0);
+  if(ts.key === key) return;
+  ts.key = key;
+  var g = ts.ctx, w = ts.canvas.width, h = ts.canvas.height;
+  g.clearRect(0, 0, w, h);
+  if(bg){
+    var r = h / 2 - 4;
+    g.beginPath();
+    g.moveTo(4 + r, 4); g.arcTo(w - 4, 4, w - 4, h - 4, r); g.arcTo(w - 4, h - 4, 4, h - 4, r);
+    g.arcTo(4, h - 4, 4, 4, r); g.arcTo(4, 4, w - 4, 4, r); g.closePath();
+    g.fillStyle = 'rgba(8,8,18,0.88)'; g.fill();
+    g.lineWidth = 3; g.strokeStyle = 'rgba(255,178,36,0.65)'; g.stroke();
+  }
+  g.font = '900 ' + px + 'px "Hiragino Maru Gothic ProN","Noto Sans JP",sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = Math.max(4, px / 6); g.strokeStyle = 'rgba(5,5,20,0.88)';
+  g.strokeText(text, w / 2, h / 2 + 2);
+  g.fillStyle = color;
+  g.fillText(text, w / 2, h / 2 + 2);
+  ts.tex.needsUpdate = true;
+}
+function glowSprite(color, opacity){
+  var m = new T.SpriteMaterial({ map: glowTex, color: color, transparent: true, opacity: opacity,
+    blending: T.AdditiveBlending, depthWrite: false });
+  var s = new T.Sprite(m);
+  s.renderOrder = 12;
+  return s;
+}
+
+function init3d(THREE){
+  T = THREE;
+  renderer = new T.WebGLRenderer({ canvas: cv, antialias: true, alpha: false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.setClearColor(0x07070f, 1);
+  /* シャドウマップは使わない（ブロブ影で代用） */
+  scene = new T.Scene();
+  scene.fog = new T.Fog(0x07070f, 1400, 2600);
+  camera = new T.PerspectiveCamera(40, 0.7, 10, 4000);
+  dummy = new T.Object3D();
+  tmpColor = new T.Color();
+
+  scene.add(new T.HemisphereLight(0xdfe8ff, 0x241436, 0.55));
+  var key = new T.DirectionalLight(0xffffff, 0.8);
+  key.position.set(200, 360, 460);
+  scene.add(key);
+  var amber = new T.PointLight(0xffb224, 0.55, 1400);
+  amber.position.set(-320, 340, 300);
+  scene.add(amber);
+  var cyan = new T.PointLight(0x38e1ff, 0.5, 1100);
+  cyan.position.set(260, -380, 320);
+  scene.add(cyan);
+
+  unitBox = new T.BoxGeometry(1, 1, 1);
+  unitSphere = new T.SphereGeometry(1, 24, 18);
+  unitPlane = new T.PlaneGeometry(1, 1);
+  unitCyl = new T.CylinderGeometry(1, 1, 1, 20);
+  glowTex = makeGlowTex();
+  starTex = makeStarTex();
+
+  /* 奥壁 */
+  backWall = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ map: makeBackTex() }));
+  backWall.position.z = -28;
+  scene.add(backWall);
+  /* 星屑 */
+  (function(){
+    var n = 150, pos = new Float32Array(n * 3);
+    for(var i = 0; i < n; i++){
+      pos[i * 3] = Math.random() - 0.5;
+      pos[i * 3 + 1] = Math.random() - 0.5;
+      pos[i * 3 + 2] = -22 + Math.random() * 30;
+    }
+    var geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.BufferAttribute(pos, 3));
+    starPoints = new T.Points(geo, new T.PointsMaterial({ color: 0xafc4ff, size: 2.2,
+      transparent: true, opacity: 0.55, depthWrite: false }));
+    scene.add(starPoints);
+  })();
+  /* 半透明ガラス容器（左右・天井）＋底の危険ベース＋前面リム */
+  var glassMat = new T.MeshStandardMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.13,
+    roughness: 0.12, metalness: 0.05, emissive: 0x0e3a4d, emissiveIntensity: 0.7, depthWrite: false });
+  glassL = new T.Mesh(unitBox, glassMat); glassR = new T.Mesh(unitBox, glassMat); glassT = new T.Mesh(unitBox, glassMat);
+  glassL.renderOrder = glassR.renderOrder = glassT.renderOrder = 6;
+  scene.add(glassL); scene.add(glassR); scene.add(glassT);
+  dangerBase = new T.Mesh(unitBox, new T.MeshStandardMaterial({ color: 0x7f1d2d, transparent: true,
+    opacity: 0.55, roughness: 0.4, emissive: 0xff4d5e, emissiveIntensity: 0.35, depthWrite: false }));
+  dangerBase.renderOrder = 6;
+  scene.add(dangerBase);
+  var rimMat = new T.MeshBasicMaterial({ color: 0xffb224, transparent: true, opacity: 0.34, depthWrite: false });
+  rimL = new T.Mesh(unitBox, rimMat); rimR = new T.Mesh(unitBox, rimMat);
+  rimT = new T.Mesh(unitBox, rimMat); rimB = new T.Mesh(unitBox, rimMat);
+  rimL.renderOrder = rimR.renderOrder = rimT.renderOrder = rimB.renderOrder = 7;
+  scene.add(rimL); scene.add(rimR); scene.add(rimT); scene.add(rimB);
+  /* GUARD バリア */
+  shieldMesh = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ color: 0x8b5cf6, transparent: true,
+    opacity: 0.55, depthWrite: false, side: T.DoubleSide }));
+  shieldMesh.position.z = 16;
+  shieldMesh.renderOrder = 8;
+  shieldMesh.visible = false;
+  scene.add(shieldMesh);
+
+  /* パドル */
+  paddleG = new T.Group();
+  paddleMain = new T.Mesh(unitBox, new T.MeshStandardMaterial({ color: 0x55608a, roughness: 0.32,
+    metalness: 0.55, emissive: 0x0b1020, emissiveIntensity: 0.6, transparent: true }));
+  paddleStrip = new T.Mesh(unitBox, new T.MeshStandardMaterial({ color: 0x38e1ff, roughness: 0.2,
+    metalness: 0.1, emissive: 0x38e1ff, emissiveIntensity: 1.15, transparent: true }));
+  var capMat = new T.MeshStandardMaterial({ color: 0x4a5068, roughness: 0.3, metalness: 0.6, transparent: true });
+  paddleCapL = new T.Mesh(unitSphere, capMat); paddleCapR = new T.Mesh(unitSphere, capMat);
+  var cannonMat = new T.MeshStandardMaterial({ color: 0xef4444, roughness: 0.25,
+    emissive: 0xef4444, emissiveIntensity: 0.9, transparent: true });
+  cannonL = new T.Mesh(unitSphere, cannonMat); cannonR = new T.Mesh(unitSphere, cannonMat);
+  paddleGlow = glowSprite(0x38e1ff, 0.35);
+  paddleGlow.position.z = -6;
+  paddleG.add(paddleMain); paddleG.add(paddleStrip);
+  paddleG.add(paddleCapL); paddleG.add(paddleCapR);
+  paddleG.add(cannonL); paddleG.add(cannonR); paddleG.add(paddleGlow);
+  scene.add(paddleG);
+  paddleShadow = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ color: 0x000000, transparent: true,
+    opacity: 0.4, depthWrite: false }));
+  paddleShadow.position.z = -24;
+  scene.add(paddleShadow);
+
+  /* 発射ガイド */
+  for(var i = 0; i < 7; i++){
+    var d = new T.Mesh(unitSphere, new T.MeshBasicMaterial({ color: 0xffb224, transparent: true, opacity: 0.8 }));
+    d.visible = false;
+    aimDots.push(d); scene.add(d);
+  }
+  aimLabel = makeTextSprite(256, 72);
+  setText(aimLabel, 'タップで発射', '#ffd98a', 36, true);
+  aimLabel.sprite.scale.set(96, 27, 1);
+  aimLabel.sprite.visible = false;
+  scene.add(aimLabel.sprite);
+  bannerSprite = makeTextSprite(512, 160);
+  bannerSprite.sprite.scale.set(280, 87, 1);
+  bannerSprite.sprite.visible = false;
+  scene.add(bannerSprite.sprite);
+  comboSprite = makeTextSprite(512, 160);
+  comboSprite.sprite.scale.set(250, 78, 1);
+  comboSprite.sprite.visible = false;
+  scene.add(comboSprite.sprite);
+
+  /* パーティクル（既存 particles / ボール残像 / 3D破片バースト）を InstancedMesh で */
+  partMesh = makeInstanced(300);
+  trailMesh = makeInstanced(160);
+  burstMesh = makeInstanced(260);
+  for(var b = 0; b < 260; b++) burst.push({ life: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+    rot: 0, vr: 0, s: 4, col: '#ffffff' });
+
+  setupInput();
+  layout3d(true);
+  lastFrameTs = performance.now();
+  requestAnimationFrame(frame3d);
+}
+function makeInstanced(count){
+  var m = new T.InstancedMesh(unitBox, new T.MeshBasicMaterial({ transparent: true, opacity: 0.95 }), count);
+  m.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  m.frustumCulled = false;
+  for(var i = 0; i < count; i++){
+    dummy.position.set(0, 0, -500); dummy.scale.set(0.001, 0.001, 0.001); dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    m.setMatrixAt(i, dummy.matrix);
+    m.setColorAt(i, tmpColor.set('#ffffff'));
+  }
+  scene.add(m);
+  return m;
+}
+function layout3d(force){
+  if(!force && VW === lastW && VH === lastH) return;
+  lastW = VW; lastH = VH;
+  renderer.setSize(VW, VH, false);
+  cv.style.width = VW + 'px'; cv.style.height = VH + 'px';
+  camera.aspect = VW / VH;
+  var tan = Math.tan(camera.fov * Math.PI / 360);
+  camDist = Math.max((VH / 2 + 16) / tan, (VW / 2 + 16) / (tan * camera.aspect)) * 1.01;
+  camera.updateProjectionMatrix();
+  backWall.scale.set(VW, VH, 1);
+  starPoints.scale.set(VW, VH, 1);
+  glassL.scale.set(10, VH, 56); glassL.position.set(-VW / 2 - 5, 0, 0);
+  glassR.scale.set(10, VH, 56); glassR.position.set(VW / 2 + 5, 0, 0);
+  glassT.scale.set(VW + 20, 10, 56); glassT.position.set(0, VH / 2 + 5, 0);
+  dangerBase.scale.set(VW + 20, 8, 56); dangerBase.position.set(0, -VH / 2 - 4, 0);
+  rimL.scale.set(4, VH, 4); rimL.position.set(-VW / 2, 0, 28);
+  rimR.scale.set(4, VH, 4); rimR.position.set(VW / 2, 0, 28);
+  rimT.scale.set(VW, 4, 4); rimT.position.set(0, VH / 2, 28);
+  rimB.scale.set(VW, 4, 4); rimB.position.set(0, -VH / 2, 28);
+  shieldMesh.scale.set(VW, 7, 1);
+  shieldMesh.position.y = -VH / 2 + 5;
+}
+
+/* ── 入力: レイキャストで盤面座標へ変換し既存ロジックへ渡す ── */
+function setupInput(){
+  var ray = new T.Raycaster();
+  var plane = new T.Plane(new T.Vector3(0, 0, 1), 0);
+  var hit = new T.Vector3(), ndc = new T.Vector2();
+  function boardX(e){
+    var r = cv.getBoundingClientRect();
+    if(!r.width) return null;
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1));
+    ray.setFromCamera(ndc, camera);
+    if(!ray.ray.intersectPlane(plane, hit)) return null;
+    return hit.x + VW / 2;
+  }
+  function movePaddle(e){
+    var x = boardX(e);
+    if(x === null || !paddle.w) return;
+    paddle.tx = clamp(x, paddle.w / 2, VW - paddle.w / 2);
+  }
+  cv.addEventListener('pointermove', function(e){
+    if(!window.__bz3dActive() || gameState !== 'playing') return;
+    movePaddle(e);
+  });
+  cv.addEventListener('pointerdown', function(e){
+    if(!window.__bz3dActive() || gameState !== 'playing') return;
+    movePaddle(e);
+    var launched = false;
+    balls.forEach(function(b){ if(b.stuck){ b.stuck = false; launched = true; } });
+    if(launched) sfx.launch();
+  });
+}
+
+/* ── プール生成 ── */
+function getBlock(i){
+  var p = blockPool[i];
+  if(p) return p;
+  var g = new T.Group();
+  var main = new T.Mesh(unitBox, new T.MeshStandardMaterial({ roughness: 0.26, metalness: 0.08, transparent: true }));
+  var panel = new T.Mesh(unitBox, new T.MeshStandardMaterial({ roughness: 0.16, metalness: 0.05, transparent: true }));
+  panel.position.z = 11;
+  var shine = new T.Mesh(unitBox, new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false }));
+  shine.position.z = 13;
+  g.add(main); g.add(panel); g.add(shine);
+  var pips = [];
+  for(var k = 0; k < 3; k++){
+    var pip = new T.Mesh(unitSphere, new T.MeshBasicMaterial({ color: 0xffffff }));
+    pip.scale.set(2.6, 2.6, 2.6);
+    pip.position.z = 14;
+    pips.push(pip); g.add(pip);
+  }
+  var star = new T.Sprite(new T.SpriteMaterial({ map: starTex, transparent: true, depthWrite: false }));
+  star.scale.set(17, 17, 1);
+  star.position.z = 15;
+  star.renderOrder = 10;
+  g.add(star);
+  var shadow = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ color: 0x000000, transparent: true,
+    opacity: 0.38, depthWrite: false }));
+  shadow.position.z = -24;
+  scene.add(shadow);
+  scene.add(g);
+  p = { g: g, main: main, panel: panel, shine: shine, pips: pips, star: star, shadow: shadow };
+  blockPool[i] = p;
+  return p;
+}
+function getBall(i){
+  var p = ballPool[i];
+  if(p) return p;
+  var mesh = new T.Mesh(unitSphere, new T.MeshStandardMaterial({ roughness: 0.14, metalness: 0.05, transparent: true }));
+  var glow = glowSprite(0xdce8ff, 0.55);
+  glow.position.z = -4;
+  var g = new T.Group();
+  g.add(mesh); g.add(glow);
+  scene.add(g);
+  var shadow = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ color: 0x000000, transparent: true,
+    opacity: 0.42, depthWrite: false }));
+  shadow.position.z = -24;
+  scene.add(shadow);
+  p = { g: g, mesh: mesh, glow: glow, shadow: shadow };
+  ballPool[i] = p;
+  return p;
+}
+function getItem(i){
+  var p = itemPool[i];
+  if(p) return p;
+  var g = new T.Group();
+  var mat = new T.MeshStandardMaterial({ roughness: 0.22, metalness: 0.08, transparent: true });
+  var body = new T.Mesh(unitCyl, mat);
+  body.rotation.z = Math.PI / 2;
+  body.scale.set(10, 24, 10);
+  var capL = new T.Mesh(unitSphere, mat); capL.scale.set(10, 10, 10); capL.position.x = -12;
+  var capR = new T.Mesh(unitSphere, mat); capR.scale.set(10, 10, 10); capR.position.x = 12;
+  var glow = glowSprite(0xffffff, 0.4);
+  glow.scale.set(78, 52, 1);
+  glow.position.z = -8;
+  var label = makeTextSprite(256, 128);
+  label.sprite.scale.set(48, 24, 1);
+  label.sprite.position.z = 14;
+  g.add(body); g.add(capL); g.add(capR); g.add(glow); g.add(label.sprite);
+  scene.add(g);
+  p = { g: g, mat: mat, glow: glow, label: label };
+  itemPool[i] = p;
+  return p;
+}
+function getLaser(i){
+  var p = laserPool[i];
+  if(p) return p;
+  var g = new T.Group();
+  var beam = new T.Mesh(unitCyl, new T.MeshBasicMaterial({ color: 0xff8585 }));
+  beam.scale.set(2.2, 18, 2.2);
+  var glow = glowSprite(0xef4444, 0.55);
+  glow.scale.set(20, 40, 1);
+  g.add(beam); g.add(glow);
+  scene.add(g);
+  p = { g: g };
+  laserPool[i] = p;
+  return p;
+}
+function getFloater(i){
+  var p = floaterPool[i];
+  if(p) return p;
+  p = makeTextSprite(256, 80);
+  scene.add(p.sprite);
+  floaterPool[i] = p;
+  return p;
+}
+function getRing(i){
+  var p = ringPool[i];
+  if(p) return p;
+  var mesh = new T.Mesh(new T.RingGeometry(0.93, 1, 56),
+    new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: T.DoubleSide }));
+  mesh.position.z = 22;
+  mesh.renderOrder = 11;
+  scene.add(mesh);
+  p = { mesh: mesh };
+  ringPool[i] = p;
+  return p;
+}
+function spawnBurst(x, y, colors, n, power){
+  for(var i = 0; i < n; i++){
+    var p = burst[burstIdx];
+    burstIdx = (burstIdx + 1) % burst.length;
+    var a = Math.random() * Math.PI * 2, sp = (40 + Math.random() * 190) * power;
+    p.x = wx(x); p.y = wy(y); p.z = 12 + Math.random() * 10;
+    p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp + 60; p.vz = 60 + Math.random() * 190;
+    p.rot = Math.random() * 6.28; p.vr = (Math.random() - 0.5) * 16;
+    p.s = 2.5 + Math.random() * 4.5;
+    p.life = 1; p.dec = 1.5 + Math.random() * 1.3;
+    p.col = colors[i % colors.length];
+  }
+}
+
+/* ── 毎フレーム描画（状態を読むだけ） ── */
+function frame3d(ts){
+  requestAnimationFrame(frame3d);
+  var dt = Math.min(0.05, Math.max(0, (ts - lastFrameTs) / 1000));
+  lastFrameTs = ts;
+  if(!window.__bz3dActive() || !VW || !VH) return;
+  layout3d(false);
+  var now = ts;
+  var playing = gameState === 'playing';
+
+  /* カメラ: 少し上から見下ろす透視＋パドル追従のパララックス＋シェイク */
+  var shX = 0, shY = 0;
+  if(shakeF > 0){
+    if(shakeAmp <= 4){ shX = (Math.random() - 0.5) * shakeAmp * 0.3; shY = (Math.random() - 0.5) * shakeAmp; }
+    else { shX = (Math.random() - 0.5) * shakeAmp; shY = (Math.random() - 0.5) * shakeAmp; }
+  }
+  var par = paddle.w ? (paddle.x - VW / 2) * 0.045 : 0;
+  camera.position.set(par + shX, VH * 0.13 + shY, camDist);
+  camera.lookAt(shX * 0.5, -VH * 0.02 + shY * 0.5, 0);
+  starPoints.material.opacity = 0.42 + Math.sin(now * 0.0016) * 0.16;
+
+  /* ブロック */
+  var bi = 0;
+  for(var i = 0; i < blocks.length; i++){
+    var bl = blocks[i];
+    var tr = trackMap ? trackMap.get(bl) : null;
+    if(!tr){ tr = { hp: bl.hp, dead: bl.dead, popAt: 0 }; if(trackMap) trackMap.set(bl, tr); }
+    else {
+      if(bl.hp < tr.hp && !bl.dead){ tr.popAt = now; spawnBurst(bl.x + bl.w / 2, bl.y + bl.h / 2, [bl.cs[0], '#ffffff'], 5, 0.55); }
+      if(bl.dead && !tr.dead) spawnBurst(bl.x + bl.w / 2, bl.y + bl.h / 2, [bl.cs[0], bl.cs[1], '#ffffff', bl.cs[2]], 14, 1);
+      tr.hp = bl.hp; tr.dead = bl.dead;
+    }
+    if(bl.dead) continue;
+    var born = Math.min(1, (now - bl.bornAt) / 300);
+    if(born <= 0) continue;
+    var p = getBlock(bi++);
+    var pop = 0.6 + 0.4 * (1 - Math.pow(1 - born, 3));
+    var hitAge = tr.popAt ? now - tr.popAt : 9999;
+    var bounce = hitAge < 260 ? Math.exp(-hitAge / 80) : 0;
+    var sx = bl.shakeX ? (Math.random() - 0.5) * 2 * bl.shakeX * 0.4 : 0;
+    var cx = wx(bl.x + bl.w / 2 + sx), cy = wy(bl.y + bl.h / 2);
+    p.g.visible = true; p.shadow.visible = true;
+    p.g.position.set(cx, cy, bounce * 12);
+    var w = bl.w * pop * (1 + 0.13 * bounce), h = bl.h * pop * (1 + 0.13 * bounce);
+    var depth = 26 * (1 + 0.45 * bounce);
+    p.main.scale.set(w, h, depth);
+    p.panel.scale.set(w * 0.82, h * 0.44, 3);
+    p.panel.position.z = depth / 2 + 1;
+    p.shine.scale.set(w * 0.78, Math.max(1.4, h * 0.11), 1);
+    p.shine.position.set(0, h * 0.34, depth / 2 + 3);
+    var ratio = bl.hp / bl.maxHp;
+    var mainCol = ratio <= 0.34 ? bl.cs[2] : bl.cs[1];
+    var panelCol = bl.hp < bl.maxHp ? bl.cs[1] : bl.cs[0];
+    p.main.material.color.set(mainCol);
+    p.main.material.opacity = born;
+    if(bl.flash > 0){ p.main.material.emissive.set('#ffffff'); p.main.material.emissiveIntensity = (bl.flash / 9) * 0.95; }
+    else { p.main.material.emissive.set(bl.cs[1]); p.main.material.emissiveIntensity = 0.22; }
+    p.panel.material.color.set(panelCol);
+    p.panel.material.opacity = born;
+    p.panel.material.emissive.set(panelCol);
+    p.panel.material.emissiveIntensity = bl.flash > 0 ? 0.8 : 0.12;
+    p.shine.material.opacity = 0.35 * born;
+    p.shadow.position.set(cx + 8, cy - 10, -24);
+    p.shadow.scale.set(w, h, 1);
+    p.shadow.material.opacity = 0.38 * born;
+    /* 耐久ピップ / パワーアップ★ */
+    var showPips = bl.maxHp > 1 && !bl.pu;
+    for(var k = 0; k < 3; k++){
+      var pip = p.pips[k];
+      pip.visible = showPips && k < bl.maxHp;
+      if(pip.visible){
+        pip.position.x = (k - (bl.maxHp - 1) / 2) * 9;
+        pip.material.color.set(k < bl.hp ? 0xffffff : 0x555566);
+      }
+    }
+    if(bl.pu){
+      var def = null;
+      for(var q = 0; q < PU.length; q++) if(PU[q].type === bl.pu) def = PU[q];
+      p.star.visible = true;
+      p.star.material.color.set(def ? def.color : '#ffffff');
+      p.star.material.opacity = born * (0.78 + Math.sin(now * 0.005) * 0.22);
+      var ss = 16 + Math.sin(now * 0.006) * 2;
+      p.star.scale.set(ss, ss, 1);
+    } else p.star.visible = false;
+  }
+  for(var j = bi; j < blockPool.length; j++){ blockPool[j].g.visible = false; blockPool[j].shadow.visible = false; }
+
+  /* パドル */
+  if(paddle.w){
+    var blink = now < paddleBlinkUntil && Math.sin(now * 0.028) < -0.2;
+    var sq = paddleSquashUntil ? Math.max(0, (paddleSquashUntil - now) / 120) : 0;
+    var pw = paddle.w * (1 + 0.13 * sq), ph = paddle.h * (1 - 0.3 * sq);
+    paddleG.visible = true;
+    paddleG.position.set(wx(paddle.x), wy(paddle.y), 8);
+    paddleMain.scale.set(pw, ph, 20);
+    paddleStrip.scale.set(Math.max(4, pw - 10), 3.4, 9);
+    paddleStrip.position.set(0, ph / 2 - 1.6, 6);
+    paddleStrip.material.color.set(activePU['magnet'] ? 0x06b6d4 : 0x38e1ff);
+    paddleStrip.material.emissive.set(activePU['magnet'] ? 0x06b6d4 : 0x38e1ff);
+    paddleCapL.scale.set(ph * 0.46, ph * 0.46, ph * 0.46);
+    paddleCapR.scale.set(ph * 0.46, ph * 0.46, ph * 0.46);
+    paddleCapL.position.set(-pw / 2 + ph / 2, 0, 0);
+    paddleCapR.position.set(pw / 2 - ph / 2, 0, 0);
+    cannonL.visible = cannonR.visible = !!activePU['laser'];
+    cannonL.scale.set(4, 4, 4); cannonR.scale.set(4, 4, 4);
+    cannonL.position.set(-pw / 2 + 8, ph / 2 + 2, 6);
+    cannonR.position.set(pw / 2 - 8, ph / 2 + 2, 6);
+    paddleGlow.scale.set(pw * 1.5, 52, 1);
+    paddleGlow.material.opacity = blink ? 0.12 : (activePU['magnet'] ? 0.55 : 0.32);
+    var op = blink ? 0.3 : 1;
+    paddleMain.material.opacity = op;
+    paddleStrip.material.opacity = op;
+    paddleShadow.visible = true;
+    paddleShadow.position.set(wx(paddle.x) + 7, wy(paddle.y) - 11, -24);
+    paddleShadow.scale.set(pw, ph * 1.7, 1);
+  } else { paddleG.visible = false; paddleShadow.visible = false; }
+
+  /* ボール＋残像 */
+  var ti = 0;
+  for(var b2 = 0; b2 < balls.length; b2++){
+    var b = balls[b2];
+    var bp = getBall(b2);
+    var bBlink = b.stuck && now < paddleBlinkUntil && Math.sin(now * 0.028) < -0.2;
+    var bsq = b.squashUntil ? Math.max(0, (b.squashUntil - now) / 110) : 0;
+    bp.g.visible = true; bp.shadow.visible = true;
+    bp.g.position.set(wx(b.x), wy(b.y), 12);
+    bp.mesh.scale.set(b.r * (1 + 0.3 * bsq), b.r * (1 - 0.26 * bsq), b.r);
+    bp.mesh.rotation.z = bsq > 0 ? Math.atan2(-b.vy, b.vx) : 0;
+    if(b.fire){ bp.mesh.material.color.set(0xfbbf24); bp.mesh.material.emissive.set(0xf97316); bp.mesh.material.emissiveIntensity = 0.85; bp.glow.material.color.set(0xf97316); }
+    else if(b.ghost){ bp.mesh.material.color.set(0xc4b5fd); bp.mesh.material.emissive.set(0xa78bfa); bp.mesh.material.emissiveIntensity = 0.7; bp.glow.material.color.set(0xa78bfa); }
+    else { bp.mesh.material.color.set(0xf4f8ff); bp.mesh.material.emissive.set(0x9db8e8); bp.mesh.material.emissiveIntensity = 0.45; bp.glow.material.color.set(0xdce8ff); }
+    bp.mesh.material.opacity = bBlink ? 0.3 : (b.ghost ? 0.78 : 1);
+    bp.glow.scale.set(b.r * 6.2, b.r * 6.2, 1);
+    bp.glow.material.opacity = bBlink ? 0.15 : 0.55;
+    bp.shadow.position.set(wx(b.x) + 7, wy(b.y) - 10, -24);
+    bp.shadow.scale.set(b.r * 2.3, b.r * 1.7, 1);
+    for(var t2 = 0; t2 < b.trail.length && ti < 160; t2++){
+      var pt = b.trail[t2], f = (t2 + 1) / b.trail.length;
+      dummy.position.set(wx(pt.x), wy(pt.y), 8);
+      var ts2 = Math.max(0.4, b.r * f * 0.72);
+      dummy.scale.set(ts2, ts2, ts2);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      trailMesh.setMatrixAt(ti, dummy.matrix);
+      trailMesh.setColorAt(ti, tmpColor.set(b.fire ? '#f97316' : b.ghost ? '#a78bfa' : '#dce8ff'));
+      ti++;
+    }
+  }
+  for(var bj = balls.length; bj < ballPool.length; bj++){ ballPool[bj].g.visible = false; ballPool[bj].shadow.visible = false; }
+  hideInstanced(trailMesh, ti);
+
+  /* アイテム（立体カプセル） */
+  for(var ii = 0; ii < items.length; ii++){
+    var it = items[ii];
+    var ip = getItem(ii);
+    ip.g.visible = true;
+    ip.g.position.set(wx(it.x), wy(it.y), 14);
+    ip.g.rotation.y = Math.sin(now * 0.004 + it.glow) * 0.4;
+    var isc = 1 + Math.sin(it.glow) * 0.06;
+    ip.g.scale.set(isc, isc, isc);
+    ip.mat.color.set(it.col);
+    ip.mat.emissive.set(it.col);
+    ip.mat.emissiveIntensity = 0.45;
+    ip.glow.material.color.set(it.col);
+    setText(ip.label, it.label, '#ffffff', 52, false);
+  }
+  for(var ij = items.length; ij < itemPool.length; ij++) itemPool[ij].g.visible = false;
+
+  /* レーザー */
+  for(var li = 0; li < lasers.length; li++){
+    var lp = getLaser(li);
+    lp.g.visible = true;
+    lp.g.position.set(wx(lasers[li].x), wy(lasers[li].y + lasers[li].h / 2), 14);
+  }
+  for(var lj = lasers.length; lj < laserPool.length; lj++) laserPool[lj].g.visible = false;
+
+  /* GUARD バリア */
+  shieldMesh.visible = !!activePU['shield'];
+  if(shieldMesh.visible){
+    var rem = clamp((activePU['shield'].expiresAt - Date.now()) / 12000, 0, 1);
+    shieldMesh.material.opacity = 0.35 + rem * 0.4 + Math.sin(now * 0.01) * 0.08;
+  }
+
+  /* 発射ガイド */
+  var stuck = null;
+  for(var sb = 0; sb < balls.length; sb++) if(balls[sb].stuck) stuck = balls[sb];
+  var showAim = !!stuck && playing;
+  for(var ad = 0; ad < aimDots.length; ad++){
+    var dot = aimDots[ad];
+    dot.visible = showAim;
+    if(showAim){
+      var dy = stuck.y - stuck.r - 10 - ad * 13;
+      dot.position.set(wx(stuck.x), wy(dy), 16);
+      var ds = 2.4 + Math.sin(now * 0.008 - ad * 0.7) * 0.7;
+      dot.scale.set(ds, ds, ds);
+      dot.material.opacity = 0.45 + Math.sin(now * 0.006) * 0.2 + ad * 0.04;
+    }
+  }
+  aimLabel.sprite.visible = showAim;
+  if(showAim) aimLabel.sprite.position.set(wx(stuck.x), wy(stuck.y - 104), 24);
+
+  /* 既存パーティクル */
+  var pi = 0;
+  for(var pp = 0; pp < particles.length && pi < 300; pp++){
+    var pa = particles[pp];
+    dummy.position.set(wx(pa.x), wy(pa.y), 18 + (pp % 5) * 3);
+    var ps = Math.max(0.4, pa.r * Math.max(0, pa.life) * 1.5);
+    dummy.scale.set(ps, ps * 0.75, ps);
+    dummy.rotation.set(pa.rot || 0, (pa.rot || 0) * 0.7, pa.rot || 0);
+    dummy.updateMatrix();
+    partMesh.setMatrixAt(pi, dummy.matrix);
+    partMesh.setColorAt(pi, tmpColor.set(pa.col));
+    pi++;
+  }
+  hideInstanced(partMesh, pi);
+
+  /* 3D破片バースト（消去時に手前へ飛ぶ） */
+  var bdt = playing ? dt : 0;
+  var bui = 0;
+  for(var bu = 0; bu < burst.length; bu++){
+    var bp2 = burst[bu];
+    if(bp2.life <= 0) continue;
+    if(bdt > 0){
+      bp2.x += bp2.vx * bdt; bp2.y += bp2.vy * bdt; bp2.z += bp2.vz * bdt;
+      bp2.vy -= 340 * bdt; bp2.vz -= 130 * bdt;
+      bp2.rot += bp2.vr * bdt;
+      bp2.life -= bp2.dec * bdt;
+      if(bp2.life <= 0) continue;
+    }
+    dummy.position.set(bp2.x, bp2.y, bp2.z);
+    var bs = Math.max(0.3, bp2.s * bp2.life);
+    dummy.scale.set(bs, bs * 0.7, bs);
+    dummy.rotation.set(bp2.rot, bp2.rot * 0.8, bp2.rot * 0.6);
+    dummy.updateMatrix();
+    burstMesh.setMatrixAt(bui, dummy.matrix);
+    burstMesh.setColorAt(bui, tmpColor.set(bp2.col));
+    bui++;
+  }
+  hideInstanced(burstMesh, bui);
+
+  /* 衝撃波リング */
+  if(playing) rings = rings.filter(function(r){ return now - r.t0 < 480; });
+  for(var ri = 0; ri < rings.length; ri++){
+    var r = rings[ri];
+    var rt = clamp((now - r.t0) / 480, 0, 1);
+    var rp = getRing(ri);
+    rp.mesh.visible = rt < 1;
+    var rad = Math.max(0.1, 6 + r.maxR * (1 - Math.pow(1 - rt, 2.2)));
+    rp.mesh.scale.set(rad, rad, 1);
+    rp.mesh.position.x = wx(r.x);
+    rp.mesh.position.y = wy(r.y);
+    rp.mesh.material.color.set(r.col);
+    rp.mesh.material.opacity = (1 - rt) * 0.75;
+  }
+  for(var rj = rings.length; rj < ringPool.length; rj++) ringPool[rj].mesh.visible = false;
+
+  /* スコアフローター */
+  if(playing) floaters = floaters.filter(function(fl){ return now - fl.t0 < 800; });
+  for(var fi = 0; fi < floaters.length; fi++){
+    var fl = floaters[fi];
+    var ft = clamp((now - fl.t0) / 800, 0, 1);
+    var fp = getFloater(fi);
+    fp.sprite.visible = ft < 1;
+    setText(fp, fl.text, fl.color, 46, false);
+    var fpop = 1 + 0.5 * Math.exp(-ft * 7) * Math.sin(Math.min(1, ft * 3.2) * Math.PI * 0.5 + 0.4);
+    var fh = fl.size * 2.0 * fpop;
+    fp.sprite.scale.set(fh * 3.2, fh, 1);
+    fp.sprite.position.set(wx(fl.x), wy(fl.y - ft * 40), 30);
+    fp.sprite.material.opacity = ft < 0.65 ? 1 : 1 - (ft - 0.65) / 0.35;
+  }
+  for(var fj = floaters.length; fj < floaterPool.length; fj++) floaterPool[fj].sprite.visible = false;
+
+  /* コンボ大表示 / ステージバナー */
+  if(comboPop){
+    var ct = (now - comboPop.t0) / 620;
+    if(ct >= 1){ if(playing) comboPop = null; comboSprite.sprite.visible = false; }
+    else {
+      var cpop = ct < 0.22 ? 0.6 + (ct / 0.22) * 0.55 : 1.15 - (ct - 0.22) * 0.19;
+      setText(comboSprite, comboPop.n + ' COMBO!', '#fbbf24', 84, false);
+      comboSprite.sprite.visible = true;
+      comboSprite.sprite.scale.set(250 * cpop, 78 * cpop, 1);
+      comboSprite.sprite.position.set(0, wy(VH * 0.34), 32);
+      comboSprite.sprite.material.opacity = ct > 0.6 ? 1 - (ct - 0.6) / 0.4 : 1;
+    }
+  } else comboSprite.sprite.visible = false;
+  if(bannerText){
+    var bt = (now - bannerT) / 1400;
+    if(bt >= 1){ if(playing) bannerText = ''; bannerSprite.sprite.visible = false; }
+    else {
+      setText(bannerSprite, bannerText, '#fde68a', 88, false);
+      bannerSprite.sprite.visible = true;
+      var bsc = 0.85 + 0.15 * Math.min(1, bt / 0.15);
+      bannerSprite.sprite.scale.set(280 * bsc, 87 * bsc, 1);
+      bannerSprite.sprite.position.set(0, wy(VH * 0.42), 32);
+      bannerSprite.sprite.material.opacity = bt < 0.15 ? bt / 0.15 : bt > 0.7 ? 1 - (bt - 0.7) / 0.3 : 1;
+    }
+  } else bannerSprite.sprite.visible = false;
+
+  renderer.render(scene, camera);
+}
+function hideInstanced(mesh, used){
+  mesh.count = used;   /* 未使用分は描画数から外す（毎フレーム全件書き換えを避ける） */
+  mesh.instanceMatrix.needsUpdate = true;
+  if(mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+}
+
+applyView();
+})();
 </script>
 <script>window.PW_GAME='blockzushi';window.PW_JOIN_CFG={openers:[{click:'button[data-m="online"]'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>
 <script src="friends.js"></script>

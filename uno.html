@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
   :root{
     --ink:#f5f2ea; --ink-dim:rgba(245,242,234,.62); --panel:rgba(20,10,14,.55);
@@ -597,6 +598,26 @@ body::before{background:
   #draw-pile-card.can-draw .uno-card,.npc-card-count-txt.one,#btn-uno.btn-valid,#btn-challenge.btn-valid{animation:none;}
 }
 </style>
+<style>
+/* ===== 3D表示（Three.js）: 場と手札を立体卓に置き換える。DOMの席・ボタン・色選択はそのまま ===== */
+#uno3d-wrap{position:absolute;left:0;right:0;top:48px;bottom:0;z-index:1;display:none;overflow:hidden;}
+#uno3d-wrap canvas{display:block;width:100%;height:100%;touch-action:none;}
+body.pw3d #uno3d-wrap{display:block;}
+body.pw3d #screen-game .glass-bar{position:relative;z-index:6;}
+body.pw3d main.game-main{position:relative;z-index:2;pointer-events:none;}
+body.pw3d #npc-area,body.pw3d .action-bar{position:relative;z-index:5;pointer-events:auto;}
+body.pw3d #player-area{position:relative;z-index:5;pointer-events:none;}
+body.pw3d #player-area button{pointer-events:auto;}
+body.pw3d .center-zone,body.pw3d #player-hand{visibility:hidden;}
+body.pw3d .npc-card-row .uno-card{display:none;} /* 相手の手札は3Dの扇で見せる */
+.btn-view{min-height:44px;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:11.5px;padding:7px 9px;}
+#screen-game .glass-bar .bar-btn{white-space:nowrap;}
+#screen-game .glass-bar{gap:6px;}
+#status-text{white-space:nowrap;}
+#round-info{white-space:nowrap;}
+@media (max-width:480px){#dir-badge{display:none;}#round-info{font-size:9.5px !important;}}
+.btn-view[aria-pressed="true"]{background:rgba(255,216,61,.22);border-color:rgba(255,216,61,.65);color:#ffe9a8;}
+</style>
 </head>
 <body>
 
@@ -604,7 +625,10 @@ body::before{background:
 <div id="screen-setup" class="screen">
   <header class="glass-bar" style="height:54px;">
     <div class="bar-title">UNO</div>
-    <button class="bar-btn" id="btn-sound-setup" onclick="toggleSound()">🔊 サウンド</button>
+    <div style="display:flex;gap:7px;align-items:center;">
+      <button class="bar-btn btn-view" data-view-btn onclick="pwToggleView()" aria-pressed="true">3D/2D: 3D</button>
+      <button class="bar-btn" id="btn-sound-setup" onclick="toggleSound()">🔊 サウンド</button>
+    </div>
   </header>
   <div class="setup-inner">
     <div class="uno-logo-wrap">
@@ -682,10 +706,12 @@ body::before{background:
       <div id="round-info" style="font-size:11px;font-weight:800;color:var(--gold);letter-spacing:.04em;">ROUND 1</div>
     </div>
     <div style="display:flex;align-items:center;gap:7px;">
+      <button class="bar-btn btn-view" data-view-btn onclick="pwToggleView()" aria-pressed="true">3D/2D: 3D</button>
       <button class="bar-btn" id="btn-sound-game" onclick="toggleSound()" style="padding:7px 9px;">🔊</button>
       <span id="dir-badge" style="font-size:19px;width:26px;text-align:center;color:var(--ink);">↻</span>
     </div>
   </header>
+  <div id="uno3d-wrap" aria-label="3Dの卓"></div>
   <main class="game-main">
     <div id="npc-area"></div>
 
@@ -1918,6 +1944,7 @@ function updateDirIndicator(animate){
    FLY ANIMATIONS
 ============================================================ */
 function flyElement(html,fromRect,toRect,dur=300){
+  if(document.body.classList.contains('pw3d'))return; /* 3D表示では立体側のアニメーションに任せる */
   const wrap=document.createElement('div');
   wrap.innerHTML=html;
   const el=wrap.firstChild;
@@ -3230,6 +3257,567 @@ function consumeJoinParamFallback(){
   };
   setTimeout(tick,5000);
 }
+</script>
+<script>
+/* ============================================================
+   3D表示層（Three.js r128 / PWLoadThree）
+   ルール・セーブ・マルチ・入力判定は既存コードが正。ここは
+   G の状態を読んで立体の卓に描き、タップを既存の
+   playerPlayCard / playerDraw へ渡すだけの表示層。
+   技法: Canvasテクスチャのカード面、薄いBoxの表/裏/側面マテリアル、
+   扇形手札、Raycaster選択、ブロブ影、パーティクル（シャドウマップ不使用）
+============================================================ */
+(function(){
+'use strict';
+var VIEW_KEY='pw_view_uno';
+var view='3d';
+try{view=localStorage.getItem(VIEW_KEY)==='2d'?'2d':'3d';}catch(e){}
+var T=null,renderer=null,scene=null,camera=null,wrap=null,started=false,loading=false;
+var handGroup=null,discardGroup=null,drawGroup=null,oppGroup=null,ringGroup=null,ringMat=null,drawRing=null,glowDisc=null;
+var handMeshes=[],flyers=[],particles=null,particleData=null;
+var texCache={},matCache={},cardGeo=null,edgeMat=null,backMat=null,shadowTex=null;
+var sigHand='',sigDiscard='',sigOpp='',sigDeck=-1,lastTopSig='',hoverCi=-1,dropT=1,clockT=0;
+var labelDraw=null,labelDiscard=null;
+
+function applyView(){
+  document.body.classList.toggle('pw3d',view==='3d');
+  document.querySelectorAll('[data-view-btn]').forEach(function(b){
+    b.textContent='3D/2D: '+(view==='3d'?'3D':'2D');
+    b.setAttribute('aria-pressed',view==='3d'?'true':'false');
+  });
+  if(view==='3d')ensureThree();
+  resize();
+}
+window.pwToggleView=function(){
+  view=(view==='3d')?'2d':'3d';
+  try{localStorage.setItem(VIEW_KEY,view);}catch(e){}
+  applyView();
+  if(typeof Snd!=='undefined')Snd.click();
+};
+
+/* ---------- Canvasテクスチャ ---------- */
+function rr(x,a,b,w,h,r){x.beginPath();x.moveTo(a+r,b);x.arcTo(a+w,b,a+w,b+h,r);x.arcTo(a+w,b+h,a,b+h,r);x.arcTo(a,b+h,a,b,r);x.arcTo(a,b,a+w,b,r);x.closePath();}
+var GRAD={red:['#ff7a5c','#ec1c24','#a80d15'],yellow:['#ffe259','#ffcb05','#dd9200'],green:['#4be07f','#00a651','#006b36'],blue:['#5db9ff','#1b7fd4','#0a4a94']};
+var INK={red:'#d31119',yellow:'#d98e00',green:'#00913f',blue:'#0f66b8'};
+function cardTexture(card){
+  var key=card.color+'/'+card.value;
+  if(texCache[key])return texCache[key];
+  var c=document.createElement('canvas');c.width=256;c.height=368;
+  var x=c.getContext('2d');
+  rr(x,2,2,252,364,30);x.fillStyle='#fffdf4';x.fill();
+  x.save();rr(x,13,13,230,342,23);x.clip();
+  if(card.color==='wild'){
+    var g=x.createLinearGradient(0,0,180,368);g.addColorStop(0,'#3a3a46');g.addColorStop(1,'#101016');
+    x.fillStyle=g;x.fillRect(0,0,256,368);
+  }else{
+    var g2=x.createLinearGradient(0,0,150,368),cols=GRAD[card.color];
+    g2.addColorStop(0,cols[0]);g2.addColorStop(.55,cols[1]);g2.addColorStop(1,cols[2]);
+    x.fillStyle=g2;x.fillRect(0,0,256,368);
+  }
+  /* 斜め楕円 */
+  x.save();x.translate(128,184);x.rotate(-0.42);
+  x.beginPath();x.ellipse(0,0,82,138,0,0,Math.PI*2);
+  if(card.color==='wild'){
+    var cg=x.createConicGradient?x.createConicGradient(0.78,0,0):null;
+    if(cg){cg.addColorStop(0,'#ec1c24');cg.addColorStop(.25,'#ec1c24');cg.addColorStop(.25,'#ffcb05');cg.addColorStop(.5,'#ffcb05');cg.addColorStop(.5,'#00a651');cg.addColorStop(.75,'#00a651');cg.addColorStop(.75,'#1b7fd4');cg.addColorStop(1,'#1b7fd4');x.fillStyle=cg;}
+    else x.fillStyle='#fff';
+  }else x.fillStyle='#fffdf8';
+  x.fill();x.restore();
+  /* 光沢 */
+  var sh=x.createLinearGradient(0,0,256,200);sh.addColorStop(0,'rgba(255,255,255,.28)');sh.addColorStop(.5,'rgba(255,255,255,0)');
+  x.fillStyle=sh;x.fillRect(0,0,256,368);
+  x.restore();
+  var disp=(typeof VALUE_DISPLAY!=='undefined'&&VALUE_DISPLAY[card.value])||card.value;
+  x.textAlign='center';x.textBaseline='middle';
+  if(card.value==='wild'){
+    x.beginPath();x.arc(128,184,47,0,Math.PI*2);
+    var cg2=x.createConicGradient?x.createConicGradient(0.78,128,184):null;
+    if(cg2){cg2.addColorStop(0,'#ec1c24');cg2.addColorStop(.25,'#ec1c24');cg2.addColorStop(.25,'#ffcb05');cg2.addColorStop(.5,'#ffcb05');cg2.addColorStop(.5,'#00a651');cg2.addColorStop(.75,'#00a651');cg2.addColorStop(.75,'#1b7fd4');cg2.addColorStop(1,'#1b7fd4');x.fillStyle=cg2;}
+    x.fill();x.lineWidth=8;x.strokeStyle='#fffdf4';x.stroke();
+  }else{
+    x.font='italic 900 '+(disp.length>2?74:118)+'px "Arial Black",Arial,sans-serif';
+    x.fillStyle=card.color==='wild'?'#ffffff':INK[card.color];
+    x.shadowColor='rgba(0,0,0,.28)';x.shadowOffsetY=4;
+    x.fillText(disp,128,190);x.shadowOffsetY=0;
+  }
+  var corner=card.color==='wild'?'W':disp;
+  x.font='italic 900 40px "Arial Black",Arial,sans-serif';x.fillStyle='#fff';
+  x.shadowColor='rgba(0,0,0,.5)';x.shadowOffsetY=2;
+  x.fillText(corner,38,42);
+  x.save();x.translate(218,326);x.rotate(Math.PI);x.fillText(corner,0,0);x.restore();
+  var tex=new T.CanvasTexture(c);tex.anisotropy=4;tex.encoding=T.sRGBEncoding;
+  texCache[key]=tex;return tex;
+}
+function backTexture(){
+  if(texCache.__back)return texCache.__back;
+  var c=document.createElement('canvas');c.width=256;c.height=368;var x=c.getContext('2d');
+  rr(x,2,2,252,364,30);x.fillStyle='#fffdf4';x.fill();
+  x.save();rr(x,13,13,230,342,23);x.clip();
+  var g=x.createLinearGradient(0,0,150,368);g.addColorStop(0,'#f0313a');g.addColorStop(.55,'#c11119');g.addColorStop(1,'#7d0a10');
+  x.fillStyle=g;x.fillRect(0,0,256,368);
+  x.save();x.translate(128,184);x.rotate(-0.42);
+  x.beginPath();x.ellipse(0,0,84,140,0,0,Math.PI*2);x.lineWidth=9;x.strokeStyle='rgba(255,253,244,.95)';x.stroke();
+  x.restore();
+  var sh=x.createLinearGradient(0,0,256,200);sh.addColorStop(0,'rgba(255,255,255,.25)');sh.addColorStop(.5,'rgba(255,255,255,0)');
+  x.fillStyle=sh;x.fillRect(0,0,256,368);x.restore();
+  x.textAlign='center';x.textBaseline='middle';
+  x.font='italic 900 62px "Arial Black",Arial,sans-serif';
+  x.fillStyle='#ffe9a8';x.shadowColor='rgba(0,0,0,.55)';x.shadowOffsetY=4;
+  x.save();x.translate(128,184);x.rotate(-0.42);x.fillText('UNO!',0,0);x.restore();
+  var tex=new T.CanvasTexture(c);tex.anisotropy=4;tex.encoding=T.sRGBEncoding;
+  texCache.__back=tex;return tex;
+}
+function faceMat(card){
+  var key=card.color+'/'+card.value;
+  if(!matCache[key])matCache[key]=new T.MeshLambertMaterial({map:cardTexture(card)});
+  return matCache[key];
+}
+function makeCard(card){
+  var m=new T.Mesh(cardGeo,[edgeMat,edgeMat,edgeMat,edgeMat,faceMat(card),backMat]);
+  /* 出せる札の光る縁（面マテリアルは共有なので縁は別メッシュ） */
+  var glow=new T.Mesh(new T.PlaneGeometry(1.3,1.8),
+    new T.MeshBasicMaterial({color:0xffd83d,transparent:true,opacity:.85,side:T.DoubleSide,depthWrite:false}));
+  glow.position.z=-0.045;glow.visible=false;glow.name='glow';m.add(glow);
+  return m;
+}
+function setBlob(mesh,x,y,z,rx,rz,op){
+  var b=mesh.getObjectByName('blob');if(!b)return;
+  /* カードの子なので、ワールドで卓面に寝るよう逆回転を入れる簡易版:
+     手札ではカード裏側に落とし、場札では真下に置く */
+  b.position.set(x,y,z);b.rotation.set(rx,0,rz);b.material.opacity=op;
+}
+function textSprite(text){
+  var c=document.createElement('canvas');c.width=320;c.height=80;var x=c.getContext('2d');
+  var tex=new T.CanvasTexture(c);tex.encoding=T.sRGBEncoding;
+  var sp=new T.Sprite(new T.SpriteMaterial({map:tex,transparent:true,depthWrite:false}));
+  sp.scale.set(2.1,0.52,1);sp.userData={canvas:c,tex:tex};
+  drawSprite(sp,text);return sp;
+}
+function drawSprite(sp,text){
+  var c=sp.userData.canvas,x=c.getContext('2d');
+  x.clearRect(0,0,320,80);
+  x.font='900 40px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+  x.textAlign='center';x.textBaseline='middle';
+  x.shadowColor='rgba(0,0,0,.75)';x.shadowBlur=8;x.shadowOffsetY=2;
+  x.fillStyle='#fff6e3';x.fillText(text,160,42);
+  sp.userData.tex.needsUpdate=true;
+}
+
+/* ---------- シーン構築 ---------- */
+function ensureThree(){
+  if(started||loading)return;
+  if(typeof PWLoadThree!=='function')return;
+  loading=true;
+  PWLoadThree().then(function(THREE){
+    T=THREE;loading=false;initScene();started=true;applyView();
+  }).catch(function(){
+    loading=false;view='2d';
+    try{localStorage.setItem(VIEW_KEY,'2d');}catch(e){}
+    applyView();
+  });
+}
+function initScene(){
+  wrap=document.getElementById('uno3d-wrap');
+  renderer=new T.WebGLRenderer({antialias:true,alpha:true});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
+  renderer.outputEncoding=T.sRGBEncoding;
+  wrap.appendChild(renderer.domElement);
+  scene=new T.Scene();
+  scene.fog=new T.Fog(0x06231a,16,30);
+  camera=new T.PerspectiveCamera(46,1,0.1,60);
+  scene.add(new T.HemisphereLight(0xfff3d6,0x0a3d2c,0.95));
+  var key=new T.DirectionalLight(0xffe9c4,0.85);key.position.set(4,9,5);scene.add(key);
+  var rim=new T.PointLight(0xffd83d,0.55,20);rim.position.set(0,4.5,-3);scene.add(rim);
+
+  cardGeo=new T.BoxGeometry(1.15,1.65,0.045);
+  edgeMat=new T.MeshLambertMaterial({color:0xf3ead2});
+  backMat=new T.MeshLambertMaterial({map:backTexture()});
+  /* ブロブ影テクスチャ */
+  var sc=document.createElement('canvas');sc.width=sc.height=128;var sx=sc.getContext('2d');
+  var sg=sx.createRadialGradient(64,64,6,64,64,62);
+  sg.addColorStop(0,'rgba(0,0,0,.85)');sg.addColorStop(1,'rgba(0,0,0,0)');
+  sx.fillStyle=sg;sx.fillRect(0,0,128,128);
+  shadowTex=new T.CanvasTexture(sc);
+
+  /* 卓: 木の縁＋フェルト */
+  var rimMesh=new T.Mesh(new T.CylinderGeometry(5.3,5.6,0.5,56),
+    new T.MeshLambertMaterial({color:0x4a2c17}));
+  rimMesh.position.y=-0.28;scene.add(rimMesh);
+  var feltC=document.createElement('canvas');feltC.width=feltC.height=512;var fx=feltC.getContext('2d');
+  var fg=fx.createRadialGradient(256,256,40,256,256,256);
+  fg.addColorStop(0,'#1a7a5c');fg.addColorStop(.6,'#0d5240');fg.addColorStop(1,'#07382b');
+  fx.fillStyle=fg;fx.fillRect(0,0,512,512);
+  fx.strokeStyle='rgba(255,246,227,.16)';fx.lineWidth=3;
+  [96,168,232].forEach(function(r){fx.beginPath();fx.arc(256,256,r,0,Math.PI*2);fx.stroke();});
+  fx.font='italic 900 92px "Arial Black",Arial,sans-serif';fx.textAlign='center';fx.textBaseline='middle';
+  fx.fillStyle='rgba(255,246,227,.07)';fx.fillText('UNO!',256,262);
+  for(var i=0;i<2600;i++){fx.fillStyle='rgba(255,255,255,'+(Math.random()*.05)+')';fx.fillRect(Math.random()*512,Math.random()*512,1.6,1.6);}
+  var feltTex=new T.CanvasTexture(feltC);feltTex.encoding=T.sRGBEncoding;feltTex.anisotropy=4;
+  var felt=new T.Mesh(new T.CircleGeometry(5.05,56),
+    new T.MeshLambertMaterial({map:feltTex}));
+  felt.rotation.x=-Math.PI/2;felt.position.y=0.0;scene.add(felt);
+
+  /* 現在の色の光輪＋進行方向リング */
+  glowDisc=new T.Mesh(new T.CircleGeometry(1.55,40),
+    new T.MeshBasicMaterial({color:0xec1c24,transparent:true,opacity:.3,depthWrite:false}));
+  glowDisc.rotation.x=-Math.PI/2;glowDisc.position.set(1.45,0.015,-0.55);scene.add(glowDisc);
+  /* 山の下のブロブ影（シャドウマップ不使用） */
+  [[-1.35,-0.42],[1.58,-0.42]].forEach(function(p){
+    var bs=new T.Mesh(new T.PlaneGeometry(1.8,2.3),
+      new T.MeshBasicMaterial({map:shadowTex,transparent:true,opacity:.34,depthWrite:false}));
+    bs.rotation.x=-Math.PI/2;bs.position.set(p[0],0.01,p[1]);scene.add(bs);
+  });
+  ringGroup=new T.Group();ringGroup.position.set(0,0.03,-0.55);scene.add(ringGroup);
+  ringMat=new T.MeshBasicMaterial({color:0xfff6e3,transparent:true,opacity:.5});
+  var ring=new T.Mesh(new T.TorusGeometry(2.3,0.035,8,72),ringMat);
+  ring.rotation.x=Math.PI/2;ringGroup.add(ring);
+  for(var a=0;a<3;a++){
+    var cone=new T.Mesh(new T.ConeGeometry(0.17,0.42,10),
+      new T.MeshLambertMaterial({color:0xffd83d,emissive:0x664d00}));
+    var ang=a/3*Math.PI*2;
+    cone.position.set(Math.cos(ang)*2.3,0.05,Math.sin(ang)*2.3);
+    cone.rotation.z=-Math.PI/2;cone.rotation.y=-ang;
+    cone.userData.ang=ang;ringGroup.add(cone);
+  }
+  drawRing=new T.Mesh(new T.TorusGeometry(1.05,0.045,8,48),
+    new T.MeshBasicMaterial({color:0xffd83d,transparent:true,opacity:.9}));
+  drawRing.rotation.x=Math.PI/2;drawRing.position.set(-1.45,0.04,-0.55);drawRing.visible=false;scene.add(drawRing);
+
+  /* チップの山（装飾） */
+  var chipCols=[0xec1c24,0xffcb05,0x00a651,0x1b7fd4,0xfff6e3];
+  [[-3.5,-2.2],[3.55,-2.0],[-3.8,1.3],[3.8,1.5]].forEach(function(p,si){
+    for(var k=0;k<5;k++){
+      var chip=new T.Mesh(new T.CylinderGeometry(0.3,0.3,0.09,22),
+        new T.MeshLambertMaterial({color:chipCols[(si+k)%5]}));
+      chip.position.set(p[0]+(Math.sin(si*7+k)*0.04),0.05+k*0.095,p[1]+(Math.cos(si*5+k)*0.04));
+      scene.add(chip);
+    }
+  });
+
+  handGroup=new T.Group();scene.add(handGroup);
+  discardGroup=new T.Group();scene.add(discardGroup);
+  drawGroup=new T.Group();scene.add(drawGroup);
+  oppGroup=new T.Group();scene.add(oppGroup);
+  labelDraw=textSprite('山札');labelDraw.position.set(-1.45,0.22,1.05);scene.add(labelDraw);
+  labelDiscard=textSprite('捨て札');labelDiscard.position.set(1.45,0.22,1.05);scene.add(labelDiscard);
+
+  /* パーティクル */
+  var N=160,pos=new Float32Array(N*3);
+  var pg=new T.BufferGeometry();pg.setAttribute('position',new T.BufferAttribute(pos,3));
+  particles=new T.Points(pg,new T.PointsMaterial({color:0xffd83d,size:0.14,transparent:true,opacity:.95,depthWrite:false}));
+  particles.visible=false;scene.add(particles);
+  particleData={vel:new Float32Array(N*3),life:0,n:N};
+
+  buildDrawPile();
+  renderer.domElement.addEventListener('pointerdown',onDown);
+  renderer.domElement.addEventListener('pointermove',onMove);
+  renderer.domElement.addEventListener('pointerup',onUp);
+  window.addEventListener('resize',resize);
+  resize();
+  requestAnimationFrame(loop);
+}
+function resize(){
+  if(!renderer||!wrap)return;
+  var w=wrap.clientWidth||window.innerWidth,h=wrap.clientHeight||window.innerHeight;
+  if(w<10||h<10)return;
+  renderer.setSize(w,h);
+  var aspect=w/h;camera.aspect=aspect;
+  if(aspect<0.75){camera.fov=52;camera.position.set(0,9.8,12.8);}
+  else if(aspect<1.2){camera.fov=47;camera.position.set(0,8.8,11.4);}
+  else{camera.fov=42;camera.position.set(0,7.0,9.4);}
+  camera.lookAt(0,-0.4,0.9);
+  camera.updateProjectionMatrix();
+}
+
+/* ---------- 山札・捨て札・相手 ---------- */
+function buildDrawPile(){
+  while(drawGroup.children.length)drawGroup.remove(drawGroup.children[0]);
+  for(var i=0;i<9;i++){
+    var m=makeCard({color:'wild',value:'wild'});
+    m.material=[edgeMat,edgeMat,edgeMat,edgeMat,backMat,backMat];
+    m.getObjectByName('glow').visible=false;
+    m.scale.setScalar(1.22);
+    m.position.set(-1.45+(i%3-1)*0.02,0.06+i*0.045,-0.55+((i+1)%3-1)*0.02);
+    m.rotation.set(-Math.PI/2,0,(i-4)*0.02);
+    setBlob(m,0.1,-0.25,-0.12,0,0,i===0?0.55:0);
+    drawGroup.add(m);
+  }
+}
+function pseudo(i){var v=Math.sin(i*127.1+311.7)*43758.5453;return v-Math.floor(v);}
+function buildDiscard(){
+  while(discardGroup.children.length)discardGroup.remove(discardGroup.children[0]);
+  if(typeof G==='undefined'||!G.discard)return;
+  var start=Math.max(0,G.discard.length-7);
+  for(var i=start;i<G.discard.length;i++){
+    var card=G.discard[i],isTop=i===G.discard.length-1;
+    var m=makeCard(card);m.scale.setScalar(1.22);
+    var j=i-start;
+    m.position.set(1.45+(pseudo(i)-.5)*0.22,0.06+j*0.05,-0.55+(pseudo(i+40)-.5)*0.22);
+    m.rotation.set(-Math.PI/2,0,(pseudo(i+80)-.5)*0.55);
+    m.userData.isTop=isTop;m.userData.baseY=m.position.y;m.userData.baseRz=m.rotation.z;
+    setBlob(m,0.12,-0.3,-0.14,0,0,isTop?0.5:0);
+    discardGroup.add(m);
+  }
+}
+function buildOpponents(){
+  while(oppGroup.children.length)oppGroup.remove(oppGroup.children[0]);
+  if(typeof G==='undefined'||!G.players)return;
+  var opps=G.players.slice(1),n=opps.length;
+  opps.forEach(function(p,oi){
+    var spread=n===1?0:(oi/(n-1)-0.5);
+    var cx=spread*6.4,cz=-3.55-Math.abs(spread)*0.7;
+    var show=Math.min(p.hand.length,7),mid=(show-1)/2;
+    for(var c=0;c<show;c++){
+      var m=makeCard({color:'wild',value:'wild'});
+      m.material=[edgeMat,edgeMat,edgeMat,edgeMat,backMat,backMat];
+      m.scale.setScalar(0.58);
+      var off=c-mid;
+      m.position.set(cx+off*0.3,0.62-Math.abs(off)*0.05,cz+Math.abs(off)*0.06);
+      m.rotation.set(-0.5,spread*0.5,off*-0.09);
+      setBlob(m,0,-0.1,-0.3,0,0,0.35);
+      oppGroup.add(m);
+    }
+    if(G.currentIdx===oi+1&&G.phase==='playing'){
+      var ring=new T.Mesh(new T.TorusGeometry(0.95,0.05,8,40),
+        new T.MeshBasicMaterial({color:0xffd83d,transparent:true,opacity:.95}));
+      ring.rotation.x=Math.PI/2;ring.position.set(cx,0.05,cz+0.4);ring.name='oppRing';
+      oppGroup.add(ring);
+    }
+  });
+}
+
+/* ---------- 手札（扇形・再利用して滑らかに並び替える） ---------- */
+function handKey(card,occ){return card.color+'/'+card.value+'#'+occ;}
+function syncHand(){
+  if(typeof G==='undefined'||!G.players||!G.players[0])return;
+  var hand=G.players[0].hand,occ={},keys=[];
+  hand.forEach(function(c){var b=c.color+'/'+c.value;occ[b]=(occ[b]||0)+1;keys.push(handKey(c,occ[b]));});
+  var sig=keys.join(',');
+  if(sig!==sigHand){
+    sigHand=sig;
+    var old={};handMeshes.forEach(function(m){old[m.userData.key]=m;});
+    var next=[];
+    hand.forEach(function(card,ci){
+      var k=keys[ci],m=old[k];
+      if(m){delete old[k];}
+      else{
+        m=makeCard(card);
+        /* 新しい札は山札から飛んでくる */
+        m.position.set(-1.45,1.1,-0.55);m.rotation.set(-Math.PI/2,0,0.4);
+        handGroup.add(m);
+      }
+      m.userData.key=k;m.userData.ci=ci;m.userData.card=card;
+      next.push(m);
+    });
+    Object.keys(old).forEach(function(k){handGroup.remove(old[k]);});
+    handMeshes=next;
+  }
+  /* 目標位置（毎フレーム更新: 出せる札は浮き、ホバーでさらに浮く） */
+  var n=hand.length,mid=(n-1)/2;
+  var aspect=camera?camera.aspect:0.6;
+  var span=aspect<0.75?4.0:(aspect<1.2?6.0:8.0);
+  var step=n<=1?0:Math.min(0.74,span/Math.max(n-1,1));
+  var top=(typeof topCard==='function')?topCard():null;
+  var myTurn=G.currentIdx===0&&G.phase==='playing'&&!G.busy;
+  handMeshes.forEach(function(m,ci){
+    var card=hand[ci];if(!card)return;
+    m.userData.ci=ci;
+    var off=ci-mid;
+    var playable=myTurn&&top&&canPlay(card,top,G.activeColor)&&(G.drawnCard===null||G.drawnCard===card);
+    var isDrawn=G.drawnCard&&G.drawnCard===card;
+    var lift=(playable||isDrawn)?0.42:0;
+    if(ci===hoverCi&&playable)lift+=0.34;
+    m.userData.tx=off*step;
+    m.userData.ty=(aspect<0.75?0.34:(aspect<1.2?0.3:0.42))-Math.abs(off)*0.055+lift;
+    m.userData.tz=(aspect>1.2?3.55:4.15)+Math.abs(off)*0.1-(playable?0.22:0);
+    m.userData.trx=-0.52;m.userData.try=off*-0.045;m.userData.trz=off*-0.085;
+    m.userData.ts=(ci===hoverCi&&playable)?1.14:1.0;
+    var glow=m.getObjectByName('glow');
+    glow.visible=!!(playable||isDrawn);
+    glow.material.color.setHex(isDrawn?0x60a5fa:0xffd83d);
+    setBlob(m,0.14,-0.35,-0.55,0,0,0.42);
+  });
+}
+
+/* ---------- 同期 ---------- */
+function sync(){
+  if(typeof G==='undefined'||!G.players)return;
+  syncHand();
+  var top=G.discard&&G.discard.length?G.discard[G.discard.length-1]:null;
+  var dSig=G.discard?G.discard.length+'/'+(top?top.color+top.value:''):'';
+  if(dSig!==sigDiscard){
+    var topSig=top?top.color+'/'+top.value+'/'+G.discard.length:'';
+    if(top&&topSig!==lastTopSig&&lastTopSig!==''){dropT=0;burst(1.45,0.7,-0.55,top);}
+    lastTopSig=topSig;sigDiscard=dSig;buildDiscard();
+  }
+  var oSig=G.players.slice(1).map(function(p){return p.hand.length;}).join(',')+'/'+G.currentIdx+'/'+G.phase;
+  if(oSig!==sigOpp){sigOpp=oSig;buildOpponents();}
+  var deckN=G.deck?G.deck.length:0;
+  if(deckN!==sigDeck){sigDeck=deckN;drawSprite(labelDraw,'山札 残り'+deckN+'枚');}
+  var canDraw=G.currentIdx===0&&G.phase==='playing'&&!G.busy&&!G.drawnCard&&!G.turnDrew;
+  drawRing.visible=!!canDraw;
+  if(glowDisc&&typeof COLOR_CSS!=='undefined'){
+    glowDisc.material.color.set(COLOR_CSS[G.activeColor]||'#888888');
+  }
+  if(ringMat&&typeof COLOR_CSS!=='undefined')ringMat.color.set(COLOR_CSS[G.activeColor]||'#fff6e3');
+}
+function burst(x,y,z,card){
+  if(!particles)return;
+  var pos=particles.geometry.attributes.position.array,vel=particleData.vel;
+  for(var i=0;i<particleData.n;i++){
+    pos[i*3]=x;pos[i*3+1]=y;pos[i*3+2]=z;
+    var a=Math.random()*Math.PI*2,r=0.6+Math.random()*2.2;
+    vel[i*3]=Math.cos(a)*r;vel[i*3+1]=1.6+Math.random()*2.6;vel[i*3+2]=Math.sin(a)*r;
+  }
+  particles.geometry.attributes.position.needsUpdate=true;
+  var col=(card&&typeof COLOR_CSS!=='undefined'&&COLOR_CSS[card.color])||'#ffd83d';
+  particles.material.color.set(col);
+  particles.visible=true;particleData.life=1;
+}
+
+/* ---------- 入力（Raycaster＋近傍フォールバックでタップ44px以上を担保） ---------- */
+var downPos=null;
+function ndc(e){
+  var r=renderer.domElement.getBoundingClientRect();
+  return {x:((e.clientX-r.left)/r.width)*2-1,y:-((e.clientY-r.top)/r.height)*2+1,
+          px:e.clientX-r.left,py:e.clientY-r.top,w:r.width,h:r.height};
+}
+function pick(e){
+  var p=ndc(e),ray=new T.Raycaster();
+  ray.setFromCamera(new T.Vector2(p.x,p.y),camera);
+  var hits=ray.intersectObjects(handMeshes.concat(drawGroup.children),true);
+  for(var i=0;i<hits.length;i++){
+    var o=hits[i].object;
+    while(o&&o.userData.ci===undefined&&drawGroup.children.indexOf(o)<0)o=o.parent;
+    if(!o)continue;
+    if(o.userData.ci!==undefined)return {type:'hand',ci:o.userData.ci};
+    return {type:'draw'};
+  }
+  /* 近傍フォールバック: 投影中心が最も近い手札（60px以内）を選ぶ */
+  var best=-1,bestD=60;
+  handMeshes.forEach(function(m,ci){
+    var v=m.position.clone().project(camera);
+    var sx=(v.x*0.5+0.5)*p.w,sy=(-v.y*0.5+0.5)*p.h;
+    var d=Math.hypot(sx-p.px,sy-p.py);
+    if(d<bestD){bestD=d;best=ci;}
+  });
+  if(best>=0)return {type:'hand',ci:best};
+  return null;
+}
+function onDown(e){downPos={x:e.clientX,y:e.clientY};}
+function onMove(e){
+  if(e.pointerType!=='mouse')return;
+  var hit=pick(e);hoverCi=hit&&hit.type==='hand'?hit.ci:-1;
+  renderer.domElement.style.cursor=hit?'pointer':'default';
+}
+function onUp(e){
+  if(!downPos)return;
+  var moved=Math.hypot(e.clientX-downPos.x,e.clientY-downPos.y);downPos=null;
+  if(moved>12)return;
+  var hit=pick(e);if(!hit)return;
+  if(hit.type==='draw'){if(typeof playerDraw==='function')playerDraw();return;}
+  var m=handMeshes[hit.ci];
+  if(m&&typeof G!=='undefined'&&G.players&&G.players[0]){
+    var card=G.players[0].hand[hit.ci];
+    var top=(typeof topCard==='function')?topCard():null;
+    var ok=card&&top&&canPlay(card,top,G.activeColor)&&G.currentIdx===0&&G.phase==='playing'&&!G.busy&&
+           (G.drawnCard===null||G.drawnCard===card);
+    if(ok){ /* 出すアニメーション用の複製を飛ばす */
+      var fly=makeCard(card);fly.position.copy(m.position);fly.rotation.copy(m.rotation);
+      fly.scale.copy(m.scale);scene.add(fly);
+      flyers.push({mesh:fly,t:0,from:m.position.clone()});
+      burst(m.position.x,m.position.y+0.4,m.position.z,card);
+    }
+  }
+  if(typeof playerPlayCard==='function')playerPlayCard(hit.ci,null);
+}
+
+/* ---------- ループ ---------- */
+var lastMs=0;
+function loop(ms){
+  requestAnimationFrame(loop);
+  if(view!=='3d'||!renderer)return;
+  var game=document.getElementById('screen-game');
+  if(!game||game.classList.contains('hidden'))return;
+  var dt=Math.min(0.05,(ms-lastMs)/1000||0.016);lastMs=ms;clockT+=dt;
+  if(wrap&&(wrap.clientWidth!==renderer.domElement.clientWidth||wrap.clientHeight!==renderer.domElement.clientHeight))resize();
+  sync();
+  var k=1-Math.exp(-dt*11);
+  handMeshes.forEach(function(m){
+    if(m.userData.tx===undefined)return;
+    m.position.x+=(m.userData.tx-m.position.x)*k;
+    m.position.y+=(m.userData.ty-m.position.y)*k;
+    m.position.z+=(m.userData.tz-m.position.z)*k;
+    m.rotation.x+=(m.userData.trx-m.rotation.x)*k;
+    m.rotation.y+=(m.userData.try-m.rotation.y)*k;
+    m.rotation.z+=(m.userData.trz-m.rotation.z)*k;
+    var s=m.scale.x+(m.userData.ts-m.scale.x)*k;m.scale.setScalar(s);
+    var glow=m.getObjectByName('glow');
+    if(glow.visible)glow.material.opacity=0.6+Math.sin(clockT*6)*0.3;
+  });
+  /* 捨て札トップの落下 */
+  if(dropT<1)dropT=Math.min(1,dropT+dt*2.6);
+  discardGroup.children.forEach(function(m){
+    if(!m.userData.isTop)return;
+    var e=1-dropT;
+    m.position.y=m.userData.baseY+e*e*2.4;
+    m.rotation.z=m.userData.baseRz+e*0.9;
+    var sc=1.22*(1+e*0.25);m.scale.setScalar(sc);
+  });
+  /* 飛ぶ札 */
+  for(var i=flyers.length-1;i>=0;i--){
+    var f=flyers[i];f.t+=dt*2.8;
+    var t=Math.min(1,f.t),ease=1-Math.pow(1-t,3);
+    f.mesh.position.lerpVectors(f.from,new T.Vector3(1.45,0.55,-0.55),ease);
+    f.mesh.position.y+=Math.sin(t*Math.PI)*1.5;
+    f.mesh.rotation.x+=(-Math.PI/2-f.mesh.rotation.x)*0.16;
+    f.mesh.rotation.z+=(0.2-f.mesh.rotation.z)*0.12;
+    f.mesh.scale.setScalar(1+ease*0.22);
+    if(t>=1){scene.remove(f.mesh);flyers.splice(i,1);}
+  }
+  /* 方向リング回転 */
+  if(ringGroup&&typeof G!=='undefined')ringGroup.rotation.y+=dt*0.45*(G.direction||1);
+  if(drawRing.visible){var ds=1+Math.sin(clockT*5)*0.07;drawRing.scale.set(ds,ds,1);}
+  if(glowDisc)glowDisc.material.opacity=0.24+Math.sin(clockT*3.2)*0.09;
+  var oppRing=oppGroup.getObjectByName('oppRing');
+  if(oppRing){var os=1+Math.sin(clockT*5)*0.1;oppRing.scale.set(os,os,1);}
+  /* パーティクル */
+  if(particles&&particles.visible){
+    particleData.life-=dt*1.15;
+    var pos=particles.geometry.attributes.position.array,vel=particleData.vel;
+    for(var j=0;j<particleData.n;j++){
+      vel[j*3+1]-=dt*6.5;
+      pos[j*3]+=vel[j*3]*dt;pos[j*3+1]+=vel[j*3+1]*dt;pos[j*3+2]+=vel[j*3+2]*dt;
+      if(pos[j*3+1]<0.05)pos[j*3+1]=0.05;
+    }
+    particles.geometry.attributes.position.needsUpdate=true;
+    particles.material.opacity=Math.max(0,particleData.life);
+    if(particleData.life<=0)particles.visible=false;
+  }
+  renderer.render(scene,camera);
+}
+
+/* テスト・デバッグ用 */
+window.__uno3d={
+  view:function(){return view;},
+  started:function(){return started;},
+  handMeshes:function(){return handMeshes.length;},
+  project:function(ci){
+    var m=handMeshes[ci];if(!m||!camera)return null;
+    var v=m.position.clone().project(camera);
+    var r=renderer.domElement.getBoundingClientRect();
+    return {x:r.left+(v.x*0.5+0.5)*r.width,y:r.top+(-v.y*0.5+0.5)*r.height};
+  },
+  projectDraw:function(){
+    if(!camera)return null;
+    var v=new T.Vector3(-1.45,0.4,-0.55).project(camera);
+    var r=renderer.domElement.getBoundingClientRect();
+    return {x:r.left+(v.x*0.5+0.5)*r.width,y:r.top+(-v.y*0.5+0.5)*r.height};
+  }
+};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',applyView);
+else applyView();
+})();
 </script>
 <script>window.PW_GAME='uno';window.PW_JOIN_CFG={openers:[]};</script>
 <script src="friends.js"></script>

@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
   :root{
     --cw: clamp(48px, 13.5vw, 68px);
@@ -749,13 +750,34 @@ details.rules-help summary{min-height:44px; display:flex; align-items:center; co
   .abtn, #my-hand .pcard{transition:none}
 }
 </style>
+<style>
+/* ===== 3D表示（Three.js）: DOMの操作系・CPU名札は残し、場と手札を3D化 ===== */
+#pw3d-wrap{position:fixed; inset:0; z-index:1; display:none; overflow:hidden}
+#pw3d-wrap canvas{display:block; width:100%; height:100%; touch-action:none}
+body.pw3d-on #pw3d-wrap{display:block}
+main{position:relative; z-index:2}
+body.pw3d-on #felt, body.pw3d-on #table-cards, body.pw3d-on #my-hand{visibility:hidden}
+body.pw3d-on #table-area, body.pw3d-on #hand-wrap{pointer-events:none}
+body.pw3d-on #cpu-row, body.pw3d-on #controls{position:relative; z-index:3}
+body.pw3d-on #controls .btn-col, body.pw3d-on #my-info{
+  background:rgba(5,32,22,.62); border:1px solid rgba(246,239,220,.18);
+  border-radius:16px; padding:5px 7px; white-space:nowrap;
+}
+#view-btn{min-width:64px; min-height:44px; justify-content:center; font-weight:900}
+header .hbtns{display:flex; gap:7px; align-items:center}
+@media (max-width:420px){ header .ttl{font-size:16px} #view-btn{min-width:58px; padding:0 8px} #sound-btn{padding:0 8px} }
+</style>
 </head>
 <body>
 
 <header>
   <div class="ttl"><span class="crown">👑</span>大富豪<span id="round-label"></span><span id="streak-label"></span></div>
-  <button class="hbtn" id="sound-btn" onclick="toggleSound()">🔊 音ON</button>
+  <div class="hbtns">
+    <button class="hbtn" id="view-btn" type="button" aria-label="3Dと2Dの表示切替">3D</button>
+    <button class="hbtn" id="sound-btn" onclick="toggleSound()">🔊 音ON</button>
+  </div>
 </header>
+<div id="pw3d-wrap" aria-hidden="true"></div>
 
 <div id="status-bar"></div>
 <div id="net-bar" class="hidden"><span id="net-bar-text">オンライン対戦中</span><button class="hbtn" onclick="netExitBar()">🚪 退出</button></div>
@@ -3037,6 +3059,763 @@ function pwArcadeAutoConnect() {
   tick();
 }
 pwArcadeAutoConnect();
+</script>
+<script>
+/* ============================================================
+   大富豪 3D表示層（Three.js r128）
+   ルール・セーブ・マルチ・入力処理には一切触れず、既存の game 状態を
+   毎フレーム読み取って立体カードへ同期するだけの描画層。
+   カード選択は既存 toggleCardSelection() を呼ぶ（2Dと同一経路）。
+   技法の出典（コード・素材は流用せず技法のみ）:
+   - Box/Extrude＋CanvasTextureで表裏・側面を分ける立体カード:
+     https://codepen.io/tommyho/embed/preview/YPPKryL?default-tab=result&editable=false
+   - 円弧上に等角度で並べ接線方向へ回す扇形手札:
+     https://deepwiki.com/richardschneider/cardsJS/4.4-fan-layout
+   - 卓・照明・配札アニメーションを分離する構成:
+     https://codetap.org/project/3d-blackjack-game-threejs-javascript
+   - 手続き生成テクスチャで素材なしにカード面を作る:
+     https://github.com/series-ai/run-workshop
+   ============================================================ */
+(function () {
+  'use strict';
+  var LS_VIEW = 'pw_view_daihugou';
+  var mode = '3d';
+  try { if (localStorage.getItem(LS_VIEW) === '2d') mode = '2d'; } catch (e) {}
+  var failed = false, loading = false, started = false;
+  var btn = document.getElementById('view-btn');
+  var wrap = document.getElementById('pw3d-wrap');
+
+  var THREE = null, renderer = null, scene = null, camera = null, clock = null;
+  var rafId = 0, running = false;
+  var cardGeo = null, backPlaneGeo = null, glowGeo = null, sideMat = null, backMat = null, backPlaneMat = null;
+  var faceMats = {};           // cardId -> MeshStandardMaterial（Canvasテクスチャ）
+  var meshes = {};             // cardId -> {group, basePos, zone}
+  var oppMeshes = {};          // oppKey -> group
+  var ghosts = [];             // 場が流れたカードの退場アニメ
+  var feltMat = null, warmLight = null, crown = null, crownTarget = null;
+  var burst = null, dust = null, suitSprites = [];
+  var lastTableSig = null, lastHiSig = '', lastRev = false, shakeT = 0, elapsed = 0;
+  var playableIds = new Set(), myTurnNow = false;
+
+  function setBtn() {
+    if (!btn) return;
+    btn.textContent = (mode === '3d' && !failed) ? '🧊 3D' : '🃏 2D';
+    btn.setAttribute('aria-pressed', mode === '3d' && !failed ? 'true' : 'false');
+  }
+  function applyMode() {
+    setBtn();
+    if (mode === '3d' && !failed) {
+      document.body.classList.add('pw3d-on');
+      ensureThree();
+      startLoop();
+    } else {
+      document.body.classList.remove('pw3d-on');
+      stopLoop();
+    }
+  }
+  function toggleView() {
+    if (failed && mode === '3d') { failed = false; applyMode(); return; }
+    mode = (mode === '3d') ? '2d' : '3d';
+    try { localStorage.setItem(LS_VIEW, mode); } catch (e) {}
+    applyMode();
+  }
+  if (btn) btn.addEventListener('click', toggleView);
+
+  function ensureThree() {
+    if (started || loading) return;
+    if (typeof window.PWLoadThree !== 'function') { onFail(); return; }
+    loading = true;
+    window.PWLoadThree().then(function (T) {
+      loading = false;
+      THREE = T;
+      try { initScene(); started = true; startLoop(); }
+      catch (e) { onFail(); }
+    }).catch(function () { loading = false; onFail(); });
+  }
+  function onFail() {
+    failed = true;
+    document.body.classList.remove('pw3d-on');
+    stopLoop(); setBtn();
+    if (typeof showToast === 'function') showToast('3D表示を読み込めませんでした。2Dで遊べます', 2200);
+  }
+
+  /* ---------- Canvasテクスチャ（手続き生成・素材なし） ---------- */
+  function makeCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function roundRectPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  var PIP_LAYOUTS = {
+    2: [[.5,.18],[.5,.82]], 3: [[.5,.16],[.5,.5],[.5,.84]],
+    4: [[.3,.18],[.7,.18],[.3,.82],[.7,.82]],
+    5: [[.3,.17],[.7,.17],[.5,.5],[.3,.83],[.7,.83]],
+    6: [[.3,.16],[.7,.16],[.3,.5],[.7,.5],[.3,.84],[.7,.84]],
+    7: [[.3,.15],[.7,.15],[.5,.32],[.3,.5],[.7,.5],[.3,.85],[.7,.85]],
+    8: [[.3,.14],[.7,.14],[.3,.38],[.7,.38],[.3,.62],[.7,.62],[.3,.86],[.7,.86]],
+    9: [[.3,.13],[.7,.13],[.3,.37],[.7,.37],[.5,.5],[.3,.63],[.7,.63],[.3,.87],[.7,.87]],
+    10: [[.3,.12],[.7,.12],[.5,.25],[.3,.38],[.7,.38],[.3,.62],[.7,.62],[.5,.75],[.3,.88],[.7,.88]]
+  };
+  function faceTexture(card) {
+    var W = 256, H = 364, c = makeCanvas(W, H), x = c.getContext('2d');
+    var isJoker = card.suit === 'J';
+    var red = card.suit === 'H' || card.suit === 'D';
+    var ink = isJoker ? '#6d28d9' : (red ? '#c81e2b' : '#1a2233');
+    var g = x.createLinearGradient(0, 0, W, H);
+    if (isJoker) { g.addColorStop(0, '#fdf6ff'); g.addColorStop(.6, '#f0e2ff'); g.addColorStop(1, '#e2ccff'); }
+    else { g.addColorStop(0, '#fffef9'); g.addColorStop(.55, '#f7f2e2'); g.addColorStop(1, '#ece4cd'); }
+    roundRectPath(x, 1, 1, W - 2, H - 2, 26); x.fillStyle = g; x.fill();
+    x.lineWidth = 3; x.strokeStyle = isJoker ? '#9a6b12' : '#cfc4a6'; x.stroke();
+    roundRectPath(x, 10, 10, W - 20, H - 20, 20);
+    x.lineWidth = 1.5; x.strokeStyle = 'rgba(154,107,18,.35)'; x.stroke();
+    x.fillStyle = ink; x.textAlign = 'center'; x.textBaseline = 'middle';
+    var sym = { S: '♠', H: '♥', D: '♦', C: '♣', J: '★' }[card.suit];
+    var rank = card.displayStr;
+    if (isJoker) {
+      x.font = '900 92px sans-serif'; x.fillText('★', W / 2, H / 2 - 52);
+      x.save(); x.translate(W / 2, H / 2 + 62); x.rotate(-Math.PI / 2);
+      x.font = '900 44px sans-serif'; x.fillText('JOKER', 0, 0); x.restore();
+      x.font = '900 34px sans-serif'; x.fillText('★', 34, 38); x.fillText('★', W - 34, H - 38);
+    } else {
+      function corner(cx, cy, flip) {
+        x.save(); x.translate(cx, cy); if (flip) x.rotate(Math.PI);
+        x.font = '900 ' + (rank === '10' ? 40 : 48) + 'px sans-serif'; x.fillText(rank, 0, 0);
+        x.font = '900 40px sans-serif'; x.fillText(sym, 0, 46); x.restore();
+      }
+      corner(38, 40, false); corner(W - 38, H - 40, true);
+      if (rank === 'A') {
+        x.font = '900 150px sans-serif'; x.fillText(sym, W / 2, H / 2 + 4);
+        x.beginPath(); x.arc(W / 2, H / 2, 104, 0, Math.PI * 2);
+        x.lineWidth = 3; x.strokeStyle = 'rgba(233,185,73,.75)'; x.stroke();
+      } else if (rank === 'J' || rank === 'Q' || rank === 'K') {
+        var rg = x.createRadialGradient(W / 2, H / 2, 8, W / 2, H / 2, 96);
+        rg.addColorStop(0, 'rgba(233,185,73,.34)'); rg.addColorStop(1, 'rgba(233,185,73,0)');
+        x.fillStyle = rg; x.beginPath(); x.arc(W / 2, H / 2, 96, 0, Math.PI * 2); x.fill();
+        x.lineWidth = 4; x.strokeStyle = ink; x.stroke();
+        x.fillStyle = ink; x.font = '900 118px serif'; x.fillText(rank, W / 2, H / 2 - 12);
+        x.font = '900 44px sans-serif'; x.fillText(sym, W / 2, H / 2 + 66);
+        x.font = '900 30px sans-serif'; x.fillStyle = '#9a6b12';
+        x.fillText(rank === 'K' ? '♛' : (rank === 'Q' ? '♕' : '♞'), W / 2, H / 2 - 92);
+      } else {
+        var layout = PIP_LAYOUTS[card.number] || [];
+        x.font = '900 52px sans-serif';
+        layout.forEach(function (p) {
+          x.save(); x.translate(p[0] * W, p[1] * H);
+          if (p[1] > 0.55) x.rotate(Math.PI);
+          x.fillText(sym, 0, 0); x.restore();
+        });
+      }
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding; tex.anisotropy = 4;
+    return tex;
+  }
+  function backTexture() {
+    var W = 256, H = 364, c = makeCanvas(W, H), x = c.getContext('2d');
+    var g = x.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, '#2b55b8'); g.addColorStop(.55, '#1d3a80'); g.addColorStop(1, '#12255c');
+    roundRectPath(x, 1, 1, W - 2, H - 2, 26); x.fillStyle = g; x.fill();
+    x.save(); roundRectPath(x, 14, 14, W - 28, H - 28, 18); x.clip();
+    x.strokeStyle = 'rgba(233,185,73,.5)'; x.lineWidth = 2;
+    for (var i = -H; i < W + H; i += 26) {
+      x.beginPath(); x.moveTo(i, 0); x.lineTo(i + H, H); x.stroke();
+      x.beginPath(); x.moveTo(i + H, 0); x.lineTo(i, H); x.stroke();
+    }
+    x.restore();
+    roundRectPath(x, 14, 14, W - 28, H - 28, 18);
+    x.lineWidth = 4; x.strokeStyle = '#fffdf4'; x.stroke();
+    x.fillStyle = '#ffe9a8'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.beginPath(); x.arc(W / 2, H / 2, 52, 0, Math.PI * 2);
+    x.fillStyle = 'rgba(10,24,64,.82)'; x.fill();
+    x.lineWidth = 3; x.strokeStyle = '#e9b949'; x.stroke();
+    x.fillStyle = '#ffe9a8'; x.font = '900 58px sans-serif'; x.fillText('♠', W / 2, H / 2 + 2);
+    var tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding; tex.anisotropy = 4;
+    return tex;
+  }
+  function feltTexture() {
+    var S = 1024, c = makeCanvas(S, S), x = c.getContext('2d');
+    var g = x.createRadialGradient(S / 2, S * .42, 60, S / 2, S / 2, S * .52);
+    g.addColorStop(0, '#1e8a5f'); g.addColorStop(.55, '#146647'); g.addColorStop(1, '#0a3d29');
+    x.fillStyle = g; x.fillRect(0, 0, S, S);
+    for (var i = 0; i < 9000; i++) {
+      x.fillStyle = Math.random() > .5 ? 'rgba(255,255,255,.035)' : 'rgba(0,0,0,.05)';
+      x.fillRect(Math.random() * S, Math.random() * S, 2, 2);
+    }
+    x.beginPath(); x.arc(S / 2, S / 2, S * .465, 0, Math.PI * 2);
+    x.lineWidth = 5; x.setLineDash([16, 12]); x.strokeStyle = 'rgba(246,239,220,.4)'; x.stroke();
+    x.setLineDash([]);
+    x.beginPath(); x.arc(S / 2, S / 2, S * .30, 0, Math.PI * 2);
+    x.lineWidth = 3; x.strokeStyle = 'rgba(233,185,73,.35)'; x.stroke();
+    x.fillStyle = 'rgba(255,253,244,.07)'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.font = '900 120px sans-serif'; x.fillText('♠ ♥ ♦ ♣', S / 2, S / 2);
+    var tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding; tex.anisotropy = 4;
+    return tex;
+  }
+  function blobTexture() {
+    var S = 256, c = makeCanvas(S, S), x = c.getContext('2d');
+    var g = x.createRadialGradient(S / 2, S / 2, 8, S / 2, S / 2, S / 2);
+    g.addColorStop(0, 'rgba(0,0,0,.55)'); g.addColorStop(.65, 'rgba(0,0,0,.28)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g; x.fillRect(0, 0, S, S);
+    return new THREE.CanvasTexture(c);
+  }
+  function dotTexture() {
+    var S = 64, c = makeCanvas(S, S), x = c.getContext('2d');
+    var g = x.createRadialGradient(S / 2, S / 2, 2, S / 2, S / 2, S / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.5, 'rgba(255,255,255,.7)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, S, S);
+    return new THREE.CanvasTexture(c);
+  }
+  function suitTexture(sym, color) {
+    var S = 256, c = makeCanvas(S, S), x = c.getContext('2d');
+    x.fillStyle = color; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.font = '900 190px sans-serif'; x.fillText(sym, S / 2, S / 2 + 6);
+    return new THREE.CanvasTexture(c);
+  }
+
+  /* ---------- シーン構築 ---------- */
+  function roundedCardGeometry() {
+    var w = 1, h = 1.42, r = 0.09, s = new THREE.Shape();
+    var x0 = -w / 2, y0 = -h / 2;
+    s.moveTo(x0 + r, y0);
+    s.lineTo(x0 + w - r, y0); s.quadraticCurveTo(x0 + w, y0, x0 + w, y0 + r);
+    s.lineTo(x0 + w, y0 + h - r); s.quadraticCurveTo(x0 + w, y0 + h, x0 + w - r, y0 + h);
+    s.lineTo(x0 + r, y0 + h); s.quadraticCurveTo(x0, y0 + h, x0, y0 + h - r);
+    s.lineTo(x0, y0 + r); s.quadraticCurveTo(x0, y0, x0 + r, y0);
+    var geo = new THREE.ExtrudeGeometry(s, {
+      depth: 0.032, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.006, bevelSegments: 1, curveSegments: 6
+    });
+    geo.translate(0, 0, -0.016);
+    /* ExtrudeのUVは形状座標そのものなので、カード面いっぱいに写像し直す */
+    var uv = geo.attributes.uv;
+    for (var i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + 0.5, uv.getY(i) / 1.42 + 0.5);
+    return geo;
+  }
+  function faceMatFor(card) {
+    if (!faceMats[card.id]) {
+      faceMats[card.id] = new THREE.MeshStandardMaterial({
+        map: faceTexture(card), roughness: 0.5, metalness: 0.02
+      });
+    }
+    return faceMats[card.id];
+  }
+  function makeCardGroup(card) {
+    var group = new THREE.Group();
+    var front = card ? faceMatFor(card) : backMat;
+    var body = new THREE.Mesh(cardGeo, [front, sideMat]);
+    var back = new THREE.Mesh(backPlaneGeo, backPlaneMat);
+    back.position.z = -0.024; back.rotation.y = Math.PI;
+    var glow = new THREE.Mesh(glowGeo, new THREE.MeshBasicMaterial({
+      color: 0xf5c451, transparent: true, opacity: 0.9, depthWrite: false
+    }));
+    glow.position.z = -0.032; glow.visible = false; glow.name = 'glow';
+    group.add(glow); group.add(body); group.add(back);
+    group.userData.cardId = card ? card.id : null;
+    body.userData.cardId = group.userData.cardId;
+    back.userData.cardId = group.userData.cardId;
+    return group;
+  }
+
+  function initScene() {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    wrap.appendChild(renderer.domElement);
+    scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0x06231a, 18, 34);
+    camera = new THREE.PerspectiveCamera(50, 1, 0.1, 80);
+    clock = new THREE.Clock();
+
+    scene.add(new THREE.HemisphereLight(0xfff3d6, 0x0a3d29, 0.85));
+    var sun = new THREE.DirectionalLight(0xffffff, 0.95);
+    sun.position.set(4, 9, 6); scene.add(sun);
+    warmLight = new THREE.PointLight(0xffc46b, 0.9, 22);
+    warmLight.position.set(0, 4.6, 2.5); scene.add(warmLight);
+    var rim = new THREE.PointLight(0x7dd3fc, 0.35, 24);
+    rim.position.set(-7, 3, -5); scene.add(rim);
+
+    cardGeo = roundedCardGeometry();
+    backPlaneGeo = new THREE.PlaneGeometry(1, 1.42);
+    glowGeo = new THREE.PlaneGeometry(1.14, 1.56);
+    sideMat = new THREE.MeshStandardMaterial({ color: 0xf3ead2, roughness: 0.65 });
+    var bt = backTexture();
+    backMat = new THREE.MeshStandardMaterial({ map: bt, roughness: 0.5, metalness: 0.02 });
+    backPlaneMat = new THREE.MeshStandardMaterial({ map: bt, roughness: 0.5, metalness: 0.02, transparent: true });
+
+    /* 床＋ブロブ影 */
+    var floor = new THREE.Mesh(
+      new THREE.CircleGeometry(34, 40),
+      new THREE.MeshStandardMaterial({ color: 0x07301f, roughness: 1 })
+    );
+    floor.rotation.x = -Math.PI / 2; floor.position.y = -5.35; scene.add(floor);
+    var blobTex = blobTexture();
+    var tableBlob = new THREE.Mesh(
+      new THREE.PlaneGeometry(13.5, 9.5),
+      new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false })
+    );
+    tableBlob.rotation.x = -Math.PI / 2; tableBlob.position.y = -5.32; scene.add(tableBlob);
+    var pileBlob = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.6, 2.4),
+      new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, opacity: 0.8 })
+    );
+    pileBlob.rotation.x = -Math.PI / 2; pileBlob.position.set(0.12, -0.04, -0.35);
+    pileBlob.name = 'pile-blob'; scene.add(pileBlob);
+
+    /* 木縁フェルト卓（楕円） */
+    var table = new THREE.Group(); table.scale.z = 0.74; scene.add(table);
+    feltMat = new THREE.MeshStandardMaterial({ map: feltTexture(), roughness: 0.94 });
+    var woodMat = new THREE.MeshStandardMaterial({ color: 0x3a2417, roughness: 0.62, metalness: 0.08 });
+    var top = new THREE.Mesh(new THREE.CylinderGeometry(4.72, 4.92, 0.4, 56), [woodMat, feltMat, woodMat]);
+    top.position.y = -0.26; table.add(top);
+    var rimRing = new THREE.Mesh(
+      new THREE.TorusGeometry(4.72, 0.15, 12, 64),
+      new THREE.MeshStandardMaterial({ color: 0x54331d, roughness: 0.45, metalness: 0.12 })
+    );
+    rimRing.rotation.x = Math.PI / 2; rimRing.position.y = -0.07; table.add(rimRing);
+    var goldRing = new THREE.Mesh(
+      new THREE.TorusGeometry(4.42, 0.028, 8, 64),
+      new THREE.MeshStandardMaterial({ color: 0xe9b949, roughness: 0.3, metalness: 0.75 })
+    );
+    goldRing.rotation.x = Math.PI / 2; goldRing.position.y = -0.045; table.add(goldRing);
+    /* 卓の脚（床まで）: 手札より奥に置き、奥行きを作る */
+    var pedestal = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.55, 2.35, 4.95, 28),
+      new THREE.MeshStandardMaterial({ color: 0x2e1c10, roughness: 0.7, metalness: 0.05 })
+    );
+    pedestal.position.set(0, -2.93, -0.35); scene.add(pedestal);
+    var pedestalBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.7, 2.9, 0.18, 32),
+      new THREE.MeshStandardMaterial({ color: 0x3a2417, roughness: 0.6 })
+    );
+    pedestalBase.position.set(0, -5.28, -0.35); pedestalBase.scale.z = 0.74; scene.add(pedestalBase);
+
+    /* 山札（右）とチップの山（左） */
+    var deck = new THREE.Group(); deck.position.set(3.2, 0.02, -1.05); deck.rotation.y = -0.5; scene.add(deck);
+    for (var d = 0; d < 7; d++) {
+      var dc = makeCardGroup(null);
+      dc.rotation.set(-Math.PI / 2, 0, (Math.random() - 0.5) * 0.05);
+      dc.position.y = d * 0.035; dc.scale.setScalar(0.82);
+      deck.add(dc);
+    }
+    var chipColors = [0xe9b949, 0xc81e2b, 0x2563eb];
+    chipColors.forEach(function (col, ci) {
+      var stack = new THREE.Group();
+      stack.position.set(-3.35 + ci * 0.62, 0, -0.55 + (ci % 2) * 0.5);
+      var mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.38, metalness: 0.15 });
+      var edge = new THREE.MeshStandardMaterial({ color: 0xfffdf4, roughness: 0.5 });
+      for (var s2 = 0; s2 < 6 - ci; s2++) {
+        var chip = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.065, 24), [edge, mat, mat]);
+        chip.position.y = 0.02 + s2 * 0.068;
+        chip.rotation.y = Math.random() * Math.PI;
+        stack.add(chip);
+      }
+      scene.add(stack);
+    });
+
+    /* 手番の王冠マーカー */
+    crown = new THREE.Group();
+    var goldMat = new THREE.MeshStandardMaterial({ color: 0xf5c451, roughness: 0.25, metalness: 0.8, emissive: 0x6b4a08 });
+    var band = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.2, 20, 1, true), goldMat);
+    crown.add(band);
+    for (var k = 0; k < 5; k++) {
+      var spike = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.34, 8), goldMat);
+      var a = (k / 5) * Math.PI * 2;
+      spike.position.set(Math.cos(a) * 0.29, 0.24, Math.sin(a) * 0.29);
+      crown.add(spike);
+    }
+    crown.visible = false; scene.add(crown);
+    crownTarget = new THREE.Vector3(0, 2, -3);
+
+    /* 奥行きのスート（浮遊スプライト） */
+    [['♠', '#dfe8dd', -6.4, 2.6], ['♥', '#ff9aa5', -3.4, 3.6], ['♦', '#ff9aa5', 3.6, 3.4], ['♣', '#dfe8dd', 6.5, 2.4]]
+      .forEach(function (def, i) {
+        var sp = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: suitTexture(def[0], def[1]), transparent: true, opacity: 0.15, depthWrite: false
+        }));
+        sp.position.set(def[2], def[3], -6.5);
+        sp.scale.setScalar(2.1);
+        sp.userData.phase = i * 1.7;
+        scene.add(sp); suitSprites.push(sp);
+      });
+
+    /* 金粉ダスト＋バースト粒子 */
+    dust = makePoints(150, 0.055, 0.5);
+    var dp = dust.geometry.attributes.position;
+    for (var i2 = 0; i2 < dp.count; i2++) {
+      dp.setXYZ(i2, (Math.random() - 0.5) * 15, Math.random() * 6 - 1, (Math.random() - 0.5) * 9 - 1);
+      dust.geometry.attributes.color.setXYZ(i2, 1, 0.85, 0.45);
+    }
+    scene.add(dust);
+    burst = makePoints(260, 0.1, 0.95);
+    burst.userData.vel = new Float32Array(260 * 3);
+    burst.userData.life = new Float32Array(260);
+    scene.add(burst);
+
+    resize();
+    window.addEventListener('resize', resize);
+  }
+  function makePoints(n, size, opacity) {
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    var pts = new THREE.Points(geo, new THREE.PointsMaterial({
+      size: size, vertexColors: true, transparent: true, opacity: opacity,
+      map: dotTexture(), alphaTest: 0.01,
+      depthWrite: false, blending: THREE.AdditiveBlending
+    }));
+    pts.frustumCulled = false;
+    return pts;
+  }
+  function fireBurst(x, y, z, n, warm) {
+    if (!burst) return;
+    var pos = burst.geometry.attributes.position, col = burst.geometry.attributes.color;
+    var vel = burst.userData.vel, life = burst.userData.life, placed = 0;
+    for (var i = 0; i < life.length && placed < n; i++) {
+      if (life[i] > 0) continue;
+      life[i] = 0.55 + Math.random() * 0.5;
+      pos.setXYZ(i, x + (Math.random() - 0.5) * 0.7, y, z + (Math.random() - 0.5) * 0.5);
+      vel[i * 3] = (Math.random() - 0.5) * 3.4;
+      vel[i * 3 + 1] = 1.6 + Math.random() * 2.6;
+      vel[i * 3 + 2] = (Math.random() - 0.5) * 3.4;
+      if (warm) col.setXYZ(i, 1, 0.72 + Math.random() * 0.24, 0.22);
+      else col.setXYZ(i, 1, 0.45, 0.4);
+      placed++;
+    }
+    pos.needsUpdate = true; col.needsUpdate = true;
+  }
+  function resize() {
+    if (!renderer) return;
+    var w = window.innerWidth, h = window.innerHeight;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.fov = camera.aspect < 0.8 ? 57 : (camera.aspect < 1.25 ? 50 : 42);
+    camera.updateProjectionMatrix();
+  }
+
+  /* ---------- 状態→ポーズ同期 ---------- */
+  function gameState() {
+    try { return (typeof game !== 'undefined' && game) ? game : null; } catch (e) { return null; }
+  }
+  function desiredCards() {
+    var list = [], g = gameState();
+    var inGame = g && g.players && g.players.length > 0 &&
+      !document.getElementById('screen-game').classList.contains('hidden');
+    if (!inGame) {
+      /* セットアップ画面の背景: 扇形の飾り札 */
+      var deco = [{ suit: 'S', number: 1 }, { suit: 'H', number: 13 }, { suit: 'J', number: 0 },
+                  { suit: 'D', number: 12 }, { suit: 'C', number: 1 }];
+      deco.forEach(function (d, i) {
+        var card = { suit: d.suit, number: d.number, id: 'deco' + d.suit + d.number,
+                     displayStr: d.suit === 'J' ? 'JOKER' : (d.number === 1 ? 'A' : d.number === 13 ? 'K' : 'Q') };
+        var mid = i - 2;
+        list.push({ card: card, zone: 'deco',
+          pos: new THREE.Vector3(mid * 1.35, -2.15 - Math.abs(mid) * 0.16, 3.1),
+          euler: new THREE.Euler(-0.3, mid * 0.06, -mid * 0.13), scale: 1.06 });
+      });
+      return list;
+    }
+    /* 場の山 */
+    var tc = g.table.cards || [];
+    tc.forEach(function (card, i) {
+      var mid = i - (tc.length - 1) / 2;
+      list.push({ card: card, zone: 'table',
+        pos: new THREE.Vector3(mid * 0.62, 0.01 + i * 0.016, -0.38 + Math.abs(mid) * 0.05),
+        euler: new THREE.Euler(-Math.PI / 2, mid * 0.09 + (i % 2 ? 0.03 : -0.03), 0, 'YXZ'), scale: 1.14 });
+    });
+    /* 自分の手札（扇形。縦画面で多い時は2段にしてタップ幅を確保） */
+    var me = g.players[0];
+    if (me && !me.isFinished) {
+      var hand = (typeof displayHand === 'function') ? displayHand(me) : me.hand.slice();
+      var portrait = window.innerWidth < window.innerHeight;
+      var rows = (portrait && hand.length > 8) ? 2 : 1;
+      var backCount = rows === 2 ? Math.ceil(hand.length / 2) : hand.length;
+      hand.forEach(function (card, i) {
+        var row = (rows === 2 && i >= backCount) ? 1 : 0;
+        var rowCount = row === 0 ? backCount : hand.length - backCount;
+        var ri = row === 0 ? i : i - backCount;
+        var mid = ri - (rowCount - 1) / 2;
+        var spacing = Math.min(0.86, (portrait ? 5.95 : 10.4) / Math.max(1, rowCount - 1));
+        var sel = !!card.selected;
+        var baseY = rows === 2 ? (row === 0 ? -2.55 : -3.3)
+          : (portrait ? -2.95 : -1.5);
+        list.push({ card: card, zone: 'hand',
+          pos: new THREE.Vector3(
+            mid * spacing,
+            baseY - mid * mid * (portrait ? 0.014 : 0.006) + (sel ? 0.42 : 0),
+            (rows === 2 ? (row === 0 ? 4.55 : 5.05) : (portrait ? 4.8 : 3.6)) + (sel ? -0.3 : 0)),
+          euler: new THREE.Euler(-0.3, mid * 0.035, -mid * (portrait ? 0.05 : 0.028)),
+          scale: (sel ? 1.0 : 0.92) * (portrait ? 0.8 : 0.9) });
+      });
+    }
+    return list;
+  }
+  function syncOpponents(g, dt, k) {
+    var seen = {};
+    var opps = (g && g.players) ? g.players.slice(1) : [];
+    var inGame = opps.length > 0 && !document.getElementById('screen-game').classList.contains('hidden');
+    if (inGame) {
+      opps.forEach(function (p, oi) {
+        var cx = opps.length === 1 ? 0 : (oi - (opps.length - 1) / 2) * Math.min(3.4, 8.6 / opps.length);
+        if (p.isFinished) return;
+        var n = Math.min(6, Math.max(1, Math.ceil(p.hand.length / 2.5)));
+        for (var j = 0; j < n; j++) {
+          var key = 'opp' + oi + '_' + j;
+          seen[key] = true;
+          var grp = oppMeshes[key];
+          if (!grp) {
+            grp = makeCardGroup(null);
+            grp.position.set(cx, 1.6, -3.4);
+            grp.scale.setScalar(0.4);
+            scene.add(grp); oppMeshes[key] = grp;
+          }
+          var mid = j - (n - 1) / 2;
+          var oppY = window.innerWidth < window.innerHeight ? 0.62 : 0.18;
+          var target = new THREE.Vector3(cx + mid * 0.17, oppY - Math.abs(mid) * 0.03, -3.05 + Math.abs(mid) * 0.04);
+          grp.position.lerp(target, k);
+          var q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.22, mid * 0.05, -mid * 0.16));
+          grp.quaternion.slerp(q, k);
+          var s = grp.scale.x + (0.58 - grp.scale.x) * k;
+          grp.scale.setScalar(s);
+        }
+        if (g.state === 'playing' && g.turnIndex === oi + 1) {
+          crownTarget.set(cx, window.innerWidth < window.innerHeight ? 1.75 : 1.25, -3.0);
+        }
+      });
+    }
+    Object.keys(oppMeshes).forEach(function (key) {
+      if (!seen[key]) { scene.remove(oppMeshes[key]); delete oppMeshes[key]; }
+    });
+    return inGame;
+  }
+  function refreshHighlights(g) {
+    var sig = '';
+    myTurnNow = false;
+    if (g && g.players && g.players[0]) {
+      sig = g.state + '|' + g.turnIndex + '|' +
+        g.players[0].hand.map(function (c) { return c.id + (c.selected ? '*' : ''); }).join(',') + '|' +
+        (g.table.cards || []).map(function (c) { return c.id; }).join(',');
+    }
+    if (sig === lastHiSig) return;
+    lastHiSig = sig;
+    playableIds = new Set();
+    try {
+      myTurnNow = (typeof isMyTurn === 'function') && isMyTurn();
+      if (myTurnNow && typeof playableOptions === 'function') {
+        playableOptions(g.players[0]).forEach(function (o) {
+          o.cards.forEach(function (c) { playableIds.add(c.id); });
+        });
+      }
+    } catch (e) { myTurnNow = false; }
+  }
+  function syncCards(dt) {
+    var g = gameState();
+    var k = 1 - Math.exp(-dt * 9);
+    refreshHighlights(g);
+    var want = desiredCards(), seen = {};
+    want.forEach(function (w) {
+      seen[w.card.id] = true;
+      var m = meshes[w.card.id];
+      if (!m) {
+        var grp = makeCardGroup(w.card);
+        grp.position.set(3.2, 0.7, -1.05);   /* 山札から配られる */
+        grp.rotation.set(-Math.PI / 2, 0, 0.4);
+        grp.scale.setScalar(0.55);
+        scene.add(grp);
+        m = meshes[w.card.id] = { group: grp, basePos: grp.position.clone(), zone: w.zone, hop: 0, card: w.card };
+      }
+      if (m.zone !== w.zone) { m.hop = 1; m.zone = w.zone; }
+      m.card = w.card;
+      m.basePos.lerp(w.pos, k);
+      var q = new THREE.Quaternion().setFromEuler(w.euler);
+      m.group.quaternion.slerp(q, k);
+      var s = m.group.scale.x + (w.scale - m.group.scale.x) * k;
+      m.group.scale.setScalar(s);
+      m.hop = Math.max(0, m.hop - dt * 2.4);
+      var lift = Math.sin(m.hop * Math.PI) * 1.15;
+      var bob = w.zone === 'deco' ? Math.sin(elapsed * 1.4 + w.pos.x) * 0.07 : 0;
+      m.group.position.copy(m.basePos);
+      m.group.position.y += lift + bob;
+      if (m.hop > 0) m.group.rotateX(Math.sin(m.hop * Math.PI) * 0.5);
+      /* 選択グロー＋出せる札の金み／出せない札の減光 */
+      var glow = m.group.getObjectByName('glow');
+      var sel = w.zone === 'hand' && w.card.selected;
+      if (glow) glow.visible = !!sel;
+      var mat = faceMats[w.card.id];
+      if (mat) {
+        if (sel) { mat.emissive.setHex(0x8a5a00); mat.color.setHex(0xffffff); }
+        else if (w.zone === 'hand' && myTurnNow && playableIds.has(w.card.id)) {
+          mat.emissive.setHex(0x4a3200); mat.color.setHex(0xffffff);
+        } else if (w.zone === 'hand' && myTurnNow) {
+          mat.emissive.setHex(0x000000); mat.color.setHex(0xb8b8b8);
+        } else { mat.emissive.setHex(0x000000); mat.color.setHex(0xffffff); }
+      }
+    });
+    Object.keys(meshes).forEach(function (id) {
+      if (seen[id]) return;
+      var m = meshes[id];
+      delete meshes[id];
+      if (m.zone === 'table') {
+        /* 場が流れる: 右へ掃き出して消える */
+        m.group.traverse(function (o) {
+          if (o.material) {
+            o.material = Array.isArray(o.material)
+              ? o.material.map(function (mm) { var c = mm.clone(); c.transparent = true; return c; })
+              : (function () { var c = o.material.clone(); c.transparent = true; return c; })();
+          }
+        });
+        ghosts.push({ group: m.group, t: 0 });
+      } else {
+        scene.remove(m.group);
+      }
+    });
+    /* 場の変化で粒子＋革命で色と揺れ */
+    if (g) {
+      var sig = (g.table.cards || []).map(function (c) { return c.id; }).join(',');
+      if (lastTableSig !== null && sig !== lastTableSig && sig) fireBurst(0, 0.35, -0.38, 30, true);
+      lastTableSig = sig;
+      var rev = false;
+      try { rev = (typeof getActiveRevolution === 'function') && getActiveRevolution(); } catch (e) {}
+      if (rev !== lastRev) {
+        lastRev = rev;
+        if (rev) { fireBurst(0, 0.8, -0.4, 130, false); shakeT = 0.45; }
+      }
+      if (feltMat) feltMat.color.lerp(new THREE.Color(rev ? 0xd98a92 : 0xffffff), k);
+      if (warmLight) warmLight.color.lerp(new THREE.Color(rev ? 0xff7a5c : (g.is11Back ? 0xc9a0ff : 0xffc46b)), k);
+    }
+    var inGame = syncOpponents(g, dt, k);
+    /* 王冠: 相手の手番はその上、自分の手番は手札の上 */
+    if (crown) {
+      var show = inGame && g && g.state === 'playing' && g.turnIndex !== 0;
+      crown.visible = !!show;
+      if (show) {
+        if (g.turnIndex === 0) crownTarget.set(0, window.innerWidth < window.innerHeight ? -1.55 : -0.75, 4.3);
+        crown.position.lerp(crownTarget, k);
+        crown.position.y += Math.sin(elapsed * 2.6) * 0.008;
+        crown.rotation.y += dt * 1.6;
+      }
+    }
+  }
+  function updateParticles(dt) {
+    if (burst) {
+      var pos = burst.geometry.attributes.position;
+      var vel = burst.userData.vel, life = burst.userData.life;
+      for (var i = 0; i < life.length; i++) {
+        if (life[i] <= 0) { pos.setY(i, -50); continue; }
+        life[i] -= dt;
+        vel[i * 3 + 1] -= 5.2 * dt;
+        pos.setXYZ(i,
+          pos.getX(i) + vel[i * 3] * dt,
+          Math.max(-0.02, pos.getY(i) + vel[i * 3 + 1] * dt),
+          pos.getZ(i) + vel[i * 3 + 2] * dt);
+      }
+      pos.needsUpdate = true;
+    }
+    if (dust) {
+      var dp = dust.geometry.attributes.position;
+      for (var j = 0; j < dp.count; j++) {
+        var y = dp.getY(j) + dt * 0.14;
+        if (y > 5.2) y = -1;
+        dp.setY(j, y);
+        dp.setX(j, dp.getX(j) + Math.sin(elapsed * 0.7 + j) * dt * 0.05);
+      }
+      dp.needsUpdate = true;
+    }
+    suitSprites.forEach(function (sp) {
+      sp.position.y += Math.sin(elapsed * 0.8 + sp.userData.phase) * dt * 0.12;
+      sp.material.opacity = 0.11 + Math.sin(elapsed * 1.1 + sp.userData.phase) * 0.045;
+    });
+    for (var gi = ghosts.length - 1; gi >= 0; gi--) {
+      var gh = ghosts[gi];
+      gh.t += dt;
+      gh.group.position.x += dt * 7.5;
+      gh.group.position.y += dt * 1.1;
+      gh.group.rotation.z -= dt * 2.2;
+      var op = Math.max(0, 1 - gh.t / 0.42);
+      gh.group.traverse(function (o) {
+        if (!o.material) return;
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (mm) { mm.opacity = op; });
+      });
+      if (gh.t > 0.45) { scene.remove(gh.group); ghosts.splice(gi, 1); }
+    }
+  }
+
+  /* ---------- ループ ---------- */
+  function frame() {
+    if (!running) return;
+    rafId = requestAnimationFrame(frame);
+    if (!renderer || document.hidden) return;
+    var dt = Math.min(clock.getDelta(), 0.05);
+    elapsed += dt;
+    syncCards(dt);
+    updateParticles(dt);
+    var portrait = camera.aspect < 0.8;
+    shakeT = Math.max(0, shakeT - dt);
+    var shake = shakeT > 0 ? Math.sin(elapsed * 70) * 0.05 * shakeT : 0;
+    camera.position.set(
+      Math.sin(elapsed * 0.32) * 0.28 + shake,
+      portrait ? 8.4 : 7.1,
+      portrait ? 12.6 : 10.6);
+    camera.lookAt(0, portrait ? -0.55 : -0.45, 0.15);
+    renderer.render(scene, camera);
+  }
+  function startLoop() {
+    if (running || mode !== '3d' || failed) return;
+    running = true;
+    if (clock) clock.getDelta();
+    rafId = requestAnimationFrame(frame);
+  }
+  function stopLoop() {
+    running = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && mode === '3d' && !failed) { resize(); startLoop(); }
+  });
+
+  /* ---------- 入力: 3D手札タップ → 既存の選択処理 ---------- */
+  document.addEventListener('pointerdown', function (ev) {
+    if (mode !== '3d' || failed || !renderer) return;
+    if (document.getElementById('screen-game').classList.contains('hidden')) return;
+    if (ev.target && ev.target.closest &&
+        ev.target.closest('button,input,label,header,#modal-overlay,#screen-setup,#cpu-row,#net-bar,#toast')) return;
+    var rect = renderer.domElement.getBoundingClientRect();
+    var ndc = new THREE.Vector2(
+      ((ev.clientX - rect.left) / rect.width) * 2 - 1,
+      -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+    var ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, camera);
+    var targets = [];
+    Object.keys(meshes).forEach(function (id) {
+      if (meshes[id].zone === 'hand') targets.push(meshes[id].group);
+    });
+    var hits = ray.intersectObjects(targets, true);
+    for (var i = 0; i < hits.length; i++) {
+      var id = hits[i].object.userData.cardId;
+      if (id && typeof toggleCardSelection === 'function') { toggleCardSelection(id); return; }
+    }
+  }, true);
+
+  /* QA・自動操作用フック */
+  window.PW3D_DAIHUGOU = {
+    get mode() { return mode; },
+    get failed() { return failed; },
+    ready: function () { return !!renderer; },
+    toggle: toggleView,
+    handScreenPos: function (cardId) {
+      var m = meshes[cardId];
+      if (!m || !camera) return null;
+      var v = m.group.position.clone().project(camera);
+      return { x: (v.x * 0.5 + 0.5) * window.innerWidth, y: (-v.y * 0.5 + 0.5) * window.innerHeight };
+    },
+    meshCount: function () { return Object.keys(meshes).length; }
+  };
+
+  applyMode();
+})();
 </script>
 <script>window.PW_GAME='daihugou';window.PW_JOIN_CFG={openers:[]};</script>
 <script src="friends.js"></script>

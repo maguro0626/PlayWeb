@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="lib/three_loader.js"></script>
 <link rel="manifest" href="manifest.json">
 <style>
 :root{
@@ -571,6 +572,19 @@ header{height:48px;background:linear-gradient(180deg,#1d1005,#120a02);
 @media (prefers-reduced-motion: reduce){
   .act-btn,.tile-deal,.tile-draw{animation:none !important;}
 }
+/* ── 3D卓（Three.js）: 2D卓の上に重ね、レイアウトは一切変えない ── */
+#pw3d-wrap{position:absolute;inset:0;z-index:4;display:none;overflow:hidden;background:#0a0502;}
+#pw3d-wrap canvas{display:block;touch-action:none;}
+body.pw3d-on #pw3d-wrap{display:block;}
+body.pw3d-on #game-area>*:not(#pw3d-wrap){visibility:hidden;}
+body.pw3d-on #area-south{position:static;z-index:6;pointer-events:none;}
+body.pw3d-on #waits-bar,body.pw3d-on #discard-hint{visibility:visible;position:absolute;left:50%;
+  transform:translateX(-50%);z-index:7;width:max-content;max-width:94%;margin:0;text-align:center;
+  box-shadow:0 4px 16px rgba(0,0,0,.45);}
+body.pw3d-on #waits-bar{top:8px;}
+body.pw3d-on #discard-hint{top:48px;}
+#pw-view-btn:active{transform:scale(.94);}
+#pw-view-btn:disabled{opacity:.45;}
 </style>
 </head>
 <body>
@@ -579,7 +593,10 @@ header{height:48px;background:linear-gradient(180deg,#1d1005,#120a02);
   <!-- HEADER -->
   <header>
     <div id="status-text">READY</div>
-    <button class="icon-btn" id="sound-btn" title="サウンド">🔊</button>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <button class="icon-btn" id="pw-view-btn" title="3D/2D表示切替" style="width:auto;padding:0 12px;font-size:13px;font-weight:900;letter-spacing:.04em;">3D ⇄</button>
+      <button class="icon-btn" id="sound-btn" title="サウンド">🔊</button>
+    </div>
   </header>
 
   <!-- INFO BAR -->
@@ -2310,6 +2327,7 @@ function renderHandSouth(){
     el.appendChild(makeEl(drawn, true, 99));
   }
   updateDiscardHint();
+  if (window.PW3D) PW3D.sync(); /* 3D卓へ状態を同期（失敗しても対局は止めない） */
 }
 function renderWaits(){
   const bar = document.getElementById('waits-bar');
@@ -3514,6 +3532,774 @@ function pwArcadeAutoConnect(){
   };
   tick();
 }
+
+/* ════════════════════════════════════════════════════════════════
+   3D卓（Three.js r128）— 表示層のみ。ルール/セーブ/マルチ/入力の
+   本体は既存エンジンのまま、renderHandSouth 経由で状態を同期し、
+   打牌は既存 onTileClick へそのまま渡す（1タップ即捨て仕様維持）。
+   技法メモ（出典は報告参照）:
+   - 立体牌 = 角丸矩形 Shape + ExtrudeGeometry（ベベル）で象牙面と
+     竹背の2層構造。牌面は Canvas テクスチャ（既存 SVG 牌面の
+     筒/索ピップ配置データを再利用して Canvas に描き直す）。
+   - 全牌を id キーでプールし、ゾーン移動（手牌→河→鳴き）を
+     トゥイーンで追う（autotable 系の Thing/Slot 方式を簡略化）。
+   - 影はシャドウマップを使わずブロブ影（放射グラデーション板）。
+   - 他家手牌は裏面マテリアルのみで生成し、牌面テクスチャ自体を
+     割り当てない（隠し情報を描画側にも持ち込まない）。
+   ════════════════════════════════════════════════════════════════ */
+window.PW3D = (function(){
+  'use strict';
+  var LS_KEY = 'pw_view_majan';
+  var mode = '3d';
+  try { mode = localStorage.getItem(LS_KEY) === '2d' ? '2d' : '3d'; } catch(e) {}
+  var btn = document.getElementById('pw-view-btn');
+  var area = document.getElementById('game-area');
+  var wrap = document.createElement('div');
+  wrap.id = 'pw3d-wrap';
+  area.appendChild(wrap);
+
+  var T = null, renderer = null, scene = null, camera = null;
+  var ready = false, loading = false, failed = false, rafId = 0, lastT = 0;
+  var tiles = new Map();       /* key -> entry */
+  var hoverKey = null, handPick = [];  /* 自家手牌の画面座標ピッキング用 */
+  var centerTex = null, centerSig = '', plateTex = [], plateSig = ['', '', '', ''];
+  var turnGlow = null, lastRing = null, riichiSticks3d = [], dust = null;
+  var faceMatCache = {}, bodyGeo = null, backGeo = null, blobGeo = null, blobMat = null;
+  var sideMat = null, greenMat = null, backFaceMat = null;
+  var camDist = 20, camElev = 0.72, reducedMotion = false;
+  try { reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch(e) {}
+  var TW = 0.72, TH = 1.0, TD = 0.5; /* 牌の実寸（幅/高さ/厚み） */
+  var YAW = [0, -Math.PI / 2, Math.PI, Math.PI / 2]; /* rel: 0南 1西 2北 3東 */
+  var RIGHT = [[1, 0], [0, -1], [-1, 0], [0, 1]];    /* 各席の右方向 (x,z) */
+  var OUT = [[0, 1], [-1, 0], [0, -1], [1, 0]];      /* 各席の外向き (x,z) */
+
+  function relOf(p){ return (p - HUMAN + 4) % 4; }
+  function posUW(rel, u, w, y){
+    return new T.Vector3(RIGHT[rel][0] * u + OUT[rel][0] * w, y,
+                         RIGHT[rel][1] * u + OUT[rel][1] * w);
+  }
+  function quatStanding(rel, tilt){
+    /* tilt=後傾量。面がプレイヤー側やや上を向くよう符号は負 */
+    return new T.Quaternion().setFromEuler(new T.Euler(-(tilt == null ? 0.16 : tilt), YAW[rel], 0, 'YXZ'));
+  }
+  function quatFlat(rel, sideways){
+    return new T.Quaternion().setFromEuler(
+      new T.Euler(-Math.PI / 2, YAW[rel] + (sideways ? Math.PI / 2 : 0), 0, 'YXZ'));
+  }
+
+  /* ── Canvas テクスチャ ── */
+  function mkCanvas(w, h){ var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function toTex(c){
+    var t = new T.CanvasTexture(c);
+    t.encoding = T.sRGBEncoding; t.anisotropy = 4;
+    return t;
+  }
+  var SERIF = "'Hiragino Mincho ProN','Yu Mincho','Noto Serif JP',serif";
+  function drawFaceCanvas(t){
+    var c = mkCanvas(192, 268), g = c.getContext('2d');
+    var grad = g.createLinearGradient(0, 0, 60, 268);
+    grad.addColorStop(0, '#fffefb'); grad.addColorStop(0.55, '#fdf6e0'); grad.addColorStop(1, '#f0dfba');
+    g.fillStyle = grad; g.fillRect(0, 0, 192, 268);
+    g.strokeStyle = 'rgba(160,120,50,0.35)'; g.lineWidth = 3;
+    g.strokeRect(7, 7, 178, 254);
+    var SX = 192 / 40, SY = 268 / 56;
+    function dot(x, y, col, r){
+      g.beginPath(); g.arc(x * SX, y * SY, r * SX, 0, Math.PI * 2);
+      g.strokeStyle = PIP_C[col]; g.lineWidth = r * 0.48 * SX; g.stroke();
+      g.beginPath(); g.arc(x * SX, y * SY, r * 0.36 * SX, 0, Math.PI * 2);
+      g.fillStyle = PIP_C[col]; g.fill();
+    }
+    function bam(x, y, col, s){
+      s = s || 1;
+      var w = 6.4 * SX * s, h = 13.6 * SY * s, cx = x * SX, cy = y * SY;
+      g.fillStyle = PIP_C[col];
+      g.beginPath();
+      if (g.roundRect) g.roundRect(cx - w / 2, cy - h / 2, w, h, w * 0.45); else g.rect(cx - w / 2, cy - h / 2, w, h);
+      g.fill();
+      g.fillStyle = 'rgba(255,255,255,0.55)'; g.fillRect(cx - w / 2, cy - SY * s, w, 2 * SY * s);
+      g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(cx - 0.9 * SX * s, cy - h / 2, 1.8 * SX * s, h);
+    }
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    if (t.suit === 'm'){
+      g.fillStyle = t.aka ? '#d92b2b' : '#22354f';
+      g.font = '700 84px ' + SERIF; g.fillText(NUM_KANJI[t.num], 96, 68);
+      g.fillStyle = '#c0272d'; g.font = '700 96px ' + SERIF; g.fillText('萬', 96, 196);
+    } else if (t.suit === 'p'){
+      if (t.num === 1){
+        var rings = [[14.6, '#1d9e4b', 3], [10, '#2456c8', 2.4], [5.6, '#d92b2b', 2.2]];
+        rings.forEach(function(r){
+          g.beginPath(); g.arc(96, 134, r[0] * SX, 0, Math.PI * 2);
+          g.strokeStyle = r[1]; g.lineWidth = r[2] * SX; g.stroke();
+        });
+        g.beginPath(); g.arc(96, 134, 2.1 * SX, 0, Math.PI * 2); g.fillStyle = '#d92b2b'; g.fill();
+        for (var i = 0; i < 8; i++){
+          var a = i * Math.PI / 4;
+          g.beginPath(); g.arc(96 + Math.cos(a) * 12.3 * SX, 134 + Math.sin(a) * 12.3 * SY, 1.5 * SX, 0, Math.PI * 2);
+          g.fillStyle = '#c99700'; g.fill();
+        }
+      } else (PIN_PIPS[t.num] || []).forEach(function(p){ dot(p[0], p[1], t.aka ? 'r' : p[2], p[3] || 5); });
+    } else if (t.suit === 's'){
+      if (t.num === 1){ /* 一索（鳥）簡略描画 */
+        g.save(); g.translate(96, 128); g.scale(SX, SY);
+        [[-6.5, 13, '#1d9e4b', -18], [0, 15, '#2456c8', 0], [6.5, 13, '#d92b2b', 18]].forEach(function(f){
+          g.save(); g.translate(f[0], f[1]); g.rotate(f[3] * Math.PI / 180);
+          g.fillStyle = f[2]; g.beginPath(); g.ellipse(0, 0, 3.4, 9.2, 0, 0, Math.PI * 2); g.fill(); g.restore();
+        });
+        g.fillStyle = '#1d9e4b'; g.beginPath(); g.ellipse(0, 0, 7.6, 10.5, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = 'rgba(217,43,43,0.85)';
+        g.beginPath(); g.moveTo(-7.4, 1); g.quadraticCurveTo(0, 9.5, 7.4, 1);
+        g.quadraticCurveTo(0, 13.5, -7.4, 1); g.fill();
+        g.fillStyle = '#2456c8'; g.beginPath(); g.arc(3.4, -12, 4.6, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#e8862e'; g.beginPath();
+        g.moveTo(7.6, -12.8); g.lineTo(13.2, -11); g.lineTo(7.6, -9.2); g.closePath(); g.fill();
+        g.fillStyle = '#fff'; g.beginPath(); g.arc(4.8, -13.2, 1.2, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = '#d92b2b'; g.lineWidth = 1.8; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(-2.5, -15.5); g.quadraticCurveTo(1.5, -20.5, 6, -16.5); g.stroke();
+        g.restore();
+      } else (SOU_PIPS[t.num] || []).forEach(function(p){ bam(p[0], p[1], p[2], p[3] || 1); });
+    } else {
+      if (t.num === 5){
+        g.strokeStyle = '#2456c8'; g.lineWidth = 11;
+        g.strokeRect(46, 58, 100, 152);
+        g.globalAlpha = 0.55; g.lineWidth = 6; g.strokeRect(72, 88, 48, 92); g.globalAlpha = 1;
+        g.fillStyle = '#2456c8'; g.font = '700 96px ' + SERIF; g.fillText('白', 96, 140);
+      } else {
+        g.fillStyle = t.num === 6 ? '#1d9e4b' : t.num === 7 ? '#d92b2b' : '#22354f';
+        g.font = '700 138px ' + SERIF; g.fillText(HONOR_TXT[t.num] || '?', 96, 140);
+      }
+    }
+    if (t.aka){
+      var rg = g.createRadialGradient(168, 24, 2, 168, 24, 17);
+      rg.addColorStop(0, '#ff9a8a'); rg.addColorStop(0.7, '#d92b2b'); rg.addColorStop(1, 'rgba(217,43,43,0)');
+      g.fillStyle = rg; g.beginPath(); g.arc(168, 24, 17, 0, Math.PI * 2); g.fill();
+    }
+    return c;
+  }
+  function faceMaterial(t){
+    var key = t.suit + t.num + (t.aka ? 'r' : '');
+    if (!faceMatCache[key]){
+      var tex = toTex(drawFaceCanvas(t));
+      /* ExtrudeGeometry のキャップUVは Shape 座標そのままなので正規化する */
+      tex.repeat.set(1 / 0.66, 1 / 0.94); tex.offset.set(0.5, 0.5);
+      faceMatCache[key] = new T.MeshStandardMaterial({ map: tex, roughness: 0.32, metalness: 0.0 });
+    }
+    return faceMatCache[key];
+  }
+  function backTexture(){
+    var c = mkCanvas(192, 268), g = c.getContext('2d');
+    var grad = g.createLinearGradient(0, 0, 80, 268);
+    grad.addColorStop(0, '#37b06a'); grad.addColorStop(0.55, '#1c7d44'); grad.addColorStop(1, '#0f5a2d');
+    g.fillStyle = grad; g.fillRect(0, 0, 192, 268);
+    g.strokeStyle = 'rgba(255,255,255,0.16)'; g.lineWidth = 2;
+    for (var x = 16; x < 192; x += 22){ g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 268); g.stroke(); }
+    g.strokeStyle = 'rgba(0,0,0,0.25)'; g.lineWidth = 5; g.strokeRect(8, 8, 176, 252);
+    g.strokeStyle = 'rgba(255,233,168,0.5)'; g.lineWidth = 2; g.strokeRect(16, 16, 160, 236);
+    var tex = toTex(c);
+    tex.repeat.set(1 / 0.66, 1 / 0.94); tex.offset.set(0.5, 0.5);
+    return tex;
+  }
+  function feltTexture(){
+    var c = mkCanvas(1024, 1024), g = c.getContext('2d');
+    var grad = g.createRadialGradient(512, 470, 80, 512, 512, 760);
+    grad.addColorStop(0, '#22804a'); grad.addColorStop(0.5, '#146636'); grad.addColorStop(1, '#0a3d1e');
+    g.fillStyle = grad; g.fillRect(0, 0, 1024, 1024);
+    for (var i = 0; i < 9000; i++){
+      g.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.05)';
+      g.fillRect(Math.random() * 1024, Math.random() * 1024, 2, 2);
+    }
+    g.strokeStyle = 'rgba(255,233,168,0.20)'; g.lineWidth = 3;
+    g.strokeRect(46, 46, 932, 932);
+    g.strokeStyle = 'rgba(255,233,168,0.10)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(512, 512, 330, 0, Math.PI * 2); g.stroke();
+    return toTex(c);
+  }
+  function woodTexture(){
+    var c = mkCanvas(512, 512), g = c.getContext('2d');
+    g.fillStyle = '#3a2210'; g.fillRect(0, 0, 512, 512);
+    for (var i = 0; i < 90; i++){
+      var y = Math.random() * 512;
+      g.strokeStyle = 'rgba(' + (Math.random() < 0.5 ? '120,76,36' : '24,12,4') + ',' + (0.12 + Math.random() * 0.25) + ')';
+      g.lineWidth = 1 + Math.random() * 3;
+      g.beginPath(); g.moveTo(0, y);
+      for (var x = 0; x <= 512; x += 64) g.lineTo(x, y + Math.sin(x * 0.02 + i) * 4);
+      g.stroke();
+    }
+    var t = toTex(c); t.wrapS = t.wrapT = T.RepeatWrapping; return t;
+  }
+  function blobTexture(){
+    var c = mkCanvas(128, 128), g = c.getContext('2d');
+    var grad = g.createRadialGradient(64, 64, 6, 64, 64, 62);
+    grad.addColorStop(0, 'rgba(0,0,0,0.55)'); grad.addColorStop(0.65, 'rgba(0,0,0,0.28)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+    return toTex(c);
+  }
+
+  /* ── 牌ジオメトリ（角丸矩形の押し出し＋ベベル） ── */
+  function roundedRectShape(w, h, r){
+    var s = new T.Shape(), x = -w / 2, y = -h / 2;
+    s.moveTo(x + r, y);
+    s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
+    s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r);
+    s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y);
+    return s;
+  }
+  function tileGeometries(){
+    bodyGeo = new T.ExtrudeGeometry(roundedRectShape(0.66, 0.94, 0.09), {
+      depth: 0.24, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.03,
+      bevelSegments: 2, curveSegments: 6, steps: 1
+    });
+    bodyGeo.translate(0, 0, -0.12);
+    backGeo = new T.ExtrudeGeometry(roundedRectShape(0.64, 0.92, 0.08), {
+      depth: 0.06, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.025,
+      bevelSegments: 2, curveSegments: 6, steps: 1
+    });
+    backGeo.translate(0, 0, -0.03);
+    blobGeo = new T.PlaneGeometry(1, 1);
+    blobMat = new T.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false });
+    sideMat = new T.MeshStandardMaterial({ color: 0xe6cf9e, roughness: 0.5 });
+    greenMat = new T.MeshStandardMaterial({ color: 0x0f5a2d, roughness: 0.5 });
+    backFaceMat = new T.MeshStandardMaterial({ map: backTexture(), roughness: 0.42 });
+  }
+  function makeTileEntry(tile, isBack){
+    var grp = new T.Group();
+    var face = isBack ? backFaceMat : faceMaterial(tile).clone();
+    var body = new T.Mesh(bodyGeo, [face, sideMat]);
+    body.position.z = 0.08;
+    var back = new T.Mesh(backGeo, [backFaceMat, greenMat]);
+    back.position.z = -0.16;
+    grp.add(body); grp.add(back);
+    var blob = new T.Mesh(blobGeo, blobMat.clone());
+    blob.rotation.x = -Math.PI / 2; blob.position.y = 0.012; blob.renderOrder = 1;
+    scene.add(grp); scene.add(blob);
+    return { grp: grp, blob: blob, faceMat: isBack ? null : face, isBack: !!isBack,
+             pos: new T.Vector3(), quat: new T.Quaternion(), scale: 1,
+             fromPos: new T.Vector3(), fromQuat: new T.Quaternion(), fromScale: 1,
+             toPos: new T.Vector3(), toQuat: new T.Quaternion(), toScale: 1,
+             t: 1, dur: 0.3, delay: 0, arc: 0, zone: '', tile: tile, lift: 0, dying: false };
+  }
+
+  /* ── 卓・環境 ── */
+  function buildTable(){
+    scene.background = new T.Color(0x0a0502);
+    scene.fog = new T.Fog(0x0a0502, 34, 72);
+    scene.add(new T.HemisphereLight(0xfff2d8, 0x1a2b1a, 0.62));
+    var key = new T.DirectionalLight(0xffe9c4, 0.82);
+    key.position.set(6, 14, 7); scene.add(key);
+    var fill = new T.PointLight(0xffc98a, 0.55, 42);
+    fill.position.set(-7, 8, -4); scene.add(fill);
+    var rim = new T.PointLight(0x9fd8ff, 0.3, 40);
+    rim.position.set(0, 6, -13); scene.add(rim);
+
+    var wood = new T.MeshStandardMaterial({ map: woodTexture(), roughness: 0.62 });
+    var floor = new T.Mesh(new T.PlaneGeometry(90, 90),
+      new T.MeshStandardMaterial({ color: 0x140b04, roughness: 0.95 }));
+    floor.rotation.x = -Math.PI / 2; floor.position.y = -2.6; scene.add(floor);
+
+    var apron = new T.Mesh(new T.BoxGeometry(15.9, 1.1, 15.9), wood);
+    apron.position.y = -0.72; scene.add(apron);
+    var felt = new T.MeshStandardMaterial({ map: feltTexture(), roughness: 0.92 });
+    var top = new T.Mesh(new T.BoxGeometry(14.7, 0.18, 14.7),
+      [wood, wood, felt, wood, wood, wood]);
+    top.position.y = -0.09; scene.add(top);
+    /* 木枠レール＋金箔ライン＋真鍮コーナー */
+    var gold = new T.MeshStandardMaterial({ color: 0xd9a93c, roughness: 0.35, metalness: 0.65 });
+    [[0, -7.62, 15.9, 0.62], [0, 7.62, 15.9, 0.62], [-7.62, 0, 0.62, 14.7], [7.62, 0, 0.62, 14.7]]
+      .forEach(function(r){
+        var rail = new T.Mesh(new T.BoxGeometry(r[2], 0.34, r[3]), wood);
+        rail.position.set(r[0], 0.08, r[1]); scene.add(rail);
+        var line = new T.Mesh(new T.BoxGeometry(r[2] === 0.62 ? 0.1 : r[2], 0.05, r[3] === 0.62 ? 0.1 : r[3]), gold);
+        line.position.set(r[0] * 0.965, 0.27, r[1] * 0.965); scene.add(line);
+      });
+    [[-7.62, -7.62], [7.62, -7.62], [-7.62, 7.62], [7.62, 7.62]].forEach(function(p){
+      var cap = new T.Mesh(new T.CylinderGeometry(0.34, 0.4, 0.42, 20), gold);
+      cap.position.set(p[0], 0.12, p[1]); scene.add(cap);
+    });
+    /* 中央ユニット（全自動卓） */
+    var center = new T.Mesh(new T.BoxGeometry(2.95, 0.26, 2.95),
+      new T.MeshStandardMaterial({ color: 0x1c1206, roughness: 0.4, metalness: 0.25 }));
+    center.position.y = 0.13; scene.add(center);
+    centerTex = toTex(mkCanvas(512, 512));
+    var cTop = new T.Mesh(new T.PlaneGeometry(2.8, 2.8),
+      new T.MeshStandardMaterial({ map: centerTex, roughness: 0.45 }));
+    cTop.rotation.x = -Math.PI / 2; cTop.position.y = 0.265; scene.add(cTop);
+    var ring = new T.Mesh(new T.TorusGeometry(1.62, 0.035, 10, 48), gold);
+    ring.rotation.x = Math.PI / 2; ring.position.y = 0.05; scene.add(ring);
+    /* 提灯（背景の奥行き） */
+    [[-10.5, 5.6, -11], [10.5, 6.4, -12]].forEach(function(p){
+      var lamp = new T.Mesh(new T.SphereGeometry(1.15, 20, 16),
+        new T.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xff9a3c, emissiveIntensity: 0.85, roughness: 0.8 }));
+      lamp.scale.y = 1.25; lamp.position.set(p[0], p[1], p[2]); scene.add(lamp);
+      var pl = new T.PointLight(0xffb36b, 0.5, 30); pl.position.set(p[0], p[1], p[2]); scene.add(pl);
+    });
+    /* 塵モート */
+    var n = 130, posArr = new Float32Array(n * 3);
+    for (var i = 0; i < n; i++){
+      posArr[i * 3] = (Math.random() - 0.5) * 18;
+      posArr[i * 3 + 1] = Math.random() * 6 + 0.4;
+      posArr[i * 3 + 2] = (Math.random() - 0.5) * 18;
+    }
+    var dg = new T.BufferGeometry();
+    dg.setAttribute('position', new T.BufferAttribute(posArr, 3));
+    dust = new T.Points(dg, new T.PointsMaterial({ color: 0xffe9b8, size: 0.055,
+      transparent: true, opacity: 0.5, depthWrite: false }));
+    scene.add(dust);
+    /* 手番グロー / 最終打牌リング / リーチ棒 */
+    turnGlow = new T.Mesh(new T.PlaneGeometry(11.5, 2.0),
+      new T.MeshBasicMaterial({ map: blobTexture(), color: 0xffd76a, transparent: true,
+        opacity: 0.0, depthWrite: false, blending: T.AdditiveBlending }));
+    turnGlow.rotation.x = -Math.PI / 2; turnGlow.position.y = 0.02; turnGlow.renderOrder = 2;
+    scene.add(turnGlow);
+    lastRing = new T.Mesh(new T.RingGeometry(0.52, 0.62, 40),
+      new T.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.85,
+        depthWrite: false, side: T.DoubleSide }));
+    lastRing.rotation.x = -Math.PI / 2; lastRing.position.y = 0.03; lastRing.renderOrder = 3;
+    lastRing.visible = false; scene.add(lastRing);
+    for (var s = 0; s < 4; s++){
+      var stick = new T.Mesh(new T.BoxGeometry(1.5, 0.05, 0.14),
+        new T.MeshStandardMaterial({ color: 0xf8f4e8, roughness: 0.4 }));
+      var dotM = new T.Mesh(new T.CylinderGeometry(0.05, 0.05, 0.02, 14),
+        new T.MeshStandardMaterial({ color: 0xd92b2b, roughness: 0.4 }));
+      dotM.position.y = 0.035; stick.add(dotM);
+      stick.visible = false; scene.add(stick); riichiSticks3d.push(stick);
+    }
+    /* 席プレート（名前・点数スプライト） */
+    for (var q = 0; q < 4; q++){
+      plateTex[q] = toTex(mkCanvas(512, 168));
+      var sp = new T.Sprite(new T.SpriteMaterial({ map: plateTex[q], transparent: true, depthWrite: false }));
+      sp.scale.set(2.5, 0.82, 1); sp.renderOrder = 5;
+      sp.position.copy(posUW(q, q === 0 ? -3.9 : 0,
+                             q === 0 ? 4.55 : (q === 2 ? 6.35 : 4.55),
+                             q === 0 ? 0.8 : 1.8));
+      scene.add(sp);
+    }
+  }
+
+  function drawCenter(){
+    if (!G) return;
+    var sig = [roundLabel(), G.wall.length, G.honba, G.riichiSticks, G.dealer].join('|');
+    if (sig === centerSig) return; centerSig = sig;
+    var c = centerTex.image, g = c.getContext('2d');
+    var grad = g.createRadialGradient(256, 220, 40, 256, 256, 360);
+    grad.addColorStop(0, '#3d2c12'); grad.addColorStop(0.72, '#171006'); grad.addColorStop(1, '#0d0803');
+    g.fillStyle = grad; g.fillRect(0, 0, 512, 512);
+    g.strokeStyle = 'rgba(217,169,60,0.65)'; g.lineWidth = 5; g.strokeRect(14, 14, 484, 484);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#ffe9a8'; g.font = '700 150px ' + SERIF;
+    g.fillText(WIND_KANJI[roundWind()], 256, 205);
+    g.fillStyle = 'rgba(255,248,225,0.92)'; g.font = '800 44px sans-serif';
+    g.fillText(roundLabel() + (G.honba ? ' ' + G.honba + '本場' : ''), 256, 330);
+    g.fillStyle = 'rgba(255,248,225,0.65)'; g.font = '800 38px sans-serif';
+    g.fillText('残り ' + G.wall.length + ' 枚' + (G.riichiSticks ? '　供託 ' + G.riichiSticks + ' 本' : ''), 256, 398);
+    /* 各席の自風（南=下 西=左 北=上 東=右） */
+    g.font = '700 52px ' + SERIF;
+    for (var rel = 0; rel < 4; rel++){
+      var p = (HUMAN + rel) % 4, sw = (p - G.dealer + 4) % 4;
+      var xy = [[256, 462], [52, 256], [256, 52], [460, 256]][rel];
+      g.fillStyle = p === G.dealer ? '#ff8a7a' : 'rgba(255,233,168,0.75)';
+      g.fillText(WIND_KANJI[sw], xy[0], xy[1]);
+    }
+    centerTex.needsUpdate = true;
+  }
+  function drawPlates(){
+    if (!G) return;
+    for (var rel = 0; rel < 4; rel++){
+      var p = (HUMAN + rel) % 4;
+      var sw = (p - G.dealer + 4) % 4;
+      var name = p === HUMAN ? 'あなた' : (NET.mode !== 'off' ? (NET.names[p] || 'CPU') : 'CPU');
+      var turn = G.current === p && !G.gameOver;
+      var waits = (p === HUMAN && G.hands[p].length === 13)
+        ? getTenpaiCached(G.hands[p], G.melds[p]).length > 0 : false;
+      var sig = [name, G.scores[p], sw, turn, G.riichi[p], waits].join('|');
+      if (sig === plateSig[rel]) continue; plateSig[rel] = sig;
+      var c = plateTex[rel].image, g = c.getContext('2d');
+      g.clearRect(0, 0, 512, 168);
+      g.fillStyle = 'rgba(20,11,3,0.88)';
+      g.beginPath();
+      if (g.roundRect) g.roundRect(6, 6, 500, 156, 26); else g.rect(6, 6, 500, 156);
+      g.fill();
+      g.strokeStyle = turn ? '#ffd700' : 'rgba(217,169,60,0.45)';
+      g.lineWidth = turn ? 7 : 3; g.stroke();
+      g.fillStyle = p === G.dealer ? '#c0272d' : '#5a3a12';
+      g.beginPath();
+      if (g.roundRect) g.roundRect(24, 34, 100, 100, 18); else g.rect(24, 34, 100, 100);
+      g.fill();
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = '#ffe9a8'; g.font = '700 64px ' + SERIF;
+      g.fillText(WIND_KANJI[sw], 74, 88);
+      g.textAlign = 'left';
+      g.fillStyle = 'rgba(255,240,205,0.75)'; g.font = '800 34px sans-serif';
+      g.fillText(name + (p === G.dealer ? '・親' : ''), 146, 52);
+      g.fillStyle = G.scores[p] < 0 ? '#ff7b72' : '#fff8e6';
+      g.font = '900 58px sans-serif';
+      g.fillText(G.scores[p].toLocaleString(), 146, 116);
+      var badge = G.riichi[p] ? 'リーチ' : (waits ? 'テンパイ' : '');
+      if (badge){
+        g.fillStyle = G.riichi[p] ? '#ffd700' : 'rgba(56,150,220,0.85)';
+        g.beginPath();
+        if (g.roundRect) g.roundRect(368, 96, 128, 48, 24); else g.rect(368, 96, 128, 48);
+        g.fill();
+        g.fillStyle = G.riichi[p] ? '#3a2a00' : '#eaf6ff';
+        g.font = '900 30px sans-serif'; g.textAlign = 'center';
+        g.fillText(badge, 432, 122);
+      }
+      plateTex[rel].needsUpdate = true;
+    }
+  }
+
+  /* ── 状態同期: 希望配置リストを作り、プールへ反映 ── */
+  function desiredTiles(){
+    var list = [];
+    function add(key, tile, isBack, pos, quat, scale, zone, extra){
+      var d = { key: key, tile: tile, isBack: isBack, pos: pos, quat: quat,
+                scale: scale, zone: zone, spawn: null, delay: 0,
+                emissive: 0x000000, dim: false, pick: null };
+      if (extra) Object.assign(d, extra);
+      list.push(d);
+    }
+    if (!G){
+      /* タイトル背景用のデモ卓 */
+      var demo = [{suit:'m',num:1},{suit:'m',num:9},{suit:'p',num:1},{suit:'p',num:5,aka:true},
+        {suit:'s',num:1},{suit:'s',num:9},{suit:'z',num:1},{suit:'z',num:5},{suit:'z',num:6},
+        {suit:'z',num:7},{suit:'m',num:5,aka:true},{suit:'p',num:9},{suit:'s',num:5,aka:true}];
+      demo.forEach(function(t, i){
+        add('demo' + i, t, false, posUW(0, (i - 6) * 0.8, 6.05, 0.52), quatStanding(0, 0.38), 1.05, 'hand');
+      });
+      for (var rel = 1; rel < 4; rel++)
+        for (var i = 0; i < 13; i++)
+          add('back' + rel + '-' + i, null, true,
+            posUW(rel, (i - 6) * 0.72, 6.05, 0.48), quatStanding(rel), 0.95, 'cpu');
+      return list;
+    }
+    var playable = (NET.mode === 'guest' ? !!NET.myTurn
+      : (G.phase === 'discard' && G.current === HUMAN && !G.animating && !G.gameOver));
+    /* 自家手牌（ツモ牌は分離。renderHandSouth と同じ判定） */
+    var hand = G.hands[HUMAN];
+    var drawn = (G.drawnTile && hand.some(function(t){ return t.id === G.drawnTile.id; })) ? G.drawnTile : null;
+    var main = drawn ? hand.filter(function(t){ return t.id !== drawn.id; }) : hand;
+    var sorted = sortH(main);
+    var totalW = sorted.length * 0.74 + (drawn ? 1.06 : 0);
+    var u0 = -totalW / 2 + 0.37;
+    sorted.forEach(function(t, i){
+      var cand = _riichiMode && _riichiCandidates.includes(t.id);
+      var locked = (G.riichi[HUMAN]) || (_riichiMode && !cand);
+      add('t' + t.id, t, false, posUW(0, u0 + i * 0.74, 6.05, 0.5), quatStanding(0, 0.38), 1.0, 'hand', {
+        delay: G.phase === 'init' ? i * 0.03 : 0,
+        emissive: cand ? 0x8a6400 : (isDoraT(t, G.doraIndicators) ? 0x2e2100 : 0x000000),
+        dim: playable && locked, pick: playable && !locked ? t : (playable ? t : null)
+      });
+    });
+    if (drawn){
+      var candD = _riichiMode && _riichiCandidates.includes(drawn.id);
+      add('t' + drawn.id, drawn, false,
+        posUW(0, u0 + sorted.length * 0.74 + 0.32, 6.05, 0.54), quatStanding(0, 0.3), 1.0, 'hand', {
+          spawn: posUW(0, 0, 2.2, 2.4),
+          emissive: candD ? 0x8a6400 : 0x1c2a10,
+          dim: _riichiMode && !candD, pick: playable ? drawn : null
+        });
+    }
+    /* 他家手牌（裏向き・枚数のみ） */
+    for (var p = 0; p < 4; p++){
+      if (p === HUMAN) continue;
+      var rel2 = relOf(p), cnt = G.hands[p].length;
+      for (var i2 = 0; i2 < cnt; i2++)
+        add('back' + p + '-' + i2, null, true,
+          posUW(rel2, (i2 - (cnt - 1) / 2) * 0.72, 6.05, 0.48), quatStanding(rel2), 0.95, 'cpu',
+          { delay: G.phase === 'init' ? i2 * 0.02 : 0 });
+    }
+    /* 河 */
+    for (var p2 = 0; p2 < 4; p2++){
+      var rel3 = relOf(p2), disc = G.discards[p2];
+      var rows = Math.max(1, Math.ceil(disc.length / 6));
+      var rowGap = rows > 4 ? Math.min(0.86, 2.7 / (rows - 1)) : 0.86;
+      disc.forEach(function(t, i){
+        var col = i % 6, row = Math.floor(i / 6);
+        var isRiichi = i === G._riichiDiscardIdx[p2];
+        var isLast = G.lastDiscard && t.id === G.lastDiscard.id && p2 === G.lastDiscardBy;
+        add('t' + t.id, t, false,
+          posUW(rel3, (col - 2.5) * 0.64, 2.1 + row * rowGap, 0.2),
+          quatFlat(rel3, isRiichi), 0.8, 'river', {
+            spawn: posUW(rel3, 0, 5.6, 1.6),
+            emissive: isLast ? 0x6a4d00 : (isDoraT(t, G.doraIndicators) ? 0x241a00 : 0x000000)
+          });
+      });
+    }
+    /* 鳴き牌（右辺に沿って並べ、鳴いた牌は横向き） */
+    for (var p3 = 0; p3 < 4; p3++){
+      var rel4 = relOf(p3), u = 2.35;
+      G.melds[p3].forEach(function(meld){
+        var calledPos = null;
+        meld.tiles.forEach(function(t, i){
+          var isCalled = meld.calledTile && t.id === meld.calledTile.id;
+          var isBackEnd = meld.type === 'ankan' && (i === 0 || i === 3);
+          var sideways = isCalled && meld.type !== 'ankan';
+          var wTile = sideways ? 0.68 : 0.5;
+          var pos;
+          if (meld.type === 'kakan' && i === 3 && calledPos){
+            pos = calledPos.clone(); pos.y += 0.34;
+          } else {
+            pos = posUW(rel4, u + wTile / 2, 5.28, 0.17);
+            u += wTile + 0.04;
+            if (isCalled) calledPos = pos.clone();
+          }
+          add('t' + t.id, t, isBackEnd, pos, quatFlat(rel4, sideways), 0.68, 'meld',
+            { spawn: posUW(rel4, 0, 3.4, 1.8) });
+        });
+        u += 0.22;
+      });
+    }
+    /* ドラ表示（中央ユニット北側のスタンド） */
+    G.doraIndicators.forEach(function(t, i){
+      add('t' + t.id, t, false,
+        new T.Vector3((i - (G.doraIndicators.length - 1) / 2) * 0.5, 0.62, -1.18),
+        quatStanding(0, 0.45), 0.58, 'dora');
+    });
+    return list;
+  }
+
+  function sync(){
+    if (!ready || mode !== '3d') return;
+    try {
+      var list = desiredTiles();
+      var seen = new Set();
+      handPick = [];
+      list.forEach(function(d){
+        seen.add(d.key);
+        var e = tiles.get(d.key);
+        if (!e || e.isBack !== d.isBack){
+          if (e){ scene.remove(e.grp); scene.remove(e.blob); tiles.delete(d.key); }
+          e = makeTileEntry(d.tile, d.isBack);
+          e.pos.copy(d.spawn || d.pos.clone().add(new T.Vector3(0, 1.6, 0)));
+          e.quat.copy(d.quat); e.scale = d.scale * 0.6;
+          e.fromPos.copy(e.pos); e.fromQuat.copy(e.quat); e.fromScale = e.scale;
+          e.t = 0; e.dur = 0.42; e.arc = 0.55; e.delay = d.delay || 0;
+          tiles.set(d.key, e);
+        }
+        e.tile = d.tile; e.zone = d.zone; e.dying = false;
+        if (e.faceMat){
+          e.faceMat.emissive.setHex(d.emissive || 0);
+          e.faceMat.color.setHex(d.dim ? 0x8f8a80 : 0xffffff);
+        }
+        var moved = e.toPos.distanceTo(d.pos) > 0.02 || e.toQuat.angleTo(d.quat) > 0.02
+          || Math.abs(e.toScale - d.scale) > 0.01;
+        if (moved){
+          e.fromPos.copy(e.pos); e.fromQuat.copy(e.quat); e.fromScale = e.scale;
+          e.toPos.copy(d.pos); e.toQuat.copy(d.quat); e.toScale = d.scale;
+          e.t = 0; e.delay = Math.max(e.delay, d.delay || 0);
+          var dist = e.fromPos.distanceTo(d.pos);
+          e.dur = d.zone === 'river' ? 0.46 : Math.min(0.5, 0.22 + dist * 0.05);
+          e.arc = d.zone === 'river' ? 1.15 : (dist > 2 ? 0.7 : 0.14);
+        }
+        if (d.pick) handPick.push({ key: d.key, tile: d.pick, entry: e });
+      });
+      tiles.forEach(function(e, key){
+        if (!seen.has(key) && !e.dying){
+          e.dying = true; e.fromPos.copy(e.pos); e.fromQuat.copy(e.quat);
+          e.fromScale = e.scale; e.toPos.copy(e.pos).y -= 0.4;
+          e.toQuat.copy(e.quat); e.toScale = 0.01; e.t = 0; e.dur = 0.25; e.arc = 0; e.delay = 0;
+        }
+      });
+      drawCenter(); drawPlates();
+      /* 手番グロー / リーチ棒 / 最終打牌リング */
+      if (G && !G.gameOver){
+        var rel = relOf(G.current);
+        turnGlow.position.copy(posUW(rel, 0, 6.05, 0.02));
+        turnGlow.rotation.z = -YAW[rel];
+        turnGlow.visible = true;
+      } else turnGlow.visible = false;
+      for (var p = 0; p < 4; p++){
+        var st = riichiSticks3d[p];
+        if (G && G.riichi[p]){
+          var r = relOf(p);
+          st.position.copy(posUW(r, 0, 1.62, 0.06));
+          st.rotation.y = YAW[r];
+          st.visible = true;
+        } else st.visible = false;
+      }
+      if (G && G.lastDiscard){
+        var lr = relOf(G.lastDiscardBy);
+        var idx = G.discards[G.lastDiscardBy].findIndex(function(t){ return t.id === G.lastDiscard.id; });
+        if (idx >= 0){
+          var rows = Math.max(1, Math.ceil(G.discards[G.lastDiscardBy].length / 6));
+          var rowGap = rows > 4 ? Math.min(0.86, 2.7 / (rows - 1)) : 0.86;
+          lastRing.position.copy(posUW(lr, ((idx % 6) - 2.5) * 0.64,
+            2.1 + Math.floor(idx / 6) * rowGap, 0.03));
+          lastRing.visible = true;
+        } else lastRing.visible = false;
+      } else lastRing.visible = false;
+    } catch(err){ /* 3D同期の失敗で対局を止めない */ }
+  }
+
+  /* ── アニメーション ── */
+  function easeOut(t){ return 1 - Math.pow(1 - t, 3); }
+  function step(now){
+    if (mode !== '3d' || !ready) { rafId = 0; return; }
+    rafId = requestAnimationFrame(step);
+    var dt = Math.min(0.1, (now - lastT) / 1000 || 0.016); lastT = now;
+    var time = now / 1000;
+    tiles.forEach(function(e, key){
+      if (e.delay > 0) e.delay -= dt;
+      else if (e.t < 1){
+        e.t = Math.min(1, e.t + dt / e.dur);
+        var k = easeOut(e.t);
+        e.pos.lerpVectors(e.fromPos, e.toPos, k);
+        e.pos.y += Math.sin(e.t * Math.PI) * e.arc;
+        e.quat.slerpQuaternions(e.fromQuat, e.toQuat, k);
+        e.scale = e.fromScale + (e.toScale - e.fromScale) * k;
+        if (e.t >= 1 && e.dying){
+          scene.remove(e.grp); scene.remove(e.blob); tiles.delete(key); return;
+        }
+      }
+      var liftT = (key === hoverKey) ? 0.24 : 0;
+      e.lift += (liftT - e.lift) * Math.min(1, dt * 14);
+      e.grp.position.copy(e.pos);
+      e.grp.position.y += e.lift;
+      if (e.zone === 'hand' && G && G.drawnTile && e.tile && e.tile.id === G.drawnTile.id && !reducedMotion)
+        e.grp.position.y += Math.sin(time * 3.2) * 0.025;
+      e.grp.quaternion.copy(e.quat);
+      e.grp.scale.setScalar(Math.max(0.01, e.scale));
+      e.blob.position.set(e.pos.x + 0.1, 0.012, e.pos.z + 0.14);
+      var bs = e.scale * (e.zone === 'hand' || e.zone === 'cpu' ? 1.05 : 1.25);
+      e.blob.scale.set(bs, bs * 0.78, 1);
+      e.blob.material.opacity = Math.max(0.25, 1 - e.pos.y * 0.35);
+    });
+    if (turnGlow.visible) turnGlow.material.opacity = 0.16 + Math.sin(time * 3.4) * 0.07;
+    if (lastRing.visible){
+      var s = 1 + Math.sin(time * 4.2) * 0.13;
+      lastRing.scale.set(s, s, 1);
+      lastRing.material.opacity = 0.65 + Math.sin(time * 4.2) * 0.25;
+    }
+    if (dust && !reducedMotion) dust.rotation.y = time * 0.008;
+    var sway = reducedMotion ? 0 : Math.sin(time * 0.35) * 0.22;
+    camera.position.set(sway, camDist * Math.sin(camElev), camDist * Math.cos(camElev) + 0.4);
+    camera.lookAt(0, 0, 0.35);
+    renderer.render(scene, camera);
+  }
+  function startLoop(){
+    if (!rafId && ready && mode === '3d'){ lastT = performance.now(); rafId = requestAnimationFrame(step); }
+  }
+
+  /* ── レイアウト / カメラ ── */
+  function resize(){
+    if (!ready) return;
+    var w = area.clientWidth || window.innerWidth;
+    var h = area.clientHeight || window.innerHeight;
+    renderer.setSize(w, h);
+    var aspect = w / Math.max(1, h);
+    camera.aspect = aspect;
+    camera.fov = aspect < 0.8 ? 52 : (aspect < 1.25 ? 46 : 42);
+    camera.updateProjectionMatrix();
+    var tanV = Math.tan(camera.fov * Math.PI / 360);
+    /* 縦画面は卓の左右端を少し切り、自家手牌（半幅5.8）が収まる寄りで
+       卓面を縦に大きく使う。横画面は高さ基準で寄る */
+    var fitHalfW = aspect < 0.8 ? 6.75 : 6.9;
+    camDist = Math.max(12.2, Math.min(28, fitHalfW / (tanV * aspect)));
+    camElev = aspect < 0.8 ? 0.92 : (aspect < 1.25 ? 0.85 : 0.82);
+  }
+  window.addEventListener('resize', function(){ resize(); });
+
+  /* ── 入力: 画面座標スナップで最寄り手牌（判定44px相当以上） ── */
+  function pickHand(clientX, clientY){
+    if (!ready || !handPick.length) return null;
+    var rect = renderer.domElement.getBoundingClientRect();
+    var best = null, bestDx = 1e9;
+    handPick.forEach(function(hp){
+      var v = hp.entry.grp.position.clone(); v.y += 0.1; v.project(camera);
+      var sx = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+      var sy = rect.top + (-v.y * 0.5 + 0.5) * rect.height;
+      hp.sx = sx; hp.sy = sy;
+      if (Math.abs(clientY - sy) > 62) return;
+      var dx = Math.abs(clientX - sx);
+      if (dx < bestDx){ bestDx = dx; best = hp; }
+    });
+    if (!best) return null;
+    /* 横方向は牌間隔の半分＋余裕まで許容（端の牌も掴みやすく） */
+    var spacing = 44;
+    if (handPick.length > 1 && handPick[0].sx != null && handPick[1].sx != null)
+      spacing = Math.abs(handPick[1].sx - handPick[0].sx);
+    return bestDx <= Math.max(30, spacing * 0.72) ? best : null;
+  }
+  function bindInput(){
+    var el = renderer.domElement;
+    el.addEventListener('pointermove', function(ev){
+      if (ev.pointerType !== 'mouse') return;
+      var hit = pickHand(ev.clientX, ev.clientY);
+      hoverKey = hit ? hit.key : null;
+      el.style.cursor = hit ? 'pointer' : 'default';
+    });
+    el.addEventListener('pointerleave', function(){ hoverKey = null; });
+    el.addEventListener('pointerdown', function(ev){
+      var hit = pickHand(ev.clientX, ev.clientY);
+      if (hit){ hoverKey = null; onTileClick(hit.tile); }
+    });
+  }
+
+  /* ── 初期化 / 切替 ── */
+  function applyMode(){
+    btn.textContent = mode === '3d' ? '3D ⇄' : '2D ⇄';
+    btn.title = mode === '3d' ? '2D表示に切替' : '3D表示に切替';
+    document.body.classList.toggle('pw3d-on', mode === '3d' && ready);
+    if (mode === '3d'){
+      if (ready){ resize(); sync(); startLoop(); }
+      else if (!failed) load();
+    }
+  }
+  function load(){
+    if (loading || ready) return;
+    loading = true;
+    var done = function(){ loading = false; };
+    if (typeof PWLoadThree !== 'function'){ failed = true; done(); fallback(); return; }
+    PWLoadThree().then(function(THREE){
+      try {
+        T = THREE;
+        renderer = new T.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+        renderer.outputEncoding = T.sRGBEncoding;
+        renderer.shadowMap.enabled = false;
+        wrap.appendChild(renderer.domElement);
+        scene = new T.Scene();
+        camera = new T.PerspectiveCamera(44, 1, 0.1, 120);
+        tileGeometries();
+        buildTable();
+        bindInput();
+        ready = true; done();
+        resize(); applyMode(); sync();
+      } catch(e){ failed = true; done(); fallback(); }
+    }).catch(function(){ failed = true; done(); fallback(); });
+  }
+  function fallback(){
+    /* WebGL不可時は2Dへ退避（保存済みの好みは書き換えない） */
+    document.body.classList.remove('pw3d-on');
+    btn.disabled = true; btn.title = 'この端末では3D表示を使えません';
+    btn.textContent = '2D';
+  }
+  btn.addEventListener('click', function(){
+    mode = mode === '3d' ? '2d' : '3d';
+    try { localStorage.setItem(LS_KEY, mode); } catch(e) {}
+    applyMode();
+    if (mode === '2d' && typeof renderAll === 'function' && G) renderAll();
+  });
+  applyMode();
+
+  /* QA用フック */
+  window.__MAJAN3D = {
+    ready: function(){ return ready; },
+    mode: function(){ return mode; },
+    handScreen: function(){
+      if (!ready) return [];
+      var rect = renderer.domElement.getBoundingClientRect();
+      return handPick.map(function(hp){
+        var v = hp.entry.grp.position.clone(); v.project(camera);
+        return { x: rect.left + (v.x * 0.5 + 0.5) * rect.width,
+                 y: rect.top + (-v.y * 0.5 + 0.5) * rect.height,
+                 tile: hp.tile.suit + hp.tile.num };
+      });
+    },
+    tileCount: function(){ return tiles.size; }
+  };
+  return { sync: sync };
+})();
 
 /* ── INIT ── */
 (function init(){

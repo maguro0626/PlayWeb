@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
   :root{
     /* トークン: 漆(背景) / 毛氈(場) / 金糸 / 生成り / 朱 / 藍(CPU) */
@@ -497,6 +498,43 @@ html,body{overscroll-behavior:none;}
   .hbtn{min-height:44px;padding:8px 12px}
 }
 </style>
+<style>
+/* ===== 3D表示（Three.js） =====
+   3D時は札ゾーン（相手手札・場・自分の手札）を3D卓に置き換え、
+   スコア／取り札ストリップ／役チップ／ステータスはDOMのまま残す。
+   対局状態は一切持たず、既存状態を読んで描くだけの表示層。 */
+#btn-view{min-width:44px;font-weight:900;color:var(--gold-hi);border-color:rgba(212,175,55,.55)}
+body.pw3d #btn-view{background:linear-gradient(160deg,rgba(240,201,79,.34),rgba(212,175,55,.16));color:#ffe89a}
+#stage3d{
+  display:none; position:relative; flex:1; min-height:0; border-radius:14px; overflow:hidden;
+  align-items:center; justify-content:center;
+  background:
+    radial-gradient(ellipse at 50% 38%, rgba(255,180,150,.10), transparent 68%),
+    radial-gradient(rgba(212,175,55,.05) 1px, transparent 1.4px),
+    linear-gradient(165deg,#241708 0%,#171009 55%,#0e0903 100%);
+  background-size:auto,26px 26px,auto;
+  border:1.5px solid rgba(212,175,55,.45);
+  box-shadow:inset 0 14px 34px rgba(0,0,0,.45), inset 0 -14px 34px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.5);
+  touch-action:none;
+}
+body.pw3d #stage3d{display:flex}
+#stage3d canvas{display:block; touch-action:none}
+#stage3d-load{
+  position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+  color:var(--gold-hi); font-size:13px; font-weight:900; letter-spacing:.2em; pointer-events:none;
+}
+body.pw3d #field-zone, body.pw3d #cpu-hand, body.pw3d #cpu-caps,
+body.pw3d #player-hand, body.pw3d .zone-head{display:none !important}
+@media (max-width:480px){
+  .ttl{font-size:16px}
+  .hbtn{padding:8px 7px;font-size:12px}
+  #btn-view{min-width:40px}
+}
+@media (orientation: landscape) and (min-width: 700px){
+  body.pw3d #stage3d{grid-column:1;grid-row:1/5;min-height:0}
+  body.pw3d main{grid-template-columns:minmax(0,1.75fr) minmax(0,1fr)}
+}
+</style>
 </head>
 <body>
 
@@ -504,6 +542,7 @@ html,body{overscroll-behavior:none;}
   <header>
     <div class="ttl">花札<span>こいこい</span></div>
     <div class="hbtns">
+      <button class="hbtn" id="btn-view" aria-label="3Dと2Dの表示切替">3D</button>
       <button class="hbtn" id="btn-help">役図鑑</button>
       <button class="hbtn" id="btn-sound">音 ON</button>
       <button class="hbtn" id="btn-setting">設定</button>
@@ -537,6 +576,9 @@ html,body{overscroll-behavior:none;}
         <div class="sc"><div class="v cpu" id="score-cpu">0</div><div class="t" id="total-cpu">累計 0点</div></div>
       </div>
     </div>
+
+    <!-- 3D stage (Three.js) : 2D時は非表示。札の操作はレイキャストで既存関数へ -->
+    <div id="stage3d"><div id="stage3d-load">3Dの卓を準備中…</div></div>
 
     <!-- CPU zone -->
     <section>
@@ -2049,6 +2091,13 @@ function juiceCaptureFx(who,playedCard,matchedCards,big){
     if(!all.length)return;
     juiceFiredKey=all.map(c=>c.id).join(',');
     juiceStreak[who]=(juiceStreak[who]||0)+1;
+    /* 3D表示中はDOM札が隠れて矩形が取れないため、3D札の画面座標で
+       花びら＋フロートだけ出し、飛翔は3D側のトゥイーンに任せる */
+    if(document.body.classList.contains('pw3d') && window.__pw3dProject){
+      const pt=window.__pw3dProject((matched[0]||playedCard).id) || window.__pw3dProject(playedCard.id);
+      if(pt){ juicePetals(pt.x,pt.y,who,!!big); juiceFloat(pt.x,pt.y-6,who,all.length,juiceStreak[who]); }
+      return;
+    }
     /* 07 合わせた場札のフラッシュ＋接触点の算出 */
     let cx=0, cy=0, nPt=0;
     const fromRects=new Map();
@@ -2097,6 +2146,11 @@ function juiceSyncCaptureFx(){
     if(key===juiceFiredKey)return;
     juiceFiredKey=key;
     const who=(playerCap.some(c=>lastCapIds.includes(c.id)))?'player':'cpu';
+    if(document.body.classList.contains('pw3d') && window.__pw3dProject){
+      const pt=window.__pw3dProject(lastCapIds[0]);
+      if(pt){ juicePetals(pt.x,pt.y,who,lastCapIds.length>=4); juiceFloat(pt.x,pt.y-8,who,lastCapIds.length,0); }
+      return;
+    }
     const capsEl=document.getElementById(who==='player'?'player-caps':'cpu-caps');
     if(!capsEl)return;
     const minis=capsEl.querySelectorAll('.hana-card.newcap');
@@ -2984,6 +3038,632 @@ function pwArcadeAutoConnect(){
   tick();
 }
 pwArcadeAutoConnect();
+</script>
+<script>
+/* ══════════════════════════════════════════════════════════════
+   3D表示層（Three.js r128 / lib/three_loader.js の PWLoadThree）
+   ──────────────────────────────────────────────────────────────
+   ルール・セーブ・マルチ・入力判定は既存エンジンのまま一切変えず、
+   既存の対局状態（playerHand / field / playerCap 等）を読んで
+   立体の卓に描く表示層だけを追加する。札タップはレイキャストで
+   拾い、既存の pSelectHand / pSelectField / pSelectDrawField を
+   そのまま呼ぶ（ゲスト分岐も既存関数内にある）。
+   技法の出典（コード・素材は流用せず技法のみ採用）:
+   - 薄い箱＋表裏Canvasテクスチャ＋レイキャスト選択＋めくり回転:
+     https://paprika3d.com/docs/guides/make-a-memory-game
+   - BoxGeometryの面別マテリアル（表/裏/縁）とCanvasTexture生成:
+     https://codepen.io/tommyho/embed/preview/YPPKryL?default-tab=result&editable=false
+   - Canvasテクスチャの異方性フィルタで斜め視点でも絵柄を保つ:
+     https://git.benpruyne.com/ben/open-tabletop/raw/commit/8f32f3a1c94019a900cf5bafceb6c399a1f88dea/docs/REFERENCE.md
+   - 配札・めくりの補間アニメーションとHUD併用:
+     https://codetap.org/project/3d-blackjack-game-threejs-javascript
+   ══════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+var LS_KEY='pw_view_hanahuda';
+var mode='3d';
+try{ mode=localStorage.getItem(LS_KEY)||'3d'; }catch(e){}
+if(mode!=='2d') mode='3d';
+var stage=document.getElementById('stage3d');
+var loadEl=document.getElementById('stage3d-load');
+var btn=document.getElementById('btn-view');
+var THREE=null, renderer=null, scene=null, camera=null, raycaster=null;
+var ready=false, loading=false, rafId=0;
+var entries={}, hitMeshes=[], texCache={}, faceMatCache={};
+var edgeMat=null, backMat=null, hitMat=null, blobTex=null, ringTex=null;
+var tableMesh=null, legMeshes=[], deckGroup=null, deckStack=null, deckTop=null;
+var deckLabel=null, deckLabelCtx=null, deckLabelTex=null, deckLabelCount=-999;
+var capLabelP=null, capLabelC=null, drawnLabel=null, lanternLight=null, petals=null;
+var zs=1, aspect=1;
+var CARD_W=1, CARD_H=76/52, CARD_T=0.07;
+
+function applyMode(save){
+  document.body.classList.toggle('pw3d', mode==='3d');
+  btn.textContent=(mode==='3d'?'3D':'2D');
+  btn.setAttribute('aria-pressed', mode==='3d'?'true':'false');
+  if(save){ try{ localStorage.setItem(LS_KEY,mode); }catch(e){} }
+  if(mode==='3d'){
+    initThree();
+    requestAnimationFrame(function(){ resize(); sync(true); startLoop(); });
+  }else{
+    stopLoop();
+    if(typeof render==='function') render();
+  }
+}
+btn.addEventListener('click',function(){
+  mode=(mode==='3d'?'2d':'3d');
+  try{ sfx.click(); }catch(e){}
+  applyMode(true);
+});
+
+/* ── テクスチャ生成（既存SVG札絵をCanvasへ焼く） ── */
+function svgTexture(key, svgHtml, fallback){
+  if(texCache[key]) return texCache[key];
+  var cv=document.createElement('canvas'); cv.width=208; cv.height=304;
+  var ctx=cv.getContext('2d'); ctx.fillStyle=fallback; ctx.fillRect(0,0,208,304);
+  var tex=new THREE.CanvasTexture(cv);
+  tex.encoding=THREE.sRGBEncoding;
+  tex.anisotropy=Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  texCache[key]=tex;
+  var m=svgHtml.match(/<svg[\s\S]*?<\/svg>/);
+  if(m){
+    var svg=m[0].replace('<svg ','<svg width="208" height="304" ');
+    var url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}));
+    var img=new Image();
+    img.onload=function(){ ctx.clearRect(0,0,208,304); ctx.drawImage(img,0,0,208,304); tex.needsUpdate=true; URL.revokeObjectURL(url); };
+    img.onerror=function(){ URL.revokeObjectURL(url); };
+    img.src=url;
+  }
+  return tex;
+}
+function faceMaterial(card){
+  if(!card) return backMat;
+  if(faceMatCache[card.id]) return faceMatCache[card.id];
+  var mat=new THREE.MeshStandardMaterial({
+    map:svgTexture('c'+card.id, svgCard(card), '#f5eedd'),
+    transparent:true, roughness:0.55, metalness:0.0
+  });
+  faceMatCache[card.id]=mat;
+  return mat;
+}
+function makeBlobTexture(){
+  var cv=document.createElement('canvas'); cv.width=cv.height=128;
+  var ctx=cv.getContext('2d');
+  var g=ctx.createRadialGradient(64,64,6,64,64,62);
+  g.addColorStop(0,'rgba(0,0,0,0.85)'); g.addColorStop(0.62,'rgba(0,0,0,0.42)'); g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g; ctx.fillRect(0,0,128,128);
+  return new THREE.CanvasTexture(cv);
+}
+function makeRingTexture(){
+  var cv=document.createElement('canvas'); cv.width=156; cv.height=220;
+  var ctx=cv.getContext('2d');
+  ctx.strokeStyle='rgba(255,255,255,0.95)'; ctx.lineWidth=9;
+  ctx.beginPath();
+  var x=8,y=8,w=140,h=204,r=20;
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x,y+r); ctx.arcTo(x,y,x+r,y,r); ctx.closePath(); ctx.stroke();
+  return new THREE.CanvasTexture(cv);
+}
+function makeFeltTexture(){
+  var cv=document.createElement('canvas'); cv.width=1024; cv.height=820;
+  var ctx=cv.getContext('2d');
+  var g=ctx.createRadialGradient(512,370,80,512,410,720);
+  g.addColorStop(0,'#8e2233'); g.addColorStop(0.55,'#6d1424'); g.addColorStop(1,'#420a14');
+  ctx.fillStyle=g; ctx.fillRect(0,0,1024,820);
+  /* 毛氈の繊維ノイズ */
+  for(var i=0;i<9000;i++){
+    ctx.fillStyle=Math.random()<0.5?'rgba(255,200,180,0.045)':'rgba(0,0,0,0.07)';
+    ctx.fillRect(Math.random()*1024, Math.random()*820, 2.2, 1.1);
+  }
+  /* 金糸の二重縁 */
+  ctx.strokeStyle='rgba(212,175,55,0.75)'; ctx.lineWidth=4; ctx.strokeRect(26,26,972,768);
+  ctx.strokeStyle='rgba(212,175,55,0.35)'; ctx.lineWidth=2; ctx.strokeRect(44,44,936,732);
+  /* 中央の透かし紋 */
+  ctx.strokeStyle='rgba(245,238,221,0.10)'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.arc(512,410,168,0,Math.PI*2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(512,410,148,0,Math.PI*2); ctx.stroke();
+  ctx.fillStyle='rgba(245,238,221,0.085)';
+  ctx.font='900 210px "Hiragino Mincho ProN","Yu Mincho",serif';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('花',512,424);
+  var tex=new THREE.CanvasTexture(cv);
+  tex.encoding=THREE.sRGBEncoding;
+  tex.anisotropy=Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+function makeEdgeStackTexture(){
+  var cv=document.createElement('canvas'); cv.width=64; cv.height=128;
+  var ctx=cv.getContext('2d');
+  ctx.fillStyle='#e9dfc8'; ctx.fillRect(0,0,64,128);
+  for(var y=0;y<128;y+=4){ ctx.fillStyle='rgba(90,60,30,0.55)'; ctx.fillRect(0,y,64,1.4); }
+  var tex=new THREE.CanvasTexture(cv);
+  tex.encoding=THREE.sRGBEncoding;
+  tex.wrapS=tex.wrapT=THREE.RepeatWrapping;
+  return tex;
+}
+function makeLabelSprite(w,h){
+  var cv=document.createElement('canvas'); cv.width=256; cv.height=72;
+  var tex=new THREE.CanvasTexture(cv); tex.encoding=THREE.sRGBEncoding;
+  var sp=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,transparent:true,depthWrite:false}));
+  sp.scale.set(w,h,1);
+  sp.userData={cv:cv,tex:tex,text:null};
+  return sp;
+}
+function setLabel(sp,text){
+  if(!sp||sp.userData.text===text) return;
+  sp.userData.text=text;
+  var ctx=sp.userData.cv.getContext('2d');
+  ctx.clearRect(0,0,256,72);
+  ctx.fillStyle='rgba(23,16,9,0.82)';
+  ctx.strokeStyle='rgba(212,175,55,0.65)'; ctx.lineWidth=3;
+  ctx.beginPath();
+  var x=28,y=8,w=200,h=56,r=28;
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x,y+r); ctx.arcTo(x,y,x+r,y,r); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle='#f0c94f'; ctx.font='900 32px "Hiragino Mincho ProN","Yu Mincho",serif';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText(text,128,38);
+  sp.userData.tex.needsUpdate=true;
+}
+/* ── シーン構築 ── */
+function initThree(){
+  if(ready||loading) return;
+  if(typeof PWLoadThree!=='function'){ failTo2D(); return; }
+  loading=true;
+  PWLoadThree().then(function(TH){
+    THREE=TH; loading=false;
+    buildScene();
+    ready=true;
+    if(loadEl) loadEl.style.display='none';
+    resize(); sync(true); startLoop();
+  }).catch(function(){ loading=false; failTo2D(); });
+}
+function failTo2D(){
+  /* Three.jsが読めない環境では対局を止めず2Dで続行する（保存済みの好みは残す） */
+  mode='2d';
+  document.body.classList.remove('pw3d');
+  btn.textContent='2D';
+  if(typeof render==='function') render();
+}
+function buildScene(){
+  renderer=new THREE.WebGLRenderer({antialias:true});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 1.75));
+  renderer.outputEncoding=THREE.sRGBEncoding;
+  /* シャドウマップは使わず、ブロブ影で立体感を出す（iPhone対策） */
+  renderer.shadowMap.enabled=false;
+  stage.appendChild(renderer.domElement);
+  scene=new THREE.Scene();
+  scene.background=new THREE.Color(0x171009);
+  scene.fog=new THREE.Fog(0x171009, 32, 58);
+  camera=new THREE.PerspectiveCamera(40, 1, 0.1, 80);
+  raycaster=new THREE.Raycaster();
+
+  scene.add(new THREE.HemisphereLight(0xffe8c0, 0x2a1408, 0.62));
+  var key=new THREE.DirectionalLight(0xfff1d6, 0.85);
+  key.position.set(5,11,6); scene.add(key);
+  var fill=new THREE.DirectionalLight(0xcfe0ff, 0.22);
+  fill.position.set(-7,6,-4); scene.add(fill);
+  lanternLight=new THREE.PointLight(0xffc37a, 0.85, 34);
+  lanternLight.position.set(0,6.2,1.5); scene.add(lanternLight);
+
+  blobTex=makeBlobTexture(); ringTex=makeRingTexture();
+  edgeMat=new THREE.MeshStandardMaterial({color:0x6d1a14, roughness:0.62, metalness:0.05});
+  backMat=new THREE.MeshStandardMaterial({
+    map:svgTexture('back', svgBack(), '#6d0d14'),
+    transparent:true, roughness:0.55, metalness:0.0
+  });
+  hitMat=new THREE.MeshBasicMaterial({transparent:true, opacity:0, depthWrite:false, colorWrite:false});
+
+  /* 床と卓（毛氈の天板＋漆の側面＋脚） */
+  var floor=new THREE.Mesh(
+    new THREE.PlaneGeometry(70,70),
+    new THREE.MeshStandardMaterial({color:0x0d0803, roughness:1})
+  );
+  floor.rotation.x=-Math.PI/2; floor.position.y=-1.7; scene.add(floor);
+  var lacquer=new THREE.MeshStandardMaterial({color:0x2a1a0c, roughness:0.42, metalness:0.12});
+  var felt=new THREE.MeshStandardMaterial({map:makeFeltTexture(), roughness:0.94, metalness:0});
+  tableMesh=new THREE.Mesh(
+    new THREE.BoxGeometry(11,0.42,8.8),
+    [lacquer,lacquer,felt,lacquer,lacquer,lacquer]
+  );
+  tableMesh.position.y=-0.21; scene.add(tableMesh);
+  legMeshes=[];
+  [[-4.9,-3.9],[4.9,-3.9],[-4.9,3.9],[4.9,3.9]].forEach(function(p){
+    var leg=new THREE.Mesh(new THREE.BoxGeometry(0.42,1.5,0.42), lacquer);
+    leg.position.set(p[0],-1.15,p[1]); leg.userData.z=p[1];
+    scene.add(leg); legMeshes.push(leg);
+  });
+
+  /* 提灯（発光球＋紐） */
+  [-6.4,6.4].forEach(function(x){
+    var lamp=new THREE.Mesh(
+      new THREE.SphereGeometry(0.44,20,16),
+      new THREE.MeshStandardMaterial({color:0xffd9a0, emissive:0xff9a3c, emissiveIntensity:0.85, roughness:0.8})
+    );
+    lamp.scale.y=0.82; lamp.position.set(x,4.8,-7.2); scene.add(lamp);
+    var cord=new THREE.Mesh(
+      new THREE.CylinderGeometry(0.022,0.022,3.4,6),
+      new THREE.MeshBasicMaterial({color:0x0d0903})
+    );
+    cord.position.set(x,6.8,-7.2); scene.add(cord);
+  });
+
+  /* 舞う花びら（Points） */
+  var N=80, pos=new Float32Array(N*3);
+  for(var i=0;i<N;i++){
+    pos[i*3]=(Math.random()-0.5)*15;
+    pos[i*3+1]=Math.random()*6.5;
+    pos[i*3+2]=(Math.random()-0.5)*12;
+  }
+  var pg=new THREE.BufferGeometry();
+  pg.setAttribute('position', new THREE.BufferAttribute(pos,3));
+  petals=new THREE.Points(pg, new THREE.PointsMaterial({
+    color:0xf7b7d3, size:0.1, transparent:true, opacity:0.55, depthWrite:false
+  }));
+  scene.add(petals);
+
+  /* 山札（積み重なった札の束＋枚数ラベル） */
+  deckGroup=new THREE.Group(); scene.add(deckGroup);
+  var stackGeo=new THREE.BoxGeometry(0.94,1,1.37); stackGeo.translate(0,0.5,0);
+  var stackSide=new THREE.MeshStandardMaterial({map:makeEdgeStackTexture(), roughness:0.8});
+  deckStack=new THREE.Mesh(stackGeo,[stackSide,stackSide,stackSide,stackSide,stackSide,stackSide]);
+  deckGroup.add(deckStack);
+  deckTop=new THREE.Mesh(new THREE.PlaneGeometry(0.98,1.43), backMat);
+  deckTop.rotation.x=-Math.PI/2; deckGroup.add(deckTop);
+  var deckShadow=new THREE.Mesh(
+    new THREE.PlaneGeometry(1.5,2.05),
+    new THREE.MeshBasicMaterial({map:blobTex,transparent:true,opacity:0.5,depthWrite:false})
+  );
+  deckShadow.rotation.x=-Math.PI/2; deckShadow.position.y=0.012; deckGroup.add(deckShadow);
+  deckLabel=makeLabelSprite(1.9,0.53); scene.add(deckLabel);
+  capLabelP=makeLabelSprite(1.3,0.38); scene.add(capLabelP);
+  capLabelC=makeLabelSprite(1.3,0.38); scene.add(capLabelC);
+  drawnLabel=makeLabelSprite(1.5,0.42); setLabel(drawnLabel,'めくり札');
+  drawnLabel.visible=false; scene.add(drawnLabel);
+
+  bindPointer(renderer.domElement);
+  if(window.ResizeObserver){
+    new ResizeObserver(function(){ resize(); }).observe(stage);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', function(){ setTimeout(resize,120); });
+}
+
+/* ── 札メッシュ（厚みのある箱＋表裏テクスチャ＋影＋輪＋判定） ── */
+var cardBodyGeo=null, cardFaceGeo=null, hitGeo=null, shadowGeo=null, ringGeo=null;
+function createEntry(d){
+  if(!cardBodyGeo){
+    cardBodyGeo=new THREE.BoxGeometry(CARD_W-0.035, CARD_T, CARD_H-0.035);
+    cardFaceGeo=new THREE.PlaneGeometry(CARD_W, CARD_H);
+    hitGeo=new THREE.BoxGeometry(1.02,0.4,1.6);
+    shadowGeo=new THREE.PlaneGeometry(1.3,1.86);
+    ringGeo=new THREE.PlaneGeometry(1.16,1.68);
+  }
+  var group=new THREE.Group();
+  var body=new THREE.Mesh(cardBodyGeo, edgeMat); group.add(body);
+  var top=new THREE.Mesh(cardFaceGeo, faceMaterial(d.card));
+  top.rotation.x=-Math.PI/2; top.position.y=CARD_T/2+0.003; group.add(top);
+  var bottom=new THREE.Mesh(cardFaceGeo, backMat);
+  bottom.rotation.x=Math.PI/2; bottom.position.y=-CARD_T/2-0.003; group.add(bottom);
+  var hit=new THREE.Mesh(hitGeo, hitMat); group.add(hit);
+  scene.add(group);
+  var shadow=new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({
+    map:blobTex, transparent:true, opacity:0.44, depthWrite:false
+  }));
+  shadow.rotation.x=-Math.PI/2; shadow.position.y=0.014; shadow.renderOrder=1;
+  scene.add(shadow);
+  var ring=new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+    map:ringTex, transparent:true, opacity:0.9, depthWrite:false
+  }));
+  ring.rotation.x=-Math.PI/2; ring.position.y=0.03; ring.renderOrder=2; ring.visible=false;
+  scene.add(ring);
+  var e={key:d.key, group:group, shadow:shadow, ring:ring, hit:hit,
+         cardId:d.card?d.card.id:null, zone:null, hitType:null, ringColor:null,
+         cur:null, from:null, to:null, t0:0, dur:1, arc:0, spin:0};
+  hit.userData.entry=e;
+  return e;
+}
+function removeEntry(e){
+  scene.remove(e.group); scene.remove(e.shadow); scene.remove(e.ring);
+  e.shadow.material.dispose(); e.ring.material.dispose();
+}
+function applyEntry(e,p,now){
+  e.group.position.set(p.x,p.y,p.z);
+  e.group.rotation.set(p.rx,p.ry,p.rz);
+  e.group.scale.setScalar(p.s);
+  e.shadow.position.x=p.x+0.13; e.shadow.position.z=p.z+0.16;
+  var shScale=p.s*1.06*(1+Math.max(0,p.y)*0.16);
+  e.shadow.scale.set(shScale,shScale,1);
+  e.shadow.material.opacity=Math.max(0.14, 0.46-Math.max(0,p.y)*0.13);
+  e.ring.position.x=p.x; e.ring.position.z=p.z;
+  var pulse=1+0.045*Math.sin(now*0.007);
+  e.ring.scale.set(p.s*pulse,p.s*pulse,1);
+  e.ring.material.opacity=0.72+0.28*Math.sin(now*0.007);
+}
+
+/* ── 配置計算（既存状態 → 卓上の目標位置） ── */
+function desiredList(){
+  var list=[];
+  var ph=playerHand||[], ch=cpuHand||[], fd=field||[], pc=playerCap||[], cc=cpuCap||[];
+  var deckSpawn={x:-4.8,y:0.95,z:-3.55*zs,rx:0,ry:0,rz:0};
+  ch.forEach(function(c,i){
+    var n=ch.length;
+    list.push({key:'cpu'+i, card:null, zone:'cpu',
+      x:(i-(n-1)/2)*0.95, y:0.13, z:-3.62*zs,
+      rx:-0.13, ry:(i-(n-1)/2)*0.035, rz:0, s:0.85, spawn:deckSpawn});
+  });
+  var rows=Math.max(1,Math.ceil(fd.length/4));
+  var fs=rows>3?0.88:1.06, fx=rows>3?1.14:1.34, fz=(rows>3?1.42:1.72)*zs;
+  fd.forEach(function(c,i){
+    var col=i%4, row=(i/4)|0;
+    var colsInRow=Math.min(4, fd.length-row*4);
+    var ring=null, lift=0;
+    if((phase==='p-field'||phase==='draw-field') && fieldOpts && fieldOpts.some(function(f){return f.id===c.id;})){
+      ring=0xff7a5c; lift=0.17;
+    }else if(phase==='p-hand' && selCard && c.m===selCard.m){
+      ring=0xffd75e;
+    }
+    list.push({key:'c'+c.id, card:c, zone:'field',
+      x:(col-(colsInRow-1)/2)*fx, y:0.055+lift, z:-0.55*zs+(row-(rows-1)/2)*fz,
+      rx:0, ry:((c.id*37)%5-2)*0.012, rz:0, s:fs, ring:ring, hit:'field',
+      spawn:{x:0,y:1.35,z:-3.5*zs,rx:Math.PI,ry:0,rz:0}});
+  });
+  function addCaps(cap,who,x,dir){
+    var n=cap.length;
+    var sp=n>1?Math.min(0.46*zs, 5.4*zs/(n-1)):0;
+    cap.forEach(function(c,i){
+      list.push({key:'c'+c.id, card:c, zone:'cap-'+who,
+        x:x, y:0.055+i*0.007, z:(dir>0?2.75*zs-i*sp:-2.75*zs+i*sp),
+        rx:0, ry:dir>0?0.06:-0.06, rz:0, s:0.58,
+        spawn:{x:0,y:1.4,z:-3.5*zs,rx:Math.PI,ry:0,rz:0}});
+    });
+  }
+  addCaps(pc,'player',-4.92,1);
+  addCaps(cc,'cpu',4.92,-1);
+  ph.forEach(function(c,i){
+    var n=ph.length;
+    var sel=!!(selCard && selCard.id===c.id);
+    list.push({key:'c'+c.id, card:c, zone:'hand',
+      x:(i-(n-1)/2)*1.16, y:sel?0.78:0.32, z:3.5*zs,
+      rx:0.32, ry:(i-(n-1)/2)*0.035, rz:0, s:sel?1.32:1.22,
+      ring:sel?0xffd75e:null, hit:'hand', spawn:deckSpawn});
+  });
+  if(drawnCardId!=null && DECK_DATA[drawnCardId]){
+    var dc=DECK_DATA[drawnCardId];
+    if(!list.some(function(d){return d.key==='c'+dc.id;})){
+      list.push({key:'c'+dc.id, card:dc, zone:'drawn',
+        x:3.55, y:1.05, z:-0.35*zs, rx:-0.16, ry:-0.12, rz:0, s:1.12,
+        ring:0xf0c94f, spawn:deckSpawnFlip()});
+    }
+  }
+  return list;
+}
+function deckSpawnFlip(){
+  return {x:-4.8,y:1.0,z:-3.55*zs,rx:Math.PI,ry:0,rz:0};
+}
+function samePos(a,b){
+  if(!a||!b) return false;
+  return Math.abs(a.x-b.x)<0.002 && Math.abs(a.y-b.y)<0.002 && Math.abs(a.z-b.z)<0.002 &&
+         Math.abs(a.rx-b.rx)<0.002 && Math.abs(a.ry-b.ry)<0.002 && Math.abs(a.s-b.s)<0.002;
+}
+function sync(force,instant){
+  if(!ready||mode!=='3d') return;
+  var list=desiredList(), seen={}, now=performance.now();
+  list.forEach(function(d,idx){
+    seen[d.key]=1;
+    var to={x:d.x,y:d.y,z:d.z,rx:d.rx,ry:d.ry,rz:d.rz,s:d.s};
+    var e=entries[d.key];
+    if(!e){
+      e=createEntry(d); entries[d.key]=e;
+      var spawn=dealAnim?{x:-4.8,y:0.95,z:-3.55*zs,rx:0,ry:0,rz:0}:d.spawn;
+      e.cur={x:spawn.x,y:spawn.y,z:spawn.z,rx:spawn.rx,ry:spawn.ry,rz:spawn.rz,s:d.s};
+      e.from={x:e.cur.x,y:e.cur.y,z:e.cur.z,rx:e.cur.rx,ry:e.cur.ry,rz:e.cur.rz,s:e.cur.s};
+      e.to=to; e.t0=now+(dealAnim?idx*45:0);
+      e.dur=d.zone==='drawn'?520:620; e.arc=0.85; e.spin=0;
+      applyEntry(e,e.cur,now);
+    }else{
+      if(dealAnim && e.zone && e.zone.indexOf('cap')===0 && d.zone.indexOf('cap')!==0){
+        e.cur={x:-4.8,y:0.95,z:-3.55*zs,rx:0,ry:0,rz:0,s:d.s};
+      }
+      if(instant){
+        e.cur={x:to.x,y:to.y,z:to.z,rx:to.rx,ry:to.ry,rz:to.rz,s:to.s};
+        e.from={x:to.x,y:to.y,z:to.z,rx:to.rx,ry:to.ry,rz:to.rz,s:to.s};
+        e.to=to; e.t0=now; e.dur=1; e.arc=0; e.spin=0;
+        applyEntry(e,e.cur,now);
+      }else if(force||!samePos(e.to,to)){
+        var capturing=d.zone.indexOf('cap')===0 && e.zone!==d.zone;
+        e.from={x:e.cur.x,y:e.cur.y,z:e.cur.z,rx:e.cur.rx,ry:e.cur.ry,rz:e.cur.rz,s:e.cur.s};
+        e.to=to; e.t0=now+(dealAnim?idx*40:0);
+        e.dur=dealAnim?620:(d.zone==='drawn'?520:500);
+        e.arc=capturing?1.3:0.55;
+        e.spin=capturing?Math.PI*2:0;
+      }
+    }
+    e.zone=d.zone;
+    e.cardId=d.card?d.card.id:null;
+    e.hitType=d.hit||null;
+    e.ringColor=d.ring||null;
+    e.ring.visible=!!d.ring;
+    if(d.ring) e.ring.material.color.setHex(d.ring);
+    e.hit.scale.set(d.hit==='field'?1.28:1.08,1,1.08);
+  });
+  Object.keys(entries).forEach(function(k){
+    if(!seen[k]){ removeEntry(entries[k]); delete entries[k]; }
+  });
+  hitMeshes=Object.keys(entries)
+    .map(function(k){return entries[k];})
+    .filter(function(e){return !!e.hitType;})
+    .map(function(e){return e.hit;});
+  updateDeckAndLabels(list);
+}
+function updateDeckAndLabels(list){
+  var count=matchStarted?(deck?deck.length:0):48;
+  var h=0.07+(count/48)*0.55;
+  deckGroup.position.set(-4.8,0,-3.55*zs);
+  deckGroup.visible=count>0;
+  deckStack.scale.y=h;
+  deckTop.position.y=h+0.003;
+  deckLabel.position.set(-4.65,h+0.6,-3.55*zs);
+  deckLabel.visible=count>0;
+  if(count!==deckLabelCount){ deckLabelCount=count; setLabel(deckLabel,'山札 '+count+'枚'); }
+  var pc=(playerCap||[]).length, cc=(cpuCap||[]).length;
+  capLabelP.position.set(-4.68,0.5,3.3*zs); capLabelP.visible=pc>0;
+  capLabelC.position.set(4.68,0.5,-3.3*zs); capLabelC.visible=cc>0;
+  setLabel(capLabelP,'取札 '+pc);
+  setLabel(capLabelC,'取札 '+cc);
+  var drawn=list.filter(function(d){return d.zone==='drawn';})[0];
+  drawnLabel.visible=!!drawn;
+  if(drawn) drawnLabel.position.set(drawn.x,drawn.y+1.15,drawn.z);
+}
+/* ── サイズ・カメラ（縦横両対応、一画面収納） ── */
+function resize(){
+  if(!ready||mode!=='3d') return;
+  var w=stage.clientWidth, h=stage.clientHeight;
+  if(!w||!h) return;
+  var ch=Math.min(h, Math.round(w*1.18));
+  renderer.setSize(w,ch);
+  aspect=w/ch;
+  /* 縦長の画面では卓を奥行き方向に伸ばして画面を使い切る */
+  zs=Math.max(1, Math.min(1.52, (11.4/aspect*0.94)/(8.8*0.79)));
+  camera.aspect=aspect;
+  var tanH=Math.tan(camera.fov*Math.PI/360);
+  var needW=11.15, needH=8.8*zs*0.79+0.75;
+  var dist=Math.max(needH/(2*tanH), needW/(2*tanH*aspect));
+  var elev=0.92; /* 約53°の斜め上透視投影 */
+  camera.position.set(0, Math.sin(elev)*dist, Math.cos(elev)*dist+0.4);
+  camera.lookAt(0,0,0.5*zs);
+  camera.updateProjectionMatrix();
+  if(tableMesh) tableMesh.scale.set(1,1,zs);
+  legMeshes.forEach(function(leg){ leg.position.z=leg.userData.z*zs; });
+  sync(false,true);
+}
+
+/* ── アニメーションループ ── */
+function startLoop(){
+  if(!ready||rafId) return;
+  var tick=function(now){
+    rafId=requestAnimationFrame(tick);
+    step(now||performance.now());
+  };
+  rafId=requestAnimationFrame(tick);
+}
+function stopLoop(){
+  if(rafId) cancelAnimationFrame(rafId);
+  rafId=0;
+}
+function step(now){
+  if(!ready||mode!=='3d') return;
+  Object.keys(entries).forEach(function(k){
+    var e=entries[k];
+    var t=e.dur>0?(now-e.t0)/e.dur:1;
+    if(t<0) t=0;
+    if(t>=1){
+      e.cur={x:e.to.x,y:e.to.y,z:e.to.z,rx:e.to.rx,ry:e.to.ry,rz:e.to.rz,s:e.to.s};
+      if(e.zone==='drawn') e.cur.y=e.to.y+Math.sin(now*0.0035)*0.055;
+    }else{
+      var u=1-Math.pow(1-t,3); /* easeOutCubic */
+      e.cur={
+        x:e.from.x+(e.to.x-e.from.x)*u,
+        y:e.from.y+(e.to.y-e.from.y)*u+Math.sin(Math.PI*t)*e.arc,
+        z:e.from.z+(e.to.z-e.from.z)*u,
+        rx:e.from.rx+(e.to.rx-e.from.rx)*u,
+        ry:e.from.ry+(e.to.ry-e.from.ry)*u+(e.spin||0)*u,
+        rz:e.from.rz+(e.to.rz-e.from.rz)*u,
+        s:e.from.s+(e.to.s-e.from.s)*u
+      };
+    }
+    applyEntry(e,e.cur,now);
+  });
+  if(lanternLight) lanternLight.intensity=0.85+Math.sin(now*0.011)*0.05+Math.sin(now*0.047)*0.03;
+  if(petals){
+    var pos=petals.geometry.attributes.position;
+    for(var i=0;i<pos.count;i++){
+      var y=pos.getY(i)-0.0035;
+      if(y<0.05) y=6.5;
+      pos.setY(i,y);
+      pos.setX(i,pos.getX(i)+Math.sin(now*0.001+i)*0.0022);
+    }
+    pos.needsUpdate=true;
+  }
+  renderer.render(scene,camera);
+}
+
+/* ── レイキャスト入力（既存の選択関数へそのまま渡す） ── */
+function bindPointer(canvas){
+  var downX=0, downY=0, downT=0;
+  canvas.addEventListener('pointerdown',function(ev){
+    downX=ev.clientX; downY=ev.clientY; downT=performance.now();
+  });
+  canvas.addEventListener('pointerup',function(ev){
+    var dx=ev.clientX-downX, dy=ev.clientY-downY;
+    if(dx*dx+dy*dy>196 || performance.now()-downT>700) return;
+    pick(ev.clientX,ev.clientY);
+  });
+  canvas.addEventListener('pointermove',function(ev){
+    if(ev.pointerType!=='mouse') return;
+    canvas.style.cursor=raycastEntry(ev.clientX,ev.clientY)?'pointer':'default';
+  });
+}
+function raycastEntry(cx,cy){
+  if(!ready||!hitMeshes.length) return null;
+  var rect=renderer.domElement.getBoundingClientRect();
+  var nx=((cx-rect.left)/rect.width)*2-1;
+  var ny=-(((cy-rect.top)/rect.height)*2-1);
+  raycaster.setFromCamera(new THREE.Vector2(nx,ny), camera);
+  var hits=raycaster.intersectObjects(hitMeshes,false);
+  return hits.length?hits[0].object.userData.entry:null;
+}
+function pick(cx,cy){
+  var e=raycastEntry(cx,cy);
+  if(!e||e.cardId==null) return;
+  if(e.hitType==='hand'){
+    var hc=(playerHand||[]).filter(function(c){return c.id===e.cardId;})[0];
+    if(hc) pSelectHand(hc);
+  }else if(e.hitType==='field'){
+    var fc=(field||[]).filter(function(c){return c.id===e.cardId;})[0];
+    if(!fc) return;
+    if(phase==='p-field') pSelectField(fc);
+    else if(phase==='draw-field') pSelectDrawField(fc);
+  }
+}
+function projectCard(id){
+  var e=entries['c'+id];
+  if(!e||!ready) return null;
+  var v=new THREE.Vector3(e.cur.x,e.cur.y+0.15,e.cur.z).project(camera);
+  var rect=renderer.domElement.getBoundingClientRect();
+  return {
+    x:rect.left+(v.x*0.5+0.5)*rect.width,
+    y:rect.top+(-v.y*0.5+0.5)*rect.height
+  };
+}
+window.__pw3dProject=projectCard;
+window.__pw3d={
+  sync:function(){ sync(true); },
+  project:projectCard,
+  setMode:function(m){ mode=(m==='2d'?'2d':'3d'); applyMode(true); },
+  mode:function(){ return mode; },
+  ready:function(){ return ready; },
+  keys:function(){ return Object.keys(entries); }
+};
+
+/* ── 既存描画へのフック（状態変更のたびに3Dを同期） ── */
+['render','renderPlayerHand','renderField','renderCpuHand','showDrawn','hideDrawn'].forEach(function(name){
+  var orig=window[name];
+  if(typeof orig!=='function') return;
+  window[name]=function(){
+    var r=orig.apply(this,arguments);
+    try{ sync(false); }catch(err){}
+    return r;
+  };
+});
+
+applyMode(false);
+})();
 </script>
 <script>window.PW_GAME='hanahuda';window.PW_JOIN_CFG={openers:[]};</script>
 <script src="friends.js"></script>
