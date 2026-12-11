@@ -84,23 +84,8 @@
   try { sess = JSON.parse(sessionStorage.getItem('pw_arcade_session') || 'null'); } catch (e) {}
   var sessValid = !!(sess && sess.machineId && (Date.now() - (sess.ts || 0)) <= 30 * 60 * 1000);
 
-  /* ゲーセンから来た時は「ゲーセンに戻る」ボタンを常に出す */
-  if (sessValid || room) {
-    var injectBackBtn = function () {
-      if (!document.body || document.getElementById('pwBackArcade')) return;
-      var btn = document.createElement('button');
-      btn.id = 'pwBackArcade';
-      btn.textContent = '🕹️ ゲーセンに戻る';
-      btn.style.cssText = 'position:fixed;left:10px;top:calc(54px + env(safe-area-inset-top));z-index:99990;' +
-        'min-height:40px;padding:0 14px;border-radius:999px;border:1px solid rgba(160,180,255,.45);' +
-        'background:rgba(16,22,48,.88);color:#f4f6ff;font-size:13.5px;font-weight:800;' +
-        'box-shadow:0 6px 18px rgba(0,0,0,.45);cursor:pointer;-webkit-tap-highlight-color:transparent;';
-      btn.onclick = function () { location.href = 'arcade.html'; };
-      document.body.appendChild(btn);
-    };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectBackBtn);
-    else injectBackBtn();
-  }
+  /* 戻る導線は account.js のホームボタン（🕹️→arcade.html）に一本化。
+     ここで別ボタンを重ねると画面を塞ぐため出さない。 */
   if (!sessValid) return;
 
   function clientId() {

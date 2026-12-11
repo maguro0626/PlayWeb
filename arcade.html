@@ -207,8 +207,8 @@
   .chip.free { background:rgba(74,222,128,.16); border-color:rgba(74,222,128,.55); color:#bbf7d0; }
   .stats { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin:13px 0; }
   .stat { background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); border-radius:14px; padding:9px 11px; }
-  .stat .k { font-size:11px; color:var(--muted); font-weight:700; }
-  .stat .v { font-size:15px; font-weight:800; margin-top:3px; word-break:break-all; font-variant-numeric:tabular-nums; }
+  .stat .k { font-size:11px; color:var(--muted); font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .stat .v { font-size:14px; font-weight:800; margin-top:3px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; line-height:1.35; }
   .rankList { margin:2px 0 12px; }
   .rankList .rk { display:flex; align-items:center; gap:9px; padding:6px 10px; border-radius:11px; font-size:13.5px; font-weight:700; }
   .rankList .rk:nth-child(odd) { background:rgba(255,255,255,.05); }
@@ -313,9 +313,9 @@
   @media (orientation: portrait) {
     #topbar { gap:6px; padding-left:8px; padding-right:8px; }
     #topbar .pill { font-size:11.5px; padding:6px 10px; min-height:34px; }
-    #topbar .title, #topbar #soundBtn, #topbar #floorPill { display:none; }
-    .tbtn { width:38px; height:38px; font-size:16px; }
-    #mapBox { right:8px; bottom:calc(8px + env(safe-area-inset-bottom)); width:min(336px,94vw); }
+    #topbar .title, #topbar #soundBtn, #topbar #floorPill, #topbar #logBtn { display:none; }
+    .tbtn { width:34px; height:34px; font-size:15px; }
+    #mapBox { right:8px; bottom:calc(8px + env(safe-area-inset-bottom)); width:min(336px,94vw); max-height:58dvh; }
     #mini { width:100%; height:auto; }
     #hint { display:none; }
     #memberPanel { left:0; right:0; top:auto; bottom:0; width:100%; max-height:54dvh; border-radius:22px 22px 0 0;
@@ -808,7 +808,7 @@ function pushFeed(line) {
 let arcadeMode = localStorage.getItem('pw_arcade_mode') === 'offline' ? 'local' : 'ws';
 function updateModePill() {
   const pill = document.getElementById('modePill');
-  pill.textContent = arcadeMode === 'ws' ? '🌐 オンライン ⇄' : '🏠 オフライン ⇄';
+  pill.textContent = arcadeMode === 'ws' ? '🌐 オンライン' : '🏠 オフライン';
   const sb = document.getElementById('modeSwitchBtn');
   if (sb) sb.textContent = arcadeMode === 'ws' ? '🏠 オフラインに切り替える' : '🌐 オンラインに切り替える';
 }
@@ -1552,13 +1552,6 @@ function refreshGameList() {
   if (glFilter === 'free') list = list.filter(m => machineState(m).key === 'free');
   else if (glFilter === 'recruit') list = list.filter(m => machineState(m).key === 'recruit');
   else if (glFilter === 'fav') list = list.filter(m => favs.has(m.id));
-  if (glFilter === 'all' && !q && recents.length) {
-    const sec = document.createElement('div'); sec.className = 'glSec'; sec.textContent = '🕘 最近遊んだ台';
-    gameListEl.appendChild(sec);
-    recents.map(id => byId[id]).filter(Boolean).forEach(m => gameListEl.appendChild(glRow(m)));
-    const sec2 = document.createElement('div'); sec2.className = 'glSec'; sec2.textContent = '🎮 全ての台';
-    gameListEl.appendChild(sec2);
-  }
   if (!list.length) {
     const d = document.createElement('div'); d.className = 'glSec';
     d.textContent = glFilter === 'fav' ? '★ を押すとここに集まります' : '該当する台がありません';
@@ -1719,16 +1712,57 @@ function openPanel(m) {
   const specBtn = document.getElementById('specBtn');
   specBtn.disabled = !m.spectate;
   specBtn.textContent = m.spectate ? '👀 観戦' : '👀 観戦不可';
-  const guestBlock = isGuest() && m.mode !== 'solo';
-  document.getElementById('sitBtn').textContent = guestBlock ? '🔒 ログインすると遊べます' : '🪑 座る（プレイ）';
+  const guestBlock = arcadeMode === 'ws' && isGuest() && m.mode !== 'solo';
+  const occ = seat.occupants.filter(id => id !== 'me');
+  const npcOcc = occ.find(id => String(id).startsWith('npc-'));
+  const realOcc = occ.find(id => !String(id).startsWith('npc-'));
+  const recruiting = seat.status === 'recruiting';
+  const sitBtn = document.getElementById('sitBtn');
+  const rb = document.getElementById('recruitBtn');
+  rb.classList.remove('on');
+  // オンラインプレイは「募集して座る → 相手が参加する」だけ。コード入力は無い。
+  if (guestBlock) {
+    panelAction = 'login';
+    sitBtn.textContent = '🔒 ログインすると遊べます';
+    rb.style.display = 'none';
+  } else if (m.mode === 'solo') {
+    panelAction = 'sit';
+    sitBtn.textContent = '🪑 座る（プレイ）';
+    rb.style.display = 'none';
+  } else if (realOcc && recruiting) {
+    panelAction = 'join'; panelTarget = realOcc;
+    sitBtn.textContent = '⚔️ 参加する';
+    rb.style.display = 'none';
+  } else if (realOcc) {
+    panelAction = 'spectate';
+    sitBtn.textContent = '👀 観戦する';
+    rb.style.display = '';
+    rb.textContent = '⚔️ 次のゲームから乱入予約';
+    rb.dataset.act = 'queue'; panelTarget = realOcc;
+  } else if (npcOcc) {
+    panelAction = 'join'; panelTarget = npcOcc;
+    sitBtn.textContent = '⚔️ NPCと対戦';
+    rb.style.display = '';
+    rb.textContent = '🪑 ひとりで遊ぶ';
+    rb.dataset.act = 'sit';
+  } else if (arcadeMode === 'ws') {
+    panelAction = 'recruitSit';
+    sitBtn.textContent = '📣 募集して座る';
+    rb.style.display = '';
+    rb.textContent = '🪑 ひとりで遊ぶ';
+    rb.dataset.act = 'sit';
+  } else {
+    panelAction = 'sit';
+    sitBtn.textContent = '🪑 座る（プレイ）';
+    rb.style.display = 'none';
+  }
   document.getElementById('pNote').textContent = guestBlock
     ? '対戦・協力と台の戦績への記録はログインが必要です（観戦と1人用はゲストでもOK）。'
-    : (m.mode === 'solo' ? 'ASMR は競争ではなく触感が主役なので、観戦は無しにしています。' : '乱入（対戦）は今のゲームが終わった次のゲームから。協力は途中参加OKがルールです。');
-  const rb = document.getElementById('recruitBtn');
-  rb.style.display = (m.mode === 'solo') ? 'none' : '';
-  const recruiting = seat.status === 'recruiting';
-  rb.textContent = recruiting ? '📣 ぼしゅう中（タップで解除）' : '📣 ぼしゅう中にする';
-  rb.classList.toggle('on', recruiting);
+    : (m.mode === 'solo' ? 'ASMR は競争ではなく触感が主役なので、観戦は無しにしています。'
+      : realOcc && recruiting ? '募集中の台です。「参加する」でそのまま対戦／協力が始まります。'
+      : arcadeMode === 'ws' && !realOcc && !npcOcc ? '「募集して座る」と、フロアの人がそのまま参加できます。相手が来るまでは1人で遊べます。'
+      : arcadeMode === 'local' ? 'オフラインのフロアです。NPCが座っている台ではNPCと対戦できます。'
+      : '乱入（対戦）は今のゲームが終わった次のゲームから。協力は途中参加OKがルールです。');
   panel.classList.add('open');
 }
 function refreshPanelIf(id) { if (panelMachine && panelMachine.id === id && panel.classList.contains('open')) openPanel(panelMachine); }
@@ -1751,16 +1785,31 @@ function sitMachine(m) {
   if (window.PWPixiFx) window.PWPixiFx.seatBurst(m.id);
   setTimeout(() => { location.href = m.path + (arcadeMode === 'local' ? '?solo=1' : ''); }, 640);
 }
-document.getElementById('sitBtn').onclick = () => sitMachine(panelMachine);
+let panelAction = 'sit', panelTarget = null;
+function joinMachine(m, targetId, queue) {
+  if (!m || !targetId) return;
+  if (arcadeMode === 'ws' && isGuest()) { sfx('error'); if (acct) acct.openModal(); return; }
+  markNpcTarget(targetId);
+  net.requestMatch(targetId, m.id, !!queue);
+  panel.classList.remove('open');
+  showMatchToast(queue ? '⚔️ 乱入を予約したよ。今のゲームが終わったら始まるよ' : '⚔️ 参加中…', false);
+  sfx('notify');
+}
+document.getElementById('sitBtn').onclick = () => {
+  const m = panelMachine; if (!m) return;
+  if (panelAction === 'login') { sfx('error'); if (acct) acct.openModal(); return; }
+  if (panelAction === 'join') { joinMachine(m, panelTarget, false); return; }
+  if (panelAction === 'spectate') { spectateMachine(m); return; }
+  if (panelAction === 'recruitSit') {
+    myRecruitMachine = m.id;
+    net.setRecruiting(m.id, true);
+  }
+  sitMachine(m);
+};
 document.getElementById('recruitBtn').onclick = () => {
   const m = panelMachine; if (!m) return;
-  if (isGuest()) { sfx('error'); if (acct) acct.openModal(); return; }
-  const s = net.seats()[m.id];
-  const on = !(s && s.status === 'recruiting');
-  net.setRecruiting(m.id, on);
-  myRecruitMachine = on ? m.id : null;
-  sfx(on ? 'notify' : 'close');
-  openPanel(m); refreshMembers();
+  if (document.getElementById('recruitBtn').dataset.act === 'queue') { joinMachine(m, panelTarget, true); return; }
+  sitMachine(m);
 };
 let npcPlayStop = null;
 function stopNpcPlay() {
