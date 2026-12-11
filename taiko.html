@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="lib/three_loader.js"></script>
 <style>
 :root{--bg:#150a10;--accent:#e63946;--accent2:#3a86ff;--panel:rgba(255,255,255,.06);--line:rgba(255,255,255,.13);--txt:#fff7ea;--sub:#cdb49b;--gold:#ffc93c;--don:#ff5a48;--katsu:#5ea0ff}
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
@@ -240,6 +241,18 @@ html.pw-solo #modeSeg button[data-m="online"]{display:none}
 .scoreBox .cb{display:block;height:18px;line-height:18px;font-size:12px;font-weight:800;color:var(--gold);white-space:nowrap}
 #stageWrap{position:relative;flex:1;min-height:0;border-radius:18px;overflow:hidden;border:2px solid rgba(255,220,160,.34);background:#1a0d14;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer;box-shadow:0 12px 30px rgba(0,0,0,.55),inset 0 0 0 1px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.22)}
 #cv{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:1;touch-action:none;user-select:none;-webkit-user-select:none}
+/* 3D表示（Three.js）: 2Dキャンバスの下に敷き、判定文字・コンボ・飛翔ノーツ等の
+   読み取り要素は従来どおり2Dオーバーレイで描く。入力は stageWrap が受けるため
+   3Dキャンバス自体はポインターイベントを受けない */
+#cv3d{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:0;pointer-events:none}
+#viewBtn{min-width:52px;min-height:44px;font-size:14px;font-weight:900;letter-spacing:.04em}
+#viewBtn.on{background:linear-gradient(180deg,#f4525f,#d92c3c);border-color:rgba(255,220,160,.65);color:#fff;box-shadow:0 2px 8px rgba(230,57,70,.45)}
+/* 選曲画面では開始行を圧迫しないようタイトル行側のボタンを出し、
+   演奏中は ctrlRow 側を出す（どちらも同じ切替・状態は同期） */
+.wrap:not(.ingame) #viewBtn{display:none}
+#viewBtn2{flex:none;border:1.5px solid rgba(255,220,160,.5);background:rgba(0,0,0,.35);color:var(--txt);border-radius:999px;padding:7px 12px;font-size:13px;font-weight:900;cursor:pointer;font-family:inherit;min-height:44px;min-width:52px;white-space:nowrap}
+#viewBtn2.on{background:linear-gradient(180deg,#f4525f,#d92c3c);border-color:rgba(255,220,160,.65);color:#fff}
+#viewBtn2:active{transform:scale(.95)}
 /* タップ色分けは Canvas 上の大太鼓（中=ドン）とその外側エリア（=カツ）で描く。旧 #tapZones は廃止 */
 #resultPanel{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 38%,rgba(46,16,30,.92),rgba(10,4,8,.94) 75%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:16px;text-align:center;z-index:5;overflow:hidden}
 #resultPanel .rays{position:absolute;inset:-48%;background:repeating-conic-gradient(from 0deg,rgba(255,201,60,.10) 0 10deg,transparent 10deg 24deg);animation:raysSpin 18s linear infinite;pointer-events:none;z-index:-1}
@@ -533,7 +546,7 @@ html,body{overscroll-behavior:none;}
     flex-direction:row;
     align-items:center;
     gap:12px;
-    padding:2px 172px 2px 4px; /* 右端は浮動の操作ボタン列の分を空ける */
+    padding:2px 240px 2px 4px; /* 右端は浮動の操作ボタン列（表示切替込み）の分を空ける */
     min-height:0;
   }
   .wrap.playing .hudRow{flex:0 0 auto;height:auto;gap:8px;flex-wrap:nowrap}
@@ -868,7 +881,7 @@ body{background:
 </head>
 <body>
 <div class="wrap" id="wrapEl">
-<div class="ttlRow"><div class="ttl" id="playerLine"><span id="plName">ゲスト</span><span class="plSep">・</span><span class="plDan" id="plDan">見習い</span></div><button id="danBtn" type="button">🏅 称号</button></div>
+<div class="ttlRow"><div class="ttl" id="playerLine"><span id="plName">ゲスト</span><span class="plSep">・</span><span class="plDan" id="plDan">見習い</span></div><button id="danBtn" type="button">🏅 称号</button><button id="viewBtn2" class="viewToggleBtn" type="button" title="表示切替（3D／2D）" aria-label="表示切替（現在3D）">3D</button></div>
 <div id="modeSeg"><button data-m="solo" class="on">1人用</button><button data-m="online">オンライン対戦</button></div>
 <div id="songArea">
 <div id="infoRow"><span class="rateBox">⭐ レーティング <b id="ratingVal">0.0</b></span><span class="dailyBox" id="dailyLine">📅 今日のチャレンジ：-</span></div>
@@ -913,8 +926,8 @@ body{background:
 <div id="progWrap"><div id="progFill"></div></div>
 <div id="vsRow" class="hidden"><div class="scoreBox">あなた<b id="vsMeScore">0</b><span id="vsMeCombo" class="cb"></span><div class="mini"><i id="vsMeGauge"></i></div></div><div class="scoreBox">相手<b id="vsOppScore">-</b><span id="vsOppCombo" class="cb"></span><div class="mini"><i id="vsOppGauge"></i></div></div></div>
 </div>
-<div id="stageWrap"><canvas id="cv"></canvas><div id="mascotStage"></div><div id="resultPanel" class="hidden"></div><div id="pausePanel" class="hidden"><div class="ppTtl">⏸ ポーズ中</div><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn" id="resumeBtn">再開</button><button class="btn blue" id="restartBtn">🔁 リスタート</button><button class="btn sub" id="pauseQuitBtn">やめる</button></div><div id="tpRestartRow" class="hidden"><button class="btn" id="tpRestartTopBtn">⏮ 初めからやり直し</button><button class="btn" id="tpRestartStartBtn">⏪ テスト開始地点からやり直し</button></div></div><div id="autoBadge" class="hidden">🤖 オートプレイ中</div></div>
-<div id="ctrlRow"><button id="muteBtn" class="iconBtn" title="サウンド ON/OFF">🔊</button><button id="pauseBtn" class="iconBtn" title="ポーズ（対戦中は不可）">⏸</button><button id="quitBtn" class="btn sub hidden">やめる</button></div>
+<div id="stageWrap"><canvas id="cv3d"></canvas><canvas id="cv"></canvas><div id="mascotStage"></div><div id="resultPanel" class="hidden"></div><div id="pausePanel" class="hidden"><div class="ppTtl">⏸ ポーズ中</div><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn" id="resumeBtn">再開</button><button class="btn blue" id="restartBtn">🔁 リスタート</button><button class="btn sub" id="pauseQuitBtn">やめる</button></div><div id="tpRestartRow" class="hidden"><button class="btn" id="tpRestartTopBtn">⏮ 初めからやり直し</button><button class="btn" id="tpRestartStartBtn">⏪ テスト開始地点からやり直し</button></div></div><div id="autoBadge" class="hidden">🤖 オートプレイ中</div></div>
+<div id="ctrlRow"><button id="viewBtn" class="iconBtn viewToggleBtn" type="button" title="表示切替（3D／2D）" aria-label="表示切替（現在3D）">3D</button><button id="muteBtn" class="iconBtn" title="サウンド ON/OFF">🔊</button><button id="pauseBtn" class="iconBtn" title="ポーズ（対戦中は不可）">⏸</button><button id="quitBtn" class="btn sub hidden">やめる</button></div>
 <p class="help footHelp">WebAudio合成のオリジナル曲・フリーBGM・草沢聖愛の曲で遊べます。魂ゲージ70%以上でクリア！</p>
 </div>
 <div id="calibModal" class="modal hidden"><div class="modalCard">
@@ -5987,6 +6000,17 @@ function drawScene(t, dt) {
   var playState = playStateNow();
   applyPlayStateClass(playState);
   var stageTop = laneY + laneH / 2 + 8;
+  /* 3D表示: 舞台・レーン・ノーツ・判定枠・大太鼓は Three.js が描き、
+     2Dキャンバスは透明化して判定文字・コンボ・飛翔ノーツ（魂円へ）・
+     ヒット演出だけを重ねる。判定・時計・入力には一切触れない。
+     3Dが未読込／失敗時は従来の2D描画へそのまま落ちる */
+  var use3d = pwView3D();
+  if (use3d) {
+    ctx.clearRect(-6, -6, CW + 12, CH + 12);
+    try { pw3dRender(t, dt, lg, playState, theme); }
+    catch (e) { pw3dFail(e); use3d = false; }
+  }
+  if (!use3d) {
   var bgSp = getBgSprite(theme, playState, stageTop);
   if (bgSp) ctx.drawImage(bgSp, -6, -6, CW + 12, CH + 12);
   else {
@@ -6037,6 +6061,7 @@ function drawScene(t, dt) {
       drawNote(x, ny, nt, laneH);
     }
   }
+  } /* !use3d（2D描画）ここまで。以降は3D／2D共通のオーバーレイ演出 */
   /* ヒットリング。生存フィルタは filter() の新規配列割り当てをやめ、
      順序を保ったままその場で詰め直す（毎フレームの GC 圧を下げる） */
   var nowMs = performance.now();
@@ -6693,6 +6718,645 @@ function roundRect(x, y, w, h, r) {
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
 }
+/* ================================================================
+   3D表示（Three.js r128・lib/three_loader.js の PWLoadThree 経由）
+   ----------------------------------------------------------------
+   設計（譜面の読みやすさ絶対優先・判定/時計/入力は不変）:
+   - ワールド単位＝z=0 平面での画面px。カメラ距離 D に対し fov を
+     「z=0 で可視高＝CH」に合わせるため、判定枠・大太鼓・ノーツの
+     判定到達時の画面位置と実寸（ノーツ直径31px・判定枠外径37px）は
+     2D表示と一致する。
+   - ノーツ位置は毎フレーム曲時刻から再計算する（remain→u→経路）。
+     画面上の x は2Dと同じ線形速度のまま、奥行き z と高さだけを
+     u の冪で付けるので、判定付近の読み取り速度は変わらず、遠くの
+     ノーツだけが小さく奥から来る。ドリフトは構造的に起きない。
+   - 舞台は本物の立体物：奥へ伸びるレーン橋＋櫓＋提灯の列＋鳥居門＋
+     板張り床＋踊り子＋長胴太鼓（胴・革面・鋲・台座・撥）。ノーツは
+     マット質感の立体円盤（白縁・顔つき、文字なし）。
+   - 判定文字・コンボ・飛翔ノーツ（魂円へ）・ヒット演出は2D
+     オーバーレイのまま（魂ゲージはDOMのため終着点を一致させる）。
+   - 切替は描画経路だけを替える。状態・曲・判定は失われない。
+     pixelRatio上限1.75、シャドウマップ不使用。
+   ================================================================ */
+var pwView = '3d';
+try { var pwViewSaved = localStorage.getItem('pw_view_taiko'); if (pwViewSaved === '2d' || pwViewSaved === '3d') pwView = pwViewSaved; } catch (e) {}
+var pw3d = { ready: false, loading: false, failed: false, THREE: null, renderer: null, scene: null, camera: null,
+  layout: null, builtKey: '', notes: [], lanterns: [], dancers: [], waves: [], petals: null, petalVel: null,
+  drum: null, judge: null, mats: {}, lights: {}, themeKey: '' };
+var PW3D_D = 950; /* カメラ距離（ワールド単位＝px） */
+function pwView3D() { return pwView === '3d' && pw3d.ready; }
+function pw3dSyncBtn() {
+  document.querySelectorAll('.viewToggleBtn').forEach(function (b) {
+    b.textContent = pwView === '3d' ? '3D' : '2D';
+    b.classList.toggle('on', pwView === '3d');
+    b.setAttribute('aria-label', '表示切替（現在' + (pwView === '3d' ? '3D' : '2D') + '）');
+  });
+  var c = $('cv3d'); if (c) c.style.display = pwView === '3d' ? 'block' : 'none';
+}
+function setPwView(v, manual) {
+  pwView = (v === '2d') ? '2d' : '3d';
+  try { localStorage.setItem('pw_view_taiko', pwView); } catch (e) {}
+  if (pwView === '3d') { if (manual) pw3d.failed = false; pw3dEnsure(); }
+  pw3dSyncBtn();
+}
+function pw3dFail(err) {
+  var was = pwView;
+  pw3d.ready = false; pw3d.loading = false; pw3d.failed = true;
+  if (was === '3d') {
+    pwView = '2d';
+    try { localStorage.setItem('pw_view_taiko', '2d'); } catch (e) {}
+    pw3dSyncBtn();
+    try { toast('3D表示を読み込めなかったため2D表示にしました'); } catch (e) {}
+  }
+}
+function pw3dEnsure() {
+  if (pw3d.ready || pw3d.loading || pw3d.failed) return;
+  if (typeof PWLoadThree !== 'function') { pw3dFail(new Error('loader missing')); return; }
+  pw3d.loading = true;
+  PWLoadThree().then(function (THREE) {
+    pw3d.loading = false;
+    try { pw3dInit(THREE); pw3d.ready = true; }
+    catch (e) { pw3dFail(e); }
+  }, function (e) { pw3d.loading = false; pw3dFail(e); });
+}
+/* 画面座標(sx,sy)を深さzのワールド座標へ（z=0で画面pxと一致） */
+function pw3dX(sx, z) { return (sx - CW / 2) * (PW3D_D - z) / PW3D_D; }
+function pw3dY(sy, z) { return (CH / 2 - sy) * (PW3D_D - z) / PW3D_D; }
+/* ノーツ経路: u=remain/curApproach（1=出現、0=判定到達）。
+   画面xは2Dと同一の線形、zと上昇だけ冪で付ける */
+function pw3dPath(u, lg, out, zOff) {
+  var uu = Math.max(0, u);
+  var sx = lg.judgeX + u * (CW - lg.judgeX + 40);
+  var sy = lg.y - Math.pow(uu, 1.3) * lg.h * 0.55;
+  /* zOff: レーン帯の面より手前に出す分。x/y は最終zで逆算するので
+     画面上の位置は変わらず、帯に半分埋まる事故だけを防げる */
+  var z = -560 * Math.pow(uu, 1.5) + (zOff || 0);
+  out.set(pw3dX(sx, z), pw3dY(sy, z), z);
+  return out;
+}
+function pw3dInit(THREE) {
+  pw3d.THREE = THREE;
+  var canvas = $('cv3d');
+  var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.shadowMap.enabled = false;
+  pw3d.renderer = renderer;
+  pw3d.scene = new THREE.Scene();
+  pw3d.scene.background = new THREE.Color(0x20101c);
+  pw3d.scene.fog = new THREE.Fog(0x20101c, 750, 2000);
+  pw3d.camera = new THREE.PerspectiveCamera(40, 1, 10, 4000);
+  pw3d.camera.position.set(0, 0, PW3D_D);
+  canvas.addEventListener('webglcontextlost', function (ev) { ev.preventDefault(); pw3dFail(new Error('context lost')); });
+  var M = pw3d.mats;
+  function std(col, rough, extra) {
+    /* マット質感は Lambert で十分（Standard より断片コストが低く、
+       ソフトウェアGLや低速端末でも譜面のフレームレートを守れる） */
+    var m = new THREE.MeshLambertMaterial({ color: col });
+    if (extra) for (var k in extra) m[k] = extra[k];
+    return m;
+  }
+  /* レーン帯は暗い木の板目（ベタ塗りの壁に見せない。明度は2Dと同じ帯色） */
+  var tc = document.createElement('canvas'); tc.width = tc.height = 128;
+  var tx2 = tc.getContext('2d');
+  tx2.fillStyle = '#33161b'; tx2.fillRect(0, 0, 128, 128);
+  for (var ti = 0; ti < 4; ti++) {
+    tx2.fillStyle = ti % 2 ? '#381a20' : '#2e1418';
+    tx2.fillRect(0, ti * 32, 128, 32);
+    tx2.fillStyle = 'rgba(0,0,0,.5)'; tx2.fillRect(0, ti * 32, 128, 2);
+    tx2.fillStyle = 'rgba(255,205,160,.05)'; tx2.fillRect(0, ti * 32 + 8, 128, 1.5);
+  }
+  var trackTex = new THREE.CanvasTexture(tc);
+  trackTex.wrapS = trackTex.wrapT = THREE.RepeatWrapping;
+  M.track = new THREE.MeshLambertMaterial({ map: trackTex });
+  M.trackSide = std(0x1d0d10, 0.95);
+  M.rail = std(0x8a5a2e, 0.6, { emissive: new THREE.Color(0xff8a3c), emissiveIntensity: 0.25 });
+  M.bar = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16 });
+  M.wood = std(0x5a3820, 0.9);
+  M.woodDark = std(0x3c2415, 0.95);
+  M.vermillion = std(0x9c2b16, 0.55);
+  M.vermillionDark = std(0x6e1d0f, 0.7);
+  M.skin = std(0xe6d3ac, 0.92, { emissive: new THREE.Color(0xffd9a0), emissiveIntensity: 0 });
+  M.rim = std(0xd9c49a, 0.85, { emissive: new THREE.Color(0x4bccbe), emissiveIntensity: 0 });
+  M.stud = std(0x2e2e33, 0.5);
+  M.lanternA = std(0xffb45e, 0.8, { emissive: new THREE.Color(0xff8a2e), emissiveIntensity: 0.85 });
+  M.lanternB = std(0xff7a5c, 0.8, { emissive: new THREE.Color(0xe5381a), emissiveIntensity: 0.7 });
+  M.roof = std(0x2c3448, 0.9);
+  M.wall = std(0x241222, 1);
+  M.moon = std(0xcbb98f, 1, { emissive: new THREE.Color(0x8a7648), emissiveIntensity: 0.55 });
+  M.noteDon = std(0xe5381a, 0.92);
+  M.noteKatsu = std(0x4bccbe, 0.92);
+  M.noteSide = std(0x1a0d08, 0.95);
+  M.noteRim = std(0xffffff, 0.92);
+  M.face = std(0x1a0d08, 0.95);
+  M.judge = std(0xffffff, 0.7, { emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.18 });
+  M.judgeInner = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 });
+  M.flashDon = new THREE.MeshBasicMaterial({ color: 0xe5381a, transparent: true, opacity: 0, depthWrite: false });
+  M.flashKatsu = new THREE.MeshBasicMaterial({ color: 0x4bccbe, transparent: true, opacity: 0, depthWrite: false });
+  M.happiA = std(0x33507e, 0.9); M.happiB = std(0xb03a30, 0.9);
+  M.dancerSkin = std(0xd9b48c, 0.9); M.sash = std(0xd8cbb2, 0.9);
+  /* 板張り床テクスチャ（手続き生成。色と板目だけ） */
+  var fc = document.createElement('canvas'); fc.width = fc.height = 256;
+  var fx2 = fc.getContext('2d');
+  fx2.fillStyle = '#4a2c1a'; fx2.fillRect(0, 0, 256, 256);
+  for (var pi2 = 0; pi2 < 4; pi2++) {
+    fx2.fillStyle = pi2 % 2 ? '#52321e' : '#452a18';
+    fx2.fillRect(0, pi2 * 64, 256, 64);
+    fx2.fillStyle = 'rgba(20,10,4,.85)'; fx2.fillRect(0, pi2 * 64, 256, 3);
+    fx2.fillStyle = 'rgba(255,220,170,.06)';
+    for (var gi = 0; gi < 5; gi++) fx2.fillRect(0, pi2 * 64 + 10 + gi * 12, 256, 1.5);
+  }
+  var floorTex = new THREE.CanvasTexture(fc);
+  floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
+  floorTex.repeat.set(7, 7);
+  M.floor = new THREE.MeshLambertMaterial({ map: floorTex,
+    emissive: new THREE.Color(0xff7a3c), emissiveIntensity: 0.04 });
+  var L = pw3d.lights;
+  L.hemi = new THREE.HemisphereLight(0xffe6c4, 0x2a1220, 0.62);
+  L.dir = new THREE.DirectionalLight(0xfff1d6, 0.72);
+  L.dir.position.set(220, 420, 620);
+  L.warm = new THREE.PointLight(0xff9a4d, 0.85, 1600);
+  L.warm.position.set(0, 160, 220);
+  /* 奥の赤みは平行光で代用（点光源を増やすと断片コストが跳ねる） */
+  L.back = new THREE.DirectionalLight(0xe5381a, 0.35);
+  L.back.position.set(0, 120, -520);
+  pw3d.scene.add(L.hemi); pw3d.scene.add(L.dir); pw3d.scene.add(L.warm); pw3d.scene.add(L.back);
+  /* 判定枠（毎フレーム位置更新） */
+  var judge = new THREE.Group();
+  var ring = new THREE.Mesh(new THREE.TorusGeometry(18.5 - 1.3, 2.6, 12, 48), M.judge);
+  var inner = new THREE.Mesh(new THREE.TorusGeometry(18.5 * 0.72, 1.2, 8, 40), M.judgeInner);
+  var flash = new THREE.Mesh(new THREE.CircleGeometry(17, 36), M.flashDon);
+  flash.position.z = -2;
+  var kRing = new THREE.Mesh(new THREE.TorusGeometry(17.2, 2.3, 10, 44), M.flashKatsu);
+  kRing.position.z = 1;
+  judge.add(ring); judge.add(inner); judge.add(flash); judge.add(kRing);
+  pw3d.judge = { g: judge, ring: ring };
+  pw3d.scene.add(judge);
+  /* ノーツプール（マットな立体円盤。白縁＋顔、文字なし） */
+  var noteGeo = new THREE.CylinderGeometry(15.5, 15.5, 7, 36);
+  var rimGeo = new THREE.TorusGeometry(13.4, 2.5, 10, 40);
+  var eyeGeo = new THREE.SphereGeometry(1.7, 10, 8);
+  var mouthGeo = new THREE.TorusGeometry(4.2, 1.05, 8, 20, Math.PI);
+  for (var ni = 0; ni < 36; ni++) {
+    var g = new THREE.Group();
+    var disc = new THREE.Mesh(noteGeo, [M.noteSide, M.noteDon, M.noteSide]);
+    disc.rotation.x = Math.PI / 2;
+    var rim = new THREE.Mesh(rimGeo, M.noteRim);
+    rim.position.z = 3.4;
+    var e1 = new THREE.Mesh(eyeGeo, M.face); e1.position.set(-3.6, 1.8, 4.1); e1.scale.z = 0.45;
+    var e2 = new THREE.Mesh(eyeGeo, M.face); e2.position.set(3.6, 1.8, 4.1); e2.scale.z = 0.45;
+    var mo = new THREE.Mesh(mouthGeo, M.face);
+    mo.position.set(0, -0.6, 4.1); mo.rotation.z = Math.PI;
+    g.add(disc); g.add(rim); g.add(e1); g.add(e2); g.add(mo);
+    g.visible = false;
+    pw3d.scene.add(g);
+    pw3d.notes.push({ g: g, disc: disc });
+  }
+  /* 桜の花びら（奥行きのある粒子） */
+  var pn = 90, ppos = new Float32Array(pn * 3);
+  pw3d.petalVel = new Float32Array(pn);
+  for (var qi = 0; qi < pn; qi++) {
+    ppos[qi * 3] = (Math.random() - 0.5) * 1400;
+    ppos[qi * 3 + 1] = (Math.random() - 0.5) * 900;
+    ppos[qi * 3 + 2] = -40 - Math.random() * 560;
+    pw3d.petalVel[qi] = 14 + Math.random() * 26;
+  }
+  var pgeo = new THREE.BufferGeometry();
+  pgeo.setAttribute('position', new THREE.BufferAttribute(ppos, 3));
+  pw3d.petals = new THREE.Points(pgeo, new THREE.PointsMaterial({ color: 0xe8a8bc, size: 5.5,
+    transparent: true, opacity: 0.55, depthWrite: false }));
+  pw3d.scene.add(pw3d.petals);
+  pw3d.builtKey = '';
+}
+function pw3dDisposeGroup(g) {
+  if (!g) return;
+  g.traverse(function (o) { if (o.geometry) o.geometry.dispose(); });
+  if (g.parent) g.parent.remove(g);
+}
+/* 寸法依存の舞台一式（リサイズ／回転時のみ作り直す） */
+function pw3dBuildLayout() {
+  var THREE = pw3d.THREE, M = pw3d.mats;
+  pw3dDisposeGroup(pw3d.layout);
+  pw3d.lanterns = []; pw3d.dancers = []; pw3d.waves = [];
+  var root = new THREE.Group();
+  pw3d.layout = root;
+  var lg = laneGeom();
+  var floorY = pw3dY(CH * 0.92, 0);
+  function box(w, h, d, mat, x, y, z, rz, ry) {
+    var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    if (rz) m.rotation.z = rz;
+    if (ry) m.rotation.y = ry;
+    root.add(m);
+    return m;
+  }
+  /* 背景壁＋月＋星 */
+  var wall = new THREE.Mesh(new THREE.PlaneGeometry(CW * 3.6, CH * 2.8), M.wall);
+  wall.position.set(0, CH * 0.12, -900);
+  root.add(wall);
+  var moon = new THREE.Mesh(new THREE.SphereGeometry(36, 24, 18), M.moon);
+  moon.position.set(pw3dX(CW * 0.85, -720), pw3dY(46, -720), -720);
+  root.add(moon);
+  var sn = 170, spos = new Float32Array(sn * 3);
+  for (var si = 0; si < sn; si++) {
+    spos[si * 3] = (Math.random() - 0.5) * CW * 3.2;
+    spos[si * 3 + 1] = Math.random() * CH * 1.5 - CH * 0.2;
+    spos[si * 3 + 2] = -860;
+  }
+  var sgeo = new THREE.BufferGeometry();
+  sgeo.setAttribute('position', new THREE.BufferAttribute(spos, 3));
+  root.add(new THREE.Points(sgeo, new THREE.PointsMaterial({ color: 0xffe9c9, size: 3.2, transparent: true, opacity: 0.7 })));
+  /* 板張り床（手前から奥へ） */
+  var floor = new THREE.Mesh(new THREE.PlaneGeometry(CW * 3.4, 1250), M.floor);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(0, floorY, -430);
+  root.add(floor);
+  /* レーン橋：経路に沿う帯＋下側の側面＋上下レール＋小節線＋支柱 */
+  var tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
+  var samples = [];
+  for (var u = -0.08; u <= 1.081; u += 0.04) samples.push(pw3dPath(u, lg, new THREE.Vector3()));
+  function ribbon(dy0, dy1, mat) {
+    var pos = [], idx = [], uv = [];
+    samples.forEach(function (p, i) {
+      pos.push(p.x, p.y + dy0, p.z, p.x, p.y + dy1, p.z);
+      uv.push(i * 0.4, 1, i * 0.4, 0);
+      if (i > 0) { var a = (i - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    });
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    var mesh = new THREE.Mesh(geo, mat);
+    mesh.material.side = THREE.DoubleSide;
+    root.add(mesh);
+    return mesh;
+  }
+  var halfH = lg.h * 0.42;
+  ribbon(halfH, -halfH, M.track);
+  ribbon(-halfH, -halfH - 20, M.trackSide);
+  [halfH, -halfH].forEach(function (dy) {
+    var pts = samples.map(function (p) { return new THREE.Vector3(p.x, p.y + dy, p.z + 3); });
+    var tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, 3.1, 8), M.rail);
+    root.add(tube);
+  });
+  for (var bu = 0.12; bu < 1.02; bu += 0.12) {
+    pw3dPath(bu, lg, tmp); pw3dPath(bu + 0.02, lg, tmp2);
+    var bar = new THREE.Mesh(new THREE.BoxGeometry(2.2, lg.h * 0.92, 2), M.bar);
+    bar.position.set(tmp.x, tmp.y, tmp.z + 2.5);
+    bar.rotation.y = -Math.atan2(tmp2.z - tmp.z, tmp2.x - tmp.x);
+    root.add(bar);
+  }
+  [0.22, 0.52, 0.82].forEach(function (pu) {
+    pw3dPath(pu, lg, tmp);
+    var topY = tmp.y - halfH - 16;
+    var post = new THREE.Mesh(new THREE.CylinderGeometry(5, 6.5, Math.max(30, topY - floorY), 10), M.woodDark);
+    post.position.set(tmp.x, (topY + floorY) / 2, tmp.z - 6);
+    root.add(post);
+  });
+  /* 奥の祭り門（ノーツはここから出てくる） */
+  pw3dPath(0.94, lg, tmp, 14);
+  var gate = new THREE.Group();
+  gate.position.copy(tmp);
+  gate.rotation.y = -0.42;
+  var gw = lg.h * 1.95, gh = lg.h * 2.5;
+  [-1, 1].forEach(function (s) {
+    var pil = new THREE.Mesh(new THREE.CylinderGeometry(7, 8.5, gh, 12), M.vermillion);
+    pil.position.set(s * gw / 2, 0, 0);
+    gate.add(pil);
+    var cap = new THREE.Mesh(new THREE.SphereGeometry(9, 12, 10), M.rail);
+    cap.position.set(s * gw / 2, gh / 2 + 4, 0);
+    gate.add(cap);
+  });
+  var beam1 = new THREE.Mesh(new THREE.BoxGeometry(gw * 1.3, 13, 12), M.vermillionDark);
+  beam1.position.y = gh / 2;
+  gate.add(beam1);
+  var beam2 = new THREE.Mesh(new THREE.BoxGeometry(gw * 1.08, 9, 10), M.vermillion);
+  beam2.position.y = gh / 2 - 26;
+  gate.add(beam2);
+  root.add(gate);
+  /* 櫓（左右） */
+  function tower(sx, z, s) {
+    var g = new THREE.Group();
+    var cx = pw3dX(sx, z);
+    g.position.set(cx, floorY, z);
+    g.scale.setScalar(s);
+    [-1, 1].forEach(function (a) {
+      [-1, 1].forEach(function (b) {
+        var leg = new THREE.Mesh(new THREE.BoxGeometry(9, 190, 9), M.woodDark);
+        leg.position.set(a * 34, 95, b * 26);
+        leg.rotation.z = -a * 0.10;
+        g.add(leg);
+      });
+    });
+    var deck = new THREE.Mesh(new THREE.BoxGeometry(104, 12, 78), M.wood);
+    deck.position.y = 192; g.add(deck);
+    var rail2 = new THREE.Mesh(new THREE.BoxGeometry(104, 26, 5), M.vermillionDark);
+    rail2.position.set(0, 210, 36); g.add(rail2);
+    [-1, 1].forEach(function (a) {
+      var post2 = new THREE.Mesh(new THREE.BoxGeometry(8, 62, 8), M.woodDark);
+      post2.position.set(a * 42, 228, 0); g.add(post2);
+    });
+    var roof = new THREE.Mesh(new THREE.ConeGeometry(88, 46, 4), M.roof);
+    roof.position.y = 282; roof.rotation.y = Math.PI / 4; roof.scale.z = 0.72;
+    g.add(roof);
+    [-1, 1].forEach(function (a) {
+      var lan = new THREE.Mesh(new THREE.SphereGeometry(13, 14, 12), a < 0 ? M.lanternA : M.lanternB);
+      lan.scale.y = 1.22;
+      lan.position.set(a * 46, 168, 30);
+      g.add(lan);
+      pw3d.lanterns.push({ m: lan, x: lan.position.x, y: lan.position.y, ph: Math.random() * 6.28, local: true });
+    });
+    root.add(g);
+    return g;
+  }
+  var towerS = clamp(CH / 560, 0.7, 1.25);
+  tower(CW * 0.045, -250, towerS);
+  tower(CW * 0.985, -290, towerS * 0.92);
+  /* 提灯の列（手前上部から奥の門へ、たわんだ紐） */
+  function lanternString(sx0, sy0, z0, sx1, sy1, z1, n) {
+    var a = new THREE.Vector3(pw3dX(sx0, z0), pw3dY(sy0, z0), z0);
+    var b = new THREE.Vector3(pw3dX(sx1, z1), pw3dY(sy1, z1), z1);
+    var mid = a.clone().add(b).multiplyScalar(0.5); mid.y -= 46;
+    var curve = new THREE.QuadraticBezierCurve3(a, mid, b);
+    var rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 32, 1.1, 5), M.woodDark);
+    root.add(rope);
+    for (var i = 1; i < n; i++) {
+      var p = curve.getPoint(i / n);
+      var r = 12.5;
+      var lan = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), i % 2 ? M.lanternA : M.lanternB);
+      lan.scale.y = 1.24;
+      lan.position.set(p.x, p.y - r * 1.24 - 3, p.z);
+      root.add(lan);
+      var capT = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 6.5, 5, 10), M.woodDark);
+      capT.position.set(p.x, p.y - 3, p.z);
+      root.add(capT);
+      pw3d.lanterns.push({ m: lan, x: lan.position.x, y: lan.position.y, ph: i * 1.37, local: false });
+    }
+  }
+  lanternString(CW * 0.03, 6, -50, CW * 0.46, lg.y - lg.h * 1.15, -600, 9);
+  lanternString(CW * 0.99, 6, -50, CW * 0.60, lg.y - lg.h * 1.25, -620, 9);
+  /* 踊り子（立体のちび人形。拍で跳ねる） */
+  var dancerFrac = [0.065, 0.935, 0.14, 0.86, 0.215, 0.785];
+  dancerFrac.forEach(function (fr, i) {
+    var z = -130 - (i % 3) * 55;
+    var g = new THREE.Group();
+    var happi = i % 2 ? M.happiB : M.happiA;
+    var body = new THREE.Mesh(new THREE.CylinderGeometry(13, 17, 38, 12), happi);
+    body.position.y = 34; g.add(body);
+    var sash = new THREE.Mesh(new THREE.CylinderGeometry(15.5, 16.5, 7, 12), M.sash);
+    sash.position.y = 30; g.add(sash);
+    var head = new THREE.Mesh(new THREE.SphereGeometry(12.5, 16, 12), M.dancerSkin);
+    head.position.y = 66; g.add(head);
+    var band = new THREE.Mesh(new THREE.TorusGeometry(12.3, 3.2, 8, 20), i % 2 ? M.sash : M.happiB);
+    band.position.y = 71; band.rotation.x = Math.PI / 2 - 0.18; g.add(band);
+    [-1, 1].forEach(function (s) {
+      var arm = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.2, 34, 8), happi);
+      arm.position.set(s * 19, 58, 0);
+      arm.rotation.z = s * 2.55;
+      g.add(arm);
+      var leg = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 4.6, 20, 8), M.woodDark);
+      leg.position.set(s * 7, 8, 0);
+      leg.rotation.z = s * 0.22;
+      g.add(leg);
+    });
+    var ds = clamp(CH / 640, 0.6, 1.1);
+    g.scale.setScalar(ds);
+    g.position.set(pw3dX(CW * fr, z), floorY, z);
+    root.add(g);
+    pw3d.dancers.push({ g: g, y: floorY, ph: i * 0.9 });
+  });
+  /* 大太鼓（長胴太鼓：胴・革面・鋲・台座・撥。面に文字なし） */
+  var bd = bigDrumGeom();
+  var dz = -46, dk = (PW3D_D - dz) / PW3D_D, R = bd.R * dk;
+  var drum = new THREE.Group();
+  drum.position.set(pw3dX(bd.x, dz), pw3dY(bd.y, dz), dz);
+  var depth = R * 0.62;
+  var body2 = new THREE.Mesh(new THREE.CylinderGeometry(R, R, depth, 48),
+    [M.vermillion, M.vermillionDark, M.vermillionDark]);
+  body2.rotation.x = Math.PI / 2;
+  drum.add(body2);
+  [-0.32, 0.05, 0.38].forEach(function (fz) {
+    var hoop = new THREE.Mesh(new THREE.TorusGeometry(R * 1.004, R * 0.018, 8, 56), M.woodDark);
+    hoop.position.z = depth * fz;
+    drum.add(hoop);
+  });
+  var skin = new THREE.Mesh(new THREE.SphereGeometry(R * 0.885, 40, 24), M.skin);
+  skin.scale.z = 0.16;
+  skin.position.z = depth / 2 - R * 0.02;
+  drum.add(skin);
+  var rim2 = new THREE.Mesh(new THREE.TorusGeometry(R * 0.93, R * 0.045, 12, 56), M.rim);
+  rim2.position.z = depth / 2;
+  drum.add(rim2);
+  var studGeo = new THREE.SphereGeometry(Math.max(2.4, R * 0.034), 10, 8);
+  var studs = new THREE.InstancedMesh(studGeo, M.stud, 28);
+  var mtx = new THREE.Matrix4();
+  for (var sti = 0; sti < 28; sti++) {
+    var sa = sti / 28 * Math.PI * 2 + 0.11;
+    mtx.makeTranslation(Math.cos(sa) * R * 0.905, Math.sin(sa) * R * 0.905, depth / 2 + R * 0.03);
+    studs.setMatrixAt(sti, mtx);
+  }
+  drum.add(studs);
+  /* 台座（脚＋横木＋足） */
+  var standK = (CH >= CW) ? 1 : 0.45;
+  [-1, 1].forEach(function (s) {
+    var leg = new THREE.Mesh(new THREE.BoxGeometry(R * 0.13, R * 1.05 * standK + R * 0.3, R * 0.13), M.woodDark);
+    leg.position.set(s * R * 0.60, -R * (0.78 + 0.18 * standK), -depth * 0.18);
+    leg.rotation.z = s * 0.42;
+    drum.add(leg);
+    var foot = new THREE.Mesh(new THREE.BoxGeometry(R * 0.42, R * 0.09, R * 0.2), M.woodDark);
+    foot.position.set(s * R * 0.84, -R * (1 + 0.40 * standK), -depth * 0.18);
+    drum.add(foot);
+  });
+  var cross = new THREE.Mesh(new THREE.BoxGeometry(R * 1.5, R * 0.09, R * 0.11), M.wood);
+  cross.position.set(0, -R * (1 + 0.13 * standK), -depth * 0.18);
+  drum.add(cross);
+  /* 撥（左右。叩くと振り下ろす） */
+  var bachi = [];
+  [-1, 1].forEach(function (s) {
+    var pivot = new THREE.Group();
+    pivot.position.set(s * R * 1.10, -R * 0.42, depth * 0.55);
+    var stick = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.022, R * 0.028, R * 0.88, 10), M.sash);
+    stick.position.y = R * 0.44;
+    pivot.add(stick);
+    var tip = new THREE.Mesh(new THREE.SphereGeometry(R * 0.040, 12, 10), M.sash);
+    tip.position.y = R * 0.88;
+    pivot.add(tip);
+    pivot.rotation.z = -s * 0.38;
+    drum.add(pivot);
+    bachi.push({ pivot: pivot, s: s, base: -s * 0.38 });
+  });
+  /* 叩き波紋（面から広がる輪） */
+  for (var wi = 0; wi < 4; wi++) {
+    var wmat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false });
+    var wave = new THREE.Mesh(new THREE.TorusGeometry(1, 0.035, 8, 48), wmat);
+    wave.position.z = depth / 2 + R * 0.10;
+    wave.visible = false;
+    drum.add(wave);
+    pw3d.waves.push({ m: wave, mat: wmat, R: R });
+  }
+  root.add(drum);
+  pw3d.drum = { g: drum, skin: skin, skinZ: skin.position.z, bachi: bachi, R: R };
+  pw3d.scene.add(root);
+  pw3d.builtKey = Math.round(CW) + 'x' + Math.round(CH);
+}
+var pw3dTmpV = null;
+var pw3dPr = 1.75, pw3dFrameEma = 16, pw3dSlowFrames = 0;
+function pw3dRender(t, dt, lg, playState, theme) {
+  var THREE = pw3d.THREE;
+  if (!pw3dTmpV) pw3dTmpV = new THREE.Vector3();
+  /* 選曲画面ではステージ自体が隠れているので描かない（負荷ゼロ） */
+  if (!wrapEl.classList.contains('ingame')) return;
+  var renderT0 = performance.now();
+  var key = Math.round(CW) + 'x' + Math.round(CH);
+  if (key !== pw3d.builtKey) {
+    pw3d.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pw3dPr));
+    pw3d.renderer.setSize(CW, CH, false);
+    pw3d.camera.aspect = CW / CH;
+    pw3d.camera.fov = 2 * Math.atan((CH / 2) / PW3D_D) * 180 / Math.PI;
+    pw3d.camera.updateProjectionMatrix();
+    pw3dBuildLayout();
+  }
+  var fever = playState === 'fever';
+  var themeKey = theme + ':' + playState;
+  if (themeKey !== pw3d.themeKey) {
+    pw3d.themeKey = themeKey;
+    var bg = fever ? 0x2e0f14 : (theme === 'chip' ? 0x11163a : (theme === 'rock' ? 0x1d1016 :
+      (theme === 'idol' ? 0x2a1028 : (theme === 'jazz' ? 0x0d1526 : 0x20101c))));
+    pw3d.scene.background.setHex(bg);
+    pw3d.scene.fog.color.setHex(bg);
+    pw3d.mats.wall.color.setHex(fever ? 0x3d1a24 : 0x241222);
+    pw3d.mats.track.color.setHex(fever ? 0xff8a66 : 0xffffff);
+    pw3d.mats.judge.color.setHex(fever ? 0xffc93c : 0xffffff);
+    pw3d.mats.judge.emissive.setHex(fever ? 0xffc93c : 0xffffff);
+    pw3d.lights.back.color.setHex(fever ? 0xff5a2e : 0xe5381a);
+    pw3d.lights.back.intensity = fever ? 0.8 : 0.35;
+  }
+  /* 拍パルス（フロア・レール・提灯が拍で呼吸する） */
+  var beatPh = 0;
+  if (playing && curData && songTime >= 0) {
+    var stepF = (curSong && curSong.real) ? gridStepAt(curSong, songTime) : (songTime / curData.stepDur);
+    if (stepF < 0) stepF = 0;
+    beatPh = (stepF / 4) % 1;
+  } else beatPh = (t * 1.6) % 1;
+  var pulse = Math.pow(1 - beatPh, 2.2);
+  pw3d.mats.rail.emissiveIntensity = 0.22 + pulse * (fever ? 1.15 : 0.65);
+  pw3d.mats.floor.emissiveIntensity = 0.03 + pulse * (fever ? 0.20 : 0.10);
+  pw3d.mats.lanternA.emissiveIntensity = 0.75 + pulse * 0.55;
+  pw3d.mats.lanternB.emissiveIntensity = 0.62 + pulse * 0.5;
+  pw3d.lights.warm.intensity = 0.8 + pulse * 0.35;
+  /* 提灯の揺れ・踊り子の跳ね（状態で人数が変わる） */
+  for (var li = 0; li < pw3d.lanterns.length; li++) {
+    var lan = pw3d.lanterns[li];
+    lan.m.position.x = lan.x + Math.sin(t * 0.9 + lan.ph) * 2.2;
+    lan.m.position.y = lan.y + Math.sin(t * 1.3 + lan.ph * 1.7) * 1.6;
+  }
+  var dancerN = fever ? 6 : (playState === 'good' ? 4 : 2);
+  for (var di = 0; di < pw3d.dancers.length; di++) {
+    var dn = pw3d.dancers[di];
+    dn.g.visible = di < dancerN;
+    if (!dn.g.visible) continue;
+    var bob = Math.abs(Math.sin((beatPh + dn.ph * 0.13) * Math.PI));
+    dn.g.position.y = dn.y + bob * 9;
+    dn.g.rotation.y = Math.sin(t * 1.4 + dn.ph) * 0.28;
+  }
+  /* 花びら落下 */
+  if (pw3d.petals) {
+    var pp = pw3d.petals.geometry.attributes.position;
+    for (var qi = 0; qi < pp.count; qi++) {
+      var py = pp.getY(qi) - pw3d.petalVel[qi] * dt;
+      if (py < -CH * 0.62) py = CH * 0.62;
+      pp.setY(qi, py);
+      pp.setX(qi, pp.getX(qi) + Math.sin(t * 1.2 + qi) * dt * 9);
+    }
+    pp.needsUpdate = true;
+  }
+  /* 大太鼓の反応（2Dと同じパルス量。沈み・色替え・撥の振り下ろし・波紋） */
+  var pd = drumPulse.don, pk = drumPulse.katsu;
+  if (pw3d.drum) {
+    var dr = pw3d.drum;
+    dr.g.scale.set(1 + pd * 0.028 - pk * 0.008, 1 - pd * 0.034, 1);
+    dr.skin.position.z = dr.skinZ - pd * 3.2;
+    pw3d.mats.skin.emissiveIntensity = pd * 0.38;
+    pw3d.mats.rim.emissiveIntensity = pk * 0.85;
+    dr.bachi.forEach(function (b) {
+      b.pivot.rotation.z = b.base + b.s * (pd * 0.55 + pk * 0.34);
+    });
+    var wNow = performance.now();
+    for (var wi = 0; wi < pw3d.waves.length; wi++) {
+      var wv = pw3d.waves[wi];
+      var src = drumWaves[drumWaves.length - 1 - wi];
+      if (!src || wNow - src.t0 >= 520) { wv.m.visible = false; continue; }
+      var wk = (wNow - src.t0) / 520;
+      wv.m.visible = true;
+      var wr = wv.R * (0.30 + 0.72 * wk);
+      wv.m.scale.set(wr, wr, 1);
+      wv.mat.color.set(src.col === '229,56,26' ? 0xe5381a : 0x4bccbe);
+      wv.mat.opacity = (1 - wk) * 0.55;
+    }
+  }
+  /* 判定枠（位置・実寸は2Dと一致。入力反応も同じ量） */
+  var jg = pw3d.judge.g;
+  jg.position.set(pw3dX(lg.judgeX, 6), pw3dY(lg.y, 6), 6);
+  var js = 1 + pd * 0.04 + pk * 0.03;
+  jg.scale.set(js, js, 1);
+  pw3d.mats.flashDon.opacity = pd * 0.5;
+  pw3d.mats.flashKatsu.opacity = pk * 0.9;
+  /* ノーツ：毎フレーム曲時刻から位置を再計算（ドリフト防止）。
+     判定到達で画面位置・実寸が2Dと一致し、遠くでは奥から来る */
+  var used = 0;
+  if (playing || chart.length) {
+    for (var i = 0; i < chart.length && used < pw3d.notes.length; i++) {
+      var nt = chart[i];
+      if (nt.judged) continue;
+      var remain = nt.t - songTime;
+      if (remain < -0.25) continue;
+      if (remain > curApproach) break;
+      var u = remain / curApproach;
+      var slot = pw3d.notes[used++];
+      pw3dPath(u, lg, pw3dTmpV, 18);
+      slot.g.position.copy(pw3dTmpV);
+      slot.g.position.y += Math.sin(t * 6 + i * 1.7) * 1.1 * Math.min(1, Math.max(0, u));
+      var ns = 1 + 0.22 * Math.max(0, u);
+      if (u < 0) ns = Math.max(0.55, 1 + u * 1.6);
+      slot.g.scale.set(ns, ns, ns);
+      slot.g.rotation.set(0.10 * Math.max(0, u), -0.38 * Math.max(0, u), 0);
+      if (slot.type !== nt.type) {
+        slot.type = nt.type;
+        if (!pw3d.noteMats) pw3d.noteMats = {
+          don: [pw3d.mats.noteSide, pw3d.mats.noteDon, pw3d.mats.noteSide],
+          katsu: [pw3d.mats.noteSide, pw3d.mats.noteKatsu, pw3d.mats.noteSide]
+        };
+        slot.disc.material = pw3d.noteMats[nt.type];
+      }
+      slot.g.visible = true;
+    }
+  }
+  for (var vi = used; vi < pw3d.notes.length; vi++) pw3d.notes[vi].g.visible = false;
+  /* カメラは僅かに呼吸するだけ（判定の読み取りを邪魔しない） */
+  pw3d.camera.position.set(Math.sin(t * 0.4) * 3.5, Math.cos(t * 0.33) * 2.5 + pulse * 1.6, PW3D_D);
+  pw3d.camera.lookAt(0, 0, -160);
+  pw3d.renderer.render(pw3d.scene, pw3d.camera);
+  /* 動的解像度：上限1.75から始め、描画が重い環境では段階的に下げて
+     譜面のフレームレート（＝読みやすさ）を守る。実機GPUでは下がらない */
+  var frameMs = performance.now() - renderT0;
+  pw3dFrameEma = pw3dFrameEma * 0.85 + frameMs * 0.15;
+  if (pw3dFrameEma > 26 && pw3dPr > 1.0) {
+    if (++pw3dSlowFrames >= (frameMs > 120 ? 1 : 12)) {
+      pw3dSlowFrames = 0;
+      pw3dPr = Math.max(1.0, pw3dPr - 0.25);
+      pw3d.builtKey = ''; /* 次フレームで setPixelRatio＋setSize をやり直す */
+    }
+  } else pw3dSlowFrames = 0;
+}
+(function pw3dSetupToggle() {
+  document.querySelectorAll('.viewToggleBtn').forEach(function (b) {
+    b.addEventListener('click', function () { setPwView(pwView === '3d' ? '2d' : '3d', true); });
+  });
+  pw3dSyncBtn();
+  if (pwView === '3d') pw3dEnsure();
+  window.__pwTaiko3d = pw3d;
+})();
+
 fitCanvas();
 renderSongList();
 requestAnimationFrame(draw);
