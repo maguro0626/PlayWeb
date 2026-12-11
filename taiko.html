@@ -546,7 +546,7 @@ html,body{overscroll-behavior:none;}
     flex-direction:row;
     align-items:center;
     gap:12px;
-    padding:2px 240px 2px 4px; /* 右端は浮動の操作ボタン列（表示切替込み）の分を空ける */
+    padding:2px 268px 2px 4px; /* 右端は浮動の操作ボタン列（表示切替込み）の分を空ける */
     min-height:0;
   }
   .wrap.playing .hudRow{flex:0 0 auto;height:auto;gap:8px;flex-wrap:nowrap}
@@ -562,7 +562,7 @@ html,body{overscroll-behavior:none;}
   .wrap.playing .scoreBox .mini{width:50px;margin-top:0}
   .wrap.playing #stageWrap{flex:1 1 auto;min-height:0;width:100%}
   .wrap.playing #ctrlRow{position:absolute;top:2px;right:8px;z-index:45;gap:6px}
-  .wrap.playing #ctrlRow .iconBtn{min-width:40px;min-height:36px}
+  .wrap.playing #ctrlRow .iconBtn{min-width:44px;min-height:44px}
 }
 </style>
 <style>
@@ -575,7 +575,7 @@ html,body{overscroll-behavior:none;}
 .wrap.playing #hud{gap:3px}
 @media (orientation: portrait){
   .wrap.playing #ctrlRow{justify-content:flex-end;padding-right:2px}
-  .wrap.playing #ctrlRow .iconBtn{min-height:36px}
+  .wrap.playing #ctrlRow .iconBtn{min-width:44px;min-height:44px}
   /* v154: 縦画面の演奏中HUDの1行バー化（v151 で導入）を維持して
      ステージの高さを稼ぐ。曲名は縦の演奏中だけ落とす（選曲画面で
      分かるため）。横画面は横画面ブロック側の指定がそのまま効く */
@@ -6722,17 +6722,20 @@ function roundRect(x, y, w, h, r) {
    3D表示（Three.js r128・lib/three_loader.js の PWLoadThree 経由）
    ----------------------------------------------------------------
    設計（譜面の読みやすさ絶対優先・判定/時計/入力は不変）:
-   - ワールド単位＝z=0 平面での画面px。カメラ距離 D に対し fov を
-     「z=0 で可視高＝CH」に合わせるため、判定枠・大太鼓・ノーツの
-     判定到達時の画面位置と実寸（ノーツ直径31px・判定枠外径37px）は
-     2D表示と一致する。
-   - ノーツ位置は毎フレーム曲時刻から再計算する（remain→u→経路）。
-     画面上の x は2Dと同じ線形速度のまま、奥行き z と高さだけを
-     u の冪で付けるので、判定付近の読み取り速度は変わらず、遠くの
-     ノーツだけが小さく奥から来る。ドリフトは構造的に起きない。
-   - 舞台は本物の立体物：奥へ伸びるレーン橋＋櫓＋提灯の列＋鳥居門＋
-     板張り床＋踊り子＋長胴太鼓（胴・革面・鋲・台座・撥）。ノーツは
-     マット質感の立体円盤（白縁・顔つき、文字なし）。
+   - 配置は2Dと完全同一（2026-12-12 本人指摘「変に奥行き要らない」）:
+     レーン帯・判定枠・ノーツは全て z=0 平面（帯だけ背面 z=-8 で
+     画面矩形は逆算補正）上に置き、ノーツは出現から判定到達まで
+     2Dと同じ x（線形速度）・同じ y（laneY）・同じ実寸（直径31px）・
+     無回転で流れる。奥行きによる縮小・上昇・歪みは一切なし。
+     カメラは正面固定（揺れ・呼吸・lookAt の傾きなし）、フォグなし。
+   - 3Dはアセットと演出だけをリッチにする：櫓＋提灯の列＋鳥居門＋
+     板張り床＋踊り子＋長胴太鼓（胴・革面・鋲・台座・撥）は立体物の
+     まま背景・舞台側に置く。ノーツはマット質感の重ね円盤
+     （黒輪郭→白縁→色面の比率は2D paintNote と同一、顔つき、文字なし）。
+   - ヒット演出は固定プール方式（git事例の技法のみ参照、コード流用なし）:
+     判定枠の衝撃波リング2重＋InstancedMesh の火花バースト
+     （1ドローコール）＋受付枠の発光＋大太鼓の波紋。拍同期のパルスは
+     提灯・レール・床だけに掛け、譜面側は一切動かさない。
    - 判定文字・コンボ・飛翔ノーツ（魂円へ）・ヒット演出は2D
      オーバーレイのまま（魂ゲージはDOMのため終着点を一致させる）。
    - 切替は描画経路だけを替える。状態・曲・判定は失われない。
@@ -6742,7 +6745,8 @@ var pwView = '3d';
 try { var pwViewSaved = localStorage.getItem('pw_view_taiko'); if (pwViewSaved === '2d' || pwViewSaved === '3d') pwView = pwViewSaved; } catch (e) {}
 var pw3d = { ready: false, loading: false, failed: false, THREE: null, renderer: null, scene: null, camera: null,
   layout: null, builtKey: '', notes: [], lanterns: [], dancers: [], waves: [], petals: null, petalVel: null,
-  drum: null, judge: null, mats: {}, lights: {}, themeKey: '' };
+  drum: null, judge: null, mats: {}, lights: {}, themeKey: '',
+  sparks: null, sparkState: [], sparkCursor: 0, rings: [], ringCursor: 0, lastHitT0: 0 };
 var PW3D_D = 950; /* カメラ距離（ワールド単位＝px） */
 function pwView3D() { return pwView === '3d' && pw3d.ready; }
 function pw3dSyncBtn() {
@@ -6783,15 +6787,14 @@ function pw3dEnsure() {
 function pw3dX(sx, z) { return (sx - CW / 2) * (PW3D_D - z) / PW3D_D; }
 function pw3dY(sy, z) { return (CH / 2 - sy) * (PW3D_D - z) / PW3D_D; }
 /* ノーツ経路: u=remain/curApproach（1=出現、0=判定到達）。
-   画面xは2Dと同一の線形、zと上昇だけ冪で付ける */
+   2D描画（drawScene）と完全同一の平面配置: x は同じ線形速度、
+   y は laneY 固定、z は定数（既定0）。奥行き・上昇・縮小なし。
+   zOff はレーン帯など背面レイヤー用で、x/y を最終zで逆算するため
+   画面上の位置・実寸は zOff によらず2Dと一致する */
 function pw3dPath(u, lg, out, zOff) {
-  var uu = Math.max(0, u);
   var sx = lg.judgeX + u * (CW - lg.judgeX + 40);
-  var sy = lg.y - Math.pow(uu, 1.3) * lg.h * 0.55;
-  /* zOff: レーン帯の面より手前に出す分。x/y は最終zで逆算するので
-     画面上の位置は変わらず、帯に半分埋まる事故だけを防げる */
-  var z = -560 * Math.pow(uu, 1.5) + (zOff || 0);
-  out.set(pw3dX(sx, z), pw3dY(sy, z), z);
+  var z = zOff || 0;
+  out.set(pw3dX(sx, z), pw3dY(lg.y, z), z);
   return out;
 }
 function pw3dInit(THREE) {
@@ -6803,7 +6806,7 @@ function pw3dInit(THREE) {
   pw3d.renderer = renderer;
   pw3d.scene = new THREE.Scene();
   pw3d.scene.background = new THREE.Color(0x20101c);
-  pw3d.scene.fog = new THREE.Fog(0x20101c, 750, 2000);
+  /* フォグは譜面・ノーツの色を濁らせるため使わない（見やすさ優先） */
   pw3d.camera = new THREE.PerspectiveCamera(40, 1, 10, 4000);
   pw3d.camera.position.set(0, 0, PW3D_D);
   canvas.addEventListener('webglcontextlost', function (ev) { ev.preventDefault(); pw3dFail(new Error('context lost')); });
@@ -6827,7 +6830,9 @@ function pw3dInit(THREE) {
   }
   var trackTex = new THREE.CanvasTexture(tc);
   trackTex.wrapS = trackTex.wrapT = THREE.RepeatWrapping;
-  M.track = new THREE.MeshLambertMaterial({ map: trackTex });
+  /* 帯面は2Dと同じ暗色マット（照明で明るくならない Basic）。
+     木目はうっすら残るだけにしてノーツとの明度差を2Dと揃える */
+  M.track = new THREE.MeshBasicMaterial({ map: trackTex });
   M.trackSide = std(0x1d0d10, 0.95);
   M.rail = std(0x8a5a2e, 0.6, { emissive: new THREE.Color(0xff8a3c), emissiveIntensity: 0.25 });
   M.bar = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16 });
@@ -6843,11 +6848,13 @@ function pw3dInit(THREE) {
   M.roof = std(0x2c3448, 0.9);
   M.wall = std(0x241222, 1);
   M.moon = std(0xcbb98f, 1, { emissive: new THREE.Color(0x8a7648), emissiveIntensity: 0.55 });
-  M.noteDon = std(0xe5381a, 0.92);
-  M.noteKatsu = std(0x4bccbe, 0.92);
-  M.noteSide = std(0x1a0d08, 0.95);
-  M.noteRim = std(0xffffff, 0.92);
-  M.face = std(0x1a0d08, 0.95);
+  /* ノーツは2Dと同じ完全マット（照明で色が変わらない Basic）。
+     色・比率は paintNote と同一にして読み取りを2Dと揃える */
+  M.noteDon = new THREE.MeshBasicMaterial({ color: 0xe5381a });
+  M.noteKatsu = new THREE.MeshBasicMaterial({ color: 0x4bccbe });
+  M.noteSide = new THREE.MeshBasicMaterial({ color: 0x1a0d08 });
+  M.noteRim = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  M.face = new THREE.MeshBasicMaterial({ color: 0x1a0d08 });
   M.judge = std(0xffffff, 0.7, { emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.18 });
   M.judgeInner = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 });
   M.flashDon = new THREE.MeshBasicMaterial({ color: 0xe5381a, transparent: true, opacity: 0, depthWrite: false });
@@ -6880,37 +6887,70 @@ function pw3dInit(THREE) {
   L.back = new THREE.DirectionalLight(0xe5381a, 0.35);
   L.back.position.set(0, 120, -520);
   pw3d.scene.add(L.hemi); pw3d.scene.add(L.dir); pw3d.scene.add(L.warm); pw3d.scene.add(L.back);
-  /* 判定枠（毎フレーム位置更新） */
+  /* 判定枠（毎フレーム位置更新）。外径37px・線幅は2D frameSprite と同一:
+     外円 R18.5/lw2.4、内円 R13.3/lw1.3、中心点 r2 */
   var judge = new THREE.Group();
-  var ring = new THREE.Mesh(new THREE.TorusGeometry(18.5 - 1.3, 2.6, 12, 48), M.judge);
-  var inner = new THREE.Mesh(new THREE.TorusGeometry(18.5 * 0.72, 1.2, 8, 40), M.judgeInner);
+  var ring = new THREE.Mesh(new THREE.TorusGeometry(18.5 - 1.2, 1.2, 10, 48), M.judge);
+  var inner = new THREE.Mesh(new THREE.TorusGeometry(18.5 * 0.72, 0.65, 8, 40), M.judgeInner);
+  var dot = new THREE.Mesh(new THREE.CircleGeometry(2, 16), M.judgeInner);
   var flash = new THREE.Mesh(new THREE.CircleGeometry(17, 36), M.flashDon);
   flash.position.z = -2;
-  var kRing = new THREE.Mesh(new THREE.TorusGeometry(17.2, 2.3, 10, 44), M.flashKatsu);
+  var kRing = new THREE.Mesh(new THREE.TorusGeometry(16.5, 2.3, 10, 44), M.flashKatsu);
   kRing.position.z = 1;
-  judge.add(ring); judge.add(inner); judge.add(flash); judge.add(kRing);
+  judge.add(ring); judge.add(inner); judge.add(dot); judge.add(flash); judge.add(kRing);
   pw3d.judge = { g: judge, ring: ring };
   pw3d.scene.add(judge);
-  /* ノーツプール（マットな立体円盤。白縁＋顔、文字なし） */
-  var noteGeo = new THREE.CylinderGeometry(15.5, 15.5, 7, 36);
-  var rimGeo = new THREE.TorusGeometry(13.4, 2.5, 10, 40);
-  var eyeGeo = new THREE.SphereGeometry(1.7, 10, 8);
-  var mouthGeo = new THREE.TorusGeometry(4.2, 1.05, 8, 20, Math.PI);
+  /* ノーツプール（マットな重ね円盤。黒輪郭 r15.5→白縁 r14.4→色面 r11.9 は
+     2D paintNote の三重円と同寸。段差だけが立体感で、正面の絵は2Dと同一。
+     顔つき、文字なし） */
+  var outerGeo = new THREE.CylinderGeometry(15.5, 15.5, 4.6, 40);
+  var rimGeo = new THREE.CylinderGeometry(14.42, 14.42, 5.4, 40);
+  var faceGeo = new THREE.CylinderGeometry(11.94, 11.94, 6.2, 40);
+  var eyeGeo = new THREE.SphereGeometry(1.09, 10, 8);
+  var mouthGeo = new THREE.TorusGeometry(2.79, 0.7, 8, 20, Math.PI);
   for (var ni = 0; ni < 36; ni++) {
     var g = new THREE.Group();
-    var disc = new THREE.Mesh(noteGeo, [M.noteSide, M.noteDon, M.noteSide]);
-    disc.rotation.x = Math.PI / 2;
+    var outer = new THREE.Mesh(outerGeo, M.noteSide);
+    outer.rotation.x = Math.PI / 2;
     var rim = new THREE.Mesh(rimGeo, M.noteRim);
-    rim.position.z = 3.4;
-    var e1 = new THREE.Mesh(eyeGeo, M.face); e1.position.set(-3.6, 1.8, 4.1); e1.scale.z = 0.45;
-    var e2 = new THREE.Mesh(eyeGeo, M.face); e2.position.set(3.6, 1.8, 4.1); e2.scale.z = 0.45;
+    rim.rotation.x = Math.PI / 2;
+    var disc = new THREE.Mesh(faceGeo, M.noteDon);
+    disc.rotation.x = Math.PI / 2;
+    var e1 = new THREE.Mesh(eyeGeo, M.face); e1.position.set(-3.41, 1.55, 3.2); e1.scale.z = 0.4;
+    var e2 = new THREE.Mesh(eyeGeo, M.face); e2.position.set(3.41, 1.55, 3.2); e2.scale.z = 0.4;
     var mo = new THREE.Mesh(mouthGeo, M.face);
-    mo.position.set(0, -0.6, 4.1); mo.rotation.z = Math.PI;
-    g.add(disc); g.add(rim); g.add(e1); g.add(e2); g.add(mo);
+    mo.position.set(0, -0.62, 3.2); mo.rotation.z = Math.PI;
+    g.add(outer); g.add(rim); g.add(disc); g.add(e1); g.add(e2); g.add(mo);
     g.visible = false;
     pw3d.scene.add(g);
     pw3d.notes.push({ g: g, disc: disc });
   }
+  /* ヒット演出プール（固定数・再利用のみ。毎ヒットの生成/破棄なし）:
+     - 衝撃波リング6枚（判定枠から広がって消える）
+     - 火花120個を InstancedMesh 1つで描く（加算合成・色は個体別） */
+  for (var rgi = 0; rgi < 6; rgi++) {
+    var rgMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+    var rg = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 48), rgMat);
+    rg.visible = false;
+    pw3d.scene.add(rg);
+    pw3d.rings.push({ m: rg, mat: rgMat, t0: -1e9, delay: 0, maxR: 56 });
+  }
+  var sparkGeo = new THREE.PlaneGeometry(7, 2.2);
+  var sparkMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95,
+    depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+  pw3d.sparks = new THREE.InstancedMesh(sparkGeo, sparkMat, 120);
+  pw3d.sparks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  pw3d.sparks.frustumCulled = false;
+  var zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
+  for (var spi = 0; spi < 120; spi++) {
+    pw3d.sparks.setMatrixAt(spi, zeroM);
+    pw3d.sparks.setColorAt(spi, new THREE.Color(0xffffff));
+    pw3d.sparkState.push({ t0: -1e9, life: 340, x: 0, y: 0, vx: 0, vy: 0, ang: 0 });
+  }
+  if (pw3d.sparks.instanceColor) pw3d.sparks.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  pw3d.scene.add(pw3d.sparks);
+  pw3d.lastHitT0 = performance.now();
   /* 桜の花びら（奥行きのある粒子） */
   var pn = 90, ppos = new Float32Array(pn * 3);
   pw3d.petalVel = new Float32Array(pn);
@@ -6922,8 +6962,8 @@ function pw3dInit(THREE) {
   }
   var pgeo = new THREE.BufferGeometry();
   pgeo.setAttribute('position', new THREE.BufferAttribute(ppos, 3));
-  pw3d.petals = new THREE.Points(pgeo, new THREE.PointsMaterial({ color: 0xe8a8bc, size: 5.5,
-    transparent: true, opacity: 0.55, depthWrite: false }));
+  pw3d.petals = new THREE.Points(pgeo, new THREE.PointsMaterial({ color: 0xe8a8bc, size: 4.5,
+    transparent: true, opacity: 0.32, depthWrite: false }));
   pw3d.scene.add(pw3d.petals);
   pw3d.builtKey = '';
 }
@@ -6970,10 +7010,12 @@ function pw3dBuildLayout() {
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(0, floorY, -430);
   root.add(floor);
-  /* レーン橋：経路に沿う帯＋下側の側面＋上下レール＋小節線＋支柱 */
+  /* レーン帯：2Dと同一の平面矩形（高さ lg.h・全幅・小節線72px間隔）。
+     背面 z=-8 に置き画面矩形は逆算補正済み。下辺の木の棚板と上下の
+     細レールだけが立体の味付けで、帯の読み取り面は平坦に保つ */
   var tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
   var samples = [];
-  for (var u = -0.08; u <= 1.081; u += 0.04) samples.push(pw3dPath(u, lg, new THREE.Vector3()));
+  for (var u = -0.32; u <= 1.081; u += 0.04) samples.push(pw3dPath(u, lg, new THREE.Vector3(), -8));
   function ribbon(dy0, dy1, mat) {
     var pos = [], idx = [], uv = [];
     samples.forEach(function (p, i) {
@@ -6991,34 +7033,40 @@ function pw3dBuildLayout() {
     root.add(mesh);
     return mesh;
   }
-  var halfH = lg.h * 0.42;
+  var halfH = lg.h / 2 * (PW3D_D + 8) / PW3D_D; /* z=-8 での画面高 lg.h 相当 */
   ribbon(halfH, -halfH, M.track);
-  ribbon(-halfH, -halfH - 20, M.trackSide);
+  ribbon(-halfH, -halfH - 9, M.trackSide); /* 下辺の棚板（帯の下だけ） */
   [halfH, -halfH].forEach(function (dy) {
-    var pts = samples.map(function (p) { return new THREE.Vector3(p.x, p.y + dy, p.z + 3); });
-    var tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, 3.1, 8), M.rail);
+    var pts = samples.map(function (p) { return new THREE.Vector3(p.x, p.y + dy, p.z + 2); });
+    var tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, 2.1, 8), M.rail);
     root.add(tube);
   });
-  for (var bu = 0.12; bu < 1.02; bu += 0.12) {
-    pw3dPath(bu, lg, tmp); pw3dPath(bu + 0.02, lg, tmp2);
-    var bar = new THREE.Mesh(new THREE.BoxGeometry(2.2, lg.h * 0.92, 2), M.bar);
-    bar.position.set(tmp.x, tmp.y, tmp.z + 2.5);
-    bar.rotation.y = -Math.atan2(tmp2.z - tmp.z, tmp2.x - tmp.x);
+  /* 小節線と判定縦線は2D drawLaneBandStatic と同位置・同寸 */
+  var barK = (PW3D_D + 6) / PW3D_D;
+  for (var bx = lg.judgeX + 72; bx < CW - 6; bx += 72) {
+    var bar = new THREE.Mesh(new THREE.BoxGeometry(1.4 * barK, (lg.h - 8) * barK, 1), M.bar);
+    bar.position.set(pw3dX(bx, -6), pw3dY(lg.y, -6), -6);
     root.add(bar);
   }
+  var judgeLine = new THREE.Mesh(new THREE.BoxGeometry(2 * barK, (lg.h - 4) * barK, 1),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22 }));
+  judgeLine.position.set(pw3dX(lg.judgeX, -6), pw3dY(lg.y, -6), -6);
+  root.add(judgeLine);
   [0.22, 0.52, 0.82].forEach(function (pu) {
-    pw3dPath(pu, lg, tmp);
-    var topY = tmp.y - halfH - 16;
+    pw3dPath(pu, lg, tmp, -34);
+    var topY = tmp.y - halfH - 8;
     var post = new THREE.Mesh(new THREE.CylinderGeometry(5, 6.5, Math.max(30, topY - floorY), 10), M.woodDark);
-    post.position.set(tmp.x, (topY + floorY) / 2, tmp.z - 6);
+    post.position.set(tmp.x, (topY + floorY) / 2, tmp.z);
     root.add(post);
   });
-  /* 奥の祭り門（ノーツはここから出てくる） */
-  pw3dPath(0.94, lg, tmp, 14);
+  /* 祭り門は背景アセット（帯の背面 z=-170）。ノーツは門の前を
+     平面のまま通過するので、出現位置・大きさには影響しない */
+  pw3dPath(0.97, lg, tmp, -170);
   var gate = new THREE.Group();
   gate.position.copy(tmp);
-  gate.rotation.y = -0.42;
-  var gw = lg.h * 1.95, gh = lg.h * 2.5;
+  gate.position.y += lg.h * 0.42; /* 柱の下端を帯の下辺付近で止める */
+  gate.rotation.y = -0.16;
+  var gw = lg.h * 1.95, gh = lg.h * 1.9;
   [-1, 1].forEach(function (s) {
     var pil = new THREE.Mesh(new THREE.CylinderGeometry(7, 8.5, gh, 12), M.vermillion);
     pil.position.set(s * gw / 2, 0, 0);
@@ -7223,7 +7271,6 @@ function pw3dRender(t, dt, lg, playState, theme) {
     var bg = fever ? 0x2e0f14 : (theme === 'chip' ? 0x11163a : (theme === 'rock' ? 0x1d1016 :
       (theme === 'idol' ? 0x2a1028 : (theme === 'jazz' ? 0x0d1526 : 0x20101c))));
     pw3d.scene.background.setHex(bg);
-    pw3d.scene.fog.color.setHex(bg);
     pw3d.mats.wall.color.setHex(fever ? 0x3d1a24 : 0x241222);
     pw3d.mats.track.color.setHex(fever ? 0xff8a66 : 0xffffff);
     pw3d.mats.judge.color.setHex(fever ? 0xffc93c : 0xffffff);
@@ -7239,11 +7286,14 @@ function pw3dRender(t, dt, lg, playState, theme) {
     beatPh = (stepF / 4) % 1;
   } else beatPh = (t * 1.6) % 1;
   var pulse = Math.pow(1 - beatPh, 2.2);
-  pw3d.mats.rail.emissiveIntensity = 0.22 + pulse * (fever ? 1.15 : 0.65);
-  pw3d.mats.floor.emissiveIntensity = 0.03 + pulse * (fever ? 0.20 : 0.10);
-  pw3d.mats.lanternA.emissiveIntensity = 0.75 + pulse * 0.55;
-  pw3d.mats.lanternB.emissiveIntensity = 0.62 + pulse * 0.5;
-  pw3d.lights.warm.intensity = 0.8 + pulse * 0.35;
+  /* コンボ段階で舞台の熱量だけ上げる（譜面側の明度・位置は不変）。
+     魂ゲージ満タン側＝フィーバーは既存の色替え＋この増幅で示す */
+  var heat = fever ? 1 : (combo >= 100 ? 0.75 : (combo >= 50 ? 0.5 : (combo >= 30 ? 0.3 : 0)));
+  pw3d.mats.rail.emissiveIntensity = 0.22 + pulse * (0.5 + heat * 0.8);
+  pw3d.mats.floor.emissiveIntensity = 0.03 + pulse * (0.08 + heat * 0.14);
+  pw3d.mats.lanternA.emissiveIntensity = 0.75 + pulse * (0.45 + heat * 0.5);
+  pw3d.mats.lanternB.emissiveIntensity = 0.62 + pulse * (0.4 + heat * 0.45);
+  pw3d.lights.warm.intensity = 0.8 + pulse * 0.35 + heat * 0.25;
   /* 提灯の揺れ・踊り子の跳ね（状態で人数が変わる） */
   for (var li = 0; li < pw3d.lanterns.length; li++) {
     var lan = pw3d.lanterns[li];
@@ -7294,15 +7344,16 @@ function pw3dRender(t, dt, lg, playState, theme) {
       wv.mat.opacity = (1 - wk) * 0.55;
     }
   }
-  /* 判定枠（位置・実寸は2Dと一致。入力反応も同じ量） */
+  /* 判定枠（z=0 平面。位置・実寸・入力反応の量は2Dと一致） */
   var jg = pw3d.judge.g;
-  jg.position.set(pw3dX(lg.judgeX, 6), pw3dY(lg.y, 6), 6);
+  jg.position.set(pw3dX(lg.judgeX, 0), pw3dY(lg.y, 0), 0);
   var js = 1 + pd * 0.04 + pk * 0.03;
   jg.scale.set(js, js, 1);
   pw3d.mats.flashDon.opacity = pd * 0.5;
   pw3d.mats.flashKatsu.opacity = pk * 0.9;
   /* ノーツ：毎フレーム曲時刻から位置を再計算（ドリフト防止）。
-     判定到達で画面位置・実寸が2Dと一致し、遠くでは奥から来る */
+     出現から判定到達まで2Dと同一の平面配置・実寸31px・無回転。
+     判定を過ぎたノーツも2D同様に同じ大きさで左へ抜ける */
   var used = 0;
   if (playing || chart.length) {
     for (var i = 0; i < chart.length && used < pw3d.notes.length; i++) {
@@ -7313,28 +7364,86 @@ function pw3dRender(t, dt, lg, playState, theme) {
       if (remain > curApproach) break;
       var u = remain / curApproach;
       var slot = pw3d.notes[used++];
-      pw3dPath(u, lg, pw3dTmpV, 18);
+      pw3dPath(u, lg, pw3dTmpV, 0);
       slot.g.position.copy(pw3dTmpV);
-      slot.g.position.y += Math.sin(t * 6 + i * 1.7) * 1.1 * Math.min(1, Math.max(0, u));
-      var ns = 1 + 0.22 * Math.max(0, u);
-      if (u < 0) ns = Math.max(0.55, 1 + u * 1.6);
-      slot.g.scale.set(ns, ns, ns);
-      slot.g.rotation.set(0.10 * Math.max(0, u), -0.38 * Math.max(0, u), 0);
+      slot.g.scale.set(1, 1, 1);
+      slot.g.rotation.set(0, 0, 0);
       if (slot.type !== nt.type) {
         slot.type = nt.type;
-        if (!pw3d.noteMats) pw3d.noteMats = {
-          don: [pw3d.mats.noteSide, pw3d.mats.noteDon, pw3d.mats.noteSide],
-          katsu: [pw3d.mats.noteSide, pw3d.mats.noteKatsu, pw3d.mats.noteSide]
-        };
-        slot.disc.material = pw3d.noteMats[nt.type];
+        slot.disc.material = nt.type === 'don' ? pw3d.mats.noteDon : pw3d.mats.noteKatsu;
       }
       slot.g.visible = true;
     }
   }
   for (var vi = used; vi < pw3d.notes.length; vi++) pw3d.notes[vi].g.visible = false;
-  /* カメラは僅かに呼吸するだけ（判定の読み取りを邪魔しない） */
-  pw3d.camera.position.set(Math.sin(t * 0.4) * 3.5, Math.cos(t * 0.33) * 2.5 + pulse * 1.6, PW3D_D);
-  pw3d.camera.lookAt(0, 0, -160);
+  /* ヒット演出：2Dオーバーレイと同じ hitFx を発生源に、衝撃波リングと
+     火花を固定プールから出す（判定・時刻には触れない表示専用）。
+     リングは最大半径56px・約360msで、後続ノーツを隠さない範囲に抑える */
+  var fxNow = performance.now();
+  for (var hi = 0; hi < hitFx.length; hi++) {
+    var hf = hitFx[hi];
+    if (hf.t0 <= pw3d.lastHitT0) continue;
+    pw3d.lastHitT0 = hf.t0;
+    var donHit = hf.col === '229,56,26';
+    var hx = pw3dX(hf.x, 0), hy = pw3dY(hf.y, 0);
+    for (var rd = 0; rd < 2; rd++) {
+      var rg2 = pw3d.rings[pw3d.ringCursor++ % pw3d.rings.length];
+      rg2.t0 = hf.t0; rg2.delay = rd * 75; rg2.maxR = rd ? 42 : 56;
+      rg2.m.position.set(hx, hy, 5);
+      rg2.mat.color.setHex(donHit ? 0xff6a3c : 0x5fe8d8);
+      rg2.m.visible = true;
+    }
+    var sparkN = combo >= 50 ? 20 : 14;
+    for (var sn2 = 0; sn2 < sparkN; sn2++) {
+      var sIdx = pw3d.sparkCursor++ % pw3d.sparkState.length;
+      var st2 = pw3d.sparkState[sIdx];
+      var ang = Math.random() * Math.PI * 2;
+      var spd = 90 + Math.random() * 190;
+      st2.t0 = hf.t0; st2.life = 300 + Math.random() * 140;
+      st2.x = hx; st2.y = hy;
+      st2.vx = Math.cos(ang) * spd; st2.vy = Math.sin(ang) * spd + 40;
+      st2.ang = ang;
+      pw3d.sparks.setColorAt(sIdx, new THREE.Color(
+        (combo >= 50 && sn2 % 4 === 0) ? 0xffc93c : (donHit ? 0xff7a4d : 0x6ff2e2)));
+    }
+    if (pw3d.sparks.instanceColor) pw3d.sparks.instanceColor.needsUpdate = true;
+  }
+  for (var ri2 = 0; ri2 < pw3d.rings.length; ri2++) {
+    var rg3 = pw3d.rings[ri2];
+    var rk = (fxNow - rg3.t0 - rg3.delay) / 360;
+    if (rk < 0 || rk >= 1) { rg3.m.visible = false; continue; }
+    var re = 1 - Math.pow(1 - rk, 2.4);
+    var rr = 19 + (rg3.maxR - 19) * re;
+    rg3.m.visible = true;
+    rg3.m.scale.set(rr, rr, 1);
+    rg3.mat.opacity = (1 - rk) * 0.8;
+  }
+  if (pw3d.sparks) {
+    if (!pw3d._sparkM) { pw3d._sparkM = new THREE.Matrix4(); pw3d._sparkQ = new THREE.Quaternion();
+      pw3d._sparkE = new THREE.Euler(); pw3d._sparkV = new THREE.Vector3(); pw3d._sparkS = new THREE.Vector3(); }
+    for (var si2 = 0; si2 < pw3d.sparkState.length; si2++) {
+      var sp2 = pw3d.sparkState[si2];
+      var sk = (fxNow - sp2.t0) / sp2.life;
+      if (sk < 0 || sk >= 1) {
+        pw3d._sparkM.makeScale(0, 0, 0);
+      } else {
+        var age = (fxNow - sp2.t0) / 1000;
+        var px3 = sp2.x + sp2.vx * age;
+        var py3 = sp2.y + sp2.vy * age - 260 * age * age;
+        var sc3 = 1 - sk * 0.65;
+        pw3d._sparkE.set(0, 0, Math.atan2(sp2.vy - 520 * age, sp2.vx));
+        pw3d._sparkQ.setFromEuler(pw3d._sparkE);
+        pw3d._sparkV.set(px3, py3, 6);
+        pw3d._sparkS.set(sc3, sc3, 1);
+        pw3d._sparkM.compose(pw3d._sparkV, pw3d._sparkQ, pw3d._sparkS);
+      }
+      pw3d.sparks.setMatrixAt(si2, pw3d._sparkM);
+    }
+    pw3d.sparks.instanceMatrix.needsUpdate = true;
+  }
+  /* カメラは正面固定（揺れ・傾きなし。z=0 平面が画面pxと一致する） */
+  pw3d.camera.position.set(0, 0, PW3D_D);
+  pw3d.camera.lookAt(0, 0, 0);
   pw3d.renderer.render(pw3d.scene, pw3d.camera);
   /* 動的解像度：上限1.75から始め、描画が重い環境では段階的に下げて
      譜面のフレームレート（＝読みやすさ）を守る。実機GPUでは下がらない */
