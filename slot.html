@@ -1029,7 +1029,7 @@ function sit(i) {
     busy: false, pendingSpin: false, waitTimer: null,
     lastSpinAt: 0, spinReadyAt: 0, leverPullT: -1e9,
     winFx: null, payLampT: [0, 0, 0, 0, 0, 0], stopBounceT: [0, 0, 0],
-    fxFlashT: -1e9, fxShakeT: -1e9, trayBumpT: -1e9,
+    fxFlashT: -1e9, fxShakeT: -1e9, trayBumpT: -1e9, fxParts: [], fxSparkleAt: 0,
     practice: null, pracMedals: 0, raceMedals: 0, lastWin: 0, makeReach: false
   };
   npcState[i].occupied = false;
@@ -1121,6 +1121,8 @@ function betOne() {
   if (!takeCoin()) { updateMachineUI(); return; }
   G.betCount++;
   AU.betCoin(); // 投入音は操作と同時
+  fxRing('bet' + (G.betCount - 1), 15, 'rgba(255,182,46,0.9)');
+  fxBurst('bet' + (G.betCount - 1), 6, ['#ffd76a', '#ffffff'], 110, 'spark');
   updateMachineUI();
 }
 function betMax() {
@@ -1133,6 +1135,8 @@ function betMax() {
     if (!takeCoin()) { G.betting = false; G.betTimer = null; updateMachineUI(); return; }
     G.betCount++;
     AU.betCoin(); // 1枚ずつ投入音＋ランプが1つずつ増える（実機の貯留投入の感触）
+    fxRing('bet' + (G.betCount - 1), 15, 'rgba(255,182,46,0.9)');
+    fxBurst('bet' + (G.betCount - 1), 6, ['#ffd76a', '#ffffff'], 110, 'spark');
     updateMachineUI();
     G.betTimer = setTimeout(step, 85);
   };
@@ -1173,6 +1177,12 @@ function announceLamp(pattern) {
   AU.peka(G.lampPattern === 'rainbow');
   vibrate(G.lampPattern === 'rainbow' ? [50, 50, 110] : 45);
   G.lampSnapT = performance.now();
+  /* ペカリ強化はランプ周囲の波紋/星/火花のみ（ドーム光量・グロー量は調整済み仕様のまま） */
+  const rainbow = G.lampPattern === 'rainbow';
+  fxRing('lamp', 34, rainbow ? 'rgba(255,122,217,0.95)' : 'rgba(255,182,46,0.95)');
+  fxRing('lamp', 22, 'rgba(255,255,255,0.9)', 0.09);
+  fxStar('lamp', 40, rainbow ? '#ff7ad9' : '#ffb62e');
+  fxBurst('lamp', rainbow ? 30 : 20, rainbow ? ['#ff5b6a', '#ffd34d', '#3ddc84', '#4da6ff', '#ffffff'] : ['#ffb62e', '#fff3cf', '#ff8a1a', '#ffffff'], 210, 'spark');
 }
 function maybeAnnounce(point) {
   if (!G || !G.announce || G.lampOn) return;
@@ -1189,6 +1199,70 @@ function lampLineFx(wins) {
     G.payLampT[LINES[li][0]] = now;          // 左ランプ（行 0..2）
     G.payLampT[3 + LINES[li][2]] = now;      // 右ランプ
   }
+}
+/* ================================================================
+   FX再構築(2026-12-12) 技法のみ参照:
+   - コイン噴水→受け皿への二相運動 https://blog.thnkandgrow.com/creating-a-coin-celebration-effect-with-react/
+   - 紙吹雪の角度/初速/減衰/重力パラメータ https://github.com/catdad/canvas-confetti (README概念)
+   - 多層同時発火・段階強化 https://github.com/jasonkneen/openbyteship/blob/HEAD/.grok/skills/building-games/references/game-feel-juice.md
+   アンカー方式: 粒は lamp/reel0..2/window/tray/lever/stop0..2 からの相対座標で持ち、
+   2D/3D各描画が自レイアウトのアンカー位置へ写す（実機配置・ペカリ光量は不変）。
+   kind: coin / spark / star / ring / confetti。上限240・描画専用で判定/抽選に触れない */
+const FX2_CAP = 240;
+function fxPush(p) {
+  if (!G) return;
+  if (!G.fxParts) G.fxParts = [];
+  if (G.fxParts.length >= FX2_CAP) G.fxParts.splice(0, G.fxParts.length - FX2_CAP + 1);
+  p.t = 0; G.fxParts.push(p);
+}
+function fxBurst(anchor, n, colors, spd, kind, delayStep) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = spd * (0.35 + Math.random() * 0.85);
+    fxPush({ kind: kind || 'spark', anchor, dx: 0, dy: 0, vx: Math.cos(a) * s, vy: Math.sin(a) * s - spd * 0.35,
+      life: 0.45 + Math.random() * 0.45, size: 3.5 + Math.random() * 4.5, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 16,
+      color: colors[i % colors.length], delay: (delayStep || 0) * i });
+  }
+}
+function fxRing(anchor, size, color, delay) {
+  fxPush({ kind: 'ring', anchor, dx: 0, dy: 0, vx: 0, vy: 0, life: 0.5, size, color: color || 'rgba(255,211,77,0.95)', delay: delay || 0, rot: 0, vr: 0 });
+}
+function fxStar(anchor, size, color, delay) {
+  fxPush({ kind: 'star', anchor, dx: 0, dy: 0, vx: 0, vy: 0, life: 0.38, size, color: color || '#ffd34d', delay: delay || 0, rot: Math.random(), vr: 0 });
+}
+function fxCoins(n, fromAnchor) {
+  /* 噴き上がって受け皿へ落ちるコイン（払い出しの手応え） */
+  for (let i = 0; i < n; i++) {
+    fxPush({ kind: 'coin', anchor: fromAnchor || 'window',
+      dx: (Math.random() - 0.5) * 220, dy: (Math.random() - 0.5) * 40,
+      vx: (Math.random() - 0.5) * 190, vy: -(260 + Math.random() * 300),
+      life: 0.95 + Math.random() * 0.5, size: 12 + Math.random() * 7, rot: Math.random() * 6.28, vr: 7 + Math.random() * 9,
+      color: '#e8c95a', delay: i * 0.022 });
+  }
+}
+function fxConfetti(n) {
+  const cols = ['#ffd34d', '#ff5b8a', '#7df0ff', '#b8ff9a', '#ff9a3c', '#ffffff'];
+  for (let i = 0; i < n; i++) {
+    const side = i % 2 ? 1 : -1;
+    fxPush({ kind: 'confetti', anchor: side < 0 ? 'confL' : 'confR', dx: 0, dy: 0,
+      vx: -side * (140 + Math.random() * 240), vy: -(340 + Math.random() * 320),
+      life: 1.5 + Math.random() * 0.9, size: 10 + Math.random() * 8, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 22,
+      color: cols[i % cols.length], delay: Math.random() * 0.35 });
+  }
+}
+function fxStep(dt) {
+  if (!G || !G.fxParts || !G.fxParts.length) return;
+  const keep = [];
+  for (const p of G.fxParts) {
+    if (p.delay > 0) { p.delay -= dt; keep.push(p); continue; }
+    p.t += dt;
+    if (p.kind === 'coin') { p.vy += 980 * dt; }
+    else if (p.kind === 'confetti') { p.vy += 520 * dt; p.vx *= Math.pow(0.25, dt); p.dx += Math.sin(p.t * 9 + p.rot) * 42 * dt; }
+    else if (p.kind === 'spark') { p.vy += 620 * dt; const dr = Math.pow(0.03, dt); p.vx *= dr; p.vy *= Math.pow(0.4, dt); }
+    p.dx += (p.vx || 0) * dt; p.dy += (p.vy || 0) * dt;
+    p.rot += (p.vr || 0) * dt;
+    if (p.t < p.life) keep.push(p);
+  }
+  G.fxParts = keep;
 }
 
 /* ---------- レバー〜停止〜精算 ---------- */
@@ -1240,6 +1314,8 @@ function lever() {
   // レバー演出＋音はレバーを引いた瞬間（応答の遅れなし）
   G.leverPullT = performance.now();
   AU.lever(); vibrate(18);
+  fxRing('lever', 30, 'rgba(255,138,148,0.85)');
+  fxBurst('lever', 8, ['#ff8a94', '#ffffff'], 150, 'spark');
   maybeAnnounce('lever'); // 先告知はレバーONの瞬間に点灯（実機の作法）
   // ウェイト（実機規制）: 前回回転開始から4.1秒経つまで回転開始を待つ
   G.busy = true;
@@ -1287,6 +1363,16 @@ function finalizeStop(r) {
   G.stoppedCount++;
   G.stopBounceT[r] = performance.now();
   AU.stop(); vibrate(10); // 停止音は止まった瞬間
+  /* リール停止の手応え: 止まった列に波紋＋火花、停止ボタンにも波紋。中段7/BARは星で強調（図柄は覆わない） */
+  fxRing('reel' + r, 46, 'rgba(255,255,255,0.75)');
+  fxBurst('reel' + r, 10, ['#ffffff', '#ffd76a', '#aee6ff'], 170, 'spark');
+  fxRing('stop' + r, 34, 'rgba(140,200,255,0.9)');
+  const midSym = G.stopped[r] && G.stopped[r][1];
+  if (midSym === 'A' || midSym === 'B' || midSym === 'R') {
+    fxStar('reel' + r, 52, midSym === 'R' ? '#ffffff' : '#ffd34d');
+    fxRing('reel' + r, 30, 'rgba(255,211,77,0.95)', 0.07);
+    fxBurst('reel' + r, 14, ['#ffd34d', '#ffffff', '#ff5b8a'], 230, 'spark');
+  }
   maybeAnnounce('stop' + G.stoppedCount); // 後告知（第1/第2/第3停止）
   if (G.stoppedCount === 3) settle();
   updateMachineUI();
@@ -1318,12 +1404,19 @@ function settle() {
     AU.coin(pay); // 払い出し音は精算と同時
     if (pay >= 6) AU.smallWin();
     G.trayBumpT = performance.now();
+    /* 払い出し量で段階強化: 小役は控えめ、多いほどコイン噴水が大きくなる */
+    fxCoins(Math.min(42, 6 + pay * 2), 'window');
+    fxRing('tray', 60, 'rgba(255,211,77,0.8)', 0.25);
+    if (pay >= 8) { fxStar('window', 84, '#ffd34d'); fxBurst('window', 18, ['#ffd34d', '#ffffff', '#ff9ecb'], 260, 'spark'); }
+    if (pay >= 14) fxConfetti(36);
   }
+  if (wins.replay && mode === 'normal') { fxRing('window', 70, 'rgba(61,220,132,0.85)'); fxBurst('window', 12, ['#3ddc84', '#ffffff'], 200, 'spark'); }
   if (wins.replay) G.freeNext = true; // 次ゲームは同枚数自動ベット（REPLAYランプ点灯）
   // JAC IN
   if (mode === 'sg' && wins.replay && G.jacCount < 3) {
     G.jacCount++; G.jacLeft = 8; G.mode = 'jac';
     AU.jacIn(); winTextFx('JAC IN');
+    fxConfetti(44); fxCoins(24, 'window'); fxStar('window', 96, '#ffd34d'); fxRing('window', 80, 'rgba(255,211,77,0.95)');
     G.betCount = 0; updateMachineUI(); saveGame(); return;
   }
   // ボーナス内部カウンタ
@@ -1367,6 +1460,13 @@ function startBonus(kind) {
     G.fxFlashT = performance.now(); G.fxShakeT = performance.now();
     clearLamp(); AU.fanfare(kind === 'big');
     winTextFx(kind === 'big' ? 'BIG BONUS' : 'REG BONUS');
+    /* ボーナス突入: 両脇紙吹雪＋コイン噴水＋二重波紋（7/BARの視認性を潰さないよう窓中央は星のみ短時間） */
+    fxConfetti(kind === 'big' ? 110 : 70);
+    fxCoins(kind === 'big' ? 44 : 28, 'window');
+    fxRing('window', 90, 'rgba(255,211,77,0.95)');
+    fxRing('window', 60, 'rgba(255,255,255,0.9)', 0.12);
+    fxStar('window', 88, '#ffd34d');
+    fxBurst('window', 30, ['#ffd34d', '#ffffff', '#ff5b8a', '#7df0ff'], 340, 'spark');
     vibrate([40, 40, 90]);
     if (kind === 'big') AU.bgmStart('big'); else AU.bgmStart('reg');
     G.busy = false;
@@ -1388,6 +1488,7 @@ function endBonus(kind) {
     '本日: ' + t.games + 'G／BIG ' + t.big + '／REG ' + t.reg + '／合算 ' + gosen + '<br>' + grapeTxt + '<br>設定推測はぶどうと単独REGがカギ。';
   $('endOv').classList.remove('hidden');
   G.trayBumpT = performance.now();
+  fxCoins(30, 'tray'); fxConfetti(50); fxRing('tray', 80, 'rgba(255,211,77,0.9)');
   updateMachineUI(); saveGame();
   if (window.PWLive && PWLive.active) PWLive.result(G.bonusPaySum, (kind === 'big' ? 'BIG' : 'REG') + '終了 ' + G.bonusPaySum + '枚獲得');
 }
@@ -1445,6 +1546,14 @@ function reelLoop(ts) {
   if (!G || cur < 0) { lastFrameTs = ts; return; }
   const dt = Math.min(0.05, (ts - lastFrameTs) / 1000 || 0.016);
   lastFrameTs = ts;
+  fxStep(dt);
+  /* ペカリ点灯中はランプ周囲だけ小さくきらめく（光量は変えない） */
+  if (G.lampOn && ts - (G.fxSparkleAt || 0) > 170) {
+    G.fxSparkleAt = ts;
+    fxPush({ kind: 'spark', anchor: 'lamp', dx: (Math.random() - 0.5) * 90, dy: (Math.random() - 0.5) * 54,
+      vx: (Math.random() - 0.5) * 60, vy: -50 - Math.random() * 70, life: 0.55, size: 3 + Math.random() * 3,
+      rot: 0, vr: 0, color: G.lampPattern === 'rainbow' ? ['#ff5b6a', '#ffd34d', '#3ddc84', '#4da6ff'][(Math.random() * 4) | 0] : '#ffcf6a', delay: 0 });
+  }
   for (let r = 0; r < 3; r++) {
     if (G.anim[r]) {
       const a = G.anim[r]; a.t += dt * 1000;
@@ -1892,6 +2001,68 @@ function lampGlowAmt(now) {
   if (G.lampPattern === 'fade') return 0.45 + 0.5 * (0.5 + 0.5 * Math.sin(age / 240));
   return age < 130 ? 1 : 0.88; // ペカッ
 }
+/* FX粒の2D描画（アンカーは2Dレイアウト座標。筐体ローカル520x822系） */
+function fxAnchor2d(a) {
+  switch (a) {
+    case 'lamp': return [76, 58];
+    case 'window': return [260, 322];
+    case 'reel0': return [110, 322]; case 'reel1': return [260, 322]; case 'reel2': return [409, 322];
+    case 'tray': return [260, 760];
+    case 'lever': return [72, 648];
+    case 'stop0': return [188, 648]; case 'stop1': return [304, 648]; case 'stop2': return [420, 648];
+    case 'bet0': return [152, 564]; case 'bet1': return [190, 564]; case 'bet2': return [228, 564];
+    case 'confL': return [26, 700]; case 'confR': return [494, 700];
+    default: return [260, 322];
+  }
+}
+function drawFx2d(g) {
+  if (!G || !G.fxParts) return;
+  for (var i = 0; i < G.fxParts.length; i++) {
+    var p = G.fxParts[i];
+    if (p.delay > 0) continue;
+    var an = fxAnchor2d(p.anchor), x = an[0] + p.dx, y = an[1] + p.dy;
+    var k = Math.min(1, p.t / p.life), alpha = 1 - k;
+    g.save(); g.globalAlpha = alpha;
+    if (p.kind === 'ring') {
+      var e = 1 - Math.pow(1 - k, 3);
+      g.globalCompositeOperation = 'lighter';
+      g.globalAlpha = alpha * 0.65;
+      g.strokeStyle = p.color; g.lineWidth = 4 * (1 - k) + 1.2;
+      g.beginPath(); g.arc(x, y, p.size * (0.3 + e * 0.95), 0, 7); g.stroke();
+      g.globalAlpha = alpha * 0.22; g.lineWidth = 9 * (1 - k) + 2;
+      g.beginPath(); g.arc(x, y, p.size * (0.3 + e * 0.85), 0, 7); g.stroke();
+    } else if (p.kind === 'star') {
+      var e2 = 1 - Math.pow(1 - k, 3), R = p.size * (0.3 + e2 * 0.9);
+      g.globalCompositeOperation = 'lighter';
+      g.translate(x, y); g.rotate((p.rot || 0) + k * 0.8); g.fillStyle = p.color;
+      g.beginPath();
+      for (var j = 0; j < 8; j++) {
+        var aa = j * Math.PI / 4, rr = j % 2 ? R * 0.2 : R;
+        if (j === 0) g.moveTo(Math.cos(aa) * rr, Math.sin(aa) * rr); else g.lineTo(Math.cos(aa) * rr, Math.sin(aa) * rr);
+      }
+      g.closePath(); g.fill();
+      g.globalAlpha = alpha * 0.95; g.fillStyle = '#ffffff';
+      g.beginPath(); g.arc(0, 0, R * 0.18, 0, 7); g.fill();
+    } else if (p.kind === 'coin') {
+      var sq = Math.abs(Math.cos(p.rot || 0)); /* 回転で楕円に潰れてコインらしく */
+      g.translate(x, y);
+      g.fillStyle = '#e8c95a'; g.strokeStyle = '#a8842a'; g.lineWidth = 2;
+      g.beginPath(); g.ellipse(0, 0, p.size * (0.25 + sq * 0.75), p.size, 0, 0, 7); g.fill(); g.stroke();
+      g.fillStyle = '#fff3b0'; g.beginPath(); g.ellipse(-p.size * 0.25, -p.size * 0.3, p.size * 0.28 * sq + 1, p.size * 0.34, 0, 0, 7); g.fill();
+      txt(g, '★', 0, 1, p.size * 0.95, '#a8842a');
+    } else if (p.kind === 'confetti') {
+      g.translate(x, y); g.rotate(p.rot || 0); g.fillStyle = p.color;
+      g.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+    } else { /* spark */
+      g.globalCompositeOperation = 'lighter';
+      g.strokeStyle = p.color; g.lineWidth = 2.6; g.lineCap = 'round';
+      var sp = Math.hypot(p.vx || 0, p.vy || 0) || 1, ln = 8 + sp * 0.045;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x - (p.vx / sp) * ln, y - (p.vy / sp) * ln); g.stroke();
+      g.fillStyle = '#ffffff'; g.beginPath(); g.arc(x, y, p.size * 0.42, 0, 7); g.fill();
+    }
+    g.restore();
+  }
+}
 function drawMachine(now) {
   var f = fitCanvas(cvMach); if (!f) return;
   var g = f.g, W = f.w, H = f.h;
@@ -2074,6 +2245,7 @@ function drawMachine(now) {
     g.ellipse(80 + (ci % 9) * 45, 776 + Math.floor(ci / 9) * 13, 17, 7, 0, 0, 7); g.fill();
     g.strokeStyle = '#a8842a'; g.lineWidth = 1.5; g.stroke();
   }
+  drawFx2d(g);
   g.restore();
 }
 function drawHall() {
@@ -2890,10 +3062,26 @@ function buildMachine(THREE) {
     coin.rotation.set(Math.random() * 0.5 - 0.25, Math.random() * 3, Math.random() * 0.5 - 0.25);
     coinGroup.add(coin);
   }
+  /* FXプール（固定数・使い回し。加算グローで光の粒に） */
+  const fxPool = (n, geo, additive) => {
+    const arr = [];
+    for (let i = 0; i < n; i++) {
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false,
+        blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending, side: THREE.DoubleSide }));
+      m.visible = false; m.frustumCulled = false; cab.add(m); arr.push(m);
+    }
+    return arr;
+  };
+  const fxCoinPool = fxPool(56, new THREE.CylinderGeometry(1, 1, 0.32, 18), false);
+  const fxSparkPool = fxPool(80, new THREE.OctahedronGeometry(1), true);
+  const fxRingPool = fxPool(18, new THREE.TorusGeometry(1, 0.028, 8, 40), true);
+  const fxStarPool = fxPool(10, new THREE.OctahedronGeometry(1), true);
+  const fxConfPool = fxPool(90, new THREE.BoxGeometry(1, 0.5, 0.08), false);
   return {
     scene, camera, cab, drums, stripTexs, domeMat, lampGlow, lampFace, lampLight, noTex, dataTex, zoneTex, dispTex,
     payMats, winTex, winMesh, flashMesh, betLampMats, stopTexs, stopRingMats, stopBaseMats,
     leverGroup, leverBallMat, tray, coinGroup, hitMeshes,
+    fxCoinPool, fxSparkPool, fxRingPool, fxStarPool, fxConfPool,
     stopState: ['off', 'off', 'off'], sig: {}, lampState: '', lastCoinN: -1
   };
 }
@@ -2909,8 +3097,60 @@ function leverOkNow() {
   if (G.freeNext) return true;          // リプレイは自動ベット
   return G.betCount > 0;
 }
+function fxAnchor3d(a) {
+  switch (a) {
+    case 'lamp': return [-181, -62];
+    case 'window': return [0, 96];
+    case 'reel0': return [-136, 96]; case 'reel1': return [0, 96]; case 'reel2': return [136, 96];
+    case 'tray': return [0, -322];
+    case 'lever': return [-206, -179];
+    case 'stop0': return [-112, -187]; case 'stop1': return [0, -187]; case 'stop2': return [112, -187];
+    case 'bet0': return [-192, -111]; case 'bet1': return [-154, -111]; case 'bet2': return [-116, -111];
+    case 'confL': return [-248, -250]; case 'confR': return [248, -250];
+    default: return [0, 96];
+  }
+}
+function syncFx3d(M) {
+  const pools = { coin: [M.fxCoinPool, 0], spark: [M.fxSparkPool, 0], ring: [M.fxRingPool, 0], star: [M.fxStarPool, 0], confetti: [M.fxConfPool, 0] };
+  if (G && G.fxParts) for (const p of G.fxParts) {
+    if (p.delay > 0) continue;
+    const slot = pools[p.kind]; if (!slot) continue;
+    const mesh = slot[0][slot[1]++]; if (!mesh) continue;
+    const an = fxAnchor3d(p.anchor);
+    const k = Math.min(1, p.t / p.life);
+    mesh.visible = true;
+    mesh.position.set(an[0] + p.dx, an[1] - p.dy, 46);
+    mesh.material.opacity = 1 - k;
+    try { mesh.material.color.set(p.color); } catch (e) { mesh.material.color.set(0xffd34d); }
+    if (p.kind === 'coin') {
+      mesh.rotation.set(Math.PI / 2, 0, 0); mesh.rotateY(p.rot || 0);
+      mesh.scale.setScalar(p.size);
+      mesh.material.color.set(0xe8c95a);
+    } else if (p.kind === 'ring') {
+      const e = 1 - Math.pow(1 - k, 3), r = p.size * (0.3 + e * 0.95);
+      mesh.rotation.set(0, 0, 0); mesh.scale.set(r, r, 1);
+      mesh.material.opacity = (1 - k) * 0.6; /* 図柄を覆わない濃さに抑える */
+    } else if (p.kind === 'star') {
+      const e2 = 1 - Math.pow(1 - k, 3), R = p.size * (0.3 + e2 * 0.7);
+      mesh.rotation.set(0, 0, -((p.rot || 0) + k * 0.8));
+      mesh.scale.set(R, R * 0.3, R * 0.3);
+      mesh.material.opacity = (1 - k) * 0.72;
+    } else if (p.kind === 'confetti') {
+      mesh.rotation.set(p.rot || 0, (p.rot || 0) * 0.7, (p.rot || 0) * 0.4);
+      mesh.scale.setScalar(p.size);
+    } else { /* spark: 速度方向へ伸ばす */
+      mesh.rotation.set(0, 0, Math.atan2(-(p.vy || 0), p.vx || 1));
+      mesh.scale.set(p.size * 2.4, p.size * 0.75, p.size * 0.75);
+    }
+  }
+  for (const key in pools) {
+    const arr = pools[key][0], used = pools[key][1];
+    for (let i = used; i < arr.length; i++) arr[i].visible = false;
+  }
+}
 function syncMachine(now) {
   const M = MACH; if (!M || !G) return;
+  syncFx3d(M);
   for (let r = 0; r < 3; r++) {
     // キャリブレーション（実測で確定）: ストリップ逆順描画とこの式の組み合わせで
     // 停止時に windowAt の行順（上=pos-1/中=pos/下=pos+1）が窓の段と一致し、中段図柄が窓中央に来る。

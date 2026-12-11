@@ -259,6 +259,12 @@
   .juice-pop-badge{animation:badgePop .34s cubic-bezier(.2,1.7,.4,1)}
   @keyframes badgePop{0%{transform:scale(1)}40%{transform:scale(1.45)}100%{transform:scale(1)}}
   .banner.gold{font-size:min(13vw,64px); color:var(--gold); -webkit-text-stroke:1.5px #7a5200; text-shadow:0 0 28px rgba(245,196,81,.9), 0 5px 0 rgba(0,0,0,.3)}
+  /* ── FX2 (2026-12-12 effect rebuild): pooled canvas particles ── */
+  #fx2-canvas{position:fixed; inset:0; pointer-events:none; z-index:99}
+  .fx2-pop{position:fixed; pointer-events:none; z-index:102; transform:translate(-50%,-50%);
+    font-weight:900; letter-spacing:.1em; white-space:nowrap; font-family:inherit;
+    text-shadow:0 3px 14px rgba(0,0,0,.85), 0 0 26px rgba(240,201,79,.55)}
+
 
   /* Controls */
   #controls{flex:none; display:flex; justify-content:space-between; align-items:flex-end; padding:2px 4px 4px; gap:8px}
@@ -1540,6 +1546,7 @@ async function clearTableAnimated() {
   hideTableMessage();
   const tc = document.getElementById('table-cards');
   if (game.table.cards.length > 0 && tc) {
+    FX2.event('flow', 0, 0); /* FX2: 場流れの横掃きストリーク＋金リング */
     tc.classList.add('clearing');
     SoundFX.noise(0.14, 0.1, 1200);
     await sleep(360);
@@ -1567,6 +1574,7 @@ async function handlePass(player) {
   if (player.isCPU || player.netSeat != null) showPassBubble(player);
   else showTableMessage('PASS', 900);
   SoundFX.pass();
+  { const _c = juiceTableCenter(); FX2.event('pass', _c.x, _c.y); }
   await sleep(950);
   hideBubbles();
 
@@ -1613,6 +1621,9 @@ async function handlePlayCards(player, cards) {
   spawnLandingPuff();
   game.juiceChain = prevTableCards.length > 0 ? (game.juiceChain || 0) + 1 : 1;
   if (game.juiceChain >= 3) spawnFloatText(`${game.juiceChain}連続！`);
+  { const _c = juiceTableCenter(); /* FX2: 出した瞬間のバースト（枚数・連続・ジョーカー/強札で段階強化） */
+    FX2.event('play', _c.x, _c.y, { count: cards.length, chain: game.juiceChain,
+      joker: cards.some(c => c.number === 0), strong: cards.some(c => c.number === 2 || c.number === 1) }); }
   await sleep(430);
 
   const info = evaluatePlay(cards);
@@ -1625,7 +1636,7 @@ async function handlePlayCards(player, cards) {
     if (prevSuits.length > 0 && sameMultiset(prevSuits, newSuits)) {
       game.lockSuits = newSuits;
       updateStatusBar();
-      showBanner('縛り！', 'lock');
+      showBanner('縛り！', 'lock'); FX2.event('lock', 0, 0);
       SoundFX.lock();
       showToast('スート縛り発生！ 同じスート構成でしか出せません', 1700);
       await sleep(650);
@@ -1652,7 +1663,7 @@ async function handlePlayCards(player, cards) {
       game.is11Back = true;
       updateBodyClass();
       updateStatusBar();
-      showBanner('11バック！', 'back');
+      showBanner('11バック！', 'back'); FX2.event('back', 0, 0);
       SoundFX.back();
       showToast('11バック！ 場が流れるまで強さ逆転', 1500);
       await sleep(500);
@@ -2054,6 +2065,326 @@ function showToast(msg, duration) {
   toastTimer = setTimeout(() => toast.classList.remove('show'), duration || 2000);
 }
 
+
+/* ════════════════════════════════════════════════════════════════════
+   FX2 エフェクト再構築 (2026-12-12)
+   技法出典（コード・素材流用なし、技法のみ）:
+   - trauma^2 スクリーンシェイク＋層状サインの疑似ノイズ＋回転成分
+     https://github.com/majidmanzarpour/threejs-game-skills/blob/main/skills/threejs-gameplay-systems/references/game-feel.md
+     https://github.com/eijunnn/rune/blob/HEAD/skills/web-games/references/juice-implementation.md
+   - 重要度ティア（small/medium/large）で量を段階化し視認性を守る
+     https://github.com/gamedev-skills/awesome-gamedev-agent-skills/blob/HEAD/skills/disciplines/game-feel/references/feedback-recipes.md
+   - 衝撃波リング＋放射スパイク（Impact Ring）
+     https://github.com/antzgames/juicee/blob/HEAD/CHANGELOG.md
+   - 紙吹雪/花びらの重力＋空気抵抗＋サイン揺れ＋裏返り（flutter/tumble）
+     https://dopesheet.dev/techniques/pg-confetti
+     https://github.com/neetikapaliwal98/sakura-rain （花びらを事前描画スプライト化・DPR上限）
+   - 加算合成グロー＋速度ストレッチ（streak）＋プール再利用・無ソート
+     https://nabigame.com/blog/trails-particles.html
+     https://vidar.games/posts/dense-particle-tricks/
+   設計: 画面座標Canvasオーバーレイなので2D/3D両モードで同一に効く。
+   3D時は __pw3dFx 経由でシーン内Pointsバースト＋卓上リング＋カメラ揺れも同時発火。
+   プール上限460・リング28・稼働時のみrAF・DPR上限1.75でfpsを守る。
+   ════════════════════════════════════════════════════════════════════ */
+const FX2 = (() => {
+  const MAXP = 460, MAXR = 28;
+  const reduced = (() => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } })();
+  const scaleN = reduced ? 0.35 : 1;
+  const cv = document.createElement('canvas'); cv.id = 'fx2-canvas'; cv.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(cv);
+  const ctx = cv.getContext('2d');
+  let W = 0, H = 0;
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resize(); window.addEventListener('resize', resize);
+  const pool = [];
+  for (let i = 0; i < MAXP; i++) pool.push({ on: false, x: 0, y: 0, vx: 0, vy: 0, life: 0, max: 1, size: 4, color: '#fff', type: 0, rot: 0, vr: 0, ph: 0, grav: 0, drag: 0, sway: 0, alpha: 1 });
+  const rings = [];
+  for (let i = 0; i < MAXR; i++) rings.push({ on: false, x: 0, y: 0, r: 0, maxR: 80, life: 0, max: 1, color: '#fff', w: 3, flat: 0.62, delay: 0 });
+  let flashes = [];
+  let trauma = 0, raf = 0, lastT = 0, elapsed = 0, shakeEl = null;
+  const glowCache = {};
+  function hexRgb(hex) {
+    const h = hex.replace('#', '');
+    const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function glowSprite(color) {
+    if (glowCache[color]) return glowCache[color];
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d'), rgb = hexRgb(color);
+    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.28, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.85)`);
+    gr.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    glowCache[color] = c; return c;
+  }
+  function spawn(o) {
+    for (let i = 0; i < MAXP; i++) {
+      const p = pool[i]; if (p.on) continue;
+      p.on = true; p.x = o.x; p.y = o.y; p.vx = o.vx || 0; p.vy = o.vy || 0;
+      p.max = p.life = o.life || 0.7; p.size = o.size || 4; p.color = o.color || '#fff';
+      p.type = o.type || 0; p.rot = Math.random() * Math.PI * 2; p.vr = (Math.random() - 0.5) * (o.spin || 7);
+      p.ph = Math.random() * Math.PI * 2; p.grav = o.grav || 0; p.drag = o.drag || 0;
+      p.sway = o.sway || 0; p.alpha = o.alpha == null ? 1 : o.alpha;
+      return p;
+    }
+    return null;
+  }
+  function kick() { if (!raf) { lastT = performance.now(); raf = requestAnimationFrame(step); } }
+  function burst(x, y, o) {
+    o = o || {};
+    const n = Math.round((o.n || 24) * scaleN);
+    const colors = o.colors || ['#f0c94f', '#fff3c4'];
+    const speed = o.speed || 260, up = o.up == null ? 0.35 : o.up;
+    const baseA = o.angle == null ? -Math.PI / 2 : o.angle, spread = o.spread == null ? Math.PI * 2 : o.spread;
+    for (let i = 0; i < n; i++) {
+      const a = baseA + (Math.random() - 0.5) * spread;
+      const sp = speed * (0.25 + Math.random() * 0.95);
+      spawn({
+        x: x + (Math.random() - 0.5) * (o.jitter || 10), y: y + (Math.random() - 0.5) * (o.jitter || 10),
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - speed * up * Math.random(),
+        life: (o.life || 0.8) * (0.55 + Math.random() * 0.8),
+        size: (o.size || 5) * (0.55 + Math.random() * 0.95),
+        color: colors[(Math.random() * colors.length) | 0],
+        type: o.type || 0, grav: o.grav == null ? 420 : o.grav,
+        drag: o.drag == null ? 2.1 : o.drag, sway: o.sway || 0, alpha: o.alpha
+      });
+    }
+    kick();
+  }
+  function ring(x, y, o) {
+    o = o || {};
+    for (let i = 0; i < MAXR; i++) {
+      const r = rings[i]; if (r.on) continue;
+      r.on = true; r.x = x; r.y = y; r.r = o.r0 || 8; r.maxR = o.maxR || 120;
+      r.max = r.life = o.life || 0.5; r.color = o.color || '#f0c94f';
+      r.w = o.w || 4; r.flat = o.flat == null ? 0.62 : o.flat; r.delay = o.delay || 0;
+      break;
+    }
+    kick();
+  }
+  function flash(x, y, o) {
+    o = o || {};
+    flashes.push({ x, y, r: o.r || Math.max(W, H) * 0.55, life: o.life || 0.32, max: o.life || 0.32, color: o.color || '#fff3c4', alpha: Math.min(0.34, o.alpha == null ? 0.22 : o.alpha) });
+    if (flashes.length > 4) flashes.shift();
+    kick();
+  }
+  function shake(amount) {
+    if (reduced) return;
+    trauma = Math.min(1, trauma + amount); kick();
+  }
+  function popText(text, x, y, o) {
+    o = o || {};
+    const el = document.createElement('div'); el.className = 'fx2-pop'; el.textContent = text;
+    el.style.left = x + 'px'; el.style.top = y + 'px';
+    el.style.fontSize = (o.size || 34) + 'px'; el.style.color = o.color || '#ffdf6b';
+    document.body.appendChild(el);
+    const _anim = el.animate([
+      { transform: 'translate(-50%,-50%) scale(2.1) rotate(-3deg)', opacity: 0 },
+      { transform: 'translate(-50%,-50%) scale(0.94) rotate(1deg)', opacity: 1, offset: 0.24 },
+      { transform: 'translate(-50%,-56%) scale(1.06) rotate(0deg)', opacity: 1, offset: 0.4 },
+      { transform: 'translate(-50%,-78%) scale(1)', opacity: 1, offset: 0.72 },
+      { transform: 'translate(-50%,-105%) scale(0.96)', opacity: 0 }
+    ], { duration: o.dur || 1050, easing: 'cubic-bezier(.22,.9,.32,1)', fill: 'forwards' });
+    try { _anim.startTime = document.timeline.currentTime; } catch (e) {}
+    _anim.onfinish = () => el.remove();
+    setTimeout(() => el.remove(), (o.dur || 1050) + 200);
+  }
+  function cannon(colors, n) {
+    n = Math.round((n || 70) * scaleN);
+    [[0, H, -Math.PI / 3.1], [W, H, -Math.PI + Math.PI / 3.1]].forEach(([x, y, ang]) => {
+      for (let i = 0; i < n / 2; i++) {
+        const a = ang + (Math.random() - 0.5) * 0.62, sp = 620 + Math.random() * 520;
+        spawn({ x, y: y - 6, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1.5 + Math.random() * 1.1,
+          size: 5 + Math.random() * 6, color: colors[(Math.random() * colors.length) | 0],
+          type: Math.random() < 0.72 ? 2 : 1, grav: 560, drag: 0.85, sway: 46, spin: 11 });
+      }
+    });
+    kick();
+  }
+  function rain(colors, n, type) {
+    n = Math.round((n || 60) * scaleN);
+    for (let i = 0; i < n; i++) {
+      spawn({ x: Math.random() * W, y: -16 - Math.random() * H * 0.35, vx: (Math.random() - 0.5) * 70,
+        vy: 55 + Math.random() * 120, life: 2.4 + Math.random() * 1.6, size: 5 + Math.random() * 7,
+        color: colors[(Math.random() * colors.length) | 0], type: type == null ? 2 : type,
+        grav: 130, drag: 0.55, sway: 60, spin: 9 });
+    }
+    kick();
+  }
+  function step(now) {
+    raf = 0;
+    const nowMs = performance.now(); /* rAF timestamp can lag under load -> negative dt guard */
+    const dt = Math.max(0, Math.min(0.05, (nowMs - lastT) / 1000 || 0.016)); lastT = nowMs; elapsed += dt;
+    ctx.clearRect(0, 0, W, H);
+    let alive = false;
+    /* flash (additive radial) */
+    ctx.globalCompositeOperation = 'lighter';
+    flashes = flashes.filter(f => (f.life -= dt) > 0);
+    for (const f of flashes) {
+      alive = true;
+      const r = f.life / f.max, rgb = hexRgb(f.color);
+      const gr = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
+      gr.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${(f.alpha * r).toFixed(3)})`);
+      gr.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+      ctx.fillStyle = gr; ctx.fillRect(f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+    }
+    /* rings: shockwave ellipse, width thins as it expands */
+    for (const r of rings) {
+      if (!r.on) continue;
+      if (r.delay > 0) { r.delay -= dt; alive = true; continue; }
+      r.life -= dt; if (r.life <= 0) { r.on = false; continue; }
+      alive = true;
+      const t = 1 - r.life / r.max, ease = 1 - Math.pow(1 - t, 3);
+      const rad = Math.max(0.1, r.r + (r.maxR - r.r) * Math.max(0, Math.min(1, ease)));
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, rad, rad * r.flat, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = r.color; ctx.globalAlpha = (1 - t) * 0.85;
+      ctx.lineWidth = Math.max(0.6, r.w * (1 - t * 0.8)); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    /* particles */
+    for (const p of pool) {
+      if (!p.on) continue;
+      p.life -= dt; if (p.life <= 0) { p.on = false; continue; }
+      alive = true;
+      const dragF = Math.exp(-p.drag * dt);
+      p.vx *= dragF; p.vy = p.vy * dragF + p.grav * dt;
+      p.ph += dt * (5 + p.size * 0.35);
+      if (p.sway) p.vx += Math.sin(p.ph * 1.7) * p.sway * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
+      const lr = p.life / p.max;
+      const a = p.alpha * Math.min(1, lr * 2.6) * Math.min(1, (1 - lr) * 9 + 0.25);
+      if (p.type === 0) { /* glow spark, flicker */
+        const s = p.size * 4.4 * (0.65 + 0.35 * Math.sin(elapsed * 34 + p.ph * 7)) * (0.4 + 0.6 * lr);
+        ctx.globalAlpha = Math.max(0, a);
+        ctx.drawImage(glowSprite(p.color), p.x - s / 2, p.y - s / 2, s, s);
+      } else if (p.type === 3) { /* velocity streak */
+        ctx.globalAlpha = Math.max(0, a * 0.9);
+        ctx.strokeStyle = p.color; ctx.lineWidth = Math.max(1, p.size * 0.42 * lr); ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.vx * 0.045, p.y - p.vy * 0.045); ctx.stroke();
+      } else {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+        ctx.globalAlpha = Math.max(0, a); ctx.fillStyle = p.color;
+        if (p.type === 1) { /* petal: teardrop + flip */
+          const s = p.size; ctx.scale(1, Math.max(0.18, Math.abs(Math.cos(p.ph))));
+          ctx.beginPath(); ctx.moveTo(0, -s);
+          ctx.bezierCurveTo(s * 0.95, -s * 0.35, s * 0.7, s * 0.85, 0, s);
+          ctx.bezierCurveTo(-s * 0.7, s * 0.85, -s * 0.95, -s * 0.35, 0, -s);
+          ctx.fill();
+        } else if (p.type === 2) { /* confetti flutter */
+          const w = p.size, h = Math.max(1.2, p.size * 0.62 * Math.abs(Math.cos(p.ph)));
+          ctx.fillRect(-w / 2, -h / 2, w, h);
+        } else if (p.type === 4) { /* dust puff */
+          ctx.globalAlpha = Math.max(0, a * 0.32);
+          ctx.beginPath(); ctx.arc(0, 0, p.size * (1.6 - lr * 0.6), 0, Math.PI * 2); ctx.fill();
+        } else { /* shard */
+          ctx.fillRect(-p.size / 2, -p.size * 0.3, p.size, p.size * 0.6);
+        }
+        ctx.restore();
+        ctx.globalCompositeOperation = 'lighter';
+      }
+    }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    /* trauma shake on main only (header/controls stay put) */
+    if (trauma > 0) {
+      alive = true;
+      trauma = Math.max(0, trauma - 1.55 * dt);
+      if (!shakeEl) shakeEl = document.querySelector('#main-container');
+      if (shakeEl) {
+        if (trauma <= 0) shakeEl.style.transform = '';
+        else {
+          const s = trauma * trauma, t = elapsed;
+          const nx = Math.sin(t * 47.3) * 0.62 + Math.sin(t * 83.7 + 1.7) * 0.38;
+          const ny = Math.sin(t * 53.9 + 4.1) * 0.62 + Math.sin(t * 91.3) * 0.38;
+          const nr = Math.sin(t * 41.7 + 2.3);
+          shakeEl.style.transform = `translate(${(nx * 11 * s).toFixed(2)}px,${(ny * 8 * s).toFixed(2)}px) rotate(${(nr * 0.4 * s).toFixed(3)}deg)`;
+        }
+      }
+    }
+    if (alive) raf = requestAnimationFrame(step);
+    else ctx.clearRect(0, 0, W, H);
+  }
+  function fx3d(kind, power) { try { if (window.__pw3dFx) window.__pw3dFx(kind, power || 1); } catch (e) {} }
+  return { burst, ring, flash, shake, popText, cannon, rain, fx3d,
+    center: () => ({ x: W / 2, y: H * 0.44 }),
+    stats: () => ({ particles: pool.filter(p => p.on).length, rings: rings.filter(r => r.on).length, trauma }) };
+})();
+window.FX2 = FX2;
+
+/* FX2 大富豪イベント: 出す=小〜中（枚数・連続で段階強化）/ 8切り・流れ=中 / 革命・上がり=大 */
+FX2.event = function (kind, x, y, opt) {
+  opt = opt || {};
+  const gold = ['#f5c451', '#ffd968', '#fff3c4', '#ffffff'];
+  if (kind === 'play') {
+    const n = opt.count || 1, chain = opt.chain || 1;
+    const mul = 0.75 + n * 0.28 + Math.min(3, Math.max(0, chain - 2)) * 0.22;
+    const cols = opt.joker ? ['#c084fc', '#e9d5ff', '#f5c451', '#ffffff']
+      : opt.strong ? ['#ff8a5c', '#f5c451', '#fff3c4'] : gold;
+    FX2.ring(x, y, { maxR: 78 * mul, color: opt.joker ? '#c084fc' : '#f5c451', w: 4, life: 0.48 });
+    if (n >= 2 || chain >= 3) FX2.ring(x, y, { maxR: 118 * mul, color: '#ffffff', w: 2.6, life: 0.6, delay: 0.06 });
+    FX2.burst(x, y, { n: 26 * mul, colors: cols, type: 0, speed: 330 * mul, size: 5, life: 0.72 });
+    FX2.burst(x, y, { n: 16 * mul, colors: cols, type: 5, speed: 300 * mul, size: 7, life: 0.8, grav: 520, drag: 1.8, sway: 30 });
+    FX2.burst(x, y, { n: 10 * mul, colors: cols, type: 3, speed: 560 * mul, size: 4, life: 0.4, grav: 40, drag: 2.6 });
+    if (n >= 3 || chain >= 4) { FX2.flash(x, y, { r: 280, alpha: 0.2 }); FX2.shake(0.3); }
+    else if (n === 2 || chain === 3) FX2.shake(0.16);
+    FX2.fx3d('play', mul);
+  } else if (kind === 'rev' || kind === 'counter') {
+    const c = FX2.center(), rev = kind === 'rev';
+    const cols = rev ? ['#ff3b30', '#ff8a5c', '#ffd968', '#ffffff'] : ['#38bdf8', '#a78bfa', '#ffffff', '#ffd968'];
+    FX2.flash(c.x, c.y, { alpha: 0.34, color: rev ? '#ffb59a' : '#bae6fd' });
+    FX2.ring(c.x, c.y, { maxR: 210, color: cols[0], w: 7, life: 0.66, flat: 0.72 });
+    FX2.ring(c.x, c.y, { maxR: 320, color: '#f5c451', w: 5, life: 0.88, delay: 0.09, flat: 0.72 });
+    FX2.ring(c.x, c.y, { maxR: 430, color: '#ffffff', w: 3, life: 1.05, delay: 0.18, flat: 0.72 });
+    FX2.burst(c.x, c.y, { n: 70, colors: cols, type: 0, speed: 620, size: 6, life: 1.0 });
+    FX2.burst(c.x, c.y, { n: 44, colors: cols, type: 5, speed: 540, size: 8, life: 1.15, grav: 560, drag: 1.5, sway: 40 });
+    FX2.burst(c.x, c.y, { n: 30, colors: cols, type: 3, speed: 860, size: 4.5, life: 0.52, grav: 30, drag: 2.2 });
+    FX2.shake(0.68); FX2.fx3d(kind, 1.8);
+  } else if (kind === 'cut') {
+    const c = FX2.center();
+    FX2.flash(c.x, c.y, { alpha: 0.3, color: '#ffffff' });
+    /* 斬撃ストリーク: 斜め一方向へ高速で流す */
+    FX2.burst(c.x - 90, c.y + 70, { n: 34, colors: ['#ffffff', '#dbeafe', '#7dd3fc'], type: 3, speed: 980, size: 5, life: 0.42, grav: 0, drag: 1.1, angle: -0.72, spread: 0.24, jitter: 130 });
+    FX2.burst(c.x, c.y, { n: 30, colors: ['#ffffff', '#dbeafe', '#f5c451'], type: 0, speed: 430, size: 5, life: 0.7 });
+    FX2.ring(c.x, c.y, { maxR: 190, color: '#ffffff', w: 5, life: 0.58, flat: 0.7 });
+    FX2.shake(0.42); FX2.fx3d('cut', 1.25);
+  } else if (kind === 'flow') {
+    const c = FX2.center();
+    /* 場流れ: 横へ掃くストリーク＋金リングで「流れた」を一瞬で伝える */
+    FX2.burst(c.x - 160, c.y, { n: 30, colors: ['#f5c451', '#fff3c4', '#a7f3d0'], type: 3, speed: 760, size: 4.5, life: 0.55, grav: 0, drag: 1.4, angle: 0, spread: 0.5, jitter: 90 });
+    FX2.ring(c.x, c.y, { maxR: 170, color: '#f5c451', w: 5, life: 0.62, flat: 0.66 });
+    FX2.burst(c.x, c.y, { n: 24, colors: gold, type: 0, speed: 320, size: 5, life: 0.75 });
+    FX2.shake(0.22); FX2.fx3d('flow', 1);
+  } else if (kind === 'finish') {
+    const c = FX2.center(), top = opt.top;
+    FX2.flash(c.x, c.y, { alpha: top ? 0.34 : 0.24, color: '#fff3c4' });
+    FX2.ring(c.x, c.y, { maxR: top ? 320 : 220, color: '#f5c451', w: 7, life: 0.85, flat: 0.75 });
+    FX2.ring(c.x, c.y, { maxR: top ? 440 : 300, color: '#ffffff', w: 4, life: 1.0, delay: 0.1, flat: 0.75 });
+    FX2.cannon(top ? ['#f5c451', '#ffd968', '#ff6b5e', '#4ade80', '#60a5fa', '#ffffff'] : gold, top ? 130 : 80);
+    FX2.rain(gold.concat(['#ffffff']), top ? 60 : 36, 2);
+    FX2.burst(c.x, c.y, { n: 46, colors: gold, type: 0, speed: 560, size: 6, life: 1 });
+    FX2.shake(top ? 0.55 : 0.38); FX2.fx3d('finish', top ? 1.8 : 1.3);
+  } else if (kind === 'lock' || kind === 'back') {
+    const c = FX2.center(), cols = kind === 'lock' ? ['#38bdf8', '#bae6fd', '#ffffff'] : ['#a78bfa', '#e9d5ff', '#ffffff'];
+    FX2.flash(c.x, c.y, { alpha: 0.24, color: cols[1] });
+    FX2.ring(c.x, c.y, { maxR: 200, color: cols[0], w: 6, life: 0.66, flat: 0.72 });
+    FX2.burst(c.x, c.y, { n: 44, colors: cols, type: 0, speed: 500, size: 5.5, life: 0.9 });
+    FX2.burst(c.x, c.y, { n: 20, colors: cols, type: 3, speed: 720, size: 4, life: 0.48, grav: 30, drag: 2.3 });
+    FX2.shake(0.36); FX2.fx3d(kind, 1.2);
+  } else if (kind === 'pass') {
+    FX2.burst(x, y, { n: 10, colors: ['#94a3b8', '#cbd5e1'], type: 4, speed: 90, size: 13, life: 0.55, grav: -40, drag: 2.4, alpha: 0.8 });
+  }
+};
+
 /* ================= エフェクト ================= */
 function showBanner(text, cls) {
   const layer = document.getElementById('fx-layer');
@@ -2064,29 +2395,8 @@ function showBanner(text, cls) {
   setTimeout(() => el.remove(), 1550);
 }
 function spawnConfetti(n) {
-  const layer = document.getElementById('fx-layer');
-  const count = n || 40;
-  for (let i = 0; i < count; i++) {
-    const p = document.createElement('div');
-    p.className = 'confetti';
-    const size = 5 + Math.random() * 7;
-    p.style.width = size + 'px';
-    p.style.height = size * (Math.random() > 0.5 ? 1 : 0.45) + 'px';
-    p.style.backgroundColor = `hsl(${Math.random() * 360}, 95%, 58%)`;
-    p.style.left = '50%';
-    p.style.top = '42%';
-    p.style.borderRadius = Math.random() > 0.5 ? '50%' : '2px';
-    layer.appendChild(p);
-    const tx = (Math.random() - 0.5) * window.innerWidth * 0.85;
-    const ty = (Math.random() - 0.35) * window.innerHeight * 0.7;
-    const rot = (Math.random() - 0.5) * 720;
-    requestAnimationFrame(() => {
-      p.style.transition = 'all 1.15s cubic-bezier(.1,.8,.25,1)';
-      p.style.transform = `translate(${tx}px, ${ty}px) rotate(${rot}deg)`;
-      p.style.opacity = '0';
-    });
-    setTimeout(() => p.remove(), 1250);
-  }
+  /* FX2: 上がり/優勝のキャノン＋金粉雨（プール式Canvas、枚数で段階強化） */
+  FX2.event('finish', 0, 0, { top: (n || 40) >= 60 });
 }
 /* ================= 演出（ジュース）ヘルパー =================
    すべて見た目だけの層。ゲーム進行の sleep 量・CPU思考時間は変えない
@@ -2103,50 +2413,17 @@ function juiceTableCenter() {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
 function spawnCardSparks(n, colors) {
-  /* 04: カードの破片状の小片。数を絞り寿命は約0.5秒で早く消す */
-  const layer = document.getElementById('fx-layer');
-  if (!layer) return;
+  /* FX2: 接触点の金粒子＋破片＋ストリーク（旧DOM小片を置換） */
   const c = juiceTableCenter();
-  for (let i = 0; i < (n || 8); i++) {
-    const p = document.createElement('div');
-    p.className = 'juice-spark';
-    const size = 4 + Math.random() * 5;
-    p.style.width = size + 'px';
-    p.style.height = size * 0.6 + 'px';
-    p.style.backgroundColor = colors[Math.floor(Math.random() * colors.length)];
-    p.style.left = c.x + 'px';
-    p.style.top = c.y + 'px';
-    layer.appendChild(p);
-    const ang = Math.random() * Math.PI * 2, dist = 34 + Math.random() * 58;
-    requestAnimationFrame(() => {
-      p.style.transition = 'all .5s cubic-bezier(.1,.7,.3,1)';
-      p.style.transform = `translate(${Math.cos(ang) * dist}px, ${Math.sin(ang) * dist + 14}px) rotate(${(Math.random() - .5) * 260}deg)`;
-      p.style.opacity = '0';
-    });
-    setTimeout(() => p.remove(), 560);
-  }
+  FX2.burst(c.x, c.y, { n: (n || 8) * 3, colors, type: 0, speed: 400, size: 5.5, life: 0.8 });
+  FX2.burst(c.x, c.y, { n: (n || 8) * 2, colors, type: 5, speed: 360, size: 7.5, life: 0.9, grav: 540, drag: 1.7, sway: 34 });
+  FX2.burst(c.x, c.y, { n: n || 8, colors, type: 3, speed: 640, size: 4, life: 0.45, grav: 40, drag: 2.5 });
 }
 function spawnLandingPuff() {
-  /* 13: カードが場に着地した足元の柔らかい粉（土煙の置き換え） */
-  const layer = document.getElementById('fx-layer');
-  const tc = document.getElementById('table-cards');
-  if (!layer || !tc) return;
-  const r = tc.getBoundingClientRect();
-  for (let i = 0; i < 4; i++) {
-    const p = document.createElement('div');
-    p.className = 'juice-puff';
-    const size = 16 + Math.random() * 16;
-    p.style.width = size + 'px'; p.style.height = size + 'px';
-    p.style.left = (r.left + r.width * (0.25 + Math.random() * 0.5)) + 'px';
-    p.style.top = (r.bottom - 8) + 'px';
-    layer.appendChild(p);
-    requestAnimationFrame(() => {
-      p.style.transition = 'all .34s ease-out';
-      p.style.transform = `translate(${(Math.random() - .5) * 26}px, 5px) scale(1.5)`;
-      p.style.opacity = '0';
-    });
-    setTimeout(() => p.remove(), 380);
-  }
+  /* FX2: 着地の粉煙（Canvasダスト）＋小さな接地リング */
+  const c = juiceTableCenter();
+  FX2.burst(c.x, c.y + 34, { n: 16, colors: ['#e8e0c8', '#d8cfae', '#ffffff'], type: 4, speed: 150, size: 15, life: 0.55, grav: -30, drag: 2.6, angle: 0, spread: Math.PI, alpha: 0.85 });
+  FX2.ring(c.x, c.y + 30, { maxR: 86, color: '#e8e0c8', w: 3, life: 0.45, flat: 0.4 });
 }
 function spawnFloatText(text) {
   /* 06: 場の上に小さく跳ねてすぐ消えるフロート文字 */
@@ -2194,9 +2471,7 @@ async function playEffect(type, finisher) {
     juiceHitstop(90); /* 01: 既存の1250ms演出の内側で完結（テンポ不変） */
     showBanner(type === 'revolution' ? '革命' : '反革命', 'rev');
     SoundFX.rev();
-    spawnCardSparks(9, ['#ff6b5e', '#ffd968', '#7a1f1f']);
-    document.body.classList.add('anim-shake');
-    setTimeout(() => document.body.classList.remove('anim-shake'), 320);
+    FX2.event(type === 'revolution' ? 'rev' : 'counter', 0, 0); /* FX2: 三重リング＋大バースト＋traumaシェイク */
     await sleep(1250);
     return;
   }
@@ -2204,13 +2479,13 @@ async function playEffect(type, finisher) {
     juiceHitstop(70);
     showBanner('8切り', 'cut');
     SoundFX.cut();
-    spawnCardSparks(7, ['#ffffff', '#dbeafe', '#64748b']);
+    FX2.event('cut', 0, 0); /* FX2: 斬撃ストリーク＋白フラッシュ */
     showToast('8切り！ 場が流れて続けて出せます', 1400);
     await sleep(620);
     return;
   }
   if (type === 'finish') {
-    spawnConfetti(45);
+    FX2.event('finish', 0, 0, { top: !!(finisher && finisher.rankPos === 0) }); /* FX2: 上がりキャノン */
     SoundFX.finish();
     /* 15: 1位確定は「大富豪決定！」の決着バナーで見せる（追加の待ち時間なし） */
     if (finisher && finisher.rankPos === 0) showBanner('大富豪決定！', 'gold');
@@ -3093,7 +3368,7 @@ pwArcadeAutoConnect();
   var oppMeshes = {};          // oppKey -> group
   var ghosts = [];             // 場が流れたカードの退場アニメ
   var feltMat = null, warmLight = null, crown = null, crownTarget = null;
-  var burst = null, dust = null, suitSprites = [];
+  var burst = null, dust = null, suitSprites = [], fxRings = []; /* FX2 3D */
   var lastTableSig = null, lastHiSig = '', lastRev = false, shakeT = 0, elapsed = 0;
   var playableIds = new Set(), myTurnNow = false;
 
@@ -3452,6 +3727,14 @@ pwArcadeAutoConnect();
     burst.userData.vel = new Float32Array(260 * 3);
     burst.userData.life = new Float32Array(260);
     scene.add(burst);
+    /* FX2: 卓上衝撃波リング（プール6・加算合成） */
+    for (var fri = 0; fri < 6; fri++) {
+      var frm = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 56),
+        new THREE.MeshBasicMaterial({ color: 0xf5c451, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+      frm.rotation.x = -Math.PI / 2; frm.position.set(0, 0.07, -0.38); frm.visible = false;
+      frm.userData = { t: 1, dur: 0.62, maxR: 3 };
+      scene.add(frm); fxRings.push(frm);
+    }
 
     resize();
     window.addEventListener('resize', resize);
@@ -3485,6 +3768,41 @@ pwArcadeAutoConnect();
     }
     pos.needsUpdate = true; col.needsUpdate = true;
   }
+  /* FX2: 色指定バースト＋画面Canvas連動入口（2D時は無効） */
+  function fireBurstC(x, y, z, n, cols) {
+    if (!burst) return;
+    var pos = burst.geometry.attributes.position, col = burst.geometry.attributes.color;
+    var vel = burst.userData.vel, life = burst.userData.life, placed = 0;
+    for (var i = 0; i < life.length && placed < n; i++) {
+      if (life[i] > 0) continue;
+      life[i] = 0.55 + Math.random() * 0.7;
+      pos.setXYZ(i, x + (Math.random() - 0.5) * 0.9, y, z + (Math.random() - 0.5) * 0.6);
+      var a = Math.random() * Math.PI * 2, sp = 0.9 + Math.random() * 2.6;
+      vel[i * 3] = Math.cos(a) * sp; vel[i * 3 + 1] = 2.0 + Math.random() * 3.0; vel[i * 3 + 2] = Math.sin(a) * sp;
+      var c = cols[(Math.random() * cols.length) | 0];
+      col.setXYZ(i, c[0], c[1], c[2]); placed++;
+    }
+    pos.needsUpdate = true; col.needsUpdate = true;
+  }
+  window.__pw3dFx = function (kind, power) {
+    if (mode !== '3d' || failed || !renderer || !burst) return;
+    power = power || 1;
+    var cols = { play: [[1, 0.77, 0.32], [1, 0.95, 0.77]], rev: [[1, 0.23, 0.19], [1, 0.54, 0.36], [1, 0.85, 0.41]],
+      counter: [[0.22, 0.74, 0.97], [0.65, 0.55, 0.98], [1, 1, 1]], cut: [[1, 1, 1], [0.49, 0.83, 0.99]],
+      flow: [[0.96, 0.77, 0.32], [0.65, 0.95, 0.8]], finish: [[0.96, 0.77, 0.32], [1, 0.85, 0.41], [1, 1, 1]],
+      lock: [[0.22, 0.74, 0.97], [1, 1, 1]], back: [[0.65, 0.55, 0.98], [1, 1, 1]] }[kind] || [[1, 0.8, 0.4]];
+    var n = Math.round((kind === 'play' ? 55 : kind === 'flow' || kind === 'cut' ? 90 : 170) * Math.min(1.7, power));
+    fireBurstC(0, 0.45, -0.38, n, cols);
+    if (kind !== 'play' || power > 1.25) {
+      for (var ri = 0; ri < fxRings.length; ri++) {
+        var rm = fxRings[ri]; if (rm.userData.t < 1) continue;
+        rm.userData.t = 0; rm.userData.dur = 0.66; rm.userData.maxR = 3.1 * Math.min(1.8, power);
+        rm.material.color.setHex(kind === 'rev' ? 0xff3b30 : kind === 'counter' || kind === 'lock' ? 0x38bdf8 : kind === 'back' ? 0xa78bfa : 0xf5c451);
+        break;
+      }
+    }
+    shakeT = Math.min(1, Math.max(shakeT, kind === 'play' ? 0.22 * power : kind === 'rev' || kind === 'counter' || kind === 'finish' ? 0.85 : 0.55));
+  };
   function resize() {
     if (!renderer) return;
     var w = window.innerWidth, h = window.innerHeight;
@@ -3680,7 +3998,7 @@ pwArcadeAutoConnect();
       try { rev = (typeof getActiveRevolution === 'function') && getActiveRevolution(); } catch (e) {}
       if (rev !== lastRev) {
         lastRev = rev;
-        if (rev) { fireBurst(0, 0.8, -0.4, 130, false); shakeT = 0.45; }
+        if (rev) { fireBurst(0, 0.8, -0.4, 130, false); shakeT = Math.max(shakeT, 0.7); }
       }
       if (feltMat) feltMat.color.lerp(new THREE.Color(rev ? 0xd98a92 : 0xffffff), k);
       if (warmLight) warmLight.color.lerp(new THREE.Color(rev ? 0xff7a5c : (g.is11Back ? 0xc9a0ff : 0xffc46b)), k);
@@ -3723,6 +4041,12 @@ pwArcadeAutoConnect();
       }
       dp.needsUpdate = true;
     }
+    fxRings.forEach(function (rm) { /* FX2: 卓上リング拡大＋減衰 */
+      if (rm.userData.t >= 1) { rm.visible = false; return; }
+      rm.userData.t = Math.min(1, rm.userData.t + dt / rm.userData.dur);
+      var t = rm.userData.t, e = 1 - Math.pow(1 - t, 3), sc = 0.35 + rm.userData.maxR * e;
+      rm.scale.set(sc, sc, 1); rm.material.opacity = (1 - t) * 0.85; rm.visible = true;
+    });
     suitSprites.forEach(function (sp) {
       sp.position.y += Math.sin(elapsed * 0.8 + sp.userData.phase) * dt * 0.12;
       sp.material.opacity = 0.11 + Math.sin(elapsed * 1.1 + sp.userData.phase) * 0.045;
@@ -3752,11 +4076,14 @@ pwArcadeAutoConnect();
     syncCards(dt);
     updateParticles(dt);
     var portrait = camera.aspect < 0.8;
-    shakeT = Math.max(0, shakeT - dt);
-    var shake = shakeT > 0 ? Math.sin(elapsed * 70) * 0.05 * shakeT : 0;
+    /* FX2: trauma^2 カメラシェイク（層状サイン疑似ノイズ・回転はlookAt側の微揺れで代替） */
+    shakeT = Math.max(0, shakeT - 1.55 * dt);
+    var _sh = shakeT * shakeT;
+    var shakeX = (Math.sin(elapsed * 47.3) * 0.62 + Math.sin(elapsed * 83.7 + 1.7) * 0.38) * 0.42 * _sh;
+    var shakeY = (Math.sin(elapsed * 53.9 + 4.1) * 0.62 + Math.sin(elapsed * 91.3) * 0.38) * 0.3 * _sh;
     camera.position.set(
-      Math.sin(elapsed * 0.32) * 0.28 + shake,
-      portrait ? 8.4 : 7.1,
+      Math.sin(elapsed * 0.32) * 0.28 + shakeX,
+      (portrait ? 8.4 : 7.1) + shakeY,
       portrait ? 12.6 : 10.6);
     camera.lookAt(0, portrait ? -0.55 : -0.45, 0.15);
     renderer.render(scene, camera);
