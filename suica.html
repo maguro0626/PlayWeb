@@ -2453,147 +2453,489 @@ window.__pwSuicaSetView = setView;
 syncBtn();
 if (viewMode === '3d') ensureThree();
 
-/* ---------- フルーツ球体テクスチャ（equirectangular 512×256） ----------
-   顔は +Z（カメラ側）= u 0.25 に描く。模様は横方向に周期的に繰り返す */
+/* ---------- フルーツ球体テクスチャ（equirectangular・手続き生成） ----------
+   外部モデル/画像は使わず全て canvas 描画（ライセンス問題なし・追加DLなし）。
+   顔は +Z（カメラ側）= u 0.25。模様は横方向に周期的に繰り返し継ぎ目を消す。
+   大型 tier のみ 1024×512、小型は 512×256（GPUメモリと fps のため）。
+   描画座標は常に 1024×512 空間で書き、ctx.scale で縮小する。 */
 function fruitTexCanvas(tier){
   var f = FRUITS[tier];
-  var c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  var big = tier >= 7;
+  var c = document.createElement('canvas');
+  c.width = big ? 1024 : 512; c.height = big ? 512 : 256;
   var g = c.getContext('2d');
-  var grad = g.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, f.c1); grad.addColorStop(0.45, f.c2); grad.addColorStop(1, f.dark);
-  g.fillStyle = grad; g.fillRect(0, 0, 512, 256);
-  var i, j, x, y;
-  if (tier === 10){ /* すいか: 縦ストライプ */
-    g.strokeStyle = 'rgba(8,80,30,.55)'; g.lineWidth = 17; g.lineCap = 'round';
-    for (i = 0; i < 8; i++){ x = i * 64 + 32;
-      g.beginPath(); g.moveTo(x, -6);
-      g.bezierCurveTo(x + 13, 70, x - 13, 186, x, 262); g.stroke(); }
-  } else if (tier === 9){ /* メロン: 網目 */
-    g.strokeStyle = 'rgba(255,255,240,.55)'; g.lineWidth = 3;
-    for (i = -8; i < 16; i++){
-      g.beginPath(); g.moveTo(i * 42, -4); g.lineTo(i * 42 + 90, 260); g.stroke();
-      g.beginPath(); g.moveTo(i * 42 + 90, -4); g.lineTo(i * 42, 260); g.stroke(); }
-  } else if (tier === 8){ /* パイナップル: ダイヤ格子 */
-    g.strokeStyle = 'rgba(160,95,5,.55)'; g.lineWidth = 5;
-    for (i = -6; i < 14; i++){
-      g.beginPath(); g.moveTo(i * 52, -4); g.lineTo(i * 52 + 130, 260); g.stroke();
-      g.beginPath(); g.moveTo(i * 52 + 130, -4); g.lineTo(i * 52, 260); g.stroke(); }
-    g.fillStyle = 'rgba(120,70,5,.5)';
-    for (i = 0; i < 10; i++) for (j = 0; j < 5; j++){
-      g.beginPath(); g.arc(i * 52 + (j % 2) * 26, 28 + j * 52, 4, 0, 7); g.fill(); }
-  } else if (tier === 2){ /* ぶどう: 粒感 */
-    for (j = 0; j < 4; j++) for (i = 0; i < 8; i++){
-      x = i * 64 + (j % 2) * 32; y = 36 + j * 62;
-      var rg = g.createRadialGradient(x - 9, y - 11, 3, x, y, 34);
-      rg.addColorStop(0, 'rgba(255,255,255,.38)'); rg.addColorStop(0.6, 'rgba(255,255,255,.08)');
-      rg.addColorStop(1, 'rgba(40,10,80,.20)');
-      g.fillStyle = rg; g.beginPath(); g.arc(x, y, 33, 0, 7); g.fill();
-      g.beginPath(); g.arc(x + 512, y, 33, 0, 7); g.fill();
-      g.beginPath(); g.arc(x - 512, y, 33, 0, 7); g.fill(); }
-  } else if (tier === 1){ /* いちご: 種 */
-    g.fillStyle = 'rgba(255,240,200,.9)';
-    for (j = 0; j < 6; j++) for (i = 0; i < 12; i++){
-      x = i * 43 + (j % 2) * 21 + 10; y = 26 + j * 42;
-      g.beginPath(); g.ellipse(x, y, 3.4, 5.6, 0, 0, 7); g.fill(); }
-  } else if (tier === 6){ /* なし: 斑点 */
-    g.fillStyle = 'rgba(150,120,40,.4)';
-    for (i = 0; i < 130; i++){
-      x = (i * 137.5) % 512; y = 14 + (i * 61.7) % 228;
-      g.beginPath(); g.arc(x, y, 2.4, 0, 7); g.fill(); }
-  } else if (tier === 7){ /* もも: 縦の溝（背面 u=0.75 と側面） */
-    g.strokeStyle = 'rgba(214,87,127,.5)'; g.lineWidth = 7; g.lineCap = 'round';
-    [384, 0, 256].forEach(function(gx){
-      g.beginPath(); g.moveTo(gx, 8);
-      g.bezierCurveTo(gx + 16, 80, gx + 16, 176, gx, 248); g.stroke(); });
-  } else { /* その他: 淡い斑点で質感 */
-    g.fillStyle = 'rgba(255,255,255,.10)';
-    for (i = 0; i < 70; i++){
-      x = (i * 149.3) % 512; y = 16 + (i * 83.1) % 224;
-      g.beginPath(); g.arc(x, y, 3.2, 0, 7); g.fill(); }
+  if (!big) g.scale(0.5, 0.5);
+  /* 決定的な擬似乱数（tier ごとに固定の模様） */
+  var seed = 1234567 + tier * 987654;
+  function rnd(){ seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+  function wrapX(x, fn){ fn(x); if (x < 130) fn(x + 1024); if (x > 894) fn(x - 1024); }
+  var i, j, x, y, rg;
+  /* 下地: 上が明るく下が締まる縦グラデーション（光は3D側でも付くので控えめ） */
+  var grad = g.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0, f.c1); grad.addColorStop(0.3, f.c2);
+  grad.addColorStop(0.85, f.c2); grad.addColorStop(1, f.dark);
+  g.fillStyle = grad; g.fillRect(0, 0, 1024, 512);
+  /* 大きな色むら（皮の自然な濃淡） */
+  for (i = 0; i < 46; i++){
+    x = rnd() * 1024; y = 30 + rnd() * 452;
+    var mr = 60 + rnd() * 150, light = rnd() < 0.55;
+    wrapX(x, function(xx){
+      rg = g.createRadialGradient(xx, y, 0, xx, y, mr);
+      rg.addColorStop(0, light ? 'rgba(255,255,255,.10)' : 'rgba(60,20,0,.08)');
+      rg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = rg; g.beginPath(); g.arc(xx, y, mr, 0, 7); g.fill(); });
   }
-  /* へたの窪み（上極） */
-  var top = g.createLinearGradient(0, 0, 0, 30);
-  top.addColorStop(0, 'rgba(60,35,10,.45)'); top.addColorStop(1, 'rgba(60,35,10,0)');
-  g.fillStyle = top; g.fillRect(0, 0, 512, 30);
-  /* 顔（+Z = x 128, 赤道 y 128） */
-  g.fillStyle = 'rgba(255,120,140,.55)';
+  function pores(n, rMin, rMax, colA, colB){
+    for (var k = 0; k < n; k++){
+      x = rnd() * 1024; y = 18 + rnd() * 476;
+      var r = rMin + rnd() * (rMax - rMin), col = rnd() < 0.6 ? colA : colB;
+      wrapX(x, function(xx){ g.fillStyle = col;
+        g.beginPath(); g.ellipse(xx, y, r, r * 0.78, 0, 0, 7); g.fill(); });
+    }
+  }
+  if (tier === 10){ /* すいか: うねる濃緑の縞＋縁の明るい筋＋斑 */
+    for (i = 0; i < 9; i++){
+      x = i * (1024 / 9) + 26;
+      var wob = 14 + rnd() * 16;
+      g.lineCap = 'round';
+      g.strokeStyle = 'rgba(5,66,24,.95)'; g.lineWidth = 55;
+      g.beginPath(); g.moveTo(x, -14);
+      g.bezierCurveTo(x + wob, 140, x - wob, 372, x + wob * 0.4, 526); g.stroke();
+      g.strokeStyle = 'rgba(8,96,36,.85)'; g.lineWidth = 37;
+      g.beginPath(); g.moveTo(x, -14);
+      g.bezierCurveTo(x + wob, 140, x - wob, 372, x + wob * 0.4, 526); g.stroke();
+      g.strokeStyle = 'rgba(190,255,190,.20)'; g.lineWidth = 5;
+      g.beginPath(); g.moveTo(x - 24, -8);
+      g.bezierCurveTo(x - 24 + wob, 140, x - 24 - wob, 372, x - 24 + wob * 0.4, 520); g.stroke();
+    }
+    pores(260, 1.6, 3.6, 'rgba(220,255,210,.16)', 'rgba(8,80,30,.18)');
+  } else if (tier === 9){ /* メロン: 盛り上がった網目（影＋クリーム色の割れ目） */
+    function netLines(dx, dy, style, width, jitter){
+      g.strokeStyle = style; g.lineWidth = width; g.lineCap = 'round';
+      for (var k = -14; k < 26; k++){
+        g.beginPath();
+        for (var s2 = 0; s2 <= 8; s2++){
+          var px = k * 52 + dx + dy * s2 / 8 + (s2 % 2 ? jitter : -jitter) * ((k * 7 + s2 * 3) % 3 - 1);
+          var py = -16 + s2 * 68;
+          if (s2 === 0) g.moveTo(px, py); else g.lineTo(px, py);
+        }
+        g.stroke();
+      }
+    }
+    netLines(3, 176, 'rgba(110,88,36,.42)', 13, 7);
+    netLines(0, 176, 'rgba(255,252,226,.95)', 9, 7);
+    netLines(3, -176, 'rgba(110,88,36,.42)', 13, 7);
+    netLines(0, -176, 'rgba(255,252,226,.95)', 9, 7);
+    pores(420, 1.4, 3.2, 'rgba(255,255,235,.35)', 'rgba(110,150,60,.22)');
+  } else if (tier === 8){ /* パイナップル: 一つずつ陰影のある鱗片ダイヤ */
+    var cw = 128, ch = 86;
+    for (j = -1; j < 7; j++) for (i = -1; i < 9; i++){
+      x = i * cw + (j % 2 ? cw / 2 : 0); y = j * ch + ch / 2;
+      var tone = ((i + j) % 3 + 3) % 3;
+      var cols = [['#ffd94d', '#e89a10'], ['#ffc93c', '#d98a08'], ['#ffe066', '#eda51a']][tone];
+      wrapX(x, function(xx){
+        rg = g.createRadialGradient(xx - 16, y - 18, 6, xx, y, 76);
+        rg.addColorStop(0, cols[0]); rg.addColorStop(1, cols[1]);
+        g.fillStyle = rg;
+        g.beginPath();
+        g.moveTo(xx, y - ch / 2); g.lineTo(xx + cw / 2, y);
+        g.lineTo(xx, y + ch / 2); g.lineTo(xx - cw / 2, y);
+        g.closePath(); g.fill();
+        g.strokeStyle = 'rgba(146,84,4,.85)'; g.lineWidth = 7; g.stroke();
+        g.strokeStyle = 'rgba(255,246,190,.5)'; g.lineWidth = 3;
+        g.beginPath(); g.moveTo(xx - cw / 2 + 7, y - 3); g.lineTo(xx - 3, y - ch / 2 + 8); g.stroke();
+        g.fillStyle = 'rgba(122,66,4,.9)';
+        g.beginPath(); g.ellipse(xx, y, 6.5, 9, 0, 0, 7); g.fill();
+        g.fillStyle = 'rgba(255,240,180,.75)';
+        g.beginPath(); g.ellipse(xx - 2, y - 3, 2.4, 3.6, 0, 0, 7); g.fill();
+      });
+    }
+  } else if (tier === 2){ /* ぶどう: 一粒ずつ立体感のある房 */
+    for (j = 0; j < 6; j++) for (i = 0; i < 10; i++){
+      x = i * 108 + (j % 2 ? 54 : 0) - 20; y = 44 + j * 88;
+      var br = 57 + ((i * 13 + j * 7) % 5) * 3;
+      wrapX(x, function(xx){
+        rg = g.createRadialGradient(xx - br * 0.36, y - br * 0.42, 6, xx, y, br * 1.08);
+        rg.addColorStop(0, '#d9b8ff'); rg.addColorStop(0.35, '#9a5fe0');
+        rg.addColorStop(0.78, '#6d34b8'); rg.addColorStop(1, '#471c80');
+        g.fillStyle = rg; g.beginPath(); g.arc(xx, y, br, 0, 7); g.fill();
+        g.strokeStyle = 'rgba(46,16,92,.55)'; g.lineWidth = 4; g.stroke();
+        g.fillStyle = 'rgba(255,255,255,.85)';
+        g.beginPath(); g.ellipse(xx - br * 0.38, y - br * 0.46, br * 0.16, br * 0.10, -0.6, 0, 7); g.fill();
+      });
+    }
+    pores(180, 1.2, 2.8, 'rgba(255,240,255,.28)', 'rgba(50,18,100,.20)');
+  } else if (tier === 1){ /* いちご: 窪みに埋まった種＋縦の艶 */
+    for (i = 0; i < 7; i++){
+      x = i * 152 + 40;
+      var sg = g.createLinearGradient(x - 34, 0, x + 34, 0);
+      sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(0.5, 'rgba(255,190,190,.20)');
+      sg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = sg; g.fillRect(x - 34, 0, 68, 512);
+    }
+    for (j = 0; j < 9; j++) for (i = 0; i < 14; i++){
+      x = i * 76 + (j % 2 ? 38 : 8) + (rnd() - 0.5) * 12;
+      y = 40 + j * 56 + (rnd() - 0.5) * 10;
+      wrapX(x, function(xx){
+        g.fillStyle = 'rgba(140,18,36,.55)';
+        g.beginPath(); g.ellipse(xx, y + 3.5, 8.5, 13, 0, 0, 7); g.fill();
+        g.fillStyle = '#ffe9b8';
+        g.beginPath(); g.ellipse(xx, y, 6.2, 10.5, 0, 0, 7); g.fill();
+        g.fillStyle = 'rgba(255,255,255,.9)';
+        g.beginPath(); g.ellipse(xx - 2, y - 3.5, 2.2, 4, 0, 0, 7); g.fill();
+      });
+    }
+  } else if (tier === 0){ /* さくらんぼ: 深い赤＋縦のハイライト筋 */
+    for (i = 0; i < 5; i++){
+      x = i * 216 + 70;
+      var cg = g.createLinearGradient(x - 40, 0, x + 40, 0);
+      cg.addColorStop(0, 'rgba(255,255,255,0)'); cg.addColorStop(0.5, 'rgba(255,170,190,.26)');
+      cg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = cg; g.fillRect(x - 40, 0, 80, 512);
+    }
+    pores(220, 1.2, 3, 'rgba(255,210,220,.20)', 'rgba(120,8,40,.22)');
+  } else if (tier === 3){ /* デコポン: 柑橘の油胞（毛穴） */
+    pores(1500, 2, 4.6, 'rgba(196,110,4,.42)', 'rgba(255,226,150,.5)');
+    pores(240, 4, 7, 'rgba(255,240,190,.28)', 'rgba(190,105,4,.30)');
+  } else if (tier === 4){ /* かき: 4つの膨らみの溝＋艶の帯 */
+    [128, 384, 640, 896].forEach(function(gx){
+      var kg = g.createLinearGradient(gx - 30, 0, gx + 30, 0);
+      kg.addColorStop(0, 'rgba(120,45,0,0)'); kg.addColorStop(0.5, 'rgba(120,45,0,.30)');
+      kg.addColorStop(1, 'rgba(120,45,0,0)');
+      g.fillStyle = kg; g.fillRect(gx - 30, 0, 60, 512);
+      g.fillStyle = 'rgba(255,220,170,.20)'; g.fillRect(gx + 26, 0, 9, 512);
+    });
+    pores(500, 1.4, 3.4, 'rgba(255,215,160,.28)', 'rgba(150,60,5,.24)');
+  } else if (tier === 5){ /* りんご: 縦縞の赤＋黄色い地色のむら */
+    for (i = 0; i < 44; i++){
+      x = rnd() * 1024;
+      var aw = 5 + rnd() * 13;
+      wrapX(x, function(xx){
+        g.strokeStyle = rnd() < 0.5 ? 'rgba(150,12,28,.17)' : 'rgba(255,150,130,.17)';
+        g.lineWidth = aw; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(xx, -12);
+        g.bezierCurveTo(xx + 16, 150, xx - 16, 362, xx + 6, 524); g.stroke(); });
+    }
+    for (i = 0; i < 22; i++){
+      x = rnd() * 1024; y = rnd() * 300;
+      wrapX(x, function(xx){
+        rg = g.createRadialGradient(xx, y, 0, xx, y, 74);
+        rg.addColorStop(0, 'rgba(255,214,110,.30)'); rg.addColorStop(1, 'rgba(255,214,110,0)');
+        g.fillStyle = rg; g.beginPath(); g.arc(xx, y, 74, 0, 7); g.fill(); });
+    }
+    pores(420, 1.2, 2.8, 'rgba(255,235,200,.42)', 'rgba(140,20,30,.20)');
+  } else if (tier === 6){ /* なし: ざらついた斑点（果点） */
+    pores(1900, 1.6, 3.8, 'rgba(146,112,38,.5)', 'rgba(255,250,215,.55)');
+    for (i = 0; i < 26; i++){
+      x = rnd() * 1024; y = rnd() * 512;
+      wrapX(x, function(xx){
+        rg = g.createRadialGradient(xx, y, 0, xx, y, 56);
+        rg.addColorStop(0, 'rgba(176,138,62,.26)'); rg.addColorStop(1, 'rgba(176,138,62,0)');
+        g.fillStyle = rg; g.beginPath(); g.arc(xx, y, 56, 0, 7); g.fill(); });
+    }
+  } else if (tier === 7){ /* もも: 頬紅のグラデーション＋うぶ毛＋背面の溝 */
+    [256, 768].forEach(function(bx){
+      rg = g.createRadialGradient(bx, 238, 20, bx, 238, 300);
+      rg.addColorStop(0, 'rgba(255,110,155,.62)'); rg.addColorStop(0.55, 'rgba(255,140,170,.30)');
+      rg.addColorStop(1, 'rgba(255,140,170,0)');
+      g.fillStyle = rg; g.fillRect(bx - 300, 0, 600, 512);
+    });
+    [0, 512, 1024].forEach(function(gx){
+      var pg = g.createLinearGradient(gx - 26, 0, gx + 26, 0);
+      pg.addColorStop(0, 'rgba(190,70,110,0)'); pg.addColorStop(0.5, 'rgba(190,70,110,.42)');
+      pg.addColorStop(1, 'rgba(190,70,110,0)');
+      g.fillStyle = pg; g.fillRect(gx - 26, 0, 52, 512);
+    });
+    pores(2400, 0.9, 2, 'rgba(255,255,255,.5)', 'rgba(255,170,195,.45)');
+  }
+  /* 彩度を締める（ACESトーンマップで色が洗われる分を補う） */
+  g.globalCompositeOperation = 'overlay';
+  g.globalAlpha = [0.42, 0.26, 0.26, 0.4, 0.26, 0.44, 0.2, 0.14, 0.26, 0.4, 0.32][tier];
+  g.fillStyle = (tier === 0 || tier === 5) ? f.dark : f.c2;
+  g.fillRect(0, 0, 1024, 512);
+  g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  /* へた側（上極）の窪みと、お尻側（下極）の締まり */
+  var top = g.createLinearGradient(0, 0, 0, 58);
+  top.addColorStop(0, 'rgba(64,38,12,.5)'); top.addColorStop(1, 'rgba(64,38,12,0)');
+  g.fillStyle = top; g.fillRect(0, 0, 1024, 58);
+  var bot = g.createLinearGradient(0, 512, 0, 456);
+  bot.addColorStop(0, 'rgba(64,38,12,.38)'); bot.addColorStop(1, 'rgba(64,38,12,0)');
+  g.fillStyle = bot; g.fillRect(0, 456, 1024, 56);
+  /* ---------- 顔（+Z = x 256、赤道 y 256） ---------- */
+  var fx = 256, fy = 252;
+  if (tier === 0 || tier === 2 || tier === 10){ /* 濃い皮では顔の後ろをほんのり明るく */
+    rg = g.createRadialGradient(fx, fy + 8, 10, fx, fy + 8, 168);
+    rg.addColorStop(0, 'rgba(255,244,220,.30)'); rg.addColorStop(1, 'rgba(255,244,220,0)');
+    g.fillStyle = rg; g.beginPath(); g.arc(fx, fy + 8, 168, 0, 7); g.fill();
+  }
+  /* 頬: にじむチーク＋3本線 */
   [-1, 1].forEach(function(s){
-    g.beginPath(); g.ellipse(128 + s * 46, 140, 13, 7.5, 0, 0, 7); g.fill(); });
-  g.fillStyle = '#40260f';
+    rg = g.createRadialGradient(fx + s * 96, fy + 34, 2, fx + s * 96, fy + 34, 42);
+    rg.addColorStop(0, 'rgba(255,105,135,.62)'); rg.addColorStop(1, 'rgba(255,105,135,0)');
+    g.fillStyle = rg;
+    g.beginPath(); g.ellipse(fx + s * 96, fy + 34, 42, 27, 0, 0, 7); g.fill();
+    g.strokeStyle = 'rgba(235,80,110,.55)'; g.lineWidth = 4.5; g.lineCap = 'round';
+    for (var k = -1; k <= 1; k++){
+      g.beginPath();
+      g.moveTo(fx + s * 96 + k * 15 - 7, fy + 30);
+      g.lineTo(fx + s * 96 + k * 15 + 7, fy + 42);
+      g.stroke();
+    }
+  });
+  /* 眉 */
+  g.strokeStyle = 'rgba(74,44,20,.6)'; g.lineWidth = 6; g.lineCap = 'round';
   [-1, 1].forEach(function(s){
-    g.beginPath(); g.arc(128 + s * 28, 121, 6.4, 0, 7); g.fill();
-    g.fillStyle = 'rgba(255,255,255,.92)';
-    g.beginPath(); g.arc(128 + s * 28 - 2, 118.6, 2.4, 0, 7); g.fill();
-    g.fillStyle = '#40260f'; });
-  g.strokeStyle = '#40260f'; g.lineWidth = 3.6; g.lineCap = 'round';
-  g.beginPath(); g.arc(128, tier >= 8 ? 132 : 130, tier >= 8 ? 13 : 10.5, Math.PI * 0.15, Math.PI * 0.85); g.stroke();
+    g.beginPath(); g.arc(fx + s * 56, fy - 34, 24, Math.PI * 1.18, Math.PI * 1.72); g.stroke();
+  });
+  /* 目: 縦長の瞳＋虹彩のグラデーション＋二重ハイライト＋まつ毛 */
+  [-1, 1].forEach(function(s){
+    var ex = fx + s * 56, ey = fy - 2;
+    rg = g.createRadialGradient(ex, ey + 12, 3, ex, ey, 30);
+    rg.addColorStop(0, '#7a4a22'); rg.addColorStop(0.55, '#40260f'); rg.addColorStop(1, '#241305');
+    g.fillStyle = rg;
+    g.beginPath(); g.ellipse(ex, ey, 17.5, 23, 0, 0, 7); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.96)';
+    g.beginPath(); g.ellipse(ex - 6, ey - 9, 6.4, 8.4, -0.3, 0, 7); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.75)';
+    g.beginPath(); g.arc(ex + 6.5, ey + 9, 3.6, 0, 7); g.fill();
+    g.strokeStyle = '#2c1a08'; g.lineWidth = 6.5; g.lineCap = 'round';
+    g.beginPath(); g.arc(ex, ey - 3, 20, Math.PI * 1.12, Math.PI * 1.88); g.stroke();
+    g.lineWidth = 5.5;
+    g.beginPath();
+    g.moveTo(ex + s * 17, ey - 15); g.lineTo(ex + s * 27, ey - 23);
+    g.stroke();
+  });
+  /* 口: 開いた笑顔（舌つき） */
+  g.fillStyle = '#7c2434';
+  g.beginPath(); g.arc(fx, fy + 30, 21, Math.PI * 0.08, Math.PI * 0.92); g.closePath(); g.fill();
+  g.fillStyle = '#ff8fa8';
+  g.beginPath(); g.ellipse(fx, fy + 46, 12.5, 7.5, 0, 0, 7); g.fill();
+  g.strokeStyle = '#40260f'; g.lineWidth = 5; g.lineCap = 'round';
+  g.beginPath(); g.arc(fx, fy + 30, 21, Math.PI * 0.08, Math.PI * 0.92); g.stroke();
   return c;
+}
+/* 手続きテクスチャ共通ヘルパー（木目・葉・草・ガラスの筋・影・環境） */
+function makeCanvas(w, h, draw){
+  var c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  return c;
+}
+function woodCanvas(base, dark, light, planks){
+  return makeCanvas(512, 512, function(g){
+    g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+    var seed = 424242;
+    function rnd(){ seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    var ph = 512 / planks;
+    for (var p = 0; p < planks; p++){
+      g.fillStyle = 'rgba(255,235,200,' + (0.04 + rnd() * 0.09) + ')';
+      g.fillRect(0, p * ph, 512, ph);
+      for (var k = 0; k < 26; k++){ /* 木目: うねる細線 */
+        var y0 = p * ph + rnd() * ph, amp = 2 + rnd() * 5;
+        g.strokeStyle = rnd() < 0.62 ? dark : light;
+        g.globalAlpha = 0.10 + rnd() * 0.22;
+        g.lineWidth = 1 + rnd() * 2.4;
+        g.beginPath(); g.moveTo(-8, y0);
+        g.bezierCurveTo(150, y0 + amp, 340, y0 - amp, 520, y0 + amp * 0.6);
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+      if (rnd() < 0.8){ /* 節 */
+        var kx = 60 + rnd() * 390, ky = p * ph + ph * (0.3 + rnd() * 0.4);
+        for (var r = 13; r > 2; r -= 3.4){
+          g.strokeStyle = dark; g.globalAlpha = 0.34;
+          g.lineWidth = 2.2;
+          g.beginPath(); g.ellipse(kx, ky, r * 1.5, r, 0, 0, 7); g.stroke();
+        }
+        g.globalAlpha = 1;
+      }
+      g.fillStyle = 'rgba(70,40,12,.55)'; g.fillRect(0, p * ph - 1.6, 512, 3.2);
+      g.fillStyle = 'rgba(255,240,210,.35)'; g.fillRect(0, p * ph + 1.6, 512, 2);
+    }
+  });
 }
 function buildScene(THREE){
   var renderer = new THREE.WebGLRenderer({ canvas: tcv, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-  renderer.shadowMap.enabled = false;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.02;
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(0xa8dff2);
-  scene.fog = new THREE.Fog(0xa8dff2, 18, 34);
+  scene.fog = new THREE.Fog(0xa8dff2, 19, 36);
   var camera = new THREE.PerspectiveCamera(38, W / H, 0.1, 60);
   var CAM = { x: 0, y: 4.45, z: 11.6, lx: 0, ly: 2.9, lz: 0 };
 
-  scene.add(new THREE.HemisphereLight(0xeaf7ff, 0x9a7a4a, 0.75));
-  var sun = new THREE.DirectionalLight(0xffffff, 0.95);
-  sun.position.set(5, 10, 7); scene.add(sun);
+  /* 環境反射: 空・太陽・緑の地面を描いた equirect を PMREM 化して
+     皮のクリアコートとガラスに映り込ませる（外部HDRI不要） */
+  (function(){
+    var envCv = makeCanvas(512, 256, function(g){
+      var gr = g.createLinearGradient(0, 0, 0, 256);
+      gr.addColorStop(0, '#7ec8f2'); gr.addColorStop(0.48, '#dff4ff');
+      gr.addColorStop(0.56, '#fff2cf'); gr.addColorStop(0.72, '#8fce62');
+      gr.addColorStop(1, '#4e8a3a');
+      g.fillStyle = gr; g.fillRect(0, 0, 512, 256);
+      var sg = g.createRadialGradient(356, 62, 2, 356, 62, 74);
+      sg.addColorStop(0, 'rgba(255,255,246,1)'); sg.addColorStop(0.18, 'rgba(255,236,170,.95)');
+      sg.addColorStop(1, 'rgba(255,236,170,0)');
+      g.fillStyle = sg; g.fillRect(262, 0, 188, 150);
+      g.fillStyle = 'rgba(255,255,255,.75)';
+      [[90, 52, 44], [170, 38, 30], [452, 84, 36]].forEach(function(cl){
+        g.beginPath(); g.ellipse(cl[0], cl[1], cl[2], cl[2] * 0.36, 0, 0, 7); g.fill(); });
+    });
+    var envTex = new THREE.CanvasTexture(envCv);
+    envTex.mapping = THREE.EquirectangularReflectionMapping;
+    var pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromEquirectangular(envTex).texture;
+    envTex.dispose(); pmrem.dispose();
+  })();
+
+  scene.add(new THREE.HemisphereLight(0xeaf7ff, 0x8a9a5a, 0.42));
+  var sun = new THREE.DirectionalLight(0xfff2dc, 1.05);
+  sun.position.set(4.6, 9.5, 6.8);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(512, 512); /* 柔らかい影＋ブロブ影で補うので512で十分・fps優先 */
+  sun.shadow.camera.left = -3.4; sun.shadow.camera.right = 3.4;
+  sun.shadow.camera.top = 7.4; sun.shadow.camera.bottom = -1.2;
+  sun.shadow.camera.near = 2; sun.shadow.camera.far = 26;
+  sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.025;
+  scene.add(sun);
+  var fill = new THREE.DirectionalLight(0xcfe6ff, 0.22);
+  fill.position.set(-6, 3.5, 5.5); scene.add(fill);
+  var rim = new THREE.DirectionalLight(0xffe2b0, 0.34);
+  rim.position.set(-3.5, 6.5, -6); scene.add(rim);
 
   function X(lx){ return (lx - 220) * 0.01; }
   function Y(ly){ return (644 - ly) * 0.01; }
 
-  /* 背景（空・雲・丘） */
+  /* 背景（空・雲・丘・木立）＋草地 */
   (function(){
-    var c = document.createElement('canvas'); c.width = 1024; c.height = 640;
-    var g = c.getContext('2d');
-    var gr = g.createLinearGradient(0, 0, 0, 640);
-    gr.addColorStop(0, '#6ec6ee'); gr.addColorStop(0.55, '#cdeffd'); gr.addColorStop(1, '#fff3d6');
-    g.fillStyle = gr; g.fillRect(0, 0, 1024, 640);
-    var sg = g.createRadialGradient(880, 90, 8, 880, 90, 190);
-    sg.addColorStop(0, 'rgba(255,224,120,.95)'); sg.addColorStop(1, 'rgba(255,224,120,0)');
-    g.fillStyle = sg; g.fillRect(640, 0, 384, 340);
-    g.fillStyle = 'rgba(255,255,255,.85)';
-    [[150,110,64],[230,92,46],[760,150,52],[90,240,40],[930,260,44]].forEach(function(cl){
-      g.beginPath();
-      g.ellipse(cl[0], cl[1], cl[2], cl[2] * 0.42, 0, 0, 7);
-      g.ellipse(cl[0] + cl[2] * 0.55, cl[1] + 8, cl[2] * 0.7, cl[2] * 0.36, 0, 0, 7);
-      g.fill(); });
-    g.fillStyle = 'rgba(110,190,105,.75)';
-    g.beginPath(); g.ellipse(120, 560, 420, 190, 0, Math.PI, 7); g.fill();
-    g.fillStyle = 'rgba(80,165,85,.8)';
-    g.beginPath(); g.ellipse(920, 580, 460, 210, 0, Math.PI, 7); g.fill();
+    var seed = 777001;
+    function rnd(){ seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    var c = makeCanvas(1024, 640, function(g){
+      var gr = g.createLinearGradient(0, 0, 0, 640);
+      gr.addColorStop(0, '#45a9e6'); gr.addColorStop(0.5, '#a8dcf8');
+      gr.addColorStop(0.78, '#dcf2cf'); gr.addColorStop(1, '#ffedb8');
+      g.fillStyle = gr; g.fillRect(0, 0, 1024, 640);
+      var sg = g.createRadialGradient(878, 88, 8, 878, 88, 210);
+      sg.addColorStop(0, 'rgba(255,240,180,.98)'); sg.addColorStop(0.24, 'rgba(255,224,120,.55)');
+      sg.addColorStop(1, 'rgba(255,224,120,0)');
+      g.fillStyle = sg; g.fillRect(640, 0, 384, 340);
+      g.fillStyle = '#fff6cf';
+      g.beginPath(); g.arc(878, 88, 34, 0, 7); g.fill();
+      /* 雲: 影色を下にずらして重ねる */
+      [[150,110,64],[245,90,44],[740,148,54],[92,238,40],[936,256,46],[470,72,36]].forEach(function(cl){
+        [[0, 9, 'rgba(170,205,235,.55)'], [0, 0, 'rgba(255,255,255,.92)']].forEach(function(L){
+          g.fillStyle = L[2];
+          g.beginPath();
+          g.ellipse(cl[0] + L[0], cl[1] + L[1], cl[2], cl[2] * 0.4, 0, 0, 7);
+          g.ellipse(cl[0] + cl[2] * 0.52, cl[1] + 7 + L[1], cl[2] * 0.72, cl[2] * 0.35, 0, 0, 7);
+          g.ellipse(cl[0] - cl[2] * 0.5, cl[1] + 9 + L[1], cl[2] * 0.62, cl[2] * 0.3, 0, 0, 7);
+          g.fill(); });
+      });
+      /* 鳥 */
+      g.strokeStyle = 'rgba(70,100,130,.65)'; g.lineWidth = 3.4; g.lineCap = 'round';
+      [[330, 128, 15], [382, 104, 11], [640, 190, 12]].forEach(function(b){
+        g.beginPath(); g.arc(b[0] - b[2], b[1], b[2], Math.PI * 1.15, Math.PI * 1.85); g.stroke();
+        g.beginPath(); g.arc(b[0] + b[2], b[1], b[2], Math.PI * 1.15, Math.PI * 1.85); g.stroke();
+      });
+      /* 遠い丘 → 近い丘 → 木立 */
+      g.fillStyle = 'rgba(146,212,150,.8)';
+      g.beginPath(); g.ellipse(180, 590, 520, 230, 0, Math.PI, 7); g.fill();
+      g.beginPath(); g.ellipse(880, 600, 500, 240, 0, Math.PI, 7); g.fill();
+      g.fillStyle = 'rgba(96,186,98,.92)';
+      g.beginPath(); g.ellipse(60, 660, 460, 230, 0, Math.PI, 7); g.fill();
+      g.fillStyle = 'rgba(74,168,84,.95)';
+      g.beginPath(); g.ellipse(980, 670, 480, 240, 0, Math.PI, 7); g.fill();
+      for (var k = 0; k < 90; k++){ /* 木立の粒 */
+        var tx = rnd() * 1024, ty = 452 + rnd() * 130, tr = 12 + rnd() * 30;
+        if (tx > 330 && tx < 700 && ty < 520) continue; /* 水槽の真後ろは空ける */
+        g.fillStyle = 'rgba(' + (44 + rnd() * 40 | 0) + ',' + (130 + rnd() * 55 | 0) + ',60,.5)';
+        g.beginPath(); g.arc(tx, ty, tr, 0, 7); g.fill();
+        g.fillStyle = 'rgba(255,255,230,.16)';
+        g.beginPath(); g.arc(tx - tr * 0.3, ty - tr * 0.34, tr * 0.55, 0, 7); g.fill();
+      }
+      for (var m = 0; m < 130; m++){ /* 野花 */
+        g.fillStyle = ['rgba(255,255,255,.9)', 'rgba(255,214,90,.9)', 'rgba(255,160,190,.9)'][m % 3];
+        g.beginPath(); g.arc(rnd() * 1024, 548 + rnd() * 86, 2.6 + rnd() * 2.4, 0, 7); g.fill();
+      }
+    });
     var tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
     var back = new THREE.Mesh(new THREE.PlaneGeometry(30, 18.75),
-      new THREE.MeshBasicMaterial({ map: tex, fog: false }));
+      new THREE.MeshBasicMaterial({ map: tex, fog: false, toneMapped: false }));
     back.position.set(0, 4.4, -5.2); scene.add(back);
+    var grassTex = new THREE.CanvasTexture(makeCanvas(256, 256, function(g){
+      g.fillStyle = '#8fce62'; g.fillRect(0, 0, 256, 256);
+      for (var k = 0; k < 2600; k++){
+        g.strokeStyle = rnd() < 0.5 ? 'rgba(70,150,52,.65)' : 'rgba(190,240,140,.6)';
+        g.lineWidth = 1.6;
+        var gx = rnd() * 256, gy = rnd() * 256;
+        g.beginPath(); g.moveTo(gx, gy); g.lineTo(gx + (rnd() - 0.5) * 5, gy - 4 - rnd() * 6); g.stroke();
+      }
+    }));
+    grassTex.wrapS = grassTex.wrapT = THREE.RepeatWrapping;
+    grassTex.repeat.set(9, 4); grassTex.encoding = THREE.sRGBEncoding;
     var ground = new THREE.Mesh(new THREE.PlaneGeometry(34, 16),
-      new THREE.MeshLambertMaterial({ color: 0x9fd07e }));
-    ground.rotation.x = -Math.PI / 2; ground.position.set(0, -0.34, 1.5); scene.add(ground);
+      new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1, metalness: 0, envMapIntensity: 0.3 }));
+    ground.rotation.x = -Math.PI / 2; ground.position.set(0, -0.53, 1.5);
+    ground.receiveShadow = true; scene.add(ground);
   })();
 
-  /* ---------- ガラス水槽 ---------- */
+  /* ---------- ガラス水槽（木枠・台座・真鍮金具） ---------- */
   var TANK = { hw: 2.2, hd: 1.35, top: 6.05 };
-  var woodMat = new THREE.MeshLambertMaterial({ color: 0xa96f35 });
-  var woodDark = new THREE.MeshLambertMaterial({ color: 0x7c4c1e });
-  var glassMat = new THREE.MeshBasicMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.09,
+  var woodTex = new THREE.CanvasTexture(woodCanvas('#a06a30', '#6e4218', '#d9a45e', 4));
+  woodTex.wrapS = woodTex.wrapT = THREE.RepeatWrapping;
+  woodTex.encoding = THREE.sRGBEncoding; woodTex.anisotropy = 4;
+  var woodMat = new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.68, metalness: 0, envMapIntensity: 0.35 });
+  var woodDark = new THREE.MeshStandardMaterial({ map: woodTex, color: 0x9a6a3c, roughness: 0.74, metalness: 0, envMapIntensity: 0.35 });
+  var brassMat = new THREE.MeshStandardMaterial({ color: 0xc79a3d, roughness: 0.3, metalness: 0.9, envMapIntensity: 1.2 });
+  var glassMat = new THREE.MeshPhongMaterial({ color: 0xdff4ff, transparent: true, opacity: 0.10,
+    shininess: 120, specular: 0xbfeaff, emissive: 0x0c2633,
     depthWrite: false, side: THREE.DoubleSide });
-  var glassSide = glassMat.clone(); glassSide.opacity = 0.16;
-  var glassBack = glassMat.clone(); glassBack.opacity = 0.22; glassBack.color = new THREE.Color(0xe4f5ff);
+  var glassSide = glassMat.clone(); glassSide.opacity = 0.15;
+  var glassBack = glassMat.clone(); glassBack.opacity = 0.17; glassBack.color = new THREE.Color(0xeaf7ff);
   (function buildTank(){
     var tank = new THREE.Group(); scene.add(tank);
     function box(w, h, d, mat, x, y, z){
       var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      m.position.set(x, y, z); tank.add(m); return m; }
-    /* 台座・床 */
-    box(TANK.hw * 2 + 0.34, 0.34, TANK.hd * 2 + 0.34, woodMat, 0, -0.18, 0);
-    box(TANK.hw * 2 + 0.1, 0.1, TANK.hd * 2 + 0.1, woodDark, 0, -0.36, 0);
+      m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true;
+      tank.add(m); return m; }
+    /* 台座（二段＋脚）・床（明るい板張り） */
+    box(TANK.hw * 2 + 0.38, 0.3, TANK.hd * 2 + 0.38, woodMat, 0, -0.16, 0);
+    box(TANK.hw * 2 + 0.16, 0.12, TANK.hd * 2 + 0.16, woodDark, 0, -0.37, 0);
+    [-1, 1].forEach(function(sx){ [-1, 1].forEach(function(sz){
+      var foot = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 0.13, 14), woodDark);
+      foot.position.set(sx * (TANK.hw - 0.05), -0.48, sz * (TANK.hd - 0.05));
+      foot.castShadow = true; tank.add(foot); }); });
+    var floorTex = new THREE.CanvasTexture(woodCanvas('#e6c88f', '#b28c4e', '#f7e3b4', 6));
+    floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
+    floorTex.encoding = THREE.sRGBEncoding; floorTex.anisotropy = 4;
     var floor = new THREE.Mesh(new THREE.PlaneGeometry(TANK.hw * 2, TANK.hd * 2),
-      new THREE.MeshLambertMaterial({ color: 0xffefc9 }));
-    floor.rotation.x = -Math.PI / 2; floor.position.y = 0.005; tank.add(floor);
+      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.85, metalness: 0, envMapIntensity: 0.25 }));
+    floor.rotation.x = -Math.PI / 2; floor.position.y = 0.005;
+    floor.receiveShadow = true; tank.add(floor);
+    /* 台座前面の真鍮プレート */
+    var plateTex = new THREE.CanvasTexture(makeCanvas(512, 96, function(g){
+      var gr = g.createLinearGradient(0, 0, 0, 96);
+      gr.addColorStop(0, '#f0d488'); gr.addColorStop(0.5, '#c9a24d'); gr.addColorStop(1, '#a87f34');
+      g.fillStyle = gr; g.fillRect(0, 0, 512, 96);
+      g.strokeStyle = 'rgba(110,78,20,.8)'; g.lineWidth = 5; g.strokeRect(7, 7, 498, 82);
+      g.fillStyle = '#5e4210'; g.font = '900 47px "Hiragino Maru Gothic ProN", sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('🍉 くだもの水槽 🍒', 256, 52);
+      [[24, 24], [488, 24], [24, 72], [488, 72]].forEach(function(p){
+        g.fillStyle = '#7c5a18'; g.beginPath(); g.arc(p[0], p[1], 7, 0, 7); g.fill();
+        g.strokeStyle = '#4e380c'; g.lineWidth = 2.6;
+        g.beginPath(); g.moveTo(p[0] - 4.5, p[1]); g.lineTo(p[0] + 4.5, p[1]); g.stroke(); });
+    }));
+    plateTex.encoding = THREE.sRGBEncoding;
+    var plate = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.32, 0.035),
+      [brassMat, brassMat, brassMat, brassMat,
+       new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.34, metalness: 0.75, envMapIntensity: 1.1 }),
+       brassMat]);
+    plate.position.set(0, -0.17, TANK.hd + 0.2); tank.add(plate);
     /* ガラス面 */
     function glass(w, h, mat, x, y, z, ry, order){
       var m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
@@ -2603,22 +2945,50 @@ function buildScene(THREE){
     glass(TANK.hd * 2, TANK.top, glassSide, -TANK.hw, TANK.top / 2, 0, Math.PI / 2, 9);
     glass(TANK.hd * 2, TANK.top, glassSide, TANK.hw, TANK.top / 2, 0, Math.PI / 2, 9);
     glass(TANK.hw * 2, TANK.top, glassMat, 0, TANK.top / 2, TANK.hd, 0, 12);
-    /* 前面ガラスの斜めハイライト */
-    var streak = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 5.4),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.06, depthWrite: false }));
-    streak.position.set(-1.25, 3.1, TANK.hd + 0.01); streak.rotation.z = 0.32; streak.renderOrder = 13;
-    tank.add(streak);
-    var streak2 = streak.clone(); streak2.scale.set(0.45, 0.8, 1);
-    streak2.position.set(1.55, 3.6, TANK.hd + 0.01); tank.add(streak2);
-    /* 枠（四隅の柱・上下リム） */
-    [-1, 1].forEach(function(sx){ [-1, 1].forEach(function(sz){
-      box(0.1, TANK.top + 0.06, 0.1, woodDark, sx * TANK.hw, TANK.top / 2, sz * TANK.hd); }); });
-    [-1, 1].forEach(function(sz){
-      box(TANK.hw * 2 + 0.12, 0.11, 0.12, woodMat, 0, TANK.top + 0.03, sz * TANK.hd);
-      box(TANK.hw * 2 + 0.12, 0.12, 0.12, woodMat, 0, 0.04, sz * TANK.hd); });
+    /* ガラスの切り口（青緑の縁） */
+    var edgeMat = new THREE.MeshBasicMaterial({ color: 0x9fe0d8, transparent: true, opacity: 0.4, depthWrite: false });
     [-1, 1].forEach(function(sx){
-      box(0.12, 0.11, TANK.hd * 2 + 0.12, woodMat, sx * TANK.hw, TANK.top + 0.03, 0);
-      box(0.12, 0.12, TANK.hd * 2 + 0.12, woodMat, sx * TANK.hw, 0.04, 0); });
+      var e = box(0.022, TANK.top, 0.022, edgeMat, sx * TANK.hw, TANK.top / 2, TANK.hd);
+      e.castShadow = e.receiveShadow = false; e.renderOrder = 13; });
+    var eTop = box(TANK.hw * 2, 0.022, 0.022, edgeMat, 0, TANK.top, TANK.hd);
+    eTop.castShadow = eTop.receiveShadow = false; eTop.renderOrder = 13;
+    /* 前面ガラスの斜めハイライト（柔らかいグラデーション） */
+    var streakTex = new THREE.CanvasTexture(makeCanvas(128, 256, function(g){
+      var gr = g.createLinearGradient(0, 0, 128, 0);
+      gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,.85)');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 128, 256);
+      var gv = g.createLinearGradient(0, 0, 0, 256);
+      gv.addColorStop(0, 'rgba(0,0,0,1)'); gv.addColorStop(0.25, 'rgba(0,0,0,0)');
+      gv.addColorStop(0.8, 'rgba(0,0,0,0)'); gv.addColorStop(1, 'rgba(0,0,0,1)');
+      g.globalCompositeOperation = 'destination-out';
+      g.fillStyle = gv; g.fillRect(0, 0, 128, 256);
+    }));
+    var streakMat = new THREE.MeshBasicMaterial({ map: streakTex, transparent: true, opacity: 0.21, depthWrite: false });
+    var streak = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 5.5), streakMat);
+    streak.position.set(-1.28, 3.05, TANK.hd + 0.012); streak.rotation.z = 0.3; streak.renderOrder = 13;
+    tank.add(streak);
+    var streak2 = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 4.2), streakMat);
+    streak2.position.set(1.62, 3.7, TANK.hd + 0.012); streak2.rotation.z = 0.3; streak2.renderOrder = 13;
+    tank.add(streak2);
+    /* 枠（四隅の柱・上下リム・真鍮の飾り玉と金具） */
+    [-1, 1].forEach(function(sx){ [-1, 1].forEach(function(sz){
+      box(0.11, TANK.top + 0.08, 0.11, woodDark, sx * TANK.hw, TANK.top / 2, sz * TANK.hd);
+      var finial = new THREE.Mesh(new THREE.SphereGeometry(0.088, 18, 14), brassMat);
+      finial.position.set(sx * TANK.hw, TANK.top + 0.16, sz * TANK.hd);
+      finial.castShadow = true; tank.add(finial);
+      box(0.15, 0.2, 0.15, brassMat, sx * TANK.hw, 0.1, sz * TANK.hd); }); });
+    [-1, 1].forEach(function(sz){
+      box(TANK.hw * 2 + 0.14, 0.12, 0.13, woodMat, 0, TANK.top + 0.04, sz * TANK.hd);
+      box(TANK.hw * 2 + 0.14, 0.13, 0.13, woodMat, 0, 0.045, sz * TANK.hd); });
+    [-1, 1].forEach(function(sx){
+      box(0.13, 0.12, TANK.hd * 2 + 0.14, woodMat, sx * TANK.hw, TANK.top + 0.04, 0);
+      box(0.13, 0.13, TANK.hd * 2 + 0.14, woodMat, sx * TANK.hw, 0.045, 0); });
+    /* 前面リムの丸棒トリム */
+    [TANK.top + 0.11, -0.03].forEach(function(ry){
+      var trim = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, TANK.hw * 2 + 0.1, 12), woodDark);
+      trim.rotation.z = Math.PI / 2; trim.position.set(0, ry, TANK.hd + 0.055);
+      trim.castShadow = true; tank.add(trim); });
   })();
 
   /* 危険ライン＋札＋危険面 */
@@ -2648,65 +3018,257 @@ function buildScene(THREE){
     sp.renderOrder = 15; scene.add(sp);
   })();
 
-  /* ---------- フルーツ（球体＋へたパーツ）プール ---------- */
-  var sphereGeo = new THREE.SphereGeometry(1, 28, 20);
+  /* ---------- フルーツ（品種別造形＋へたパーツ）プール ----------
+     ジオメトリ/テクスチャ/パーツ素材は全プールで共有し、描画負荷を抑える。
+     本体マテリアルだけ個体ごとに持ち、合体フラッシュ（emissive）を効かせる。 */
+  var sphereGeo = new THREE.SphereGeometry(1, 40, 28);
   var tierTex = FRUITS.map(function(_, t){
     var tex = new THREE.CanvasTexture(fruitTexCanvas(t));
-    tex.anisotropy = 4; return tex; });
-  function makeFruitGroup(){
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    return tex; });
+  /* 品種ごとのシルエット: 球を変形（半径1前後に収め物理の円とズレさせない） */
+  function smooth(a, b, v){
+    var t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  }
+  var grapeCenters = [];
+  for (var gi = 0; gi < 30; gi++){
+    var gy = 1 - (gi / 29) * 2, gr2 = Math.sqrt(Math.max(0, 1 - gy * gy)), gt = gi * 2.39996;
+    grapeCenters.push([Math.cos(gt) * gr2, gy, Math.sin(gt) * gr2]);
+  }
+  var tierGeo = FRUITS.map(function(_, tier){
+    var geo = new THREE.SphereGeometry(1, 36, 26);
+    var pos = geo.attributes.position;
+    for (var vi = 0; vi < pos.count; vi++){
+      var x = pos.getX(vi), y = pos.getY(vi), z = pos.getZ(vi);
+      var xz = 1, yy = y;
+      if (tier === 0){ yy = y * 0.94; xz = 1 - 0.13 * smooth(0.55, 1, y); }
+      else if (tier === 1){ xz = 0.66 + 0.4 * smooth(-1, 0.5, y); yy = y * 1.07 - 0.1 * smooth(0.75, 1, y); }
+      else if (tier === 2){
+        var best = 0;
+        for (var ci = 0; ci < grapeCenters.length; ci++){
+          var d = x * grapeCenters[ci][0] + y * grapeCenters[ci][1] + z * grapeCenters[ci][2];
+          if (d > best) best = d;
+        }
+        var bumpF = 0.955 + 0.075 * Math.pow(smooth(0.7, 1, best), 1.6);
+        x *= bumpF; yy = y * bumpF; z *= bumpF; xz = 1;
+      }
+      else if (tier === 3){ yy = y * 0.92; xz = 1 + 0.025 * (1 - y * y); }
+      else if (tier === 4){
+        yy = y * 0.85;
+        xz = 1.015 + 0.028 * Math.cos(4 * Math.atan2(z, x) + Math.PI / 4) * (1 - y * y);
+      }
+      else if (tier === 5){ yy = y * 0.96; xz = 1 + 0.035 * (1 - y * y) - 0.1 * smooth(0.7, 1, Math.abs(y)); }
+      else if (tier === 6){ xz = 1.04 - 0.34 * smooth(0.05, 1, y); yy = y * 1.07; }
+      else if (tier === 7){
+        yy = y * 0.95;
+        var cleft = 1 - 0.055 * Math.exp(-Math.pow(x / 0.2, 2)) * smooth(0.1, -0.7, z);
+        xz = cleft;
+      }
+      else if (tier === 8){ xz = 0.9 + 0.15 * Math.sqrt(Math.max(0, 1 - y * y)); yy = y * 1.09 - 0.06 * smooth(0.8, 1, y); }
+      else if (tier === 9){ yy = y * 1.02; xz = 0.985; }
+      else if (tier === 10){ yy = y * 1.045; xz = 0.97; }
+      pos.setXYZ(vi, x * xz, yy, z * xz);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  });
+  /* 皮の質感: [roughness, clearcoat, bumpScale] */
+  var SKIN = [
+    [0.26, 0.95, 0.002], [0.32, 0.75, 0.012], [0.28, 0.9, 0.014], [0.46, 0.4, 0.009],
+    [0.28, 0.85, 0.003], [0.24, 0.95, 0.003], [0.5, 0.3, 0.007], [0.62, 0.12, 0.004],
+    [0.54, 0.22, 0.022], [0.4, 0.45, 0.014], [0.28, 0.8, 0.004]
+  ];
+  /* ---- 共有パーツ（茎・葉・萼・王冠・巻きひげ） ---- */
+  var leafTexCv = makeCanvas(256, 128, function(g){
+    var gr = g.createLinearGradient(0, 0, 256, 0);
+    gr.addColorStop(0, '#2e8a44'); gr.addColorStop(0.55, '#45b45e'); gr.addColorStop(1, '#2f9448');
+    g.fillStyle = gr; g.fillRect(0, 0, 256, 128);
+    g.strokeStyle = 'rgba(220,255,215,.75)'; g.lineWidth = 5; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(2, 64); g.lineTo(254, 64); g.stroke();
+    g.lineWidth = 2.6; g.strokeStyle = 'rgba(220,255,215,.4)';
+    for (var k = 0; k < 9; k++){
+      var vx = 26 + k * 26;
+      g.beginPath(); g.moveTo(vx, 64); g.lineTo(vx + 30, 16); g.stroke();
+      g.beginPath(); g.moveTo(vx, 64); g.lineTo(vx + 30, 112); g.stroke();
+    }
+  });
+  function leafMaterial(tint){
+    var tex = new THREE.CanvasTexture(leafTexCv);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.offset.set(0, 0.5); tex.repeat.set(1, 2.4);
+    return new THREE.MeshStandardMaterial({ map: tex, color: tint, roughness: 0.52,
+      metalness: 0, side: THREE.DoubleSide, envMapIntensity: 0.4 });
+  }
+  var partMats = {
+    stem: new THREE.MeshStandardMaterial({ color: 0x5a3a1c, roughness: 0.85, envMapIntensity: 0.4 }),
+    stemGreen: new THREE.MeshStandardMaterial({ color: 0x476e24, roughness: 0.7, envMapIntensity: 0.4 }),
+    cap: new THREE.MeshStandardMaterial({ color: 0x6e421c, roughness: 0.8, envMapIntensity: 0.4 }),
+    leaf: leafMaterial(0xe8f4dc),
+    leafDark: leafMaterial(0x9fc490),
+    crown: leafMaterial(0xa8d898),
+    crownDark: leafMaterial(0x7fb56e)
+  };
+  function leafGeo(len, wid, bend){
+    var s = new THREE.Shape();
+    s.moveTo(0, 0);
+    s.bezierCurveTo(len * 0.3, wid, len * 0.78, wid * 0.82, len, 0);
+    s.bezierCurveTo(len * 0.78, -wid * 0.82, len * 0.3, -wid, 0, 0);
+    var geo = new THREE.ShapeGeometry(s, 14);
+    var pos = geo.attributes.position;
+    for (var vi = 0; vi < pos.count; vi++){
+      var lx = pos.getX(vi), ly = pos.getY(vi);
+      pos.setZ(vi, Math.sin(lx / len * Math.PI) * bend - ly * ly * 1.4 - Math.pow(lx / len, 2) * bend * 1.6);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+  function starGeo(points, rOut, rIn, cup){
+    var s = new THREE.Shape();
+    for (var k = 0; k < points * 2; k++){
+      var a = k / (points * 2) * Math.PI * 2;
+      var r = (k % 2 === 0 ? rOut : rIn) * (1 + ((k * 37) % 5 - 2) * 0.045);
+      var px = Math.cos(a) * r, py = Math.sin(a) * r;
+      if (k === 0) s.moveTo(px, py); else s.lineTo(px, py);
+    }
+    s.closePath();
+    var geo = new THREE.ShapeGeometry(s, 4);
+    var pos = geo.attributes.position;
+    for (var vi = 0; vi < pos.count; vi++){
+      var d = Math.hypot(pos.getX(vi), pos.getY(vi)) / rOut;
+      pos.setZ(vi, -cup * d * d);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+  function tubeGeo(pts, radius){
+    var curve = new THREE.CatmullRomCurve3(pts.map(function(p){
+      return new THREE.Vector3(p[0], p[1], p[2]); }));
+    return new THREE.TubeGeometry(curve, 20, radius, 8, false);
+  }
+  var partGeos = {
+    stem: tubeGeo([[0, 0, 0], [0.03, 0.2, 0], [0.1, 0.38, 0.01], [0.2, 0.5, 0.02]], 0.056),
+    stemLong: tubeGeo([[0, 0, 0], [0.05, 0.3, 0], [0.16, 0.56, 0.02], [0.34, 0.72, 0.03]], 0.046),
+    leaf: leafGeo(0.72, 0.21, 0.07),
+    leafLong: leafGeo(0.92, 0.15, 0.06),
+    calyx: starGeo(7, 0.5, 0.24, 0.16),
+    cap: starGeo(4, 0.42, 0.3, 0.05),
+    blade: leafGeo(0.8, 0.11, 0.05),
+    crownCore: new THREE.ConeGeometry(0.17, 0.3, 12),
+    bump: new THREE.SphereGeometry(1, 28, 20),
+    tendril: (function(){
+      var pts = [];
+      for (var k = 0; k <= 26; k++){
+        var t = k / 26, a = t * Math.PI * 5.2;
+        pts.push([0.16 * Math.cos(a) * (1 - t * 0.55), t * 0.34, 0.16 * Math.sin(a) * (1 - t * 0.55)]);
+      }
+      return tubeGeo(pts, 0.02);
+    })()
+  };
+  function makeFruitGroup(isAim){
     var grp = new THREE.Group();
-    var mat = new THREE.MeshPhongMaterial({ shininess: 40, specular: 0x383838 });
-    var body = new THREE.Mesh(sphereGeo, mat); grp.add(body);
-    var stemMat = new THREE.MeshLambertMaterial({ color: 0x6b4423 });
-    var leafMat = new THREE.MeshLambertMaterial({ color: 0x3fae5a });
+    var mat = new THREE.MeshPhysicalMaterial({ roughness: 0.35, clearcoat: 0.6,
+      clearcoatRoughness: 0.2, envMapIntensity: 0.42 });
+    var body = new THREE.Mesh(tierGeo[0], mat);
+    body.castShadow = !isAim; body.receiveShadow = true;
+    grp.add(body);
+    /* 照準用だけ素材を複製（クールダウン半透明が他個体へ波及しないように） */
+    var M = {};
+    Object.keys(partMats).forEach(function(k){
+      M[k] = isAim ? partMats[k].clone() : partMats[k]; });
     var parts = {};
-    var stem = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.055, 0.46, 8), stemMat);
-    stem.position.set(0.05, 1.1, 0); stem.rotation.z = -0.22; grp.add(stem); parts.stem = stem;
-    var leaf = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 12), leafMat);
-    leaf.scale.set(0.36, 0.09, 0.17); leaf.position.set(0.3, 1.24, 0); leaf.rotation.z = -0.45;
-    grp.add(leaf); parts.leaf = leaf;
-    var calyx = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.2, 0.2, 10), leafMat);
-    calyx.position.y = 0.92; grp.add(calyx); parts.calyx = calyx;
-    var bump = new THREE.Mesh(sphereGeo, mat);
-    bump.scale.setScalar(0.31); bump.position.y = 0.93; grp.add(bump); parts.bump = bump;
-    var cap = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.28, 0.18, 12),
-      new THREE.MeshLambertMaterial({ color: 0x7a4a21 }));
-    cap.position.y = 0.9; cap.rotation.z = 0.16; grp.add(cap); parts.cap = cap;
+    function addPart(name, geo, material){
+      var m = new THREE.Mesh(geo, material);
+      m.castShadow = !isAim;
+      grp.add(m); parts[name] = m; return m;
+    }
+    addPart('stem', partGeos.stem, M.stem);
+    addPart('stemLong', partGeos.stemLong, M.stemGreen);
+    addPart('leaf', partGeos.leaf, M.leaf);
+    addPart('leaf2', partGeos.leafLong, M.leafDark);
+    addPart('calyx', partGeos.calyx, M.leaf);
+    addPart('bump', partGeos.bump, mat);
+    addPart('cap', partGeos.cap, M.cap);
+    addPart('tendril', partGeos.tendril, M.stemGreen);
     var crown = new THREE.Group();
-    for (var i = -2; i <= 2; i++){
-      var cone = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.56, 7), leafMat);
-      cone.position.set(i * 0.15, 1.12, 0); cone.rotation.z = -i * 0.34; crown.add(cone); }
+    for (var ci = 0; ci < 15; ci++){
+      var inner = ci < 6;
+      var blade = new THREE.Mesh(partGeos.blade, ci % 2 ? M.crown : M.crownDark);
+      var ang = (inner ? ci / 6 : (ci - 6) / 9) * Math.PI * 2 + (inner ? 0.3 : 0);
+      blade.position.set(Math.cos(ang) * (inner ? 0.05 : 0.13), 0, Math.sin(ang) * (inner ? 0.05 : 0.13));
+      blade.rotation.set(0, -ang, inner ? 1.12 : 0.62);
+      blade.scale.setScalar(inner ? 0.82 : 1.05);
+      blade.castShadow = !isAim;
+      crown.add(blade);
+    }
+    var crownCore = new THREE.Mesh(partGeos.crownCore, M.crownDark);
+    crownCore.position.y = 0.08; crown.add(crownCore);
     grp.add(crown); parts.crown = crown;
-    grp.userData = { mat: mat, parts: parts, tier: -1 };
+    grp.userData = { mat: mat, body: body, parts: parts, tier: -1 };
     scene.add(grp);
     return grp;
   }
+  /* tier ごとのパーツ配置: [x, y, z, rotZ, rotY, scale]（本体半径=1 基準） */
+  var PART_LAYOUT = {
+    stem:     { 2: [0, 0.9, 0, 0.2, 0, 0.9], 5: [0, 0.88, 0, 0, 0, 1], 6: [0, 1.0, 0, 0.15, 0, 0.95],
+                7: [0, 0.88, 0, 0.25, 0, 0.65],
+                9: [0, 0.96, 0, 0.35, 0, 0.8], 10: [0, 0.98, 0, 0.4, 0, 0.85] },
+    stemLong: { 0: [0, 0.86, 0, 0, 0, 1], 1: [0, 0.98, 0, 0.3, 0, 0.55] },
+    leaf:     { 0: [0.28, 1.44, 0.02, -0.5, -0.3, 1.5], 2: [0.12, 1.28, 0.04, -0.42, -0.35, 1.15],
+                3: [0.08, 1.14, 0.03, -0.55, -0.3, 1], 5: [0.14, 1.3, 0.04, -0.45, -0.35, 1.05],
+                7: [0.06, 0.92, 0.03, -0.5, -0.3, 0.95] },
+    leaf2:    { 5: [0.1, 1.26, -0.05, 2.75, 0.5, 0.8], 7: [0.04, 0.9, -0.04, 2.8, 0.45, 0.85],
+                2: [0.08, 1.24, -0.05, 2.7, 0.5, 0.9] },
+    calyx:    { 1: [0, 1.0, 0, 0, 0, 1.18] },
+    bump:     { 3: [0, 0.82, 0, 0, 0, 0.37] },
+    cap:      { 4: [0, 0.83, 0, 0, 0.4, 1.28] },
+    tendril:  { 9: [0.14, 0.98, 0.05, 0, 0, 1], 10: [0.16, 1.0, 0.05, 0, 0, 1.1] },
+    crown:    { 8: [0, 1.0, 0, 0, 0, 1] }
+  };
   function setTier(grp, tier){
     var u = grp.userData;
     if (u.tier === tier) return;
     u.tier = tier;
-    u.mat.map = tierTex[tier]; u.mat.needsUpdate = true;
-    var p = u.parts;
-    p.stem.visible = [0, 2, 5, 6, 9, 10].indexOf(tier) >= 0;
-    p.leaf.visible = [0, 2, 3, 5, 7].indexOf(tier) >= 0;
-    p.calyx.visible = tier === 1;
-    p.bump.visible = tier === 3;
-    p.cap.visible = tier === 4;
-    p.crown.visible = tier === 8;
+    u.body.geometry = tierGeo[tier];
+    u.mat.map = tierTex[tier];
+    u.mat.bumpMap = tierTex[tier];
+    u.mat.roughness = SKIN[tier][0];
+    u.mat.clearcoat = SKIN[tier][1];
+    u.mat.bumpScale = SKIN[tier][2];
+    u.mat.needsUpdate = true;
+    Object.keys(u.parts).forEach(function(name){
+      var part = u.parts[name];
+      var lay = PART_LAYOUT[name] && PART_LAYOUT[name][tier];
+      part.visible = !!lay;
+      if (!lay) return;
+      part.position.set(lay[0], lay[1], lay[2]);
+      if (name === 'calyx' || name === 'cap') part.rotation.set(-Math.PI / 2, 0, lay[4]);
+      else part.rotation.set(0, lay[4], lay[3]);
+      if (name === 'bump') part.scale.set(lay[5], lay[5] * 0.78, lay[5]);
+      else part.scale.setScalar(lay[5]);
+    });
   }
   var pool = [], shadows = [];
-  var shadowGeo = new THREE.CircleGeometry(1, 28);
+  /* 接地の柔らかい影（実影に重ねるコンタクトシャドウ） */
+  var blobTex = new THREE.CanvasTexture(makeCanvas(128, 128, function(g){
+    var rg = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+    rg.addColorStop(0, 'rgba(70,42,14,.85)'); rg.addColorStop(0.62, 'rgba(70,42,14,.42)');
+    rg.addColorStop(1, 'rgba(70,42,14,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, 128, 128);
+  }));
+  var shadowGeo = new THREE.PlaneGeometry(2, 2);
   for (var pi = 0; pi < 72; pi++){
-    var grp0 = makeFruitGroup(); grp0.visible = false; pool.push(grp0);
+    var grp0 = makeFruitGroup(false); grp0.visible = false; pool.push(grp0);
     var sh = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({
-      color: 0x5a3410, transparent: true, opacity: 0, depthWrite: false }));
+      map: blobTex, transparent: true, opacity: 0, depthWrite: false }));
     sh.rotation.x = -Math.PI / 2; sh.position.y = 0.012; sh.renderOrder = 2;
     scene.add(sh); shadows.push(sh);
   }
   /* 照準フルーツ・ゴースト・ガイド・レール */
-  var aim = makeFruitGroup();
-  var ghost = new THREE.Mesh(sphereGeo, new THREE.MeshPhongMaterial({
-    transparent: true, opacity: 0.18, shininess: 40, depthWrite: false }));
+  var aim = makeFruitGroup(true);
+  var ghost = new THREE.Mesh(sphereGeo, new THREE.MeshStandardMaterial({
+    transparent: true, opacity: 0.2, roughness: 0.3, metalness: 0, depthWrite: false }));
   ghost.renderOrder = 3; scene.add(ghost);
   var guideGeo = new THREE.BufferGeometry().setFromPoints(
     [new THREE.Vector3(), new THREE.Vector3(0, -1, 0)]);
@@ -2716,14 +3278,18 @@ function buildScene(THREE){
   var floorRing = new THREE.Mesh(new THREE.TorusGeometry(1, 0.035, 8, 40),
     new THREE.MeshBasicMaterial({ color: 0xd81f36, transparent: true, opacity: 0.85 }));
   floorRing.rotation.x = Math.PI / 2; floorRing.position.y = 0.03; scene.add(floorRing);
-  var rail = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 4.3, 10), woodMat);
-  rail.rotation.z = Math.PI / 2; rail.position.set(0, Y(38), 0); scene.add(rail);
-  var hook = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 6),
-    new THREE.MeshBasicMaterial({ color: 0x6e451a }));
+  var rail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 4.3, 14), brassMat);
+  rail.rotation.z = Math.PI / 2; rail.position.set(0, Y(38), 0);
+  rail.castShadow = true; scene.add(rail);
+  [-1, 1].forEach(function(sx){
+    var capEnd = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 12), woodDark);
+    capEnd.position.set(sx * 2.16, Y(38), 0); scene.add(capEnd); });
+  var hook = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1, 8),
+    new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.45, metalness: 0.7 }));
   scene.add(hook);
-  var knob = new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 12),
-    new THREE.MeshLambertMaterial({ color: 0x2f9e4f }));
-  knob.position.y = Y(38); scene.add(knob);
+  var knob = new THREE.Mesh(new THREE.SphereGeometry(0.088, 20, 16),
+    new THREE.MeshStandardMaterial({ color: 0x2f9e4f, roughness: 0.28, metalness: 0, envMapIntensity: 0.9 }));
+  knob.position.y = Y(38); knob.castShadow = true; scene.add(knob);
   /* 合体パーティクル（既存 particles を Points で描く） */
   var PMAX = 520;
   var pPos = new Float32Array(PMAX * 3), pCol = new Float32Array(PMAX * 3);
@@ -2853,7 +3419,7 @@ function buildScene(THREE){
       sh3.position.x = X(b.x); sh3.position.z = 0.08;
       var sr = b.r * 0.01 * 0.92 * Math.max(0.3, hRatio);
       sh3.scale.set(sr, sr * 0.62, 1);
-      sh3.material.opacity = 0.3 * hRatio;
+      sh3.material.opacity = 0.42 * hRatio;
     }
 
     /* 照準・ガイド・ゴースト・レール */
@@ -2871,8 +3437,13 @@ function buildScene(THREE){
       aim.scale.setScalar(t.r * 0.01);
       aim.traverse(function(o){
         if (o.material){ o.material.transparent = !coolOk; o.material.opacity = coolOk ? 1 : 0.45; } });
-      ghost.material.color.set(t.c2);
-      ghost.material.opacity = coolOk ? 0.18 : 0.08;
+      if (ghost.userData.tier !== curTier){
+        ghost.userData.tier = curTier;
+        ghost.geometry = tierGeo[curTier];
+        ghost.material.map = tierTex[curTier];
+        ghost.material.needsUpdate = true;
+      }
+      ghost.material.opacity = coolOk ? 0.3 : 0.13;
       ghost.position.set(X(gx), Y(floorY - t.r), 0);
       ghost.scale.setScalar(t.r * 0.01);
       var gp = guideGeo.attributes.position;

@@ -412,7 +412,8 @@ html,body{overscroll-behavior:none;}
 
   <footer>
     操作：画面タップ / クリック / スペースキーでジャンプ。長押しで高く跳び、離すと落下。<br>
-    チェックポイントを通過すると、ミスしてもそこから再スタート（ハート3つまで）。トゲに当たっても穴に落ちても、ハートが1つ減ってチェックポイントから再スタートします（どちらも同じルール）。ハートが0になるとゲームオーバー。コインを集めてベスト記録を更新しよう。
+    チェックポイントを通過すると、ミスしてもそこから再スタート（ハート3つまで）。トゲに当たっても穴に落ちても、ハートが1つ減ってチェックポイントから再スタートします（どちらも同じルール）。ハートが0になるとゲームオーバー。コインを集めてベスト記録を更新しよう。<br>
+    3D小物モデル: Kenney Nature Kit（CC0）
   </footer>
 </main>
 
@@ -2394,6 +2395,814 @@ JpPixi.prototype.draw = function(){
    障害物・コイン・沿道の小物は全てプール再利用（ランナー定石の
    leapfrog / object pooling）で、走行距離によらず生成コスト一定。
    影はシャドウマップを使わずブロブ影（高さで濃さ・大きさが変わる）。 */
+/* ══ 3Dモデル品質v2 (2026-12-12) ══
+   小物モデル: Kenney Nature Kit (CC0 1.0, https://kenney.nl/assets/nature-kit )
+   既存の自前ホスト済み lib/kenney_nature.b64（lib/kenney_nature_LICENSE.txt）を
+   r128向け最小GLBパーサで読み、InstancedMeshで描く。CC0のため帰属表示は任意だが
+   フッターにクレジットを明記する。キャラ/コース/障害物/コイン/旗は全て
+   本ファイル内の手続き造形（角丸押し出し・旋盤・頂点カラー山・Canvasテクスチャ）。
+   技法参考: three.js examples の RoundedBox/Extrude bevel・InstancedMesh・
+   PCFSoftシャドウ・ACESトーンマッピング（MIT, https://threejs.org/ コード流用なし）。
+   ルール/セーブ/マルチ/入力/2D切替/エフェクトは不変。描画層のみ。 */
+function jpCanvasTex(w, h, draw, rx, ry){
+  const T = window.THREE, c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const tex = new T.CanvasTexture(c);
+  tex.encoding = T.sRGBEncoding; tex.anisotropy = 4;
+  if (rx){ tex.wrapS = tex.wrapT = T.RepeatWrapping; tex.repeat.set(rx, ry || 1); }
+  return tex;
+}
+function jpSpeckle(x2, w, h, n, cols, s0, s1, seed){
+  for (let i = 0; i < n; i++){
+    x2.fillStyle = cols[i % cols.length];
+    const s = s0 + hash(seed + i * 1.31) * (s1 - s0);
+    x2.globalAlpha = 0.25 + hash(seed + i * 2.17) * 0.55;
+    x2.fillRect(hash(seed + i * 3.7) * w, hash(seed + i * 5.3) * h, s, s * (0.5 + hash(i + seed)));
+  }
+  x2.globalAlpha = 1;
+}
+const JP_TEX = {};
+function jpTextures(){
+  if (JP_TEX.grass) return JP_TEX;
+  JP_TEX.grass = jpCanvasTex(256, 256, (x2, w, h) => {
+    x2.fillStyle = '#ffffff'; x2.fillRect(0, 0, w, h);
+    jpSpeckle(x2, w, h, 900, ['#d9f2c8', '#b7e39a', '#8fce72', '#eaffdd'], 2, 6, 11);
+    x2.strokeStyle = 'rgba(70,140,60,.55)'; x2.lineWidth = 1.6;
+    for (let i = 0; i < 260; i++){
+      const px = hash(i * 7.1) * w, py = hash(i * 9.3) * h;
+      x2.beginPath(); x2.moveTo(px, py); x2.lineTo(px + (hash(i) - 0.5) * 5, py - 5 - hash(i * 3) * 6); x2.stroke();
+    }
+  }, 6, 2);
+  JP_TEX.dirt = jpCanvasTex(256, 256, (x2, w, h) => {
+    x2.fillStyle = '#f2e4d2'; x2.fillRect(0, 0, w, h);
+    const bands = ['rgba(150,105,70,.5)', 'rgba(120,82,55,.45)', 'rgba(175,130,90,.5)', 'rgba(100,68,45,.4)'];
+    for (let i = 0; i < 7; i++){ x2.fillStyle = bands[i % 4]; x2.fillRect(0, i * 38 + hash(i * 3) * 8, w, 13 + hash(i * 7) * 14); }
+    jpSpeckle(x2, w, h, 700, ['#c9a67e', '#9a7450', '#e6cda8', '#7d5a3c'], 2, 8, 23);
+    x2.strokeStyle = 'rgba(80,55,35,.5)'; x2.lineWidth = 1.4;
+    for (let i = 0; i < 26; i++){ const px = hash(i * 4.3) * w, py = hash(i * 6.1) * h;
+      x2.beginPath(); x2.moveTo(px, py); x2.lineTo(px + 14 - hash(i) * 28, py + 10 + hash(i * 2) * 18); x2.stroke(); }
+  }, 5, 1);
+  JP_TEX.wood = jpCanvasTex(256, 128, (x2, w, h) => {
+    x2.fillStyle = '#a8743e'; x2.fillRect(0, 0, w, h);
+    for (let i = 0; i < 34; i++){ x2.strokeStyle = i % 3 ? 'rgba(140,90,45,.55)' : 'rgba(230,180,120,.6)';
+      x2.lineWidth = 1 + hash(i * 3) * 2.4; const py = hash(i * 5.7) * h;
+      x2.beginPath(); x2.moveTo(0, py);
+      for (let px = 0; px <= w; px += 32) x2.lineTo(px, py + Math.sin(px * 0.05 + i) * 2.5);
+      x2.stroke(); }
+    jpSpeckle(x2, w, h, 160, ['#a8743e', '#e0aa6c'], 2, 5, 31);
+  }, 1, 1);
+  JP_TEX.stone = jpCanvasTex(256, 256, (x2, w, h) => {
+    x2.fillStyle = '#e8e2d4'; x2.fillRect(0, 0, w, h);
+    const bh = 42;
+    for (let r = 0; r * bh < h; r++){
+      const off = (r % 2) * 64;
+      for (let cx = -1; cx < 3; cx++){
+        x2.fillStyle = ['#ddd3bd', '#cfc2a6', '#e6dcc4', '#c4b493'][(r * 3 + cx + 4) % 4];
+        x2.fillRect(cx * 128 + off + 3, r * bh + 3, 122, bh - 6);
+        x2.fillStyle = 'rgba(255,255,255,.35)'; x2.fillRect(cx * 128 + off + 3, r * bh + 3, 122, 5);
+        x2.fillStyle = 'rgba(90,75,50,.35)'; x2.fillRect(cx * 128 + off + 3, (r + 1) * bh - 8, 122, 5);
+      }
+    }
+    jpSpeckle(x2, w, h, 500, ['#b8a888', '#f4ecd8', '#9a8a68'], 2, 6, 41);
+  }, 1, 1);
+  JP_TEX.stripes = jpCanvasTex(128, 128, (x2, w, h) => {
+    x2.fillStyle = '#fff8e7'; x2.fillRect(0, 0, w, h); x2.fillStyle = '#e63946';
+    for (let i = -2; i < 6; i++){ x2.save(); x2.translate(i * 36, 0); x2.rotate(0.6); x2.fillRect(0, -40, 18, h + 90); x2.restore(); }
+  }, 1, 1);
+  JP_TEX.checker = jpCanvasTex(160, 112, (x2, w, h) => {
+    for (let r = 0; r < 7; r++) for (let c = 0; c < 10; c++){
+      x2.fillStyle = (r + c) % 2 ? '#14213d' : '#ffffff'; x2.fillRect(c * 16, r * 16, 16, 16); }
+    x2.strokeStyle = '#f5b301'; x2.lineWidth = 8; x2.strokeRect(4, 4, w - 8, h - 8);
+  });
+  JP_TEX.emblem = jpCanvasTex(160, 112, (x2, w, h) => {
+    x2.fillStyle = '#ffffff'; x2.fillRect(0, 0, w, h);
+    x2.fillStyle = 'rgba(20,33,61,.16)'; x2.fillRect(0, h - 18, w, 18);
+    x2.fillStyle = '#ffffff'; x2.strokeStyle = 'rgba(20,33,61,.55)'; x2.lineWidth = 5;
+    x2.beginPath(); x2.arc(w / 2, h / 2, 30, 0, 6.3); x2.fill(); x2.stroke();
+    x2.fillStyle = '#f5b301'; x2.beginPath();
+    for (let i = 0; i < 10; i++){ const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? 11 : 24;
+      const px = w / 2 + Math.cos(a) * rr, py = h / 2 + Math.sin(a) * rr;
+      i ? x2.lineTo(px, py) : x2.moveTo(px, py); }
+    x2.closePath(); x2.fill();
+  });
+  JP_TEX.river = jpCanvasTex(256, 64, (x2, w, h) => {
+    x2.fillStyle = '#bfe9ff'; x2.fillRect(0, 0, w, h);
+    for (let i = 0; i < 40; i++){ x2.strokeStyle = i % 2 ? 'rgba(255,255,255,.85)' : 'rgba(70,160,220,.6)';
+      x2.lineWidth = 2 + hash(i * 3) * 2; const py = hash(i * 7.7) * h, px = hash(i * 5.1) * w;
+      x2.beginPath(); x2.moveTo(px, py); x2.lineTo(px + 22 + hash(i) * 36, py); x2.stroke(); }
+  }, 10, 1);
+  JP_TEX.far = jpCanvasTex(256, 256, (x2, w, h) => {
+    x2.fillStyle = '#ffffff'; x2.fillRect(0, 0, w, h);
+    jpSpeckle(x2, w, h, 1100, ['#cfe8bb', '#a9d18c', '#e6f5d2', '#8fbf74'], 3, 10, 53);
+  }, 14, 4);
+  return JP_TEX;
+}
+function jpRoundBox(w, h, d, r){
+  const T = window.THREE, s = new T.Shape();
+  /* bevelSize 分だけ外へ膨らむので、断面はその分小さく描いて指定寸法に合わせる */
+  const bs = r * 0.8, sw = Math.max(0.02, w - bs * 2), sh = Math.max(0.02, h - bs * 2);
+  const cr = Math.min(r, sw / 2, sh / 2), hw = sw / 2 - cr, hh = sh / 2 - cr;
+  s.moveTo(-hw, -hh - cr); s.lineTo(hw, -hh - cr); s.absarc(hw, -hh, cr, -Math.PI / 2, 0);
+  s.lineTo(hw + cr, hh); s.absarc(hw, hh, cr, 0, Math.PI / 2);
+  s.lineTo(-hw, hh + cr); s.absarc(-hw, hh, cr, Math.PI / 2, Math.PI);
+  s.lineTo(-hw - cr, -hh); s.absarc(-hw, -hh, cr, Math.PI, Math.PI * 1.5);
+  const depth = Math.max(0.01, d - r * 1.6);
+  const geo = new T.ExtrudeGeometry(s, { depth, bevelEnabled: true, bevelThickness: r * 0.8,
+    bevelSize: r * 0.8, bevelSegments: 1, curveSegments: 4, steps: 1 });
+  geo.translate(0, 0, -depth / 2);
+  return geo;
+}
+function jpStarGeo(R, r, depth){
+  const T = window.THREE, s = new T.Shape();
+  for (let i = 0; i < 10; i++){
+    const a = Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r : R;
+    const px = Math.cos(a) * rr, py = Math.sin(a) * rr;
+    i ? s.lineTo(px, py) : s.moveTo(px, py);
+  }
+  s.closePath();
+  const geo = new T.ExtrudeGeometry(s, { depth, bevelEnabled: true, bevelThickness: 0.008,
+    bevelSize: 0.008, bevelSegments: 1, steps: 1 });
+  geo.translate(0, 0, -depth / 2);
+  return geo;
+}
+/* 同材質パーツのジオメトリ統合（ドローコール削減。BufferGeometryUtils相当の最小実装） */
+function jpMergeGeos(list){
+  const T = window.THREE;
+  let total = 0;
+  const prepared = list.map(item => {
+    let geo = item.geo.clone();
+    const m = new T.Matrix4().compose(
+      new T.Vector3(item.x || 0, item.y || 0, item.z || 0),
+      new T.Quaternion().setFromEuler(new T.Euler(item.rx || 0, item.ry || 0, item.rz || 0)),
+      new T.Vector3(item.sx || 1, item.sy || 1, item.sz || 1));
+    geo.applyMatrix4(m);
+    if (geo.index) geo = geo.toNonIndexed();
+    total += geo.attributes.position.count;
+    return geo;
+  });
+  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), uv = new Float32Array(total * 2);
+  let off = 0;
+  prepared.forEach(geo => {
+    const n = geo.attributes.position.count;
+    pos.set(geo.attributes.position.array, off * 3);
+    if (geo.attributes.normal) nor.set(geo.attributes.normal.array, off * 3);
+    if (geo.attributes.uv) uv.set(geo.attributes.uv.array, off * 2);
+    off += n;
+  });
+  const out = new T.BufferGeometry();
+  out.setAttribute('position', new T.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new T.BufferAttribute(nor, 3));
+  out.setAttribute('uv', new T.BufferAttribute(uv, 2));
+  return out;
+}
+function jpCoinGeo(){
+  const T = window.THREE, pts = [];
+  [[0.001, -0.028], [0.085, -0.028], [0.115, -0.02], [0.135, -0.008], [0.14, 0],
+   [0.135, 0.008], [0.115, 0.02], [0.085, 0.028], [0.001, 0.028]
+  ].forEach(p => pts.push(new T.Vector2(p[0], p[1])));
+  const geo = new T.LatheGeometry(pts, 28);
+  geo.rotateX(Math.PI / 2);
+  return geo;
+}
+function jpMountainGeo(seed){
+  const T = window.THREE;
+  const geo = new T.ConeGeometry(1, 1, 11, 5, false);
+  const pos = geo.attributes.position, cols = [];
+  const cLow = new T.Color(0x3f6b52).convertSRGBToLinear();
+  const cMid = new T.Color(0x6d9b7a).convertSRGBToLinear();
+  const cSnow = new T.Color(0xffffff).convertSRGBToLinear(), tmp = new T.Color();
+  for (let i = 0; i < pos.count; i++){
+    let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const ang = Math.atan2(z, x), t = y + 0.5;
+    if (t > 0.02 && t < 0.98){
+      const j = 1 + (hash(seed + Math.round((ang + 3.2) * 3.1) * 7.7 + Math.round(t * 5) * 13.3) - 0.5) * 0.42;
+      x *= j; z *= j * 0.82; pos.setX(i, x); pos.setZ(i, z);
+    }
+    tmp.copy(cLow).lerp(cMid, t);
+    if (t > 0.74) tmp.lerp(cSnow, Math.min(1, (t - 0.74) / 0.18));
+    cols.push(tmp.r, tmp.g, tmp.b);
+  }
+  geo.setAttribute('color', new T.Float32BufferAttribute(cols, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+/* Kenney Nature Kit (CC0) パック目録 [オフセット, 長さ, 表示スケール] */
+const JP_KENNEY = {
+  tree_default:[0,6960,1.0], tree_oak:[6960,10640,1.25], tree_pineDefaultA:[17600,10932,1.05],
+  tree_pineRoundA:[28532,10504,1.15], tree_cone:[39036,8024,1.1], tree_fat:[47060,4264,1.3],
+  tree_small:[51324,4916,1.15], tree_palm:[56240,9884,1.05], tree_default_fall:[66124,12252,1.0],
+  tree_default_dark:[78376,6968,1.0], tree_pineTallA:[85344,5400,1.05],
+  rock_largeA:[90744,5572,1.7], rock_largeC:[96316,5280,1.6], rock_smallA:[101596,2496,2.0],
+  rock_tallA:[104092,8492,1.35], stone_largeA:[112584,4944,1.7],
+  plant_bush:[117528,3144,2.3], plant_bushSmall:[120672,2288,2.2], plant_bushLarge:[122960,4596,2.4],
+  flower_redA:[127556,5340,1.7], flower_yellowA:[132896,5352,1.9], flower_purpleA:[138248,5344,1.8],
+  mushroom_red:[143592,3920,2.2], mushroom_tanGroup:[147512,8536,2.0],
+  sign:[156048,4180,2.1], fence_simple:[160228,4300,1.7], log:[164528,10372,2.0],
+  stump_round:[174900,4308,2.0], campfire_stones:[179208,12156,1.9], tent_smallOpen:[191364,10092,1.8],
+  cactus_tall:[207780,6800,1.6], statue_obelisk:[216708,3624,1.9]
+};
+function jpPartKind(model, c){
+  if (/^(rock|stone|statue|campfire)/.test(model)) return 'rock';
+  if (c && c[1] > c[0] * 1.18 && c[1] > c[2] * 0.88) return 'leaf';
+  if (c && c[0] > c[1] * 1.25 && c[1] > c[2]) return 'wood';
+  return 'keep';
+}
+/* 最小GLBパーサ: 静的メッシュ＋baseColorFactorのみ（Kenneyパック専用・r128対応） */
+function jpParseGLB(bytes, off, len){
+  const T = window.THREE, dv = new DataView(bytes.buffer, bytes.byteOffset + off, len);
+  if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('not glb');
+  const jlen = dv.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(bytes.subarray(off + 20, off + 20 + jlen)));
+  let binOff = off + 20 + jlen;
+  const blen = dv.getUint32(20 + jlen, true);
+  if (dv.getUint32(24 + jlen, true) !== 0x004E4942) throw new Error('no bin chunk');
+  binOff += 8;
+  const compSize = { 5120:1, 5121:1, 5122:2, 5123:2, 5125:4, 5126:4 };
+  const nComp = { SCALAR:1, VEC2:2, VEC3:3, VEC4:4 };
+  const readAcc = (idx) => {
+    const acc = json.accessors[idx], bv = json.bufferViews[acc.bufferView];
+    const cs = compSize[acc.componentType], nc = nComp[acc.type];
+    const stride = bv.byteStride || cs * nc;
+    const base = binOff + (bv.byteOffset || 0) + (acc.byteOffset || 0);
+    const out = new Float32Array(acc.count * nc);
+    for (let i = 0; i < acc.count; i++) for (let k = 0; k < nc; k++){
+      const p = base + i * stride + k * cs, bd = new DataView(bytes.buffer, bytes.byteOffset + p, cs);
+      out[i * nc + k] = acc.componentType === 5126 ? bd.getFloat32(0, true)
+        : acc.componentType === 5125 ? bd.getUint32(0, true)
+        : acc.componentType === 5123 ? bd.getUint16(0, true)
+        : acc.componentType === 5121 ? bd.getUint8(0) : bd.getInt16(0, true);
+    }
+    return out;
+  };
+  const parts = [];
+  const walk = (nodeIdx, parentM) => {
+    const node = json.nodes[nodeIdx];
+    const m = new T.Matrix4();
+    if (node.matrix) m.fromArray(node.matrix);
+    else {
+      const q = node.rotation ? new T.Quaternion().fromArray(node.rotation) : new T.Quaternion();
+      m.compose(new T.Vector3().fromArray(node.translation || [0,0,0]), q,
+        new T.Vector3().fromArray(node.scale || [1,1,1]));
+    }
+    m.premultiply(parentM);
+    if (node.mesh !== undefined){
+      for (const prim of json.meshes[node.mesh].primitives){
+        const geo = new T.BufferGeometry();
+        geo.setAttribute('position', new T.BufferAttribute(readAcc(prim.attributes.POSITION), 3));
+        if (prim.attributes.NORMAL !== undefined)
+          geo.setAttribute('normal', new T.BufferAttribute(readAcc(prim.attributes.NORMAL), 3));
+        if (prim.indices !== undefined){
+          const idx = readAcc(prim.indices), arr = new Uint32Array(idx.length);
+          for (let i = 0; i < idx.length; i++) arr[i] = idx[i];
+          geo.setIndex(new T.BufferAttribute(arr, 1));
+        }
+        geo.applyMatrix4(m);
+        if (!geo.attributes.normal) geo.computeVertexNormals();
+        let col = [1, 1, 1];
+        const mat = prim.material !== undefined ? json.materials[prim.material] : null;
+        if (mat && mat.pbrMetallicRoughness && mat.pbrMetallicRoughness.baseColorFactor)
+          col = mat.pbrMetallicRoughness.baseColorFactor.slice(0, 3);
+        parts.push({ geo, col });
+      }
+    }
+    (node.children || []).forEach(ch => walk(ch, m));
+  };
+  const scene = json.scenes[json.scene || 0];
+  scene.nodes.forEach(n => walk(n, new T.Matrix4()));
+  /* 原点合わせ: XZ中心・底面y=0 */
+  const bb = new T.Box3();
+  parts.forEach(p => { p.geo.computeBoundingBox(); bb.union(p.geo.boundingBox); });
+  const cx = (bb.min.x + bb.max.x) / 2, cz = (bb.min.z + bb.max.z) / 2;
+  parts.forEach(p => p.geo.translate(-cx, -bb.min.y, -cz));
+  return parts;
+}
+function jpUpgradeModels(self){
+  const T = window.THREE, std = self.std, tex = jpTextures();
+  self.kenneyState = 'loading';
+  /* レンダラ: sRGB出力＋ACES＋実シャドウ（影はコース上だけに絞ってfps確保） */
+  self.renderer.outputEncoding = T.sRGBEncoding;
+  self.renderer.toneMapping = T.ACESFilmicToneMapping;
+  self.renderer.toneMappingExposure = 1.05;
+  self.bgTex.encoding = T.sRGBEncoding;
+  self.pitMat.color.set(0x4a4058).convertSRGBToLinear();
+  self.floatSprites.concat([self.nameSprite]).forEach(sp => { sp.material.map.encoding = T.sRGBEncoding; });
+  self.renderer.shadowMap.enabled = true;
+  self.renderer.shadowMap.type = T.PCFSoftShadowMap;
+  let sun = null, hemi = null;
+  self.scene.traverse(o => { if (o.isDirectionalLight && !sun) sun = o; if (o.isHemisphereLight) hemi = o; });
+  self.sunLight = sun; self.hemiLight = hemi;
+  if (sun){
+    sun.castShadow = true; sun.position.set(5, 10, 6);
+    sun.target.position.set(1, 0, 0); self.scene.add(sun.target);
+    const sc = sun.shadow.camera;
+    sc.left = -10; sc.right = 10; sc.top = 8; sc.bottom = -5; sc.near = 1; sc.far = 32;
+    sc.updateProjectionMatrix();
+    sun.shadow.mapSize.set(768, 768);
+    sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
+  }
+  /* コース材質: 手続きテクスチャ（草/土層/木目/石積み） */
+  self.groundMat.map = tex.dirt; self.groundMat.roughness = 0.96;
+  self.topMat.map = tex.grass; self.topMat.roughness = 0.92;
+  self.farGroundMat.map = tex.far; self.farGroundMat.roughness = 1;
+  self.sleeperMat.map = tex.wood;
+  self.pillarMat.map = tex.stone;
+  self.pitMat.map = tex.dirt;
+  self.blockMat.map = tex.stone; self.blockTopMat.map = tex.grass;
+  [self.groundMat, self.topMat, self.farGroundMat, self.sleeperMat, self.pillarMat,
+   self.pitMat, self.blockMat, self.blockTopMat].forEach(m => { m.needsUpdate = true; });
+  /* セグメントごとにテクスチャ繰り返しを長さへ合わせる（伸び防止） */
+  self.segMats = []; self.topMats = [];
+  self.segs.forEach(m => {
+    const mat = self.groundMat.clone(); mat.map = tex.dirt.clone(); mat.map.needsUpdate = true;
+    m.material = mat; m.receiveShadow = true; self.segMats.push(mat);
+  });
+  self.tops.forEach(m => {
+    const mat = self.topMat.clone(); mat.map = tex.grass.clone(); mat.map.needsUpdate = true;
+    m.material = mat; m.receiveShadow = true; self.topMats.push(mat);
+  });
+  /* レール=丸い縁木、枕木=木目、支柱=旋盤プロファイルの石柱、縁キャップ=警告ストライプ */
+  const railGeo = new T.CylinderGeometry(0.055, 0.055, 1, 10); railGeo.rotateZ(Math.PI / 2);
+  self.rails.forEach(m => { m.geometry = railGeo; });
+  self.sleepers.forEach(m => { m.receiveShadow = true; });
+  const pillarPts = [[0.3,0],[0.3,0.06],[0.19,0.12],[0.16,0.3],[0.15,0.7],[0.19,0.88],[0.28,0.94],[0.28,1]]
+    .map(p => new T.Vector2(p[0], p[1]));
+  const pillarGeo = new T.LatheGeometry(pillarPts, 12); pillarGeo.translate(0, -0.5, 0);
+  self.underPillars.forEach(m => { m.geometry = pillarGeo; m.castShadow = true; });
+  const capGeo = jpRoundBox(1, 1, 1, 0.16);
+  self.caps.forEach(m => {
+    m.geometry = capGeo;
+    m.material = std(0xffffff, { map: tex.stripes, roughness: 0.7 });
+    m.castShadow = true;
+  });
+  /* 反復パーツはInstancedMesh化（枕木42/レール28/キャップ16/支柱16 → 4ドローコール） */
+  const makeInst = (geo, mat, count, cast) => {
+    const im = new T.InstancedMesh(geo, mat, count);
+    im.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    im.frustumCulled = false; im.castShadow = !!cast;
+    self.scene.add(im); return im;
+  };
+  self.sleepers.forEach(m => { m.visible = false; });
+  self.rails.forEach(m => { m.visible = false; });
+  self.caps.forEach(m => { m.visible = false; });
+  self.underPillars.forEach(m => { m.visible = false; });
+  self.sleeperInst = makeInst(self.boxGeo, self.sleeperMat, self.sleepers.length, false);
+  self.sleeperInst.receiveShadow = true;
+  self.railInst = makeInst(railGeo, self.railMat, self.rails.length, false);
+  self.capInst = makeInst(capGeo, self.caps[0].material, self.caps.length, true);
+  self.pillarInst = makeInst(pillarGeo, self.pillarMat, self.underPillars.length, true);
+  self._instDummy = new T.Object3D();
+  self.setInst = (im, idx, x, y, z, sx, sy, sz) => {
+    const d = self._instDummy;
+    d.position.set(x, y, z); d.rotation.set(0, 0, 0); d.scale.set(sx, sy, sz);
+    d.updateMatrix(); im.setMatrixAt(idx, d.matrix);
+  };
+  self.hideInstFrom = (im, from, count) => {
+    for (let i = from; i < count; i++) self.setInst(im, i, 0, -50, 0, 0.0001, 0.0001, 0.0001);
+    im.instanceMatrix.needsUpdate = true;
+  };
+  /* 障害物トゲ: 石台＋黒曜石スパイク群＋赤い結晶（判定の山型シルエットは維持） */
+  const spikeBaseMat = std(0x8a7a63, { map: tex.stone, roughness: 0.95 });
+  const obsidianMat = std(0x332a45, { flatShading: true, roughness: 0.32, metalness: 0.3, emissive: 0x20060a });
+  const spikeTipMat = std(0xff4655, { flatShading: true, emissive: 0x8f1020, roughness: 0.4 });
+  self.spikeMat = obsidianMat;
+  self.spikes.forEach(g => {
+    while (g.children.length) g.remove(g.children[0]);
+    const base = new T.Mesh(jpRoundBox(1.06, 0.13, 0.92, 0.04), spikeBaseMat);
+    base.position.y = 0.065; base.castShadow = true; base.receiveShadow = true; g.add(base);
+    const stripe = new T.Mesh(new T.BoxGeometry(1.0, 0.07, 0.02), std(0xffffff, { map: tex.stripes }));
+    stripe.position.set(0, 0.07, 0.47); g.add(stripe);
+    const coneParts = [], tipParts = [];
+    [[-0.37, 0.62, 0.15], [-0.19, 0.86, 0.18], [0, 1.0, 0.21], [0.19, 0.86, 0.18], [0.37, 0.62, 0.15]]
+    .forEach((s, i) => {
+      const cz = i % 2 ? -0.09 : 0.09;
+      coneParts.push({ geo: new T.ConeGeometry(s[2], s[1], 6),
+        x: s[0], y: 0.04 + s[1] / 2, z: cz, ry: i * 0.7 });
+      tipParts.push({ geo: new T.ConeGeometry(s[2] * 0.42, s[1] * 0.24, 6),
+        x: s[0], y: 0.04 + s[1] * 0.92, z: cz, ry: i * 0.7 });
+    });
+    tipParts.push({ geo: new T.OctahedronGeometry(0.07), x: 0.42, y: 0.18, z: 0.34, sy: 1.7 });
+    const cones = new T.Mesh(jpMergeGeos(coneParts), obsidianMat);
+    cones.castShadow = true; g.add(cones);
+    g.add(new T.Mesh(jpMergeGeos(tipParts), spikeTipMat));
+  });
+  /* 足場ブロック: 石積み＋草天面＋金具フレーム＋浮遊ジェム */
+  const frameMat = std(0xd9a441, { metalness: 0.75, roughness: 0.32, emissive: 0x4a2c00 });
+  const darkSlabMat = std(0x4a4038, { map: tex.dirt, roughness: 1 });
+  self.blocks.forEach(g => {
+    const gemOld = g.userData.gem;
+    while (g.children.length) g.remove(g.children[0]);
+    const main = new T.Mesh(new T.BoxGeometry(1, 1, 1.1), self.blockMat);
+    main.castShadow = true; main.receiveShadow = true; g.add(main);
+    const top = new T.Mesh(jpRoundBox(1.08, 0.17, 1.18, 0.05), self.blockTopMat);
+    top.position.y = 0.55; top.castShadow = true; top.receiveShadow = true; g.add(top);
+    const bottom = new T.Mesh(new T.BoxGeometry(0.94, 0.1, 1.02), darkSlabMat);
+    bottom.position.y = -0.53; g.add(bottom);
+    const frameParts = [];
+    [0.47, -0.47].forEach(py => frameParts.push(
+      { geo: new T.BoxGeometry(1.02, 0.07, 0.03), x: 0, y: py, z: 0.56 }));
+    [-0.48, 0.48].forEach(px => {
+      frameParts.push({ geo: new T.BoxGeometry(0.07, 1.0, 0.03), x: px, y: 0, z: 0.56 });
+      frameParts.push({ geo: new T.SphereGeometry(0.035, 8, 6), x: px, y: 0.47, z: 0.59 });
+      frameParts.push({ geo: new T.SphereGeometry(0.035, 8, 6), x: px, y: -0.47, z: 0.59 });
+    });
+    g.add(new T.Mesh(jpMergeGeos(frameParts), frameMat));
+    const gem = gemOld || new T.Mesh(new T.OctahedronGeometry(0.11), self.propMats.crystal);
+    gem.position.y = 0.8; gem.scale.y = 1.5; g.add(gem);
+    g.userData.gem = gem;
+  });
+  /* コイン: 旋盤プロファイル＋両面の星エンボス＋縁リング */
+  self.coinMat.metalness = 0.9; self.coinMat.roughness = 0.22;
+  self.coinMat.emissive.set(0x7a4a00).convertSRGBToLinear();
+  const coinStarMat = std(0xffe08a, { metalness: 0.85, roughness: 0.25, emissive: 0xa86a00 });
+  const coinGeo = jpCoinGeo(), starGeo = jpStarGeo(0.075, 0.034, 0.02);
+  const rimGeo = new T.TorusGeometry(0.128, 0.015, 8, 30);
+  const starsGeo = jpMergeGeos([
+    { geo: starGeo, z: 0.028 }, { geo: starGeo, z: -0.028, ry: Math.PI }, { geo: rimGeo }]);
+  self.coins3d.concat(self.coinFlies3d).forEach(g => {
+    while (g.children.length) g.remove(g.children[0]);
+    g.add(new T.Mesh(coinGeo, self.coinMat));
+    g.add(new T.Mesh(starsGeo, coinStarMat));
+  });
+  /* 旗: 金属ポール＋金球＋石台＋波打つ布（頂点アニメ） */
+  const poleMat = std(0xd7dee8, { metalness: 0.8, roughness: 0.3 });
+  const rebuildFlag = (g, checkered) => {
+    while (g.children.length) g.remove(g.children[0]);
+    const pole = new T.Mesh(new T.CylinderGeometry(0.032, 0.045, 1.06, 10), poleMat);
+    pole.position.y = 0.53; pole.castShadow = true; g.add(pole);
+    const ball = new T.Mesh(new T.SphereGeometry(0.062, 12, 9), self.coinMat);
+    ball.position.y = 1.1; g.add(ball);
+    const base = new T.Mesh(new T.CylinderGeometry(0.09, 0.19, 0.15, 9), spikeBaseMat);
+    base.position.y = 0.075; base.castShadow = true; g.add(base);
+    const flagMat = new T.MeshStandardMaterial({ map: checkered ? tex.checker : tex.emblem,
+      side: T.DoubleSide, roughness: 0.75 });
+    const flag = new T.Mesh(new T.PlaneGeometry(0.48, 0.31, 8, 3), flagMat);
+    flag.position.set(0.27, 0.88, 0); flag.castShadow = true; g.add(flag);
+    g.userData = { flag, flagMat, flagBase: flag.geometry.attributes.position.array.slice() };
+  };
+  self.cpFlags.forEach(g => rebuildFlag(g, false));
+  rebuildFlag(self.goalFlag, true);
+  self.waveFlags = (frame) => {
+    self.cpFlags.concat([self.goalFlag]).forEach((g, gi) => {
+      if (!g.visible || !g.userData.flag) return;
+      const pos = g.userData.flag.geometry.attributes.position, base = g.userData.flagBase;
+      for (let i = 0; i < pos.count; i++){
+        const bx = base[i * 3], by = base[i * 3 + 1], k = (bx + 0.24) / 0.48;
+        pos.setZ(i, Math.sin(bx * 11 - frame * 0.32 + gi * 2.1) * 0.045 * k);
+        pos.setY(i, by + Math.sin(bx * 7 - frame * 0.26 + gi) * 0.016 * k);
+      }
+      pos.needsUpdate = true;
+    });
+  };
+  /* ゴールアーチ（石柱＋チェッカーバナー＋三角旗） */
+  const arch = new T.Group();
+  [-1.08, 1.08].forEach(px => {
+    const pillar = new T.Mesh(new T.BoxGeometry(0.3, 2.25, 0.32), std(0xe6dcc4, { map: tex.stone, roughness: 0.9 }));
+    pillar.position.set(px, 1.12, 0); pillar.castShadow = true; arch.add(pillar);
+    const cap = new T.Mesh(jpRoundBox(0.44, 0.16, 0.46, 0.04), frameMat);
+    cap.position.set(px, 2.32, 0); arch.add(cap);
+    const ball = new T.Mesh(new T.SphereGeometry(0.11, 12, 9), self.coinMat);
+    ball.position.set(px, 2.52, 0); arch.add(ball);
+    const foot = new T.Mesh(new T.BoxGeometry(0.46, 0.2, 0.5), spikeBaseMat);
+    foot.position.set(px, 0.1, 0); arch.add(foot);
+  });
+  const beam = new T.Mesh(new T.BoxGeometry(2.55, 0.24, 0.36), std(0x9a6a3d, { map: tex.wood, roughness: 0.85 }));
+  beam.position.y = 2.38; beam.castShadow = true; arch.add(beam);
+  const banner = new T.Mesh(new T.PlaneGeometry(1.8, 0.52, 8, 2),
+    new T.MeshStandardMaterial({ map: tex.checker, side: T.DoubleSide, roughness: 0.75 }));
+  banner.position.y = 1.98; arch.add(banner);
+  arch.userData.banner = banner;
+  arch.userData.bannerBase = banner.geometry.attributes.position.array.slice();
+  const buntCols = [0xe63946, 0xf5b301, 0x22c55e, 0x3b82f6, 0xa855f7];
+  for (let i = 0; i < 9; i++){
+    const tri = new T.Mesh(new T.ConeGeometry(0.09, 0.2, 3), std(buntCols[i % 5], { flatShading: true }));
+    tri.rotation.x = Math.PI; tri.scale.z = 0.25;
+    tri.position.set(-0.96 + i * 0.24, 2.16 - Math.sin(i / 8 * Math.PI) * 0.07, 0.2);
+    arch.add(tri);
+  }
+  arch.visible = false; self.scene.add(arch); self.goalArch = arch;
+  /* 雲を増量＋影色、山は頂点カラー＋雪冠、太陽に質感、川と脇地面 */
+  self.cloudMat.emissive.set(0x6b7a8f).convertSRGBToLinear(); self.cloudMat.roughness = 1;
+  const cloudShade = std(0xb9c8dc, { transparent: true, opacity: 0.75, roughness: 1 });
+  const cloudGeo = jpMergeGeos(
+    [[0, 0, 0, 0.55], [0.55, -0.08, 0.1, 0.42], [-0.55, -0.1, -0.05, 0.38], [0.1, 0.22, -0.1, 0.4],
+     [0.95, 0.02, 0, 0.34], [-0.92, 0.04, 0.06, 0.3], [0.35, 0.3, -0.08, 0.36], [-0.3, 0.28, 0.05, 0.32]]
+    .map(s => ({ geo: new T.SphereGeometry(s[3], 14, 10), x: s[0], y: s[1], z: s[2], sy: 0.6 })));
+  const cloudShadeGeo = jpMergeGeos([
+    { geo: new T.SphereGeometry(0.62, 14, 10), x: 0, y: -0.2, z: 0.02, sx: 1.5, sy: 0.32, sz: 0.8 }]);
+  self.clouds3d.forEach(g => {
+    while (g.children.length) g.remove(g.children[0]);
+    g.add(new T.Mesh(cloudGeo, self.cloudMat));
+    g.add(new T.Mesh(cloudShadeGeo, cloudShade));
+  });
+  self.hillMat.vertexColors = true; self.hillMat.needsUpdate = true;
+  self.hills.forEach((m, i) => { m.geometry = jpMountainGeo(i * 7.3 + 1); });
+  self.sunMesh.material.map = jpCanvasTex(128, 128, (x2, w, h) => {
+    const g2 = x2.createRadialGradient(46, 42, 6, 64, 64, 66);
+    g2.addColorStop(0, '#ffffff'); g2.addColorStop(0.55, '#fff3c4'); g2.addColorStop(1, '#ffd76a');
+    x2.fillStyle = g2; x2.fillRect(0, 0, w, h);
+    jpSpeckle(x2, w, h, 90, ['rgba(220,180,90,.5)', 'rgba(255,255,255,.6)'], 3, 10, 67);
+  });
+  self.sunMesh.material.needsUpdate = true;
+  self.riverMat = std(0x7cc7ee, { map: tex.river, roughness: 0.22, metalness: 0.12, transparent: true, opacity: 0.94 });
+  const river = new T.Mesh(new T.PlaneGeometry(110, 1.8), self.riverMat);
+  river.rotation.x = -Math.PI / 2; river.position.set(2, -0.4, -4.9); self.scene.add(river);
+  const apron = new T.Mesh(new T.PlaneGeometry(110, 4.4), self.farGroundMat);
+  apron.rotation.x = -Math.PI / 2; apron.position.set(2, -0.43, -3.7);
+  apron.receiveShadow = true; self.scene.add(apron);
+  /* 草むら＋小石（InstancedMesh、コース縁に沿って流れる） */
+  const tuftGeo = new T.ConeGeometry(0.075, 0.27, 5); tuftGeo.translate(0, 0.13, 0);
+  self.grassTufts = new T.InstancedMesh(tuftGeo, std(0xffffff, { flatShading: true, roughness: 0.9 }), 220);
+  self.grassTufts.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  self.grassTufts.frustumCulled = false; self.scene.add(self.grassTufts);
+  const pebGeo = new T.DodecahedronGeometry(0.075, 0); pebGeo.scale(1, 0.55, 0.85);
+  self.pebbles = new T.InstancedMesh(pebGeo, std(0xffffff, { flatShading: true, roughness: 0.95 }), 70);
+  self.pebbles.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  self.pebbles.frustumCulled = false; self.scene.add(self.pebbles);
+  const _c = new T.Color();
+  for (let i = 0; i < 220; i++){
+    _c.setHSL(0.29 + hash(i * 3.1) * 0.05, 0.62, 0.3 + hash(i * 5.7) * 0.2);
+    self.grassTufts.setColorAt(i, _c);
+  }
+  for (let i = 0; i < 70; i++){
+    _c.setHSL(0.08, 0.08 + hash(i * 2.3) * 0.12, 0.42 + hash(i * 4.9) * 0.25);
+    self.pebbles.setColorAt(i, _c);
+  }
+  if (self.grassTufts.instanceColor) self.grassTufts.instanceColor.needsUpdate = true;
+  if (self.pebbles.instanceColor) self.pebbles.instanceColor.needsUpdate = true;
+  const _dummy = new T.Object3D();
+  self.updateGrassTufts = (effScroll, frame, inPit) => {
+    const span = 26;
+    for (let i = 0; i < 220; i++){
+      let x = (i * (span / 220) + hash(i * 7.9) * 0.3 - effScroll / 100) % span;
+      if (x < 0) x += span; x -= 8;
+      const row = i % 3;
+      const z = row === 0 ? -1.48 : row === 1 ? 1.48 : (hash(i * 3.3) > 0.5 ? -1.25 : 1.25);
+      const sx = x * 100 + PLAYER_X;
+      const s = (inPit && inPit(sx)) ? 0.0001 : 0.42 + hash(i * 9.1) * 0.5;
+      _dummy.position.set(x, 0.04, z + (hash(i * 5.5) - 0.5) * 0.14);
+      _dummy.rotation.set(0, hash(i * 2.7) * 3.1, Math.sin(frame * 0.09 + i * 1.7) * 0.13);
+      _dummy.scale.set(s, s * (0.9 + hash(i * 4.3) * 0.5), s * 0.45);
+      _dummy.updateMatrix();
+      self.grassTufts.setMatrixAt(i, _dummy.matrix);
+    }
+    self.grassTufts.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < 70; i++){
+      let x = (i * (span / 70) + hash(i * 6.3) * 0.4 - effScroll / 100) % span;
+      if (x < 0) x += span; x -= 8;
+      const sx = x * 100 + PLAYER_X;
+      const s = (inPit && inPit(sx)) ? 0.0001 : 0.7 + hash(i * 8.7) * 1.1;
+      _dummy.position.set(x, 0.06, (i % 2 ? 1.42 : -1.42) + (hash(i * 3.9) - 0.5) * 0.2);
+      _dummy.rotation.set(0, hash(i * 5.1) * 3.1, 0);
+      _dummy.scale.setScalar(s);
+      _dummy.updateMatrix();
+      self.pebbles.setMatrixAt(i, _dummy.matrix);
+    }
+    self.pebbles.instanceMatrix.needsUpdate = true;
+  };
+  /* シールド内側の膜＋残像を角丸に */
+  self.shieldBubble = new T.Mesh(new T.SphereGeometry(0.37, 20, 14),
+    new T.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.13,
+      blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide }));
+  self.shieldBubble.visible = false; self.scene.add(self.shieldBubble);
+  const trailGeo = jpRoundBox(1, 1, 1, 0.22);
+  self.trail3d.forEach(m => { m.geometry = trailGeo; });
+  jpPropSystem(self);
+}
+/* 沿道小物: Kenney Nature Kit (CC0) を InstancedMesh で配置。
+   読込前/失敗時は同じ名前の手続き造形で代替し、無言で消えないようにする。 */
+const JP_PROP_THEMES = {
+  plains:  { near:['tree_default','tree_oak','tree_fat','plant_bush','flower_redA','mushroom_red','sign','fence_simple','tent_smallOpen'],
+             far:['tree_default','tree_oak','tree_pineDefaultA','tree_fat'] },
+  night:   { near:['tree_pineTallA','tree_default_dark','crystal','mushroom_red','plant_bush','sign','rock_smallA'],
+             far:['tree_pineTallA','tree_default_dark','crystal','tree_cone'] },
+  ruins:   { near:['statue_obelisk','rock_tallA','rock_largeA','stump_round','log','tree_default_fall','sign','plant_bush'],
+             far:['statue_obelisk','rock_tallA','tree_default_fall','rock_largeC'] },
+  sky:     { near:['crystal','rock_tallA','rock_largeC','plant_bush','statue_obelisk'],
+             far:['crystal','rock_tallA','tree_cone'] },
+  ice:     { near:['tree_pineDefaultA','tree_cone','rock_largeA','crystal','plant_bush','sign'],
+             far:['tree_pineDefaultA','tree_cone','rock_largeC','tree_pineTallA'] },
+  volcano: { near:['rock_tallA','rock_largeC','cactus_tall','crystal','stump_round','rock_smallA'],
+             far:['rock_tallA','cactus_tall','rock_largeC'] },
+  castle:  { near:['statue_obelisk','tree_cone','tree_pineTallA','fence_simple','crystal','plant_bush','flower_purpleA'],
+             far:['statue_obelisk','tree_cone','tree_pineTallA'] }
+};
+function jpFallbackTemplate(name, T, std){
+  const part = (geo, col, kind) => ({ geo, col, kind });
+  const leaf = [0.1, 0.45, 0.18], trunk = [0.32, 0.17, 0.08], rock = [0.42, 0.45, 0.5];
+  if (/pine|cone/.test(name)){
+    const g1 = new T.CylinderGeometry(0.07, 0.1, 0.55, 7); g1.translate(0, 0.27, 0);
+    const g2 = new T.ConeGeometry(0.42, 0.85, 9); g2.translate(0, 0.95, 0);
+    const g3 = new T.ConeGeometry(0.3, 0.7, 9); g3.translate(0, 1.35, 0);
+    return [part(g1, trunk, 'wood'), part(g2, leaf, 'leaf'), part(g3, leaf, 'leaf')];
+  }
+  if (/^tree/.test(name)){
+    const g1 = new T.CylinderGeometry(0.08, 0.13, 0.8, 7); g1.translate(0, 0.4, 0);
+    const g2 = new T.SphereGeometry(0.5, 12, 9); g2.translate(0, 1.25, 0);
+    const g3 = new T.SphereGeometry(0.34, 10, 8); g3.translate(0.36, 1.0, 0.1);
+    const g4 = new T.SphereGeometry(0.3, 10, 8); g4.translate(-0.36, 1.05, -0.08);
+    return [part(g1, trunk, 'wood'), part(g2, leaf, 'leaf'), part(g3, leaf, 'leaf'), part(g4, leaf, 'leaf')];
+  }
+  if (/rock|stone/.test(name)){
+    const g = new T.DodecahedronGeometry(0.42, 0); g.scale(1.15, 0.75, 0.9); g.translate(0, 0.26, 0);
+    const g2 = new T.DodecahedronGeometry(0.24, 0); g2.translate(0.4, 0.14, 0.15);
+    return [part(g, rock, 'rock'), part(g2, rock, 'rock')];
+  }
+  if (/bush/.test(name)){
+    const g = new T.SphereGeometry(0.3, 11, 8); g.scale(1.15, 0.75, 1); g.translate(0, 0.2, 0);
+    const g2 = new T.SphereGeometry(0.2, 9, 7); g2.translate(0.26, 0.3, 0.08);
+    return [part(g, leaf, 'leaf'), part(g2, leaf, 'leaf')];
+  }
+  if (/flower/.test(name)){
+    const g1 = new T.CylinderGeometry(0.02, 0.025, 0.34, 5); g1.translate(0, 0.17, 0);
+    const g2 = new T.SphereGeometry(0.11, 9, 7); g2.scale(1, 0.7, 1); g2.translate(0, 0.4, 0);
+    const petal = /red/.test(name) ? [0.75, 0.08, 0.1] : /yellow/.test(name) ? [0.95, 0.6, 0.05] : [0.45, 0.25, 0.9];
+    return [part(g1, leaf, 'leaf'), part(g2, petal, 'keep')];
+  }
+  if (/mushroom/.test(name)){
+    const g1 = new T.CylinderGeometry(0.07, 0.1, 0.2, 8); g1.translate(0, 0.1, 0);
+    const g2 = new T.SphereGeometry(0.19, 12, 7, 0, Math.PI * 2, 0, Math.PI / 2); g2.translate(0, 0.19, 0);
+    return [part(g1, [0.92, 0.88, 0.8], 'keep'), part(g2, [0.75, 0.08, 0.1], 'keep')];
+  }
+  if (name === 'sign'){
+    const g1 = new T.BoxGeometry(0.07, 0.62, 0.07); g1.translate(0, 0.31, 0);
+    const g2 = jpRoundBox(0.46, 0.3, 0.06, 0.04); g2.translate(0, 0.56, 0);
+    return [part(g1, trunk, 'wood'), part(g2, [0.55, 0.35, 0.18], 'wood')];
+  }
+  if (name === 'fence_simple'){
+    const parts = [];
+    [-0.42, 0, 0.42].forEach(px => { const g = new T.BoxGeometry(0.08, 0.42, 0.06); g.translate(px, 0.21, 0); parts.push(part(g, [0.55, 0.35, 0.18], 'wood')); });
+    [0.16, 0.34].forEach(py => { const g = new T.BoxGeometry(1.0, 0.07, 0.04); g.translate(0, py, 0.03); parts.push(part(g, [0.62, 0.42, 0.22], 'wood')); });
+    return parts;
+  }
+  if (name === 'statue_obelisk'){
+    const g1 = new T.BoxGeometry(0.42, 0.14, 0.42); g1.translate(0, 0.07, 0);
+    const g2 = new T.CylinderGeometry(0.07, 0.17, 1.15, 4); g2.rotateY(Math.PI / 4); g2.translate(0, 0.7, 0);
+    const g3 = new T.ConeGeometry(0.11, 0.2, 4); g3.rotateY(Math.PI / 4); g3.translate(0, 1.37, 0);
+    return [part(g1, rock, 'rock'), part(g2, rock, 'rock'), part(g3, [0.9, 0.65, 0.1], 'keep')];
+  }
+  if (name === 'cactus_tall'){
+    const g1 = new T.CylinderGeometry(0.13, 0.15, 0.85, 9); g1.translate(0, 0.42, 0);
+    const g2 = new T.SphereGeometry(0.13, 9, 7); g2.translate(0, 0.85, 0);
+    const g3 = new T.CylinderGeometry(0.07, 0.07, 0.36, 7); g3.translate(0.22, 0.62, 0);
+    return [part(g1, leaf, 'leaf'), part(g2, leaf, 'leaf'), part(g3, leaf, 'leaf')];
+  }
+  if (name === 'log'){
+    const g = new T.CylinderGeometry(0.14, 0.14, 0.8, 9); g.rotateZ(Math.PI / 2); g.translate(0, 0.14, 0);
+    return [part(g, trunk, 'wood')];
+  }
+  if (name === 'stump_round'){
+    const g = new T.CylinderGeometry(0.2, 0.24, 0.3, 10); g.translate(0, 0.15, 0);
+    return [part(g, trunk, 'wood')];
+  }
+  if (name === 'tent_smallOpen'){
+    const g = new T.ConeGeometry(0.55, 0.7, 4); g.rotateY(Math.PI / 4); g.translate(0, 0.35, 0);
+    return [part(g, [0.75, 0.12, 0.12], 'keep')];
+  }
+  if (name === 'campfire_stones'){
+    const g = new T.TorusGeometry(0.3, 0.1, 7, 12); g.rotateX(Math.PI / 2); g.translate(0, 0.07, 0);
+    return [part(g, rock, 'rock')];
+  }
+  const g = new T.SphereGeometry(0.35, 10, 8); g.translate(0, 0.3, 0);
+  return [part(g, leaf, 'leaf')];
+}
+function jpPropSystem(self){
+  const T = window.THREE, std = self.std;
+  /* 旧プロップ群は隠す（描画側の placeProps は updateProps に差し替え済み） */
+  self.propsNear.forEach(p => { p.visible = false; });
+  self.propsFar.forEach(p => { p.visible = false; });
+  self.propTemplates = {};
+  self.propMeshes = [];
+  self.propTheme = '';
+  self.propLeafHex = 0x1f9d55;
+  const crystalParts = () => {
+    const g1 = new T.OctahedronGeometry(0.34, 0); g1.scale(1, 2.1, 1); g1.translate(0, 0.68, 0);
+    const g2 = new T.OctahedronGeometry(0.18, 0); g2.scale(1, 1.9, 1); g2.translate(0.3, 0.34, 0.12);
+    const g3 = new T.DodecahedronGeometry(0.26, 0); g3.scale(1.2, 0.55, 1); g3.translate(0, 0.1, 0);
+    return [{ geo: g1, col: [0.35, 0.75, 0.95], kind: 'crystal' },
+            { geo: g2, col: [0.35, 0.75, 0.95], kind: 'crystal' },
+            { geo: g3, col: [0.42, 0.45, 0.5], kind: 'rock' }];
+  };
+  const makeTemplate = (name, parts) => {
+    /* 同種別・同色パーツは統合してInstancedMesh数を減らす */
+    const groups = {};
+    parts.forEach(p => {
+      const kind = p.kind || jpPartKind(name, p.col);
+      const key = kind + ':' + p.col.map(v => v.toFixed(3)).join(',');
+      (groups[key] = groups[key] || { kind, col: p.col, geos: [] }).geos.push(p.geo);
+    });
+    return Object.values(groups).map(gr => {
+      const mat = std(0xffffff, { flatShading: true, roughness: gr.kind === 'crystal' ? 0.25 : 0.85,
+        metalness: gr.kind === 'crystal' ? 0.15 : 0.02 });
+      mat.color.setRGB(gr.col[0], gr.col[1], gr.col[2]);
+      if (gr.kind === 'crystal') mat.emissive.setRGB(gr.col[0] * 0.35, gr.col[1] * 0.35, gr.col[2] * 0.35);
+      const geo = gr.geos.length > 1 ? jpMergeGeos(gr.geos.map(geo => ({ geo }))) : gr.geos[0];
+      return { geo, mat, kind: gr.kind, base: gr.col.slice() };
+    });
+  };
+  const allNames = {};
+  Object.values(JP_PROP_THEMES).forEach(t => t.near.concat(t.far).forEach(n => { allNames[n] = 1; }));
+  ['fence_simple', 'sign', 'plant_bush', 'flower_purpleA'].forEach(n => { allNames[n] = 1; });
+  Object.keys(allNames).forEach(name => {
+    self.propTemplates[name] = name === 'crystal' ? makeTemplate(name, crystalParts())
+      : makeTemplate(name, jpFallbackTemplate(name, T, std));
+  });
+  self.tintPropTemplates = () => {
+    const leaf = new T.Color(self.propLeafHex).convertSRGBToLinear();
+    const rock = new T.Color(0x8d939e).convertSRGBToLinear();
+    Object.values(self.propTemplates).forEach(parts => parts.forEach(p => {
+      if (p.kind === 'leaf'){
+        const c = new T.Color(p.base[0], p.base[1], p.base[2]).lerp(leaf, 0.92);
+        p.mat.color.copy(c);
+      } else if (p.kind === 'rock'){
+        const c = new T.Color(p.base[0], p.base[1], p.base[2]).lerp(rock, 0.85);
+        p.mat.color.copy(c);
+      } else if (p.kind === 'wood'){
+        p.mat.color.setRGB(p.base[0] * 0.42, p.base[1] * 0.4, p.base[2] * 0.38);
+      } else if (p.kind === 'crystal'){
+        const cc = self.propMats.crystal.color.clone();
+        p.mat.color.copy(cc);
+        p.mat.emissive.copy(cc).multiplyScalar(0.4);
+      }
+    }));
+  };
+  /* スロット定義: 近景/遠景/前景（前景は手前の奥行き用・低く置いて判定を隠さない） */
+  self.propSlots = [];
+  for (let i = 0; i < 22; i++) self.propSlots.push({ layer: 'near', i, spacing: 1.8, parallax: 1, z: -2.65, y: -0.42, scale: 1.0 });
+  for (let i = 0; i < 14; i++) self.propSlots.push({ layer: 'far', i, spacing: 3.1, parallax: 0.5, z: -6.6, y: -0.42, scale: 1.65 });
+  for (let i = 0; i < 7; i++) self.propSlots.push({ layer: 'fore', i, spacing: 4.8, parallax: 1.28, z: 2.75, y: -1.18, scale: 0.95 });
+  self.rebuildProps = () => {
+    self.propMeshes.forEach(m => { self.scene.remove(m); if (m.dispose) m.dispose(); });
+    self.propMeshes = [];
+    const conf = JP_PROP_THEMES[self.propTheme] || JP_PROP_THEMES.plains;
+    const foreList = ['fence_simple', 'sign', 'plant_bush', 'flower_purpleA'];
+    const byModel = {};
+    self.propSlots.forEach(slot => {
+      const list = slot.layer === 'fore' ? foreList : conf[slot.layer];
+      const v = hash(slot.i * 13.7 + (slot.layer === 'far' ? 40 : slot.layer === 'fore' ? 80 : 0) + slot.spacing);
+      slot.model = list[Math.floor(v * list.length) % list.length];
+      slot.v = v;
+      (byModel[slot.model] = byModel[slot.model] || []).push(slot);
+    });
+    Object.keys(byModel).forEach(name => {
+      const slots = byModel[name], parts = self.propTemplates[name];
+      if (!parts) return;
+      slots.forEach((slot, idx) => { slot.instIdx = idx; });
+      parts.forEach(part => {
+        const im = new T.InstancedMesh(part.geo, part.mat, slots.length);
+        im.instanceMatrix.setUsage(T.DynamicDrawUsage);
+        im.frustumCulled = false;
+        im.castShadow = slots.some(s => s.layer === 'near');
+        im.userData.slots = slots;
+        self.scene.add(im);
+        self.propMeshes.push(im);
+      });
+    });
+    self.tintPropTemplates();
+  };
+  const _dummy = new T.Object3D();
+  self.updateProps = (effScroll, frame) => {
+    const counts = { near: 22, far: 14, fore: 7 };
+    self.propSlots.forEach(slot => {
+      const span = slot.spacing * counts[slot.layer];
+      let x = (slot.i * slot.spacing - effScroll * slot.parallax / 100) % span;
+      if (x < 0) x += span;
+      slot.x = x - 7.5;
+      slot.zPos = slot.z - (slot.layer === 'fore' ? 0 : slot.v * 0.9);
+      const ms = (JP_KENNEY[slot.model] ? JP_KENNEY[slot.model][2] : 1);
+      slot.s = slot.scale * ms * (0.78 + slot.v * 0.55);
+      slot.rot = /fence|sign/.test(slot.model) ? (slot.v - 0.5) * 0.35 : slot.v * 6.28;
+      if (slot.model === 'crystal') slot.rot = frame * 0.012 + slot.i;
+    });
+    self.propMeshes.forEach(im => {
+      im.userData.slots.forEach(slot => {
+        _dummy.position.set(slot.x, slot.y, slot.zPos);
+        _dummy.rotation.set(0, slot.rot, 0);
+        _dummy.scale.setScalar(slot.s);
+        _dummy.updateMatrix();
+        im.setMatrixAt(slot.instIdx, _dummy.matrix);
+      });
+      im.instanceMatrix.needsUpdate = true;
+    });
+  };
+  self.rebuildProps();
+  /* Kenney CC0 パックを非同期で取り込み、届いたら差し替え（失敗時は手続き造形のまま明示） */
+  fetch('lib/kenney_nature.b64').then(r => { if (!r.ok) throw new Error('kenney fetch ' + r.status); return r.text(); })
+  .then(b64 => {
+    const bin = atob(b64.replace(/\s+/g, ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    Object.keys(JP_KENNEY).forEach(name => {
+      if (!self.propTemplates[name]) return;
+      const spec = JP_KENNEY[name];
+      self.propTemplates[name] = makeTemplate(name, jpParseGLB(bytes, spec[0], spec[1]));
+    });
+    self.kenneyState = 'loaded';
+    self.rebuildProps();
+  }).catch(err => {
+    self.kenneyState = 'fallback';
+    if (window.console) console.warn('[jump3d] Kenney GLB読み込み失敗、手続き造形で代替:', err);
+  });
+}
 function Jp3d(view){
   const T = window.THREE;
   this.view = view;
@@ -2411,7 +3220,13 @@ function Jp3d(view){
   rim.position.set(-6, 4, -5); this.scene.add(rim);
   this.X = sx => (sx - PLAYER_X) / 100;
   this.Y = sy => (GROUND_Y - sy) / 100;
-  const std = (c, o) => new T.MeshStandardMaterial(Object.assign({ color: c, roughness: 0.78, metalness: 0.02 }, o || {}));
+  /* sRGB出力に合わせ、指定色はリニアへ変換してから材質へ（白飛び防止） */
+  const std = (c, o) => {
+    const opts = Object.assign(
+      { color: new T.Color(c).convertSRGBToLinear(), roughness: 0.78, metalness: 0.02 }, o || {});
+    if (o && o.emissive !== undefined) opts.emissive = new T.Color(o.emissive).convertSRGBToLinear();
+    return new T.MeshStandardMaterial(opts);
+  };
   this.std = std;
   const box = new T.BoxGeometry(1, 1, 1);
   this.boxGeo = box;
@@ -2593,6 +3408,7 @@ function Jp3d(view){
   this.floatSprites = []; for (let i = 0; i < 8; i++) this.floatSprites.push(makeTextSprite());
   this.nameSprite = makeTextSprite(); this.nameSprite.scale.set(2.2, 0.55, 1);
   this.themeKey = '';
+  jpUpgradeModels(this);
   this.onResize();
 }
 Jp3d.prototype.makeChar = function(id, color){
@@ -2660,10 +3476,237 @@ Jp3d.prototype.makeChar = function(id, color){
   }
   return { g, bodyMat, eye, pupil, feet, arms, tails, id };
 };
+/* キャラ造形v2: 全5種を関節ピボット＋小物付きの詳細モデルに差し替え。
+   顔はカメラ側（+z）・進行方向（+x）寄せで、走行中も表情が読める（桜井原則: シルエットと顔）。 */
+Jp3d.prototype.makeChar = function(id, color){
+  const T = window.THREE, std = this.std;
+  const g = new T.Group(), body = new T.Group(); g.add(body);
+  const baseCol = new T.Color(color);
+  const bodyMat = std(baseCol.getHex(), { roughness: 0.5,
+    emissive: baseCol.clone().multiplyScalar(0.13).getHex() });
+  const darkMat = std(baseCol.clone().multiplyScalar(0.5).getHex(), { roughness: 0.62 });
+  const lightMat = std(baseCol.clone().lerp(new T.Color(0xffffff), 0.5).getHex(), { roughness: 0.55 });
+  const skinMat = std(0xffd9b3, { roughness: 0.65 });
+  const whiteMat = std(0xffffff, { roughness: 0.45 });
+  const blackMat = std(0x1c2434, { roughness: 0.42 });
+  const goldMat = std(0xf5b301, { metalness: 0.8, roughness: 0.28, emissive: 0x6a4200 });
+  const silverMat = std(0xc9d4e2, { metalness: 0.85, roughness: 0.3 });
+  const redMat = std(0xe63946, { roughness: 0.55 });
+  const pinkMat = std(0xfda4af, { roughness: 0.6, emissive: 0x5c1120 });
+  const add = (parent, geo, mat, x, y, z, o) => {
+    const m = new T.Mesh(geo, mat);
+    m.position.set(x || 0, y || 0, z || 0);
+    if (o){
+      if (o.rx) m.rotation.x = o.rx; if (o.ry) m.rotation.y = o.ry; if (o.rz) m.rotation.z = o.rz;
+      m.scale.set(o.sx || 1, o.sy || 1, o.sz || 1);
+    }
+    m.castShadow = true; parent.add(m); return m;
+  };
+  const sph = (r, w, h) => new T.SphereGeometry(r, w || 16, h || 12);
+  const tails = [];
+  /* ── 胴体 ── */
+  if (id === 'slime'){
+    bodyMat.transparent = true; bodyMat.opacity = 0.9; bodyMat.roughness = 0.16;
+    add(body, sph(0.26, 24, 18), bodyMat, 0, -0.02, 0, { sx: 1.06, sy: 0.9, sz: 0.96 });
+    add(body, sph(0.155, 18, 13), lightMat, 0.01, -0.07, 0.03, { sy: 0.85 });
+    const bubMat = std(0xffffff, { transparent: true, opacity: 0.55, roughness: 0.2 });
+    [[-0.13, 0.05, 0.17, 0.035], [0.16, -0.1, 0.16, 0.028], [0.05, 0.13, 0.18, 0.024], [-0.05, -0.16, 0.18, 0.03]]
+      .forEach(b => add(body, sph(b[3], 10, 8), bubMat, b[0], b[1], b[2]));
+    add(body, sph(0.055, 10, 8), whiteMat, -0.11, 0.15, 0.2, { sx: 1.4, sy: 0.55, sz: 0.3, rz: 0.5 });
+  } else if (id === 'ghost'){
+    bodyMat.transparent = true; bodyMat.opacity = 0.93; bodyMat.roughness = 0.35;
+    bodyMat.emissive.copy(baseCol).multiplyScalar(0.28);
+    const pts = [[0.215,-0.3],[0.25,-0.18],[0.235,-0.02],[0.24,0.1],[0.21,0.24],[0.13,0.32],[0.001,0.35]]
+      .map(p => new T.Vector2(p[0], p[1]));
+    const sheetGeo = new T.LatheGeometry(pts, 26);
+    const sp = sheetGeo.attributes.position;
+    for (let i = 0; i < sp.count; i++){
+      const y = sp.getY(i);
+      if (y < -0.16){
+        const ang = Math.atan2(sp.getZ(i), sp.getX(i));
+        sp.setY(i, y + Math.sin(ang * 5) * 0.035 * ((-y - 0.16) / 0.14));
+      }
+    }
+    sheetGeo.computeVertexNormals();
+    add(body, sheetGeo, bodyMat, 0, 0, 0);
+    add(body, sph(0.13, 16, 12), lightMat, 0, 0.02, 0.02, { sy: 1.15 });
+  } else {
+    add(body, jpRoundBox(0.44, 0.45, 0.4, 0.11), bodyMat, 0, 0.02, 0);
+    if (id === 'ninja'){
+      add(body, jpRoundBox(0.31, 0.19, 0.05, 0.04), skinMat, 0.04, 0.09, 0.19);
+      add(body, jpRoundBox(0.34, 0.16, 0.05, 0.04), darkMat, 0.03, -0.08, 0.19);
+      add(body, new T.BoxGeometry(0.46, 0.09, 0.42), blackMat, 0, -0.17, 0);
+      add(body, jpRoundBox(0.1, 0.07, 0.03, 0.015), goldMat, 0.05, -0.17, 0.22);
+      add(body, jpStarGeo(0.045, 0.02, 0.015), goldMat, 0.05, -0.08, 0.22);
+    } else if (id === 'runner'){
+      add(body, jpRoundBox(0.31, 0.22, 0.05, 0.04), skinMat, 0.04, 0.1, 0.19);
+      add(body, new T.BoxGeometry(0.45, 0.1, 0.41), whiteMat, 0, -0.03, 0);
+      add(body, jpStarGeo(0.055, 0.025, 0.015), redMat, 0.05, -0.03, 0.215);
+      add(body, jpRoundBox(0.45, 0.14, 0.41, 0.04), std(0x2563eb, { roughness: 0.6 }), 0, -0.16, 0);
+    } else if (id === 'knight'){
+      add(body, jpRoundBox(0.34, 0.34, 0.06, 0.05), silverMat, 0.03, -0.01, 0.19);
+      add(body, new T.BoxGeometry(0.07, 0.24, 0.02), goldMat, 0.05, -0.01, 0.23);
+      add(body, new T.BoxGeometry(0.2, 0.07, 0.02), goldMat, 0.05, 0.03, 0.23);
+      add(body, new T.BoxGeometry(0.46, 0.08, 0.42), std(0x7a4a2a, { roughness: 0.8 }), 0, -0.18, 0);
+      add(body, jpRoundBox(0.1, 0.07, 0.03, 0.015), goldMat, 0.05, -0.18, 0.22);
+      [0.25, -0.25].forEach(z => add(body, sph(0.11, 14, 10), silverMat, -0.02, 0.13, z, { sy: 0.8 }));
+    }
+  }
+  /* ── 顔（両目＋口＋頬） ── */
+  const eye = new T.Group(); eye.position.y = 0.1; body.add(eye);
+  const pupil = new T.Group(); eye.add(pupil);
+  const faceZ = id === 'ghost' ? 0.25 : id === 'knight' ? 0.25 : id === 'slime' ? 0.215 : 0.225;
+  if (id === 'knight'){
+    const glowMat = std(0x7dd3fc, { emissive: 0x1d7fb8, roughness: 0.3 });
+    [-0.04, 0.14].forEach(px => {
+      add(eye, jpRoundBox(0.075, 0.035, 0.02, 0.012), glowMat, px, 0, faceZ);
+      add(pupil, sph(0.012, 8, 6), whiteMat, px + 0.015, 0.008, faceZ + 0.012);
+    });
+  } else {
+    [-0.04, 0.14].forEach(px => {
+      add(eye, sph(0.06, 14, 11), whiteMat, px, 0, faceZ - 0.02, { sx: 0.92, sy: 1.28, sz: 0.55 });
+      add(pupil, sph(0.031, 11, 9), blackMat, px + 0.02, 0.005, faceZ + 0.012, { sy: 1.25, sz: 0.6 });
+      add(pupil, sph(0.011, 8, 6), whiteMat, px + 0.032, 0.028, faceZ + 0.032);
+    });
+  }
+  if (id === 'ghost'){
+    add(body, sph(0.04, 12, 9), std(0x312e81, { roughness: 0.5 }), 0.06, -0.05, faceZ, { sy: 1.3, sz: 0.5 });
+  } else if (id !== 'knight' && id !== 'ninja'){
+    const mouth = add(body, new T.TorusGeometry(0.036, 0.01, 6, 14, Math.PI), blackMat,
+      0.06, -0.035, faceZ + 0.005, { rz: Math.PI });
+    mouth.castShadow = false;
+  }
+  if (id !== 'knight') [-0.12, 0.22].forEach(px => {
+    const cheek = add(body, sph(0.042, 10, 8), pinkMat, px, -0.03, faceZ - 0.05, { sz: 0.35 });
+    cheek.castShadow = false;
+  });
+  /* ── 腕（肩ピボット）・脚（股関節ピボット） ── */
+  const arms = [], feet = [];
+  [0.24, -0.24].forEach(z => {
+    const pivot = new T.Group(); pivot.position.set(-0.02, 0.07, z); body.add(pivot);
+    if (id === 'ghost'){
+      add(pivot, sph(0.085, 12, 9), bodyMat, 0, -0.13, 0, { sy: 1.7, sx: 0.8 });
+    } else if (id === 'slime'){
+      add(pivot, sph(0.07, 12, 9), bodyMat, 0, -0.06, 0, { sy: 1.25 });
+    } else {
+      add(pivot, new T.CylinderGeometry(0.052, 0.045, 0.2, 9), id === 'runner' ? skinMat : bodyMat, 0, -0.1, 0);
+      add(pivot, sph(0.06, 11, 9), id === 'knight' ? silverMat : skinMat, 0, -0.23, 0);
+      if (id === 'ninja') add(pivot, new T.CylinderGeometry(0.062, 0.062, 0.07, 9), redMat, 0, -0.17, 0);
+    }
+    arms.push(pivot);
+  });
+  [0.11, -0.11].forEach(z => {
+    const pivot = new T.Group(); pivot.position.set(0, -0.15, z); g.add(pivot);
+    if (id === 'ghost'){
+      /* 脚なし（裾の波で浮遊感） */
+    } else if (id === 'slime'){
+      add(pivot, sph(0.085, 12, 9), darkMat, 0.03, -0.13, 0, { sx: 1.35, sy: 0.55 });
+    } else {
+      add(pivot, new T.CylinderGeometry(0.058, 0.05, 0.13, 9),
+        id === 'runner' ? skinMat : darkMat, 0, -0.05, 0);
+      const shoeMat = id === 'ninja' ? blackMat : id === 'knight' ? silverMat : redMat;
+      add(pivot, jpRoundBox(0.2, 0.09, 0.125, 0.035), shoeMat, 0.045, -0.14, 0);
+      add(pivot, new T.BoxGeometry(0.21, 0.032, 0.135), whiteMat, 0.045, -0.188, 0);
+      if (id === 'runner'){
+        add(pivot, new T.BoxGeometry(0.05, 0.095, 0.13), whiteMat, 0.1, -0.14, 0);
+        const wing = add(pivot, new T.ConeGeometry(0.045, 0.16, 4), goldMat, -0.11, -0.12, 0,
+          { rz: Math.PI / 2 + 0.5, sz: 0.35 });
+        wing.castShadow = false;
+      }
+      if (id === 'ninja') add(pivot, new T.BoxGeometry(0.06, 0.05, 0.13), redMat, -0.03, -0.1, 0);
+    }
+    feet.push(pivot);
+  });
+  /* ── キャラ別アクセサリー ── */
+  if (id === 'ninja'){
+    add(body, jpRoundBox(0.47, 0.12, 0.43, 0.04), whiteMat, 0, 0.19, 0);
+    add(body, jpRoundBox(0.17, 0.085, 0.025, 0.01), silverMat, 0.05, 0.19, 0.215);
+    add(body, new T.CylinderGeometry(0.028, 0.028, 0.02, 12), redMat, 0.05, 0.19, 0.23, { rx: Math.PI / 2 });
+    add(body, sph(0.05, 10, 8), redMat, -0.14, 0.19, 0.22);
+    [-0.09, 0.09].forEach((z, ti) => {
+      const tail = new T.Group(); tail.position.set(-0.2, 0.16, z); body.add(tail);
+      let parent = tail, px = 0;
+      for (let s = 0; s < 3; s++){
+        const seg = new T.Group(); seg.position.set(px, s ? -0.015 : 0, 0); parent.add(seg);
+        add(seg, jpRoundBox(0.15 - s * 0.025, 0.055, 0.028, 0.015), redMat, -0.07, 0, 0);
+        seg.rotation.z = 0.16; parent = seg; px = -0.13;
+      }
+      tail.userData = { base: 0.32 + ti * 0.14, amp: 0.26 };
+      tails.push(tail);
+    });
+    const katana = new T.Group(); katana.position.set(-0.15, 0.03, -0.24); katana.rotation.z = 0.85; body.add(katana);
+    add(katana, new T.CylinderGeometry(0.032, 0.036, 0.42, 8), blackMat, 0, -0.12, 0);
+    add(katana, new T.CylinderGeometry(0.055, 0.055, 0.02, 12), goldMat, 0, 0.1, 0);
+    add(katana, new T.CylinderGeometry(0.028, 0.028, 0.16, 8), std(0x5b3a22, { roughness: 0.8 }), 0, 0.19, 0);
+  } else if (id === 'slime'){
+    const sprout = new T.Group(); sprout.position.set(0, 0.2, 0); body.add(sprout);
+    add(sprout, new T.CylinderGeometry(0.016, 0.02, 0.13, 6), std(0x166534, { roughness: 0.7 }), 0, 0.05, 0, { rz: -0.25 });
+    const leafMat = std(0x4ade80, { roughness: 0.55, emissive: 0x14532d });
+    add(sprout, sph(0.085, 12, 9), leafMat, 0.08, 0.14, 0, { sx: 1.45, sy: 0.42, sz: 0.7, rz: 0.55 });
+    add(sprout, sph(0.065, 12, 9), leafMat, -0.06, 0.12, 0.02, { sx: 1.3, sy: 0.42, sz: 0.65, rz: -0.7 });
+    sprout.userData = { base: 0, amp: 0.16 };
+    tails.push(sprout);
+  } else if (id === 'ghost'){
+    const bow = new T.Group(); bow.position.set(0.15, 0.31, 0.1); bow.rotation.z = -0.3; body.add(bow);
+    add(bow, new T.ConeGeometry(0.07, 0.15, 4), pinkMat, -0.075, 0, 0, { rz: Math.PI / 2, sz: 0.45 });
+    add(bow, new T.ConeGeometry(0.07, 0.15, 4), pinkMat, 0.075, 0, 0, { rz: -Math.PI / 2, sz: 0.45 });
+    add(bow, sph(0.04, 10, 8), redMat, 0, 0, 0.01);
+    bow.userData = { base: -0.3, amp: 0.14 };
+    tails.push(bow);
+  } else if (id === 'runner'){
+    add(body, sph(0.245, 20, 12), redMat, 0, 0.17, 0, { sy: 0.72 });
+    add(body, jpRoundBox(0.27, 0.04, 0.31, 0.018), redMat, 0.31, 0.18, 0, { rz: -0.08 });
+    add(body, sph(0.045, 10, 8), whiteMat, 0, 0.345, 0);
+    add(body, new T.BoxGeometry(0.46, 0.05, 0.42), whiteMat, 0, 0.145, 0);
+    const hairMat = std(0x5b3a22, { roughness: 0.85 });
+    [[-0.2, 0.1, 0.1], [-0.22, 0.02, -0.05], [-0.18, 0.16, -0.12]].forEach(p =>
+      add(body, sph(0.075, 10, 8), hairMat, p[0], p[1], p[2], { sx: 1.2, sy: 0.8 }));
+    [0.24, -0.24].forEach(z => {
+      add(body, new T.CylinderGeometry(0.085, 0.085, 0.05, 14), blackMat, -0.02, 0.1, z, { rx: Math.PI / 2 });
+      add(body, new T.CylinderGeometry(0.05, 0.05, 0.056, 12), redMat, -0.02, 0.1, z, { rx: Math.PI / 2 });
+    });
+  } else if (id === 'knight'){
+    add(body, sph(0.255, 20, 13), silverMat, 0, 0.16, -0.035, { sy: 0.82, sx: 1.02, sz: 0.94 });
+    add(body, new T.CylinderGeometry(0.27, 0.29, 0.045, 20), silverMat, 0, 0.13, -0.02);
+    add(body, jpRoundBox(0.3, 0.13, 0.04, 0.02), blackMat, 0.05, 0.1, 0.23);
+    const plume = new T.Group(); plume.position.set(0, 0.34, 0); body.add(plume);
+    for (let i = 0; i < 5; i++){
+      const px = -0.16 + i * 0.08;
+      add(plume, jpRoundBox(0.07, 0.2 - Math.abs(i - 2) * 0.035, 0.035, 0.015), redMat,
+        px, 0.06, 0, { rz: (i - 2) * -0.22 });
+    }
+    plume.userData = { base: 0, amp: 0.1 };
+    tails.push(plume);
+    const cape = new T.Group(); cape.position.set(-0.22, 0.14, 0); body.add(cape);
+    const capeMesh = add(cape, new T.PlaneGeometry(0.34, 0.5, 4, 4),
+      std(0xb91c1c, { side: T.DoubleSide, roughness: 0.8 }), -0.1, -0.24, 0, { rz: 0.22 });
+    const cp = capeMesh.geometry.attributes.position;
+    for (let i = 0; i < cp.count; i++){
+      const cx = cp.getX(i), cy = cp.getY(i);
+      cp.setZ(i, Math.sin(cx * 9) * 0.03 + (0.25 - cy) * 0.05);
+    }
+    cp.needsUpdate = true;
+    cape.userData = { base: 0.12, amp: 0.16 };
+    tails.push(cape);
+    const shield = new T.Group(); shield.position.set(0.1, -0.14, 0.13); arms[0].add(shield);
+    add(shield, new T.CylinderGeometry(0.175, 0.175, 0.04, 22),
+      std(0x3b82f6, { metalness: 0.55, roughness: 0.35 }), 0, 0, 0, { rx: Math.PI / 2 });
+    add(shield, new T.TorusGeometry(0.175, 0.02, 8, 26), goldMat, 0, 0, 0.015);
+    add(shield, new T.BoxGeometry(0.055, 0.24, 0.02), goldMat, 0, 0, 0.03);
+    add(shield, new T.BoxGeometry(0.2, 0.055, 0.02), goldMat, 0, 0.03, 0.03);
+    add(shield, sph(0.045, 11, 9), silverMat, 0, 0, 0.04);
+    const sword = new T.Group(); sword.position.set(0, -0.24, 0); sword.rotation.z = 0.55; arms[1].add(sword);
+    add(sword, jpRoundBox(0.045, 0.36, 0.016, 0.008), silverMat, 0, 0.24, 0);
+    add(sword, new T.ConeGeometry(0.032, 0.09, 4), silverMat, 0, 0.46, 0, { sz: 0.4 });
+    add(sword, new T.BoxGeometry(0.15, 0.03, 0.035), goldMat, 0, 0.05, 0);
+    add(sword, new T.CylinderGeometry(0.022, 0.022, 0.11, 8), std(0x5b3a22, { roughness: 0.8 }), 0, -0.02, 0);
+  }
+  return { g, body, bodyMat, eye, pupil, feet, arms, tails, id };
+};
 Jp3d.prototype.onResize = function(){
   const c = document.getElementById('game-container');
   const w = c.clientWidth || 800, h = c.clientHeight || 400;
-  this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
   this.renderer.setSize(w, h, false);
   this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
 };
@@ -2677,20 +3720,28 @@ Jp3d.prototype.applyTheme = function(st){
   grd.addColorStop(0, st.bg[0]); grd.addColorStop(1, st.bg[1]);
   x2.fillStyle = grd; x2.fillRect(0, 0, 16, 256);
   this.bgTex.needsUpdate = true;
-  this.scene.fog.color.set(st.bg[1]);
-  const ground = new T.Color(st.ground), line = new T.Color(st.groundLine);
-  this.groundMat.color.copy(ground).multiplyScalar(0.82);
-  this.topMat.color.copy(ground).lerp(new T.Color(0xffffff), 0.07);
+  this.scene.fog.color.set(st.bg[1]).convertSRGBToLinear();
+  const ground = new T.Color(st.ground).convertSRGBToLinear();
+  const line = new T.Color(st.groundLine).convertSRGBToLinear();
+  /* テクスチャは明るい下地なので、色は白寄りにして質感を残す */
+  this.groundMat.color.copy(ground).lerp(new T.Color(0xffffff), 0.14);
+  this.topMat.color.copy(ground).lerp(new T.Color(0xffffff), 0.06);
   this.railMat.color.copy(line); this.railMat.emissive.copy(line).multiplyScalar(0.35);
-  this.sleeperMat.color.copy(ground).multiplyScalar(0.68);
-  this.blockMat.color.copy(ground); this.blockTopMat.color.copy(line);
-  this.blockTopMat.emissive.copy(line).multiplyScalar(0.3);
-  this.farGroundMat.color.copy(ground).multiplyScalar(0.48);
-  this.hillMat.color.copy(ground).multiplyScalar(0.72);
+  this.sleeperMat.color.set(0x7d5f42).convertSRGBToLinear();
+  this.blockMat.color.copy(ground).lerp(new T.Color(0xffffff), 0.28);
+  this.blockTopMat.color.copy(line).lerp(new T.Color(0xffffff), 0.06);
+  this.blockTopMat.emissive.copy(line).multiplyScalar(0.22);
+  this.farGroundMat.color.copy(ground).lerp(new T.Color(0xffffff), 0.12).multiplyScalar(0.82);
+  this.hillMat.color.copy(ground).lerp(new T.Color(0xffffff), 0.3);
+  if (this.segMats) this.segMats.forEach(m => m.color.copy(this.groundMat.color));
+  if (this.topMats) this.topMats.forEach(m => m.color.copy(this.topMat.color));
+  if (this.riverMat) this.riverMat.color.set(
+    st.theme === 'volcano' ? 0xff8a4a : st.theme === 'night' || st.theme === 'sky' ? 0x5a7fd6
+    : st.theme === 'ice' ? 0xcfeeff : st.theme === 'castle' ? 0xe8a2f0 : 0x4aa8dd).convertSRGBToLinear();
   this.abyssMat.color.set(st.bg[1]).multiplyScalar(0.55);
   const night = st.theme === 'night' || st.theme === 'sky' || st.theme === 'castle';
   this.stars.visible = night;
-  this.sunMesh.material.color.set(night ? 0xf1f5f9 : st.theme === 'volcano' ? 0xfb923c : 0xfde047);
+  this.sunMesh.material.color.set(night ? 0xf1f5f9 : st.theme === 'volcano' ? 0xfb923c : 0xfde047).convertSRGBToLinear();
   this.sunMesh.scale.setScalar(night ? 0.62 : 1);
   this.sunGlow.material.opacity = night ? 0.35 : 0.9;
   this.cloudMat.opacity = night ? 0.35 : 0.88;
@@ -2704,10 +3755,34 @@ Jp3d.prototype.applyTheme = function(st){
     volcano: { leaf: 0x7f1d1d, parts: ['rock', 'crystal'] },
     castle:  { leaf: 0xa21caf, parts: ['pillar', 'cap', 'cone'] },
   }[st.theme] || { leaf: 0x1f9d55, parts: ['trunk', 'cone'] };
-  P.leaf.color.set(conf.leaf);
-  P.crystal.color.set(st.theme === 'volcano' ? 0xfb923c : st.theme === 'castle' ? 0xe879f9 : 0x7dd3fc);
-  P.crystal.emissive.set(st.theme === 'volcano' ? 0x7c2d12 : 0x155e75);
+  P.leaf.color.set(conf.leaf).convertSRGBToLinear();
+  P.crystal.color.set(st.theme === 'volcano' ? 0xfb923c : st.theme === 'castle' ? 0xe879f9 : 0x7dd3fc).convertSRGBToLinear();
+  P.crystal.emissive.set(st.theme === 'volcano' ? 0x7c2d12 : 0x155e75).convertSRGBToLinear();
   this.propParts = conf.parts;
+  /* 光の色/強さと小物テーマ（Kenney InstancedMesh） */
+  if (this.sunLight){
+    this.sunLight.color.set(night ? 0xbcd2ff : st.theme === 'volcano' ? 0xffb37a
+      : st.theme === 'ruins' ? 0xffe3b0 : 0xfff2d9);
+    this.sunLight.intensity = night ? 0.72 : 1.12;
+  }
+  if (this.hemiLight){
+    this.hemiLight.color.set(night ? 0x8fa8d8 : 0xffffff);
+    this.hemiLight.groundColor.set(st.ground);
+    this.hemiLight.intensity = night ? 0.62 : 0.88;
+  }
+  if (this.propTheme !== st.theme){
+    this.propTheme = st.theme;
+    this.propLeafHex = st.theme === 'ice' ? 0x7fb8a8 : conf.leaf;
+    if (this.rebuildProps) this.rebuildProps();
+  } else if (this.tintPropTemplates) this.tintPropTemplates();
+  if (this.grassTufts){
+    const c = new T.Color();
+    for (let i = 0; i < 220; i++){
+      c.set(conf.leaf).offsetHSL((hash(i * 3.1) - 0.5) * 0.05, 0, (hash(i * 5.7) - 0.5) * 0.16).convertSRGBToLinear();
+      this.grassTufts.setColorAt(i, c);
+    }
+    if (this.grassTufts.instanceColor) this.grassTufts.instanceColor.needsUpdate = true;
+  }
 };
 Jp3d.prototype.setTextSprite = function(sp, text, color){
   if (sp.userData.text === text + color) return;
@@ -2754,21 +3829,8 @@ Jp3d.prototype.draw = function(){
     h.scale.set(h.userData.s, h.userData.h, h.userData.s * 0.7);
     h.rotation.y = hash(i * 9.1) * 3;
   });
-  const placeProps = (arr, spacing, parallax, z, baseScale) => {
-    const span = spacing * arr.length;
-    arr.forEach((p, i) => { p.visible = true;
-      let x = (i * spacing - effScroll * parallax / 100) % span; if (x < 0) x += span;
-      const v = hash(i * 13.7 + spacing);
-      p.position.set(x - 7, -0.4, z - v * 0.9);
-      p.scale.setScalar(baseScale * (0.75 + v * 0.65));
-      p.rotation.y = v * 6.28;
-      const parts = p.userData.parts;
-      for (const k in parts) parts[k].visible = this.propParts.indexOf(k) >= 0 && !(k === 'ball' && v > 0.55) && !(k === 'cone' && v <= 0.55 && this.propParts.indexOf('ball') >= 0);
-      if (parts.crystal.visible) parts.crystal.rotation.y = frame * 0.02 + i;
-    });
-  };
-  placeProps(this.propsNear, 1.75, 1, -2.5, 1);
-  placeProps(this.propsFar, 2.7, 0.5, -6.2, 1.55);
+  if (this.updateProps) this.updateProps(effScroll, frame);
+  if (this.riverMat && this.riverMat.map) this.riverMat.map.offset.x = effScroll * 0.00035;
 
   /* コース: 穴を除いた区間だけに地面セグメントを敷く */
   const pits = (!menu && level) ? level.obs.filter(o => o.type === 'pit').map(o => [o.x - scrollX, o.x - scrollX + o.w]) : [];
@@ -2790,31 +3852,32 @@ Jp3d.prototype.draw = function(){
     const cx = this.X((iv[0] + iv[1]) / 2), len = (iv[1] - iv[0]) / 100;
     m.position.set(cx, -0.3, 0); m.scale.set(len, 0.6, 3.2);
     this.tops[i].position.set(cx, 0.02, 0); this.tops[i].scale.set(len, 0.07, 3.3);
+    if (this.segMats && this.segMats[i].map) this.segMats[i].map.repeat.set(Math.max(1, len * 0.55), 1);
+    if (this.topMats && this.topMats[i].map) this.topMats[i].map.repeat.set(Math.max(1, len * 0.9), 2.4);
   });
   this.rails.forEach((m, i) => {
     const iv = intervals[Math.floor(i / 2)];
-    m.visible = !!iv; if (!iv) return;
-    m.position.set(this.X((iv[0] + iv[1]) / 2), 0.1, i % 2 ? 1.58 : -1.58);
-    m.scale.set((iv[1] - iv[0]) / 100, 0.09, 0.12);
+    if (!iv){ this.setInst(this.railInst, i, 0, -50, 0, 0.0001, 0.0001, 0.0001); return; }
+    this.setInst(this.railInst, i, this.X((iv[0] + iv[1]) / 2), 0.075, i % 2 ? 1.6 : -1.6,
+      (iv[1] - iv[0]) / 100, 1, 1);
   });
+  this.railInst.instanceMatrix.needsUpdate = true;
   let si = 0;
   const startI = Math.floor((effScroll - 560) / 90);
   for (let i = startI; i < startI + 26 && si < this.sleepers.length; i++){
     const sx = i * 90 - effScroll;
     if (inPit(sx)) continue;
-    const m = this.sleepers[si++];
-    m.visible = true; m.position.set(this.X(sx), 0.065, 0); m.scale.set(0.09, 0.04, 2.9);
+    this.setInst(this.sleeperInst, si++, this.X(sx), 0.065, 0, 0.09, 0.04, 2.9);
   }
-  for (; si < this.sleepers.length; si++) this.sleepers[si].visible = false;
+  this.hideInstFrom(this.sleeperInst, si, this.sleepers.length);
   let ui = 0;
   const startU = Math.floor((effScroll - 560) / 380);
   for (let i = startU; i < startU + 8 && ui < this.underPillars.length; i++){
     const sx = i * 380 + 120 - effScroll;
     if (inPit(sx)) continue;
-    const m = this.underPillars[ui++];
-    m.visible = true; m.position.set(this.X(sx), -1.55, -0.7); m.scale.set(1, 2.1, 1);
+    this.setInst(this.pillarInst, ui++, this.X(sx), -1.55, -0.7, 1, 2.1, 1);
   }
-  for (; ui < this.underPillars.length; ui++) this.underPillars[ui].visible = false;
+  this.hideInstFrom(this.pillarInst, ui, this.underPillars.length);
   this.pitBoxes.forEach((m, i) => {
     const p = pits[i];
     m.visible = !!p && p[1] > -560 && p[0] < 1560;
@@ -2826,13 +3889,12 @@ Jp3d.prototype.draw = function(){
   for (const p of pits){
     for (const edge of [p[0], p[1]]){
       if (edge < -560 || edge > 1560 || ci + 1 >= this.caps.length) continue;
-      const a = this.caps[ci++], b = this.caps[ci++];
-      a.visible = b.visible = true;
-      a.position.set(this.X(edge), 0.1, 1.35); a.scale.set(0.13, 0.14, 0.5);
-      b.position.set(this.X(edge), 0.1, -1.35); b.scale.set(0.13, 0.14, 0.5);
+      this.setInst(this.capInst, ci++, this.X(edge), 0.1, 1.35, 0.13, 0.14, 0.5);
+      this.setInst(this.capInst, ci++, this.X(edge), 0.1, -1.35, 0.13, 0.14, 0.5);
     }
   }
-  for (; ci < this.caps.length; ci++) this.caps[ci].visible = false;
+  this.hideInstFrom(this.capInst, ci, this.caps.length);
+  if (this.updateGrassTufts) this.updateGrassTufts(effScroll, frame, inPit);
 
   /* 障害物・コイン・旗 */
   let spi = 0, bli = 0;
@@ -2875,19 +3937,30 @@ Jp3d.prototype.draw = function(){
     m.visible = !!cp && cx > -120 && cx < 1400;
     if (!m.visible) return;
     m.position.set(this.X(cx), 0, -0.9); m.scale.setScalar(1.05);
-    m.userData.flagMat.color.set(cp.on ? 0x22c55e : 0x94a3b8);
-    m.userData.flag.rotation.y = Math.sin(frame * 0.18) * 0.35;
+    m.userData.flagMat.color.set(cp.on ? 0x22c55e : 0x94a3b8).convertSRGBToLinear();
+    m.userData.flag.rotation.y = Math.sin(frame * 0.18) * 0.12;
   });
   const gx = (!menu && level && !level.isEndless) ? level.length - scrollX : -9999;
   this.goalFlag.visible = gx > -160 && gx < 1500;
   this.goalBeam.visible = this.goalFlag.visible;
+  if (this.goalArch) this.goalArch.visible = this.goalFlag.visible;
   if (this.goalFlag.visible){
     this.goalFlag.position.set(this.X(gx + 8), 0, -0.7);
     this.goalFlag.scale.setScalar(2.1);
-    this.goalFlag.userData.flag.rotation.y = Math.sin(frame * 0.15) * 0.3;
     this.goalBeam.position.set(this.X(gx + 8), 2.7, -0.7);
     this.goalBeam.material.opacity = 0.1 + Math.sin(frame * 0.1) * 0.04;
+    if (this.goalArch){
+      this.goalArch.position.set(this.X(gx + 8), 0, -1.15);
+      const banner = this.goalArch.userData.banner, bpos = banner.geometry.attributes.position;
+      const bbase = this.goalArch.userData.bannerBase;
+      for (let i = 0; i < bpos.count; i++){
+        const bx = bbase[i * 3];
+        bpos.setZ(i, Math.sin(bx * 4.2 - frame * 0.3) * 0.06 * (0.4 + Math.abs(bx) / 0.9));
+      }
+      bpos.needsUpdate = true;
+    }
   }
+  if (this.waveFlags) this.waveFlags(frame);
 
   /* キャラ */
   const charData = menu ? CHARACTERS.find(c => c.id === selectedCharId)
@@ -2900,14 +3973,29 @@ Jp3d.prototype.draw = function(){
   }
   const ch = this.char;
   const animateChar = (c, p, scaleBase) => {
+    /* 関節ピボット方式: 脚/腕は肩・股関節から振り、空中では大きく開くシルエットに */
     const run = p.grounded ? Math.sin(p.runPhase * 1.6) : 0;
-    c.feet[0].position.x = -0.11 + run * 0.13;
-    c.feet[1].position.x = 0.11 - run * 0.13;
-    c.feet[0].position.y = -0.25 + Math.max(0, run) * 0.07 + (p.grounded ? 0 : 0.05);
-    c.feet[1].position.y = -0.25 + Math.max(0, -run) * 0.07 + (p.grounded ? 0 : -0.02);
-    c.arms[0].rotation.z = p.grounded ? -run * 0.8 : -2.4;
-    c.arms[1].rotation.z = p.grounded ? run * 0.8 : -2.0;
-    c.tails.forEach((t, i) => { t.rotation.z = 0.25 + Math.sin(frame * 0.3 + i * 1.7) * 0.22 + (p.grounded ? 0 : -p.vy * 0.02); });
+    const air = p.grounded ? 0 : 1;
+    c.feet[0].rotation.z = p.grounded ? run * 0.95 : 0.75;
+    c.feet[1].rotation.z = p.grounded ? -run * 0.95 : -0.55;
+    c.arms[0].rotation.z = p.grounded ? -run * 0.9 : 2.45;
+    c.arms[1].rotation.z = p.grounded ? run * 0.9 : -2.15;
+    if (c.id === 'ghost'){
+      c.arms[0].rotation.z = 0.9 + Math.sin(frame * 0.14) * 0.45;
+      c.arms[1].rotation.z = -0.9 - Math.cos(frame * 0.12) * 0.45;
+    }
+    if (c.body){
+      c.body.position.y = p.grounded ? Math.abs(Math.sin(p.runPhase * 1.6)) * 0.022 : 0;
+      c.body.rotation.z = p.grounded ? run * 0.045 : 0;
+      if (c.id === 'slime'){
+        const jig = p.grounded ? Math.sin(p.runPhase * 3.2) * 0.07 : Math.max(-0.12, Math.min(0.12, -p.vy * 0.012));
+        c.body.scale.set(1 + jig, 1 - jig, 1 + jig * 0.6);
+      }
+    }
+    c.tails.forEach((t, i) => {
+      const base = t.userData.base || 0, amp = t.userData.amp !== undefined ? t.userData.amp : 0.22;
+      t.rotation.z = base + Math.sin(frame * 0.3 + i * 1.7) * amp + air * (-p.vy * 0.018);
+    });
     const blink = (p.blinkT > 196 && p.blinkT < 204) ? 0.12 : 1;
     c.eye.scale.y = blink; c.pupil.visible = blink > 0.5;
     const runSquash = p.grounded ? Math.sin(p.runPhase) * 0.05 : 0;
@@ -2918,37 +4006,44 @@ Jp3d.prototype.draw = function(){
     const bob = Math.sin(frame * 0.06) * 5;
     const p = { grounded: true, runPhase: frame * 0.16, squashX: 1, squashY: 1, blinkT: frame % 210, vy: 0 };
     ch.g.visible = true;
-    ch.g.position.set(2.15, charData.size * 2 / 100 - 0.22 + bob / 100, 0);
+    ch.g.position.set(2.15, charData.size * 2 / 100 - 0.02 + bob / 100, 0);
     ch.g.rotation.set(0, Math.sin(frame * 0.02) * 0.35, 0);
     animateChar(ch, p, charData.size / 40 * 2);
     this.blob.visible = true;
     this.blob.position.x = 2.15; this.blob.scale.setScalar(2.1);
     this.blob.material.opacity = 0.24;
     this.setTextSprite(this.nameSprite, charData.name, '#ffffff');
-    this.nameSprite.position.set(2.15, charData.size * 2 / 100 + 0.78 + bob / 100, 0);
+    this.nameSprite.position.set(2.15, charData.size * 2 / 100 + 1.12 + bob / 100, 0);
     this.shieldRing.visible = false;
+    if (this.shieldBubble) this.shieldBubble.visible = false;
   } else if (player){
     const p = player;
     const invincible = frame <= p.invincibleUntil;
     ch.g.visible = !p.dead && gameState !== 'OVER' && !(invincible && Math.floor(frame / 4) % 2 === 0 && gameState === 'PLAYING');
-    ch.g.position.set(0, this.Y(p.y + p.size / 2), 0);
+    ch.g.position.set(0, this.Y(p.y + p.size / 2) + 0.15, 0);
     /* 3Dでは転がさず、上昇で鼻上げ・落下で鼻下げの傾きにして姿勢を読めるようにする */
     ch.g.rotation.set(0, 0, p.id === 'slime' ? 0 : (p.grounded ? -0.08 : Math.max(-0.5, Math.min(0.45, -p.vy * 0.035))));
     animateChar(ch, p, p.size / 40);
     const flash = frame <= (p.flashUntil || -1) && gameState === 'PLAYING';
-    ch.bodyMat.emissive.set(flash ? 0xffffff : new T.Color(p.color).multiplyScalar(0.14).getHex());
+    ch.bodyMat.emissive.copy(flash ? new T.Color(0xffffff)
+      : new T.Color(p.color).convertSRGBToLinear().multiplyScalar(0.35));
     const airH = Math.max(0, GROUND_Y - (p.y + p.size));
     this.blob.visible = ch.g.visible;
     this.blob.position.x = 0;
     this.blob.scale.setScalar(Math.max(0.45, 1.05 - airH * 0.0016) * p.size / 40);
-    this.blob.material.opacity = (inPit(PLAYER_X) ? 0.06 : Math.max(0.07, 0.3 - airH * 0.0007));
+    this.blob.material.opacity = (inPit(PLAYER_X) ? 0.05 : Math.max(0.06, 0.2 - airH * 0.0005));
     this.shieldRing.visible = ch.g.visible && (p.shield > 0 || invincible);
+    if (this.shieldBubble) this.shieldBubble.visible = this.shieldRing.visible;
     if (this.shieldRing.visible){
       this.shieldRing.position.copy(ch.g.position);
       this.shieldRing.rotation.y = frame * 0.06;
       this.shieldRing.rotation.x = Math.sin(frame * 0.05) * 0.4;
-      this.shieldRing.material.color.set(p.shield > 0 ? 0xbae6fd : 0x7dd3fc);
+      this.shieldRing.material.color.set(p.shield > 0 ? 0xbae6fd : 0x7dd3fc).convertSRGBToLinear();
       this.shieldRing.scale.setScalar(p.size / 40);
+      if (this.shieldBubble){
+        this.shieldBubble.position.copy(ch.g.position);
+        this.shieldBubble.scale.setScalar(p.size / 40 * (1 + Math.sin(frame * 0.12) * 0.04));
+      }
     }
   }
   /* 残像 */
@@ -2959,7 +4054,7 @@ Jp3d.prototype.draw = function(){
     m.position.set(this.X(t.x + player.size / 2), this.Y(t.y + player.size / 2), -0.05);
     m.rotation.z = -t.rot;
     m.scale.set(player.size / 100, player.size / 100 * 0.85, 0.3);
-    m.material.color.set(player.color);
+    m.material.color.set(player.color).convertSRGBToLinear();
     m.material.opacity = Math.max(0.03, 0.24 - i * 0.03);
   });
   /* 相手ゴースト */
@@ -2975,7 +4070,7 @@ Jp3d.prototype.draw = function(){
     }
     const sx = oppProg.wx - scrollX;
     this.ghost.g.visible = sx > -140 && sx < 1400;
-    this.ghost.g.position.set(this.X(sx + gc.size / 2), this.Y(oppProg.y + gc.size / 2), -0.55);
+    this.ghost.g.position.set(this.X(sx + gc.size / 2), this.Y(oppProg.y + gc.size / 2) + 0.15, -0.55);
     this.ghost.g.rotation.set(0, 0, 0);
     animateChar(this.ghost, { grounded: oppProg.y >= GROUND_Y - gc.size - 2, runPhase: frame * 0.3, squashX: 1, squashY: 1, blinkT: frame % 210, vy: 0 }, gc.size / 40);
   }
@@ -3028,7 +4123,7 @@ Jp3d.prototype.draw = function(){
   const ambKind = st.theme === 'ice' ? 0xe0f2fe : st.theme === 'volcano' ? 0xfb923c : st.theme === 'plains' ? 0xfef9c3 : null;
   this.ambientPts.visible = !!ambKind;
   if (ambKind){
-    this.ambientPts.material.color.set(ambKind);
+    this.ambientPts.material.color.set(ambKind).convertSRGBToLinear();
     for (let i = 0; i < 90; i++){
       const fall = st.theme === 'volcano' ? -1 : 1;
       let y = (hash(i * 3.9) * 6 + fall * frame * (0.008 + hash(i) * 0.01)) % 6; if (y < 0) y += 6;

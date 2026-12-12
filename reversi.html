@@ -8,6 +8,7 @@
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
 <script src="match.js"></script>
+<script src="lib/tex_data.js"></script>
 <script src="lib/three_loader.js"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='44' fill='%2314532d'/%3E%3Ccircle cx='38' cy='38' r='15' fill='%23111'/%3E%3Ccircle cx='62' cy='62' r='15' fill='%23f5f5f5'/%3E%3C/svg%3E">
 <style>
@@ -2540,6 +2541,9 @@ else init();
      https://github.com/rewlad/reversi3d
      https://github.com/kamilkurach/reversi-web
      https://github.com/vahed-mrv/othello-threejs
+   木目テクスチャ: Poly Haven の CC0 素材（rosewood_veneer1 /
+   dark_wood）を 512px に縮小して lib/ に同梱。出典・ライセンスは
+   lib/tex_LICENSE.txt。読み込めない場合は手続き生成にフォールバック。
    ============================================================ */
 (function(){
   var VIEW_KEY = 'pw_view_reversi';
@@ -2559,7 +2563,7 @@ else init();
   var FXN = 380;
   var prevBoard = null, prevGameOver = false, built = false, building = false;
   var rafId = 0, hoverIdx = -1, numTexCache = {};
-  var BASE_Y = 0.305, FELT_TOP = 0.20;
+  var BASE_Y = 0.288, FELT_TOP = 0.20;
 
   function cellX(c){ return c - 3.5; }
   function cellZ(r){ return r - 3.5; }
@@ -2567,34 +2571,160 @@ else init();
   /* sRGB出力時に hex 指定どおりの色で出す */
   function col(hex){ return new THREE.Color(hex); }
 
-  /* ---------- プロシージャル質感（木目・フェルト） ---------- */
+  /* ---------- 質感（CC0木目＋手続き生成フェルト／石） ---------- */
+  var seed = 1234567;
+  function rnd(){ seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
   function woodTexture(){
-    var cv = document.createElement('canvas'); cv.width = cv.height = 256;
+    var cv = document.createElement('canvas'); cv.width = cv.height = 512;
     var g = cv.getContext('2d');
-    g.fillStyle = '#7a4d20'; g.fillRect(0, 0, 256, 256);
-    for (var i = 0; i < 90; i++){
-      var y = Math.random() * 256;
-      g.strokeStyle = 'rgba(' + (Math.random() < .5 ? '46,26,8' : '214,164,96') + ',' + (0.08 + Math.random() * 0.16) + ')';
-      g.lineWidth = 0.6 + Math.random() * 2.4;
-      g.beginPath(); g.moveTo(0, y);
-      for (var x = 0; x <= 256; x += 32) g.lineTo(x, y + Math.sin(x * 0.05 + i) * 2.2);
+    var grad = g.createLinearGradient(0, 0, 512, 512);
+    grad.addColorStop(0, '#6e3f16'); grad.addColorStop(.5, '#7d4a1c'); grad.addColorStop(1, '#5d340f');
+    g.fillStyle = grad; g.fillRect(0, 0, 512, 512);
+    for (var i = 0; i < 240; i++){
+      var y = rnd() * 512;
+      g.strokeStyle = 'rgba(' + (rnd() < .55 ? '38,20,5' : '226,172,102') + ',' + (0.05 + rnd() * 0.17) + ')';
+      g.lineWidth = 0.5 + rnd() * 2.6;
+      g.beginPath(); g.moveTo(-10, y);
+      for (var x = 0; x <= 522; x += 42) g.lineTo(x, y + Math.sin(x * 0.018 + i * 1.7) * 3.4 + (rnd() - .5) * 2);
       g.stroke();
     }
-    var tx = new THREE.CanvasTexture(cv);
-    tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.repeat.set(2, 2);
-    return tx;
-  }
-  function feltTexture(){
-    var cv = document.createElement('canvas'); cv.width = cv.height = 256;
-    var g = cv.getContext('2d');
-    g.fillStyle = '#1e6b3c'; g.fillRect(0, 0, 256, 256);
-    for (var i = 0; i < 5200; i++){
-      g.fillStyle = 'rgba(' + (Math.random() < .5 ? '10,52,28' : '92,190,128') + ',' + (0.05 + Math.random() * 0.12) + ')';
-      g.fillRect(Math.random() * 256, Math.random() * 256, 1.6, 1.6);
+    for (var k = 0; k < 5; k++){ /* 節 */
+      var kx = rnd() * 512, ky = rnd() * 512;
+      for (var rr = 13; rr > 2; rr -= 2.4){
+        g.strokeStyle = 'rgba(40,21,6,' + (0.10 + (13 - rr) * 0.02) + ')'; g.lineWidth = 1.4;
+        g.beginPath(); g.ellipse(kx, ky, rr * 1.9, rr, 0.2, 0, 7); g.stroke();
+      }
     }
     var tx = new THREE.CanvasTexture(cv);
-    tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.repeat.set(3, 3);
+    tx.encoding = THREE.sRGBEncoding;
+    tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
+    tx.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     return tx;
+  }
+  /* CC0テクスチャを非同期で差し替える（失敗時は手続き生成のまま） */
+  function loadCC0(url, mat, rx, ry){
+    new THREE.TextureLoader().load(url, function(tx){
+      tx.encoding = THREE.sRGBEncoding;
+      tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
+      tx.repeat.set(rx, ry);
+      tx.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      mat.map = tx; mat.needsUpdate = true;
+    }, undefined, function(){});
+  }
+  /* 盤面フェルト全体を1枚に描く: 深緑の毛羽・市松・彫り溝・星・内影。
+     64個のマスMeshを廃止してドローコールも削減する */
+  function feltBoardTexture(){
+    var S = 1024, M = 19, C = (S - M * 2) / 8; /* フェルト8.3 / マス1.0 換算 */
+    var cv = document.createElement('canvas'); cv.width = cv.height = S;
+    var g = cv.getContext('2d');
+    var grad = g.createRadialGradient(S/2, S/2, 120, S/2, S/2, S * 0.72);
+    grad.addColorStop(0, '#186238'); grad.addColorStop(.62, '#12502c'); grad.addColorStop(1, '#0a3a1f');
+    g.fillStyle = grad; g.fillRect(0, 0, S, S);
+    for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++)
+      if ((r + c) % 2){ g.fillStyle = 'rgba(255,255,235,.045)'; g.fillRect(M + c * C, M + r * C, C, C); }
+    for (var i = 0; i < 26000; i++){ /* 毛羽 */
+      g.fillStyle = 'rgba(' + (rnd() < .5 ? '6,38,20' : '110,205,145') + ',' + (0.04 + rnd() * 0.10) + ')';
+      g.fillRect(rnd() * S, rnd() * S, 1.7, 1.7);
+    }
+    for (var f = 0; f < 900; f++){ /* 繊維の流れ */
+      var fx = rnd() * S, fy = rnd() * S, fa = rnd() * Math.PI;
+      g.strokeStyle = 'rgba(140,220,165,' + (0.03 + rnd() * 0.05) + ')'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(fx, fy); g.lineTo(fx + Math.cos(fa) * 9, fy + Math.sin(fa) * 9); g.stroke();
+    }
+    /* 彫り溝: 暗線＋下側ハイライトで彫り込みに見せる */
+    function groove(x1, y1, x2, y2){
+      g.strokeStyle = 'rgba(220,255,225,.16)'; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(x1, y1 + 2.4); g.lineTo(x2, y2 + 2.4); g.stroke();
+      g.strokeStyle = 'rgba(3,26,13,.88)'; g.lineWidth = 3.4;
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    }
+    for (var i2 = 0; i2 <= 8; i2++){
+      groove(M + i2 * C, M, M + i2 * C, S - M);
+      groove(M, M + i2 * C, S - M, M + i2 * C);
+    }
+    [[2,2],[6,2],[2,6],[6,6]].forEach(function(p){ /* 星: 真鍮の埋め込み */
+      var x = M + p[0] * C, y = M + p[1] * C;
+      var rg = g.createRadialGradient(x - 2, y - 2, 1, x, y, 9);
+      rg.addColorStop(0, '#ffe9a8'); rg.addColorStop(.65, '#c99a3f'); rg.addColorStop(1, '#7a5514');
+      g.fillStyle = rg; g.beginPath(); g.arc(x, y, 8, 0, 7); g.fill();
+      g.strokeStyle = 'rgba(3,26,13,.7)'; g.lineWidth = 1.6; g.stroke();
+    });
+    var vg = g.createRadialGradient(S/2, S/2, S * 0.34, S/2, S/2, S * 0.70);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,12,5,.42)');
+    g.fillStyle = vg; g.fillRect(0, 0, S, S);
+    var tx = new THREE.CanvasTexture(cv);
+    tx.encoding = THREE.sRGBEncoding;
+    tx.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    return tx;
+  }
+  /* 石の表面: LatheのV方向に黒面/白面・同心の彫り輪・素材の斑を描く */
+  function stoneTexture(){
+    var cv = document.createElement('canvas'); cv.width = 256; cv.height = 256;
+    var g = cv.getContext('2d');
+    var grad = g.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, '#26262b'); grad.addColorStop(.30, '#101013');
+    grad.addColorStop(.485, '#050506'); grad.addColorStop(.515, '#e9e1cf');
+    grad.addColorStop(.72, '#f7f2e4'); grad.addColorStop(1, '#ded2ba');
+    g.fillStyle = grad; g.fillRect(0, 0, 256, 256);
+    for (var i = 0; i < 2600; i++){
+      var y = rnd() * 256;
+      g.fillStyle = y < 128 ? 'rgba(200,205,220,' + rnd() * 0.07 + ')'
+                            : 'rgba(150,128,92,' + rnd() * 0.10 + ')';
+      g.fillRect(rnd() * 256, y, 1.6, 1.6);
+    }
+    /* 同心輪（両面）: V位置が半径に対応する */
+    [[52, 'rgba(255,255,255,.20)'], [59, 'rgba(0,0,0,.55)'],
+     [197, 'rgba(120,100,70,.35)'], [204, 'rgba(255,255,255,.5)']].forEach(function(b){
+      g.fillStyle = b[1]; g.fillRect(0, b[0], 256, 3);
+    });
+    var tx = new THREE.CanvasTexture(cv);
+    tx.encoding = THREE.sRGBEncoding;
+    tx.wrapS = THREE.RepeatWrapping;
+    tx.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    return tx;
+  }
+  /* 角丸の箱（面取りした盤筐体用） */
+  function roundedBoxGeo(w, h, d, rad){
+    var s = new THREE.Shape(), x = -w / 2, y = -d / 2;
+    s.moveTo(x + rad, y);
+    s.lineTo(x + w - rad, y); s.quadraticCurveTo(x + w, y, x + w, y + rad);
+    s.lineTo(x + w, y + d - rad); s.quadraticCurveTo(x + w, y + d, x + w - rad, y + d);
+    s.lineTo(x + rad, y + d); s.quadraticCurveTo(x, y + d, x, y + d - rad);
+    s.lineTo(x, y + rad); s.quadraticCurveTo(x, y, x + rad, y);
+    var geo = new THREE.ExtrudeGeometry(s, {depth: h, bevelEnabled: true,
+      bevelThickness: 0.035, bevelSize: 0.035, bevelSegments: 2, steps: 1});
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, -h / 2, 0);
+    return geo;
+  }
+  /* 部屋の反射を手続き生成（64pxキューブ6面・軽量）して
+     漆・真鍮・石の艶に使う。PMREMは低速端末で重いため使わない */
+  function makeEnvironment(){
+    try{
+      var faces = [];
+      for (var i = 0; i < 6; i++){
+        var cv = document.createElement('canvas'); cv.width = cv.height = 64;
+        var g = cv.getContext('2d');
+        var grad = g.createLinearGradient(0, 0, 0, 64);
+        if (i === 2){ grad.addColorStop(0, '#fff6e0'); grad.addColorStop(1, '#e8d9b8'); }
+        else if (i === 3){ grad.addColorStop(0, '#2a1a0c'); grad.addColorStop(1, '#120a04'); }
+        else {
+          grad.addColorStop(0, '#8a6a44'); grad.addColorStop(.42, '#ffe9c0');
+          grad.addColorStop(.55, '#5a3d20'); grad.addColorStop(1, '#1c1108');
+        }
+        g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+        if (i === 0 || i === 4){ /* 窓明かりのハイライト */
+          var rg = g.createRadialGradient(20, 22, 2, 20, 22, 26);
+          rg.addColorStop(0, 'rgba(255,250,235,.95)'); rg.addColorStop(1, 'rgba(255,250,235,0)');
+          g.fillStyle = rg; g.fillRect(0, 0, 64, 64);
+        }
+        faces.push(cv);
+      }
+      var tx = new THREE.CubeTexture(faces);
+      tx.encoding = THREE.sRGBEncoding;
+      tx.needsUpdate = true;
+      return tx;
+    }catch(e){ return null; }
   }
   function textTexture(txt){
     if (numTexCache[txt]) return numTexCache[txt];
@@ -2626,95 +2756,130 @@ else init();
   function buildScene(){
     renderer = new THREE.WebGLRenderer({antialias: true, powerPreference: 'high-performance'});
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false; /* 石が動く時だけ影を更新 */
+    renderer.shadowMap.needsUpdate = true;
     box.innerHTML = '';
     box.appendChild(renderer.domElement);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
 
     scene = new THREE.Scene();
-    scene.background = col(0x1d130a);
+    scene.background = col(0x170e06);
+    scene.fog = new THREE.Fog(0x170e06, 26, 46);
+    var envMap = makeEnvironment();
     camera = new THREE.PerspectiveCamera(40, 1, 0.1, 80);
     camera.position.set(0, 10.6, 6.5);
     camera.lookAt(0, 0, 0.72);
     raycaster = new THREE.Raycaster();
 
-    scene.add(new THREE.HemisphereLight(0xfff2d8, 0x1d3a24, 0.5));
-    var key = new THREE.DirectionalLight(0xffe9c4, 0.75);
-    key.position.set(5, 11, 4); scene.add(key);
-    var fill = new THREE.PointLight(0xffc98a, 0.4, 30);
+    scene.add(new THREE.HemisphereLight(0xfff2d8, 0x1d3a24, 0.38));
+    var key = new THREE.DirectionalLight(0xffe9c4, 1.05);
+    key.position.set(5, 11, 4);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.camera.left = -6.5; key.shadow.camera.right = 6.5;
+    key.shadow.camera.top = 6.5; key.shadow.camera.bottom = -6.5;
+    key.shadow.camera.near = 4; key.shadow.camera.far = 26;
+    key.shadow.bias = -0.0006; key.shadow.radius = 1.4;
+    scene.add(key);
+    var fill = new THREE.PointLight(0xffc98a, 0.35, 30);
     fill.position.set(-7, 5, 7); scene.add(fill);
-    var rim = new THREE.DirectionalLight(0xbcd7ff, 0.35);
+    var rim = new THREE.DirectionalLight(0xbcd7ff, 0.4);
     rim.position.set(-4, 6, -8); scene.add(rim);
 
-    /* 木枠（立体）＋フェルト盤面 */
-    var frame = new THREE.Mesh(
-      new THREE.BoxGeometry(9.0, 0.56, 9.0),
-      new THREE.MeshPhongMaterial({map: woodTexture(), shininess: 26, specular: 0x664422}));
-    frame.position.y = -0.28; scene.add(frame);
-    var brass = new THREE.MeshPhongMaterial({color: col(0xd9ab55), shininess: 90, specular: 0xffe9b0});
-    var trim = new THREE.Mesh(new THREE.BoxGeometry(8.48, 0.1, 8.48), brass);
-    trim.position.y = 0.05; scene.add(trim);
-    var felt = new THREE.Mesh(
-      new THREE.BoxGeometry(8.3, 0.18, 8.3),
-      new THREE.MeshLambertMaterial({map: feltTexture()}));
-    felt.position.y = 0.11; scene.add(felt);
+    /* テーブル（暗い木の天板＋光のプール）: 盤の接地感の土台 */
+    var tableMat = new THREE.MeshStandardMaterial({map: woodTexture(),
+      color: col(0x6b4a30), roughness: 0.82, metalness: 0});
+    tableMat.map.repeat.set(3, 3);
+    loadCC0((window.PW_TEX&&window.PW_TEX['lib/tex_darkwood.jpg'])||'lib/tex_darkwood.jpg', tableMat, 2.4, 2.4);
+    var table = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), tableMat);
+    table.rotation.x = -Math.PI / 2; table.position.y = -0.66;
+    table.receiveShadow = true; scene.add(table);
 
-    /* マス（微妙な市松＋溝のライン） */
-    var cellGeo = new THREE.BoxGeometry(0.965, 0.035, 0.965);
-    var cellMatA = new THREE.MeshLambertMaterial({color: col(0x227544)});
-    var cellMatB = new THREE.MeshLambertMaterial({color: col(0x1c663a)});
-    for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++){
-      var cell = new THREE.Mesh(cellGeo, ((r + c) % 2) ? cellMatA : cellMatB);
-      cell.position.set(cellX(c), FELT_TOP - 0.017, cellZ(r));
-      scene.add(cell);
-    }
-    /* 星（ドット）: 実盤の4点 */
-    var dotGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.03, 20);
-    [[2,2],[2,6],[6,2],[6,6]].forEach(function(p){
-      var d = new THREE.Mesh(dotGeo, brass);
-      d.position.set(p[1] - 4, FELT_TOP + 0.005, p[0] - 4);
-      scene.add(d);
+    /* 筐体: 面取りしたローズウッド枠＋真鍮象嵌＋フェルト盤面。
+       下段の台座（暗色）との二段構成で厚みと影を見せる */
+    var brass = new THREE.MeshStandardMaterial({color: col(0xd9ab55),
+      metalness: 0.92, roughness: 0.3, envMap: envMap, envMapIntensity: 1.25});
+    var plinth = new THREE.Mesh(roundedBoxGeo(9.34, 0.3, 9.34, 0.22),
+      new THREE.MeshStandardMaterial({map: woodTexture(), color: col(0x4a2c14),
+        roughness: 0.6, metalness: 0}));
+    plinth.position.y = -0.5; plinth.castShadow = true; plinth.receiveShadow = true;
+    scene.add(plinth);
+    var frameMat = new THREE.MeshStandardMaterial({map: woodTexture(),
+      color: col(0xb98a68), roughness: 0.38, metalness: 0.05,
+      envMap: envMap, envMapIntensity: 0.8});
+    frameMat.map.repeat.set(1.6, 1.6);
+    loadCC0((window.PW_TEX&&window.PW_TEX['lib/tex_rosewood.jpg'])||'lib/tex_rosewood.jpg', frameMat, 1.15, 1.15);
+    var frame = new THREE.Mesh(roundedBoxGeo(9.12, 0.42, 9.12, 0.18), frameMat);
+    frame.position.y = -0.16; frame.castShadow = true; frame.receiveShadow = true;
+    scene.add(frame);
+    /* 真鍮の象嵌ライン（フェルトを囲む4本）＋内側の暗い段差 */
+    var inlayGeoH = new THREE.BoxGeometry(8.62, 0.045, 0.07);
+    var inlayGeoV = new THREE.BoxGeometry(0.07, 0.045, 8.62);
+    [[0, -4.275, inlayGeoH], [0, 4.275, inlayGeoH],
+     [-4.275, 0, inlayGeoV], [4.275, 0, inlayGeoV]].forEach(function(p){
+      var strip = new THREE.Mesh(p[2], brass);
+      strip.position.set(p[0], 0.075, p[1]); scene.add(strip);
     });
+    var well = new THREE.Mesh(new THREE.BoxGeometry(8.44, 0.16, 8.44),
+      new THREE.MeshStandardMaterial({color: col(0x0d2c19), roughness: 0.95}));
+    well.position.y = 0.06; well.receiveShadow = true; scene.add(well);
+    var feltSide = new THREE.MeshStandardMaterial({color: col(0x12402a), roughness: 0.96});
+    var feltTopMat = new THREE.MeshStandardMaterial({map: feltBoardTexture(),
+      roughness: 0.94, metalness: 0});
+    var felt = new THREE.Mesh(new THREE.BoxGeometry(8.3, 0.14, 8.3),
+      [feltSide, feltSide, feltTopMat, feltSide, feltSide, feltSide]);
+    felt.position.y = FELT_TOP - 0.07; felt.receiveShadow = true; scene.add(felt);
     /* 座標ラベル（手前 A-H / 左 1-8、木枠の上面に寝かせる） */
-    var labelGeo = new THREE.PlaneGeometry(0.34, 0.34);
+    var labelGeo = new THREE.PlaneGeometry(0.29, 0.29);
     for (var i = 0; i < 8; i++){
       var lf = new THREE.Mesh(labelGeo, new THREE.MeshBasicMaterial({
-        map: coordTexture('ABCDEFGH'[i]), transparent: true}));
+        map: coordTexture('ABCDEFGH'[i]), transparent: true, depthWrite: false}));
       lf.rotation.x = -Math.PI / 2;
-      lf.position.set(cellX(i), 0.012, 4.32); scene.add(lf);
+      lf.position.set(cellX(i), 0.098, 4.4); scene.add(lf);
       var lr = new THREE.Mesh(labelGeo, new THREE.MeshBasicMaterial({
-        map: coordTexture(String(i + 1)), transparent: true}));
+        map: coordTexture(String(i + 1)), transparent: true, depthWrite: false}));
       lr.rotation.x = -Math.PI / 2;
-      lr.position.set(-4.32, 0.012, cellZ(i)); scene.add(lr);
+      lr.position.set(-4.4, 0.098, cellZ(i)); scene.add(lr);
     }
-    /* 四隅の真鍮スタッド */
-    var studGeo = new THREE.SphereGeometry(0.09, 18, 12);
-    [[-4.32,-4.32],[4.32,-4.32],[-4.32,4.32],[4.32,4.32]].forEach(function(p){
+    /* 四隅の真鍮ネジ（頭＋溝） */
+    var studGeo = new THREE.CylinderGeometry(0.085, 0.095, 0.045, 24);
+    var slotGeo = new THREE.BoxGeometry(0.11, 0.012, 0.024);
+    var slotMat = new THREE.MeshStandardMaterial({color: col(0x4a3408), metalness: 0.7, roughness: 0.5});
+    [[-4.38,-4.38],[4.38,-4.38],[-4.38,4.38],[4.38,4.38]].forEach(function(p, si){
       var s = new THREE.Mesh(studGeo, brass);
-      s.position.set(p[0], 0.03, p[1]); s.scale.y = 0.55; scene.add(s);
+      s.position.set(p[0], 0.1, p[1]); s.castShadow = true; scene.add(s);
+      var slot = new THREE.Mesh(slotGeo, slotMat);
+      slot.position.set(p[0], 0.124, p[1]); slot.rotation.y = si * 0.9 + 0.4; scene.add(slot);
     });
 
-    /* 石: 円柱＋両面の丸縁（旋盤で削ったような面取り）。上面=黒/下面=白 */
-    var blackMat = new THREE.MeshPhongMaterial({color: col(0x101010), shininess: 85, specular: 0x888888});
-    var whiteMat = new THREE.MeshPhongMaterial({color: col(0xf4f1e8), shininess: 70, specular: 0x888888});
-    var sideMat = new THREE.MeshPhongMaterial({color: col(0x5a5348), shininess: 40, specular: 0x666666});
-    var bodyGeo = new THREE.CylinderGeometry(0.425, 0.425, 0.15, 44);
-    var rimGeo = new THREE.TorusGeometry(0.378, 0.052, 14, 44);
+    /* 石: 旋盤（Lathe）で削った両凸レンズ形。上面=漆黒/下面=象牙色で、
+       同心の彫り輪と素材の斑はテクスチャ側に描く。クリアコートで艶 */
+    var stoneMat = new THREE.MeshStandardMaterial({map: stoneTexture(),
+      roughness: 0.26, metalness: 0.05,
+      envMap: envMap, envMapIntensity: 0.95});
+    var profile = [[0,-0.088],[0.16,-0.087],[0.26,-0.083],[0.34,-0.074],
+      [0.395,-0.058],[0.43,-0.034],[0.445,-0.012],[0.448,0],[0.445,0.012],
+      [0.43,0.034],[0.395,0.058],[0.34,0.074],[0.26,0.083],[0.16,0.087],[0,0.088]]
+      .map(function(p){ return new THREE.Vector2(p[0], p[1]); });
+    var bodyGeo = new THREE.LatheGeometry(profile, 56);
     var shadowGeo = new THREE.CircleGeometry(0.47, 32);
     for (var r2 = 0; r2 < 8; r2++) for (var c2 = 0; c2 < 8; c2++){
       var group = new THREE.Group();
       group.position.set(cellX(c2), 0, cellZ(r2));
       var shadow = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({
-        color: col(0x000000), transparent: true, opacity: 0.38, depthWrite: false}));
+        color: col(0x000000), transparent: true, opacity: 0.3, depthWrite: false}));
       shadow.rotation.x = -Math.PI / 2; shadow.position.y = FELT_TOP + 0.006;
       group.add(shadow);
       var disc = new THREE.Group();
-      var body = new THREE.Mesh(bodyGeo, [sideMat, blackMat, whiteMat]);
+      var body = new THREE.Mesh(bodyGeo, stoneMat);
+      body.castShadow = true;
       disc.add(body);
-      var rimT = new THREE.Mesh(rimGeo, blackMat);
-      rimT.rotation.x = Math.PI / 2; rimT.position.y = 0.052; disc.add(rimT);
-      var rimB = new THREE.Mesh(rimGeo, whiteMat);
-      rimB.rotation.x = Math.PI / 2; rimB.position.y = -0.052; disc.add(rimB);
       disc.position.y = BASE_Y;
       group.add(disc);
       group.visible = false;
@@ -2733,11 +2898,11 @@ else init();
       inner.rotation.x = -Math.PI / 2; inner.position.y = FELT_TOP + 0.008;
       hg.add(inner);
       var ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
-        color: col(0xffd76a), transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide}));
+        color: col(0xffc93d), transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide, toneMapped: false}));
       ring.rotation.x = -Math.PI / 2; ring.position.y = FELT_TOP + 0.012;
       hg.add(ring);
       var spr = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: textTexture('1'), transparent: true, depthWrite: false}));
+        map: textTexture('1'), transparent: true, depthWrite: false, toneMapped: false}));
       spr.scale.set(0.46, 0.46, 1); spr.position.y = 0.52;
       hg.add(spr);
       hg.visible = false;
@@ -2747,8 +2912,8 @@ else init();
 
     /* 最終手マーカー */
     lastRing = new THREE.Mesh(new THREE.RingGeometry(0.455, 0.525, 44),
-      new THREE.MeshBasicMaterial({color: col(0xf2d492), transparent: true, opacity: 0.95,
-        depthWrite: false, side: THREE.DoubleSide}));
+      new THREE.MeshBasicMaterial({color: col(0xffd76a), transparent: true, opacity: 0.95,
+        depthWrite: false, side: THREE.DoubleSide, toneMapped: false}));
     lastRing.rotation.x = -Math.PI / 2;
     lastRing.position.y = FELT_TOP + 0.01;
     lastRing.visible = false;
@@ -2879,7 +3044,7 @@ else init();
           st.disc.rotation.x = targetRot;
           st.disc.position.y = BASE_Y;
           st.disc.scale.set(1, 1, 1);
-          st.shadow.scale.set(1, 1, 1); st.shadow.material.opacity = 0.38;
+          st.shadow.scale.set(1, 1, 1); st.shadow.material.opacity = 0.28;
           if (dropIn){
             anims.push({idx: idx, kind: 'place', t0: now + Math.hypot(r - 3.5, c - 3.5) * 70, dur: 460});
             st.disc.position.y = BASE_Y + 1.45;
@@ -2964,7 +3129,7 @@ else init();
       if (p >= 1){
         st.disc.position.y = BASE_Y;
         st.disc.scale.set(1, 1, 1);
-        st.shadow.scale.set(1, 1, 1); st.shadow.material.opacity = 0.38;
+        st.shadow.scale.set(1, 1, 1); st.shadow.material.opacity = 0.28;
         if (a.kind === 'flip') st.disc.rotation.x = a.to % (Math.PI * 2);
         return false;
       }
@@ -2974,7 +3139,7 @@ else init();
         st.disc.scale.set(1 + sq * 0.20, 1 - sq * 0.38, 1 + sq * 0.20);
         var sh = 0.55 + p * 0.45;
         st.shadow.scale.set(sh, sh, 1);
-        st.shadow.material.opacity = 0.14 + p * 0.24;
+        st.shadow.material.opacity = 0.10 + p * 0.18;
       } else if (a.kind === 'flip'){
         var jump = Math.sin(p * Math.PI);
         st.disc.position.y = BASE_Y + jump * 0.72;
@@ -2983,7 +3148,7 @@ else init();
         st.disc.rotation.x = a.from + (a.to - a.from) * easeInOut(p);
         var sh2 = 1 - jump * 0.34;
         st.shadow.scale.set(sh2, sh2, 1);
-        st.shadow.material.opacity = 0.38 - jump * 0.18;
+        st.shadow.material.opacity = 0.28 - jump * 0.14;
       } else if (a.kind === 'celebrate'){
         var cb = Math.abs(Math.sin(p * Math.PI * 2));
         st.disc.position.y = BASE_Y + cb * 0.42 * (1 - p * 0.5);
@@ -3023,6 +3188,7 @@ else init();
       var ls = 1 + pulse * 0.05;
       lastRing.scale.set(ls, ls, 1);
     }
+    if (anims.length) renderer.shadowMap.needsUpdate = true;
     renderer.render(scene, camera);
   }
   function startLoop(){ if (!rafId && built && view === '3d') rafId = requestAnimationFrame(loop); }

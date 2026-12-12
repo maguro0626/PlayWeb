@@ -2618,6 +2618,10 @@ drawIdle(performance.now());
    レイキャストして盤面座標へ変換し、既存のパドル目標 paddle.tx と発射処理へ渡す。
    参考技法: 光沢ブロック＋消去パーティクル（abhirupvg/tetris）、
    半透明ガラス容器（threejsdemos tetris）。コード流用なし。
+   モデル品質: 外部アセットは使わず全て手続き生成。ベベル付きボックスは
+   three.js 公式 RoundedBoxGeometry（MIT）の考え方を参考に自前実装し、
+   環境マップ（ソフトボックス描画→PMREM）・ひび割れ・ガラス反射・
+   ハニカム等のテクスチャも canvas 生成。追加ダウンロードなし。
    読込失敗時は2D（Pixi/Canvas2D）のまま遊べる。 */
 (function(){
 'use strict';
@@ -2662,10 +2666,14 @@ var T = null, renderer = null, camera = null, scene = null;
 var lastW = 0, lastH = 0, camDist = 900, lastFrameTs = 0;
 var backWall = null, glassL = null, glassR = null, glassT = null, dangerBase = null;
 var rimL = null, rimR = null, rimT = null, rimB = null, shieldMesh = null, starPoints = null;
+var glassPane = null, postL = null, postR = null, postT = null, dangerEdge = null;
+var cornerBalls = [];
 var unitBox = null, unitSphere = null, unitPlane = null, unitCyl = null;
-var glowTex = null, starTex = null;
+var glowTex = null, starTex = null, crackTex = null, pipOnMat = null, pipOffMat = null;
 var blockPool = [], ballPool = [], itemPool = [], laserPool = [], floaterPool = [], ringPool = [], aimDots = [];
 var paddleG = null, paddleMain = null, paddleStrip = null, paddleCapL = null, paddleCapR = null;
+var paddleDeck = null, paddleRingL = null, paddleRingR = null, paddleJewel = null;
+var nozzleL = null, nozzleR = null, paddleFadeMats = [];
 var cannonL = null, cannonR = null, paddleGlow = null, paddleShadow = null;
 var aimLabel = null, bannerSprite = null, comboSprite = null;
 var partMesh = null, trailMesh = null, burstMesh = null;
@@ -2694,7 +2702,8 @@ function makeStarTex(){
   g.lineWidth = 10; g.strokeStyle = 'rgba(5,5,12,0.9)';
   g.strokeText('★', 48, 52);
   g.fillStyle = '#ffffff'; g.fillText('★', 48, 52);
-  return new T.CanvasTexture(c);
+  var tex = new T.CanvasTexture(c); tex.encoding = T.sRGBEncoding;
+  return tex;
 }
 function makeBackTex(){
   var c = document.createElement('canvas'); c.width = 512; c.height = 728;
@@ -2719,11 +2728,22 @@ function makeBackTex(){
   g.strokeStyle = 'rgba(255,77,94,0.35)'; g.lineWidth = 4; g.beginPath();
   for(var hx = -16; hx < 528; hx += 22){ g.moveTo(hx, 728); g.lineTo(hx + 16, 712); }
   g.stroke(); g.restore();
-  return new T.CanvasTexture(c);
+  /* 左右の縦ライト柱＋天井の照り返し（奥行きの手がかり） */
+  var lg = g.createLinearGradient(0, 0, 46, 0);
+  lg.addColorStop(0, 'rgba(56,225,255,0.16)'); lg.addColorStop(1, 'rgba(56,225,255,0)');
+  g.fillStyle = lg; g.fillRect(0, 0, 46, 728);
+  var rg2 = g.createLinearGradient(512, 0, 466, 0);
+  rg2.addColorStop(0, 'rgba(255,178,36,0.14)'); rg2.addColorStop(1, 'rgba(255,178,36,0)');
+  g.fillStyle = rg2; g.fillRect(466, 0, 46, 728);
+  var tg = g.createLinearGradient(0, 0, 0, 90);
+  tg.addColorStop(0, 'rgba(200,220,255,0.12)'); tg.addColorStop(1, 'rgba(200,220,255,0)');
+  g.fillStyle = tg; g.fillRect(0, 0, 512, 90);
+  var tex = new T.CanvasTexture(c); tex.encoding = T.sRGBEncoding;
+  return tex;
 }
 function makeTextSprite(cw, ch){
   var c = document.createElement('canvas'); c.width = cw; c.height = ch;
-  var tex = new T.CanvasTexture(c);
+  var tex = new T.CanvasTexture(c); tex.encoding = T.sRGBEncoding;
   var mat = new T.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   var sp = new T.Sprite(mat);
   sp.renderOrder = 30;
@@ -2758,36 +2778,177 @@ function glowSprite(color, opacity){
   s.renderOrder = 12;
   return s;
 }
+/* ── 手続き生成モデル基盤 ──
+   ベベル付きボックス: BoxGeometry の頂点を「内側ボックスへの最近点＋
+   半径方向への押し出し」で丸め、法線も解析的に与える（自前実装）。
+   実寸で生成してキャッシュし、連続変化する寸法は2px量子化＋残差スケール。 */
+var bevelCache = {}, bevelCacheN = 0;
+function bevelGeo(w, h, d, r, seg){
+  var key = w + 'x' + h + 'x' + d + 'r' + r + 's' + seg;
+  var geo = bevelCache[key];
+  if(geo) return geo;
+  if(bevelCacheN > 28){ for(var k in bevelCache) bevelCache[k].dispose(); bevelCache = {}; bevelCacheN = 0; }
+  geo = new T.BoxGeometry(w, h, d, seg, seg, seg);
+  var pos = geo.attributes.position, nor = geo.attributes.normal;
+  var ix = Math.max(0, w / 2 - r), iy = Math.max(0, h / 2 - r), iz = Math.max(0, d / 2 - r);
+  for(var i = 0; i < pos.count; i++){
+    var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    var cx = clamp(x, -ix, ix), cy = clamp(y, -iy, iy), cz = clamp(z, -iz, iz);
+    var dx = x - cx, dy = y - cy, dz = z - cz;
+    var len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    pos.setXYZ(i, cx + dx / len * r, cy + dy / len * r, cz + dz / len * r);
+    nor.setXYZ(i, dx / len, dy / len, dz / len);
+  }
+  pos.needsUpdate = true; nor.needsUpdate = true;
+  bevelCache[key] = geo; bevelCacheN++;
+  return geo;
+}
+function setBevel(mesh, w, h, d, r, seg){
+  var qw = Math.max(2, Math.round(w / 2) * 2), qh = Math.max(2, Math.round(h / 2) * 2),
+      qd = Math.max(2, Math.round(d / 2) * 2);
+  var key = qw + 'x' + qh + 'x' + qd + 'r' + r + 's' + seg;
+  if(mesh.userData.bk !== key){ mesh.userData.bk = key; mesh.geometry = bevelGeo(qw, qh, qd, r, seg); }
+  mesh.scale.set(w / qw, h / qh, d / qd);
+}
+/* 環境マップ: ソフトボックス（白・シアン・アンバー）を描いた equirect を PMREM 化。
+   金属・ガラス・クリアコートの映り込みはこれで作る（HDRファイル不要）。 */
+function makeEnvScene(){
+  var c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  var g = c.getContext('2d');
+  var gr = g.createLinearGradient(0, 0, 0, 256);
+  gr.addColorStop(0, '#2a3358'); gr.addColorStop(0.45, '#12142a'); gr.addColorStop(1, '#05050e');
+  g.fillStyle = gr; g.fillRect(0, 0, 512, 256);
+  function softbox(x, y, w, h, col, a){
+    var rg = g.createRadialGradient(x, y, 2, x, y, w / 2);
+    rg.addColorStop(0, col); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    g.save(); g.globalAlpha = a; g.translate(x, y); g.scale(1, h / w); g.translate(-x, -y);
+    g.fillStyle = rg; g.fillRect(x - w / 2, y - w / 2, w, w); g.restore();
+  }
+  softbox(256, 52, 300, 90, '#ffffff', 0.95);      /* 天井の主光源 */
+  softbox(70, 110, 150, 190, '#38e1ff', 0.55);     /* 左シアン */
+  softbox(448, 96, 150, 170, '#ffb224', 0.5);      /* 右アンバー */
+  softbox(256, 238, 380, 60, '#5b4bd6', 0.4);      /* 床の照り返し */
+  var tex = new T.CanvasTexture(c);
+  tex.mapping = T.EquirectangularReflectionMapping;
+  tex.encoding = T.sRGBEncoding;
+  var pmrem = new T.PMREMGenerator(renderer);
+  var rt = pmrem.fromEquirectangular(tex);
+  scene.environment = rt.texture;
+  tex.dispose(); pmrem.dispose();
+}
+/* ひび割れ（HPが減ったブロックの質感差） */
+function makeCrackTex(){
+  var c = document.createElement('canvas'); c.width = 256; c.height = 96;
+  var g = c.getContext('2d');
+  g.clearRect(0, 0, 256, 96);
+  var rng = 1234567;
+  function rnd(){ rng = (rng * 1103515245 + 12345) & 0x7fffffff; return rng / 0x7fffffff; }
+  for(var b = 0; b < 7; b++){
+    var x = 128 + (rnd() - 0.5) * 60, y = 48 + (rnd() - 0.5) * 26;
+    var ang = (b / 7) * Math.PI * 2 + rnd() * 0.5;
+    g.strokeStyle = 'rgba(10,6,16,0.85)'; g.lineWidth = 2.6; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(x, y);
+    var steps = 4 + Math.floor(rnd() * 3);
+    for(var s = 0; s < steps; s++){
+      ang += (rnd() - 0.5) * 0.9;
+      x += Math.cos(ang) * (16 + rnd() * 22); y += Math.sin(ang) * (8 + rnd() * 12);
+      g.lineTo(x, y);
+    }
+    g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(129, 49); g.lineTo(x, y + 1.5); g.stroke();
+  }
+  var tex = new T.CanvasTexture(c);
+  tex.encoding = T.sRGBEncoding;
+  return tex;
+}
+/* 前面ガラスの斜め反射帯（中央は透明で視認性を落とさない） */
+function makeSheenTex(){
+  var c = document.createElement('canvas'); c.width = 256; c.height = 384;
+  var g = c.getContext('2d');
+  var gr = g.createLinearGradient(0, 0, 256, 384);
+  gr.addColorStop(0, 'rgba(180,225,255,0.55)');
+  gr.addColorStop(0.16, 'rgba(180,225,255,0.06)');
+  gr.addColorStop(0.34, 'rgba(180,225,255,0)');
+  gr.addColorStop(0.72, 'rgba(180,225,255,0)');
+  gr.addColorStop(0.88, 'rgba(160,210,255,0.14)');
+  gr.addColorStop(1, 'rgba(160,210,255,0.30)');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 384);
+  var tex = new T.CanvasTexture(c);
+  tex.encoding = T.sRGBEncoding;
+  return tex;
+}
+/* GUARDバリア用ハニカム */
+function makeHexTex(){
+  var c = document.createElement('canvas'); c.width = 128; c.height = 64;
+  var g = c.getContext('2d');
+  g.clearRect(0, 0, 128, 64);
+  g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 2;
+  var R = 14, dx = R * 1.5, dy = R * 1.732;
+  for(var row = -1; row < 4; row++) for(var col = -1; col < 7; col++){
+    var cx = col * dx, cy = row * dy + (col % 2 ? dy / 2 : 0);
+    g.beginPath();
+    for(var k = 0; k < 6; k++){
+      var a = Math.PI / 3 * k;
+      var px = cx + Math.cos(a) * R, py = cy + Math.sin(a) * R;
+      if(k === 0) g.moveTo(px, py); else g.lineTo(px, py);
+    }
+    g.closePath(); g.stroke();
+  }
+  var tex = new T.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = T.RepeatWrapping;
+  tex.repeat.set(10, 1);
+  tex.encoding = T.sRGBEncoding;
+  return tex;
+}
+function shadowMat(opacity){
+  return new T.MeshBasicMaterial({ map: glowTex, color: 0x000000, transparent: true,
+    opacity: opacity, depthWrite: false });
+}
 
 function init3d(THREE){
   T = THREE;
   renderer = new T.WebGLRenderer({ canvas: cv, antialias: true, alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.setClearColor(0x07070f, 1);
-  /* シャドウマップは使わない（ブロブ影で代用） */
+  renderer.outputEncoding = T.sRGBEncoding;
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;   /* 白飛びで彩度が落ちないよう抑える */
+  /* シャドウマップは使わない（柔らかいブロブ影で代用） */
   scene = new T.Scene();
   scene.fog = new T.Fog(0x07070f, 1400, 2600);
   camera = new T.PerspectiveCamera(40, 0.7, 10, 4000);
   dummy = new T.Object3D();
   tmpColor = new T.Color();
+  makeEnvScene();   /* 金属・ガラス・クリアコートの映り込み */
 
-  scene.add(new T.HemisphereLight(0xdfe8ff, 0x241436, 0.55));
+  scene.add(new T.HemisphereLight(0xdfe8ff, 0x241436, 0.22));
   var key = new T.DirectionalLight(0xffffff, 0.8);
   key.position.set(200, 360, 460);
   scene.add(key);
-  var amber = new T.PointLight(0xffb224, 0.55, 1400);
+  var rim = new T.DirectionalLight(0x7dd3fc, 0.55);
+  rim.position.set(-320, 260, -180);
+  scene.add(rim);
+  var amber = new T.PointLight(0xffb224, 0.28, 1400);
   amber.position.set(-320, 340, 300);
   scene.add(amber);
-  var cyan = new T.PointLight(0x38e1ff, 0.5, 1100);
+  var cyan = new T.PointLight(0x38e1ff, 0.26, 1100);
   cyan.position.set(260, -380, 320);
   scene.add(cyan);
+  var fill = new T.PointLight(0xeaf2ff, 0.16, 1700);
+  fill.position.set(0, -120, 560);
+  scene.add(fill);
 
   unitBox = new T.BoxGeometry(1, 1, 1);
-  unitSphere = new T.SphereGeometry(1, 24, 18);
+  unitSphere = new T.SphereGeometry(1, 28, 20);
   unitPlane = new T.PlaneGeometry(1, 1);
-  unitCyl = new T.CylinderGeometry(1, 1, 1, 20);
+  unitCyl = new T.CylinderGeometry(1, 1, 1, 24);
   glowTex = makeGlowTex();
   starTex = makeStarTex();
+  crackTex = makeCrackTex();
+  pipOnMat = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25, metalness: 0.1,
+    emissive: 0xffffff, emissiveIntensity: 0.35 });
+  pipOffMat = new T.MeshStandardMaterial({ color: 0x3a3f52, roughness: 0.6, metalness: 0.3 });
 
   /* 奥壁 */
   backWall = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ map: makeBackTex() }));
@@ -2807,54 +2968,116 @@ function init3d(THREE){
       transparent: true, opacity: 0.55, depthWrite: false }));
     scene.add(starPoints);
   })();
-  /* 半透明ガラス容器（左右・天井）＋底の危険ベース＋前面リム */
-  var glassMat = new T.MeshStandardMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.13,
-    roughness: 0.12, metalness: 0.05, emissive: 0x0e3a4d, emissiveIntensity: 0.7, depthWrite: false });
+  /* ガラス容器（左右・天井の厚み＋前面の反射帯）＋金属フレーム＋底ベース */
+  var glassMat = new T.MeshPhysicalMaterial({ color: 0x9fd8f5, transparent: true, opacity: 0.12,
+    roughness: 0.06, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.08,
+    emissive: 0x0e3a4d, emissiveIntensity: 0.5, envMapIntensity: 1.5, depthWrite: false });
   glassL = new T.Mesh(unitBox, glassMat); glassR = new T.Mesh(unitBox, glassMat); glassT = new T.Mesh(unitBox, glassMat);
   glassL.renderOrder = glassR.renderOrder = glassT.renderOrder = 6;
   scene.add(glassL); scene.add(glassR); scene.add(glassT);
-  dangerBase = new T.Mesh(unitBox, new T.MeshStandardMaterial({ color: 0x7f1d2d, transparent: true,
-    opacity: 0.55, roughness: 0.4, emissive: 0xff4d5e, emissiveIntensity: 0.35, depthWrite: false }));
+  glassPane = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ map: makeSheenTex(), color: 0x9fd8ff,
+    transparent: true, opacity: 0.3, blending: T.AdditiveBlending, depthWrite: false }));
+  glassPane.position.z = 29.5;
+  glassPane.renderOrder = 7;
+  scene.add(glassPane);
+  dangerBase = new T.Mesh(unitBox, new T.MeshStandardMaterial({ color: 0x2a0a12, transparent: true,
+    opacity: 0.95, roughness: 0.34, metalness: 0.45, emissive: 0xff4d5e, emissiveIntensity: 0.07,
+    envMapIntensity: 0.8, depthWrite: false }));
   dangerBase.renderOrder = 6;
   scene.add(dangerBase);
-  var rimMat = new T.MeshBasicMaterial({ color: 0xffb224, transparent: true, opacity: 0.34, depthWrite: false });
+  dangerEdge = new T.Mesh(unitBox, new T.MeshBasicMaterial({ color: 0xff4d5e, transparent: true,
+    opacity: 0.85, depthWrite: false }));
+  dangerEdge.renderOrder = 7;
+  scene.add(dangerEdge);
+  var rimMat = new T.MeshStandardMaterial({ color: 0x9a6a24, roughness: 0.32, metalness: 0.85,
+    emissive: 0xffb224, emissiveIntensity: 0.07, envMapIntensity: 0.9 });
+  rimMat.color.convertSRGBToLinear(); rimMat.emissive.convertSRGBToLinear();
+  dangerBase.material.color.convertSRGBToLinear(); dangerBase.material.emissive.convertSRGBToLinear();
+  glassMat.color.convertSRGBToLinear(); glassMat.emissive.convertSRGBToLinear();
   rimL = new T.Mesh(unitBox, rimMat); rimR = new T.Mesh(unitBox, rimMat);
   rimT = new T.Mesh(unitBox, rimMat); rimB = new T.Mesh(unitBox, rimMat);
   rimL.renderOrder = rimR.renderOrder = rimT.renderOrder = rimB.renderOrder = 7;
   scene.add(rimL); scene.add(rimR); scene.add(rimT); scene.add(rimB);
-  /* GUARD バリア */
-  shieldMesh = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ color: 0x8b5cf6, transparent: true,
-    opacity: 0.55, depthWrite: false, side: T.DoubleSide }));
+  /* 前面フレームの柱・梁・コーナー金具（円柱＋球で金属の丸みを出す） */
+  postL = new T.Mesh(unitCyl, rimMat); postR = new T.Mesh(unitCyl, rimMat);
+  postT = new T.Mesh(unitCyl, rimMat); postT.rotation.z = Math.PI / 2;
+  postL.renderOrder = postR.renderOrder = postT.renderOrder = 7;
+  scene.add(postL); scene.add(postR); scene.add(postT);
+  for(var ci = 0; ci < 4; ci++){
+    var cb = new T.Mesh(unitSphere, rimMat);
+    cb.scale.set(4.2, 4.2, 4.2);
+    cb.renderOrder = 7;
+    cornerBalls.push(cb); scene.add(cb);
+  }
+  /* GUARD バリア（ハニカム） */
+  shieldMesh = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ map: makeHexTex(), color: 0xa78bfa,
+    transparent: true, opacity: 0.55, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide }));
   shieldMesh.position.z = 16;
   shieldMesh.renderOrder = 8;
   shieldMesh.visible = false;
   scene.add(shieldMesh);
 
-  /* パドル */
+  /* パドル: 金属ボディ＋カーボンデッキ＋発光コアライン＋端部リング＋宝石＋ノズル。
+     外形は判定どおり pw×ph に収め、装飾は前面・内側だけに置く。 */
   paddleG = new T.Group();
-  paddleMain = new T.Mesh(unitBox, new T.MeshStandardMaterial({ color: 0x55608a, roughness: 0.32,
-    metalness: 0.55, emissive: 0x0b1020, emissiveIntensity: 0.6, transparent: true }));
-  paddleStrip = new T.Mesh(unitBox, new T.MeshStandardMaterial({ color: 0x38e1ff, roughness: 0.2,
-    metalness: 0.1, emissive: 0x38e1ff, emissiveIntensity: 1.15, transparent: true }));
-  var capMat = new T.MeshStandardMaterial({ color: 0x4a5068, roughness: 0.3, metalness: 0.6, transparent: true });
+  paddleFadeMats = [];
+  function fadeMat(m){ m.transparent = true; paddleFadeMats.push(m); return m; }
+  paddleMain = new T.Mesh(unitBox, fadeMat(new T.MeshPhysicalMaterial({ color: 0x54688f, roughness: 0.3,
+    metalness: 0.9, clearcoat: 0.55, clearcoatRoughness: 0.25, envMapIntensity: 1.05 })));
+  paddleDeck = new T.Mesh(unitBox, fadeMat(new T.MeshStandardMaterial({ color: 0x1c2233, roughness: 0.42,
+    metalness: 0.65, envMapIntensity: 0.85 })));
+  paddleStrip = new T.Mesh(unitBox, fadeMat(new T.MeshStandardMaterial({ color: 0x0891b2, roughness: 0.18,
+    metalness: 0.1, emissive: 0x06b6d4, emissiveIntensity: 1.05, envMapIntensity: 0.6 })));
+  var capMat = fadeMat(new T.MeshPhysicalMaterial({ color: 0x6d7ea6, roughness: 0.22, metalness: 0.9,
+    clearcoat: 0.7, clearcoatRoughness: 0.2, envMapIntensity: 1.25 }));
   paddleCapL = new T.Mesh(unitSphere, capMat); paddleCapR = new T.Mesh(unitSphere, capMat);
-  var cannonMat = new T.MeshStandardMaterial({ color: 0xef4444, roughness: 0.25,
-    emissive: 0xef4444, emissiveIntensity: 0.9, transparent: true });
-  cannonL = new T.Mesh(unitSphere, cannonMat); cannonR = new T.Mesh(unitSphere, cannonMat);
+  var ringMat = fadeMat(new T.MeshStandardMaterial({ color: 0x38e1ff, roughness: 0.2, metalness: 0.2,
+    emissive: 0x38e1ff, emissiveIntensity: 1.35 }));
+  var ringGeo = new T.TorusGeometry(1, 0.24, 10, 28);
+  paddleRingL = new T.Mesh(ringGeo, ringMat); paddleRingR = new T.Mesh(ringGeo, ringMat);
+  paddleJewel = new T.Mesh(new T.OctahedronGeometry(1), fadeMat(new T.MeshPhysicalMaterial({
+    color: 0x67e8f9, roughness: 0.08, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.06,
+    emissive: 0x06b6d4, emissiveIntensity: 0.75, envMapIntensity: 1.5, flatShading: true })));
+  var nozzleMat = fadeMat(new T.MeshStandardMaterial({ color: 0x39415c, roughness: 0.35,
+    metalness: 0.85, envMapIntensity: 1.0 }));
+  var nozzleGeo = new T.CylinderGeometry(0.55, 1, 1, 18);
+  nozzleL = new T.Mesh(nozzleGeo, nozzleMat); nozzleR = new T.Mesh(nozzleGeo, nozzleMat);
+  /* レーザー砲: 台座＋砲身＋砲口リング＋発光チップ（左右2門） */
+  function makeCannon(){
+    var g = new T.Group();
+    var steel = fadeMat(new T.MeshStandardMaterial({ color: 0x7c8db3, roughness: 0.28,
+      metalness: 0.9, envMapIntensity: 1.2 }));
+    var red = fadeMat(new T.MeshStandardMaterial({ color: 0xef4444, roughness: 0.24, metalness: 0.3,
+      emissive: 0xef4444, emissiveIntensity: 1.0, envMapIntensity: 0.8 }));
+    var base = new T.Mesh(unitCyl, steel); base.scale.set(4.4, 3, 4.4); base.position.y = 1.5;
+    var barrel = new T.Mesh(unitCyl, steel); barrel.scale.set(2.4, 9, 2.4); barrel.position.y = 6.5;
+    var collar = new T.Mesh(unitCyl, red); collar.scale.set(3.1, 2.2, 3.1); collar.position.y = 3.6;
+    var muzzle = new T.Mesh(new T.TorusGeometry(2.55, 0.9, 10, 24), red);
+    muzzle.rotation.x = Math.PI / 2; muzzle.position.y = 11;
+    var tip = new T.Mesh(unitSphere, red); tip.scale.set(1.55, 1.55, 1.55); tip.position.y = 11.4;
+    g.add(base); g.add(barrel); g.add(collar); g.add(muzzle); g.add(tip);
+    g.visible = false;
+    return g;
+  }
+  cannonL = makeCannon(); cannonR = makeCannon();
   paddleGlow = glowSprite(0x38e1ff, 0.35);
   paddleGlow.position.z = -6;
-  paddleG.add(paddleMain); paddleG.add(paddleStrip);
+  paddleG.add(paddleMain); paddleG.add(paddleDeck); paddleG.add(paddleStrip);
   paddleG.add(paddleCapL); paddleG.add(paddleCapR);
+  paddleG.add(paddleRingL); paddleG.add(paddleRingR); paddleG.add(paddleJewel);
+  paddleG.add(nozzleL); paddleG.add(nozzleR);
   paddleG.add(cannonL); paddleG.add(cannonR); paddleG.add(paddleGlow);
+  /* 静的マテリアルの指定色もリニア変換（銀色に白飛びさせない） */
+  paddleFadeMats.forEach(function(m){ if(m.color) m.color.convertSRGBToLinear(); if(m.emissive) m.emissive.convertSRGBToLinear(); });
   scene.add(paddleG);
-  paddleShadow = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ color: 0x000000, transparent: true,
-    opacity: 0.4, depthWrite: false }));
+  paddleShadow = new T.Mesh(unitPlane, shadowMat(0.42));
   paddleShadow.position.z = -24;
   scene.add(paddleShadow);
 
   /* 発射ガイド */
   for(var i = 0; i < 7; i++){
-    var d = new T.Mesh(unitSphere, new T.MeshBasicMaterial({ color: 0xffb224, transparent: true, opacity: 0.8 }));
+    var d = new T.Mesh(unitSphere, new T.MeshStandardMaterial({ color: 0xffb224, roughness: 0.2,
+      emissive: 0xffb224, emissiveIntensity: 0.9, transparent: true, opacity: 0.85 }));
     d.visible = false;
     aimDots.push(d); scene.add(d);
   }
@@ -2916,6 +3139,15 @@ function layout3d(force){
   rimR.scale.set(4, VH, 4); rimR.position.set(VW / 2, 0, 28);
   rimT.scale.set(VW, 4, 4); rimT.position.set(0, VH / 2, 28);
   rimB.scale.set(VW, 4, 4); rimB.position.set(0, -VH / 2, 28);
+  glassPane.scale.set(VW, VH, 1);
+  postL.scale.set(2.7, VH, 2.7); postL.position.set(-VW / 2, 0, 28);
+  postR.scale.set(2.7, VH, 2.7); postR.position.set(VW / 2, 0, 28);
+  postT.scale.set(2.7, VW, 2.7); postT.position.set(0, VH / 2, 28);
+  dangerEdge.scale.set(VW, 2.4, 2.4); dangerEdge.position.set(0, -VH / 2 + 1.2, 28);
+  cornerBalls[0].position.set(-VW / 2, VH / 2, 28);
+  cornerBalls[1].position.set(VW / 2, VH / 2, 28);
+  cornerBalls[2].position.set(-VW / 2, -VH / 2, 28);
+  cornerBalls[3].position.set(VW / 2, -VH / 2, 28);
   shieldMesh.scale.set(VW, 7, 1);
   shieldMesh.position.y = -VH / 2 + 5;
 }
@@ -2956,47 +3188,57 @@ function getBlock(i){
   var p = blockPool[i];
   if(p) return p;
   var g = new T.Group();
-  var main = new T.Mesh(unitBox, new T.MeshStandardMaterial({ roughness: 0.26, metalness: 0.08, transparent: true }));
-  var panel = new T.Mesh(unitBox, new T.MeshStandardMaterial({ roughness: 0.16, metalness: 0.05, transparent: true }));
-  panel.position.z = 11;
+  /* 宝石ブロック: 暗い金属フレーム＋クリアコート本体＋前面の宝石パネル＋ひび割れ */
+  var frame = new T.Mesh(unitBox, new T.MeshStandardMaterial({ roughness: 0.38, metalness: 0.4,
+    envMapIntensity: 0.75, transparent: true }));
+  var main = new T.Mesh(unitBox, new T.MeshPhysicalMaterial({ roughness: 0.26, metalness: 0.05,
+    clearcoat: 1, clearcoatRoughness: 0.16, envMapIntensity: 0.7, transparent: true }));
+  var panel = new T.Mesh(unitBox, new T.MeshPhysicalMaterial({ roughness: 0.12, metalness: 0.05,
+    clearcoat: 1, clearcoatRoughness: 0.07, envMapIntensity: 0.85, transparent: true }));
   var shine = new T.Mesh(unitBox, new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false }));
-  shine.position.z = 13;
-  g.add(main); g.add(panel); g.add(shine);
+  var crack = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ map: crackTex, transparent: true,
+    opacity: 0, depthWrite: false }));
+  crack.renderOrder = 9;
+  crack.visible = false;
+  g.add(frame); g.add(main); g.add(panel); g.add(shine); g.add(crack);
   var pips = [];
   for(var k = 0; k < 3; k++){
-    var pip = new T.Mesh(unitSphere, new T.MeshBasicMaterial({ color: 0xffffff }));
-    pip.scale.set(2.6, 2.6, 2.6);
-    pip.position.z = 14;
+    var pip = new T.Mesh(unitSphere, pipOnMat);
+    pip.scale.set(2.3, 2.3, 2.3);
     pips.push(pip); g.add(pip);
   }
   var star = new T.Sprite(new T.SpriteMaterial({ map: starTex, transparent: true, depthWrite: false }));
   star.scale.set(17, 17, 1);
-  star.position.z = 15;
   star.renderOrder = 10;
   g.add(star);
-  var shadow = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ color: 0x000000, transparent: true,
-    opacity: 0.38, depthWrite: false }));
+  var shadow = new T.Mesh(unitPlane, shadowMat(0.4));
   shadow.position.z = -24;
   scene.add(shadow);
   scene.add(g);
-  p = { g: g, main: main, panel: panel, shine: shine, pips: pips, star: star, shadow: shadow };
+  p = { g: g, frame: frame, main: main, panel: panel, shine: shine, crack: crack, pips: pips, star: star, shadow: shadow };
   blockPool[i] = p;
   return p;
 }
 function getBall(i){
   var p = ballPool[i];
   if(p) return p;
-  var mesh = new T.Mesh(unitSphere, new T.MeshStandardMaterial({ roughness: 0.14, metalness: 0.05, transparent: true }));
+  /* 光沢球＋回転する赤道リング＋スペキュラハイライト（残像の色と揃える） */
+  var mesh = new T.Mesh(unitSphere, new T.MeshPhysicalMaterial({ roughness: 0.07, metalness: 0.15,
+    clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.55, transparent: true }));
+  var ring = new T.Mesh(new T.TorusGeometry(1.04, 0.13, 10, 36),
+    new T.MeshStandardMaterial({ roughness: 0.22, metalness: 0.35, transparent: true,
+      emissiveIntensity: 0.85, envMapIntensity: 0.9 }));
+  var hi = glowSprite(0xffffff, 0.85);
+  hi.renderOrder = 13;
   var glow = glowSprite(0xdce8ff, 0.55);
   glow.position.z = -4;
   var g = new T.Group();
-  g.add(mesh); g.add(glow);
+  g.add(mesh); g.add(ring); g.add(hi); g.add(glow);
   scene.add(g);
-  var shadow = new T.Mesh(unitPlane, new T.MeshBasicMaterial({ color: 0x000000, transparent: true,
-    opacity: 0.42, depthWrite: false }));
+  var shadow = new T.Mesh(unitPlane, shadowMat(0.44));
   shadow.position.z = -24;
   scene.add(shadow);
-  p = { g: g, mesh: mesh, glow: glow, shadow: shadow };
+  p = { g: g, mesh: mesh, ring: ring, hi: hi, glow: glow, shadow: shadow, spin: Math.random() * 6.28 };
   ballPool[i] = p;
   return p;
 }
@@ -3004,21 +3246,33 @@ function getItem(i){
   var p = itemPool[i];
   if(p) return p;
   var g = new T.Group();
-  var mat = new T.MeshStandardMaterial({ roughness: 0.22, metalness: 0.08, transparent: true });
+  /* 2色カプセル: 左=アイテム色 / 右=白、境界に金属バンド。外形は判定どおり44×20 */
+  var mat = new T.MeshPhysicalMaterial({ roughness: 0.17, metalness: 0.05, clearcoat: 0.95,
+    clearcoatRoughness: 0.1, envMapIntensity: 0.8, transparent: true });
+  var matWhite = new T.MeshPhysicalMaterial({ color: 0xdfe6f2, roughness: 0.2, metalness: 0.02,
+    clearcoat: 0.95, clearcoatRoughness: 0.1, envMapIntensity: 0.8, transparent: true });
   var body = new T.Mesh(unitCyl, mat);
   body.rotation.z = Math.PI / 2;
   body.scale.set(10, 24, 10);
+  var bodyR = new T.Mesh(unitCyl, matWhite);
+  bodyR.rotation.z = Math.PI / 2;
+  bodyR.scale.set(10.18, 13, 10.18);
+  bodyR.position.x = 5.5;
   var capL = new T.Mesh(unitSphere, mat); capL.scale.set(10, 10, 10); capL.position.x = -12;
-  var capR = new T.Mesh(unitSphere, mat); capR.scale.set(10, 10, 10); capR.position.x = 12;
+  var capR = new T.Mesh(unitSphere, matWhite); capR.scale.set(10, 10, 10); capR.position.x = 12;
+  var band = new T.Mesh(new T.TorusGeometry(10.1, 1.3, 10, 32),
+    new T.MeshStandardMaterial({ color: 0xb9c6de, roughness: 0.24, metalness: 0.92, envMapIntensity: 1.25 }));
+  band.rotation.y = Math.PI / 2;
+  band.position.x = -1;
   var glow = glowSprite(0xffffff, 0.4);
   glow.scale.set(78, 52, 1);
   glow.position.z = -8;
   var label = makeTextSprite(256, 128);
   label.sprite.scale.set(48, 24, 1);
   label.sprite.position.z = 14;
-  g.add(body); g.add(capL); g.add(capR); g.add(glow); g.add(label.sprite);
+  g.add(body); g.add(bodyR); g.add(capL); g.add(capR); g.add(band); g.add(glow); g.add(label.sprite);
   scene.add(g);
-  p = { g: g, mat: mat, glow: glow, label: label };
+  p = { g: g, mat: mat, matWhite: matWhite, glow: glow, label: label };
   itemPool[i] = p;
   return p;
 }
@@ -3026,11 +3280,15 @@ function getLaser(i){
   var p = laserPool[i];
   if(p) return p;
   var g = new T.Group();
-  var beam = new T.Mesh(unitCyl, new T.MeshBasicMaterial({ color: 0xff8585 }));
-  beam.scale.set(2.2, 18, 2.2);
+  var beam = new T.Mesh(unitCyl, new T.MeshBasicMaterial({ color: 0xff5a5a, transparent: true, opacity: 0.82 }));
+  beam.scale.set(2.4, 18, 2.4);
+  var core = new T.Mesh(unitCyl, new T.MeshBasicMaterial({ color: 0xfff1f1 }));
+  core.scale.set(0.95, 19, 0.95);
+  var tip = new T.Mesh(unitSphere, new T.MeshBasicMaterial({ color: 0xffd9d9 }));
+  tip.scale.set(2.6, 3.4, 2.6); tip.position.y = 9;
   var glow = glowSprite(0xef4444, 0.55);
   glow.scale.set(20, 40, 1);
-  g.add(beam); g.add(glow);
+  g.add(beam); g.add(core); g.add(tip); g.add(glow);
   scene.add(g);
   p = { g: g };
   laserPool[i] = p;
@@ -3115,42 +3373,64 @@ function frame3d(ts){
     p.g.position.set(cx, cy, bounce * 12);
     var w = bl.w * pop * (1 + 0.13 * bounce), h = bl.h * pop * (1 + 0.13 * bounce);
     var depth = 26 * (1 + 0.45 * bounce);
-    p.main.scale.set(w, h, depth);
-    p.panel.scale.set(w * 0.82, h * 0.44, 3);
-    p.panel.position.z = depth / 2 + 1;
-    p.shine.scale.set(w * 0.78, Math.max(1.4, h * 0.11), 1);
-    p.shine.position.set(0, h * 0.34, depth / 2 + 3);
+    /* 外形は判定寸法どおり。フレームは背面にだけはみ出させ輪郭を立てる */
+    setBevel(p.frame, w + 2.5, h + 2.5, depth - 7, 4, 4);
+    p.frame.position.z = -3;
+    setBevel(p.main, w, h, depth, 4.2, 5);
+    setBevel(p.panel, w * 0.84, h * 0.56, 5, 2.4, 4);
+    p.panel.position.z = depth / 2 + 1.1;
+    p.shine.scale.set(w * 0.72, Math.max(1.3, h * 0.1), 1);
+    p.shine.position.set(0, h * 0.37, depth / 2 + 2.5);
     var ratio = bl.hp / bl.maxHp;
+    var damaged = bl.hp < bl.maxHp;
     var mainCol = ratio <= 0.34 ? bl.cs[2] : bl.cs[1];
-    var panelCol = bl.hp < bl.maxHp ? bl.cs[1] : bl.cs[0];
-    p.main.material.color.set(mainCol);
+    var panelCol = damaged ? bl.cs[1] : bl.cs[0];
+    /* sRGB出力で白飛びしないよう、指定色はリニアへ変換してから使う */
+    p.frame.material.color.set(bl.cs[2]).convertSRGBToLinear();
+    p.frame.material.opacity = born;
+    p.main.material.color.set(mainCol).convertSRGBToLinear();
     p.main.material.opacity = born;
+    /* HP表現の質感差: 硬いブロックは金属寄り、傷むと粗く曇ってひびが入る */
+    p.main.material.metalness = bl.maxHp >= 3 ? 0.5 : 0.05;
+    p.main.material.roughness = damaged ? 0.52 : (bl.maxHp >= 3 ? 0.2 : 0.26);
+    p.main.material.clearcoat = damaged ? 0.3 : 1;
+    p.panel.material.roughness = damaged ? 0.42 : 0.12;
+    p.panel.material.clearcoat = damaged ? 0.35 : 1;
     if(bl.flash > 0){ p.main.material.emissive.set('#ffffff'); p.main.material.emissiveIntensity = (bl.flash / 9) * 0.95; }
-    else { p.main.material.emissive.set(bl.cs[1]); p.main.material.emissiveIntensity = 0.22; }
-    p.panel.material.color.set(panelCol);
+    else { p.main.material.emissive.set(bl.cs[1]).convertSRGBToLinear(); p.main.material.emissiveIntensity = 0.2; }
+    /* パネルは淡色そのままだとパステル化するので中間色へ寄せて宝石の彩度を保つ */
+    p.panel.material.color.set(panelCol).convertSRGBToLinear()
+      .lerp(tmpColor.set(bl.cs[1]).convertSRGBToLinear(), damaged ? 0.25 : 0.55);
     p.panel.material.opacity = born;
-    p.panel.material.emissive.set(panelCol);
-    p.panel.material.emissiveIntensity = bl.flash > 0 ? 0.8 : 0.12;
-    p.shine.material.opacity = 0.35 * born;
+    p.panel.material.emissive.set(bl.cs[1]).convertSRGBToLinear();
+    p.panel.material.emissiveIntensity = bl.flash > 0 ? 0.8 : 0.16;
+    p.shine.material.opacity = (damaged ? 0.1 : 0.24) * born;
+    p.crack.visible = damaged;
+    if(damaged){
+      p.crack.scale.set(w * 0.94, h * 0.94, 1);
+      p.crack.position.z = depth / 2 + 3.9;
+      p.crack.material.opacity = born * (0.45 + (1 - ratio) * 0.55);
+    }
     p.shadow.position.set(cx + 8, cy - 10, -24);
-    p.shadow.scale.set(w, h, 1);
-    p.shadow.material.opacity = 0.38 * born;
-    /* 耐久ピップ / パワーアップ★ */
+    p.shadow.scale.set(w * 1.18, h * 2.3, 1);
+    p.shadow.material.opacity = 0.4 * born;
+    /* 耐久ピップ / パワーアップ★（パネル前面に出して隠さない） */
     var showPips = bl.maxHp > 1 && !bl.pu;
     for(var k = 0; k < 3; k++){
       var pip = p.pips[k];
       pip.visible = showPips && k < bl.maxHp;
       if(pip.visible){
-        pip.position.x = (k - (bl.maxHp - 1) / 2) * 9;
-        pip.material.color.set(k < bl.hp ? 0xffffff : 0x555566);
+        pip.position.set((k - (bl.maxHp - 1) / 2) * 9, 0, depth / 2 + 4.6);
+        pip.material = k < bl.hp ? pipOnMat : pipOffMat;
       }
     }
     if(bl.pu){
       var def = null;
       for(var q = 0; q < PU.length; q++) if(PU[q].type === bl.pu) def = PU[q];
       p.star.visible = true;
-      p.star.material.color.set(def ? def.color : '#ffffff');
-      p.star.material.opacity = born * (0.78 + Math.sin(now * 0.005) * 0.22);
+      p.star.position.z = depth / 2 + 6;
+      p.star.material.color.set(def ? def.color : '#ffffff').convertSRGBToLinear();
+      p.star.material.opacity = born * (0.82 + Math.sin(now * 0.005) * 0.18);
       var ss = 16 + Math.sin(now * 0.006) * 2;
       p.star.scale.set(ss, ss, 1);
     } else p.star.visible = false;
@@ -3164,27 +3444,44 @@ function frame3d(ts){
     var pw = paddle.w * (1 + 0.13 * sq), ph = paddle.h * (1 - 0.3 * sq);
     paddleG.visible = true;
     paddleG.position.set(wx(paddle.x), wy(paddle.y), 8);
-    paddleMain.scale.set(pw, ph, 20);
-    paddleStrip.scale.set(Math.max(4, pw - 10), 3.4, 9);
-    paddleStrip.position.set(0, ph / 2 - 1.6, 6);
-    paddleStrip.material.color.set(activePU['magnet'] ? 0x06b6d4 : 0x38e1ff);
-    paddleStrip.material.emissive.set(activePU['magnet'] ? 0x06b6d4 : 0x38e1ff);
-    paddleCapL.scale.set(ph * 0.46, ph * 0.46, ph * 0.46);
-    paddleCapR.scale.set(ph * 0.46, ph * 0.46, ph * 0.46);
-    paddleCapL.position.set(-pw / 2 + ph / 2, 0, 0);
-    paddleCapR.position.set(pw / 2 - ph / 2, 0, 0);
+    var accent = activePU['magnet'] ? 0x0891b2 : 0x06b6d4;   /* 白飛びしない深いシアン */
+    setBevel(paddleMain, pw, ph, 20, 5, 5);
+    setBevel(paddleDeck, pw * 0.9, ph * 0.54, 3.4, 1.7, 3);
+    paddleDeck.position.set(0, -ph * 0.08, 10.4);
+    setBevel(paddleStrip, Math.max(4, pw - 14), 4.6, 4, 2.2, 3);
+    paddleStrip.position.set(0, ph / 2 - 2.4, 10.2);
+    paddleStrip.material.color.set(accent).convertSRGBToLinear();
+    paddleStrip.material.emissive.set(accent).convertSRGBToLinear();
+    var capR2 = ph * 0.5;
+    paddleCapL.scale.set(capR2, capR2, capR2);
+    paddleCapR.scale.set(capR2, capR2, capR2);
+    paddleCapL.position.set(-pw / 2 + ph / 2, 0, 2);
+    paddleCapR.position.set(pw / 2 - ph / 2, 0, 2);
+    var ringS = ph * 0.33;
+    paddleRingL.scale.set(ringS, ringS, ringS);
+    paddleRingR.scale.set(ringS, ringS, ringS);
+    paddleRingL.position.set(-pw / 2 + ph / 2, 0, 2 + capR2 * 0.82);
+    paddleRingR.position.set(pw / 2 - ph / 2, 0, 2 + capR2 * 0.82);
+    paddleRingL.material.color.set(accent).convertSRGBToLinear();
+    paddleRingL.material.emissive.set(accent).convertSRGBToLinear();
+    paddleJewel.scale.set(4.6, 4.6, 2.6);
+    paddleJewel.position.set(0, -ph * 0.08, 12.6);
+    paddleJewel.rotation.y = now * 0.0016;
+    paddleJewel.material.emissive.set(accent).convertSRGBToLinear();
+    nozzleL.scale.set(3.4, 6, 3.4); nozzleR.scale.set(3.4, 6, 3.4);
+    nozzleL.position.set(-pw / 2 + 13, -ph / 2 - 1.6, 0);
+    nozzleR.position.set(pw / 2 - 13, -ph / 2 - 1.6, 0);
     cannonL.visible = cannonR.visible = !!activePU['laser'];
-    cannonL.scale.set(4, 4, 4); cannonR.scale.set(4, 4, 4);
-    cannonL.position.set(-pw / 2 + 8, ph / 2 + 2, 6);
-    cannonR.position.set(pw / 2 - 8, ph / 2 + 2, 6);
+    cannonL.position.set(-pw / 2 + 8, ph / 2 - 1, 6);
+    cannonR.position.set(pw / 2 - 8, ph / 2 - 1, 6);
     paddleGlow.scale.set(pw * 1.5, 52, 1);
+    paddleGlow.material.color.set(accent).convertSRGBToLinear();
     paddleGlow.material.opacity = blink ? 0.12 : (activePU['magnet'] ? 0.55 : 0.32);
     var op = blink ? 0.3 : 1;
-    paddleMain.material.opacity = op;
-    paddleStrip.material.opacity = op;
+    for(var fm = 0; fm < paddleFadeMats.length; fm++) paddleFadeMats[fm].opacity = op;
     paddleShadow.visible = true;
     paddleShadow.position.set(wx(paddle.x) + 7, wy(paddle.y) - 11, -24);
-    paddleShadow.scale.set(pw, ph * 1.7, 1);
+    paddleShadow.scale.set(pw * 1.08, ph * 3.1, 1);
   } else { paddleG.visible = false; paddleShadow.visible = false; }
 
   /* ボール＋残像 */
@@ -3198,14 +3495,31 @@ function frame3d(ts){
     bp.g.position.set(wx(b.x), wy(b.y), 12);
     bp.mesh.scale.set(b.r * (1 + 0.3 * bsq), b.r * (1 - 0.26 * bsq), b.r);
     bp.mesh.rotation.z = bsq > 0 ? Math.atan2(-b.vy, b.vx) : 0;
-    if(b.fire){ bp.mesh.material.color.set(0xfbbf24); bp.mesh.material.emissive.set(0xf97316); bp.mesh.material.emissiveIntensity = 0.85; bp.glow.material.color.set(0xf97316); }
-    else if(b.ghost){ bp.mesh.material.color.set(0xc4b5fd); bp.mesh.material.emissive.set(0xa78bfa); bp.mesh.material.emissiveIntensity = 0.7; bp.glow.material.color.set(0xa78bfa); }
-    else { bp.mesh.material.color.set(0xf4f8ff); bp.mesh.material.emissive.set(0x9db8e8); bp.mesh.material.emissiveIntensity = 0.45; bp.glow.material.color.set(0xdce8ff); }
+    var ballCol, ringCol;
+    if(b.fire){ ballCol = 0xfbbf24; ringCol = 0xf97316;
+      bp.mesh.material.emissive.set(0xf97316); bp.mesh.material.emissiveIntensity = 0.8; }
+    else if(b.ghost){ ballCol = 0xc4b5fd; ringCol = 0xa78bfa;
+      bp.mesh.material.emissive.set(0xa78bfa); bp.mesh.material.emissiveIntensity = 0.62; }
+    else { ballCol = 0xa9c8f5; ringCol = 0x06b6d4;
+      bp.mesh.material.emissive.set(0x3b6ea5); bp.mesh.material.emissiveIntensity = 0.18; }
+    bp.mesh.material.emissive.convertSRGBToLinear();
+    bp.mesh.material.color.set(ballCol).convertSRGBToLinear();
+    bp.glow.material.color.set(b.fire ? 0xf97316 : b.ghost ? 0xa78bfa : 0x9fc4f5).convertSRGBToLinear();
     bp.mesh.material.opacity = bBlink ? 0.3 : (b.ghost ? 0.78 : 1);
-    bp.glow.scale.set(b.r * 9, b.r * 9, 1);
-    bp.glow.material.opacity = bBlink ? 0.15 : 0.78;
+    /* 赤道リングは速度に応じて回し、残像と同じ色系で調和させる */
+    if(playing && !b.stuck) bp.spin += Math.hypot(b.vx, b.vy) * dt / Math.max(1, b.r) * 0.55;
+    bp.ring.scale.set(b.r * (1 + 0.3 * bsq), b.r * (1 - 0.26 * bsq), b.r);
+    bp.ring.rotation.set(1.05, bp.spin, bsq > 0 ? Math.atan2(-b.vy, b.vx) : 0);
+    bp.ring.material.color.set(ringCol).convertSRGBToLinear();
+    bp.ring.material.emissive.set(ringCol).convertSRGBToLinear();
+    bp.ring.material.opacity = bBlink ? 0.25 : (b.ghost ? 0.7 : 0.95);
+    bp.hi.position.set(-b.r * 0.36, b.r * 0.42, b.r * 0.9);
+    bp.hi.scale.set(b.r * 1.15, b.r * 1.15, 1);
+    bp.hi.material.opacity = bBlink ? 0.2 : 0.55;
+    bp.glow.scale.set(b.r * 5.6, b.r * 5.6, 1);
+    bp.glow.material.opacity = bBlink ? 0.15 : 0.42;
     bp.shadow.position.set(wx(b.x) + 7, wy(b.y) - 10, -24);
-    bp.shadow.scale.set(b.r * 2.3, b.r * 1.7, 1);
+    bp.shadow.scale.set(b.r * 3.1, b.r * 2.3, 1);
     for(var t2 = 0; t2 < b.trail.length && ti < 280; t2++){
       var pt = b.trail[t2], f = (t2 + 1) / b.trail.length;
       dummy.position.set(wx(pt.x), wy(pt.y), 8);
@@ -3230,10 +3544,12 @@ function frame3d(ts){
     ip.g.rotation.y = Math.sin(now * 0.004 + it.glow) * 0.4;
     var isc = 1 + Math.sin(it.glow) * 0.06;
     ip.g.scale.set(isc, isc, isc);
-    ip.mat.color.set(it.col);
-    ip.mat.emissive.set(it.col);
-    ip.mat.emissiveIntensity = 0.45;
-    ip.glow.material.color.set(it.col);
+    ip.mat.color.set(it.col).convertSRGBToLinear();
+    ip.mat.emissive.set(it.col).convertSRGBToLinear();
+    ip.mat.emissiveIntensity = 0.16;
+    ip.matWhite.emissive.set(it.col).convertSRGBToLinear();
+    ip.matWhite.emissiveIntensity = 0.07;
+    ip.glow.material.color.set(it.col).convertSRGBToLinear();
     setText(ip.label, it.label, '#ffffff', 52, false);
   }
   for(var ij = items.length; ij < itemPool.length; ij++) itemPool[ij].g.visible = false;
