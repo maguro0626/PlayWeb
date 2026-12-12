@@ -3450,8 +3450,12 @@ function consumeJoinParamFallback(){
    ルール・セーブ・マルチ・入力判定は既存コードが正。ここは
    G の状態を読んで立体の卓に描き、タップを既存の
    playerPlayCard / playerDraw へ渡すだけの表示層。
-   技法: Canvasテクスチャのカード面、薄いBoxの表/裏/側面マテリアル、
-   扇形手札、Raycaster選択、ブロブ影、パーティクル（シャドウマップ不使用）
+   技法: Canvasテクスチャのカード面、面取りExtrude札、扇形手札、
+   Raycaster選択、パーティクル。
+   2026-12-12 モデル品質向上: 外部アセット不使用・全て手続き生成
+   （値ノイズfBm木目/繊維フェルト/紙バンプ/環境キューブマップ/
+   クリアコート物理マテリアル/実シャドウ/旋盤ラテ脚/真鍮スタッズ/
+   額面チップ）。札面・裏面は色と数字の自前デザイン（公式ロゴ不使用）。
 ============================================================ */
 (function(){
 'use strict';
@@ -3486,86 +3490,391 @@ window.pwToggleView=function(){
 function rr(x,a,b,w,h,r){x.beginPath();x.moveTo(a+r,b);x.arcTo(a+w,b,a+w,b+h,r);x.arcTo(a+w,b+h,a,b+h,r);x.arcTo(a,b+h,a,b,r);x.arcTo(a,b,a+w,b,r);x.closePath();}
 var GRAD={red:['#ff7a5c','#ec1c24','#a80d15'],yellow:['#ffe259','#ffcb05','#dd9200'],green:['#4be07f','#00a651','#006b36'],blue:['#5db9ff','#1b7fd4','#0a4a94']};
 var INK={red:'#d31119',yellow:'#d98e00',green:'#00913f',blue:'#0f66b8'};
+/* ---------- HQマテリアル基盤（2026-12-12 モデル品質向上） ----------
+   外部アセットは使わず全て手続き生成（ライセンス問題なし・追加容量ゼロ）。
+   値ノイズfBmの木目、繊維フェルト、紙バンプ、環境キューブマップ、実影。 */
+function mkc(w,h){var c=document.createElement('canvas');c.width=w;c.height=h||w;return c;}
+var _ng=null;
+function vnoise(x,y){
+  if(!_ng){_ng=new Float32Array(65536);var s=987654321;
+    for(var i=0;i<65536;i++){s=(s*1103515245+12345)&0x7fffffff;_ng[i]=s/0x7fffffff;}}
+  var xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi;
+  var u=xf*xf*(3-2*xf),v=yf*yf*(3-2*yf);
+  function g(xx,yy){return _ng[((yy&255)<<8)|(xx&255)];}
+  return g(xi,yi)*(1-u)*(1-v)+g(xi+1,yi)*u*(1-v)+g(xi,yi+1)*(1-u)*v+g(xi+1,yi+1)*u*v;
+}
+function fbm(x,y){return vnoise(x,y)*0.55+vnoise(x*2.13+31,y*2.13+17)*0.28+vnoise(x*4.7+57,y*4.7+43)*0.17;}
+function woodCanvas(S,dark){
+  var c=mkc(S),x=c.getContext('2d'),img=x.createImageData(S,S),d=img.data;
+  var lo=dark?[36,21,11]:[56,33,17],hi=dark?[94,59,33]:[138,90,50];
+  for(var py=0;py<S;py++)for(var px=0;px<S;px++){
+    var warp=fbm(px*0.012,py*0.012)*26;
+    var ring=Math.pow(0.5+0.5*Math.sin((px+warp)*0.34+fbm(px*0.03,py*0.004)*7),1.6);
+    var t=Math.min(1,Math.max(0,ring*0.72+fbm(px*0.55,py*0.018)*0.38-0.08));
+    var idx=(py*S+px)*4;
+    d[idx]=lo[0]+(hi[0]-lo[0])*t;d[idx+1]=lo[1]+(hi[1]-lo[1])*t;
+    d[idx+2]=lo[2]+(hi[2]-lo[2])*t;d[idx+3]=255;
+  }
+  x.putImageData(img,0,0);return c;
+}
+function woodTextures(rx,ry,dark){
+  var cv=woodCanvas(256,dark);
+  var map=new T.CanvasTexture(cv);map.encoding=T.sRGBEncoding;
+  map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(rx,ry);map.anisotropy=8;
+  var bump=new T.CanvasTexture(cv);
+  bump.wrapS=bump.wrapT=T.RepeatWrapping;bump.repeat.set(rx,ry);
+  return {map:map,bump:bump};
+}
+function plankTexture(){
+  var cv=woodCanvas(512,true),x=cv.getContext('2d');
+  x.fillStyle='rgba(0,0,0,.55)';
+  for(var i=0;i<=4;i++)x.fillRect(0,i*128-2,512,4);
+  x.fillStyle='rgba(255,220,170,.10)';
+  for(var j=0;j<4;j++)x.fillRect(0,j*128+2,512,2);
+  x.fillStyle='rgba(0,0,0,.4)';
+  x.fillRect(170,0,3,128);x.fillRect(380,128,3,128);
+  x.fillRect(90,256,3,128);x.fillRect(300,384,3,128);
+  var tex=new T.CanvasTexture(cv);tex.encoding=T.sRGBEncoding;
+  tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.repeat.set(7,7);tex.anisotropy=8;
+  return tex;
+}
+var _paperBump=null;
+function paperBump(){
+  if(_paperBump)return _paperBump;
+  var S=256,c=mkc(S),x=c.getContext('2d'),img=x.createImageData(S,S),d=img.data;
+  for(var py=0;py<S;py++)for(var px=0;px<S;px++){
+    var v=118+fbm(px*0.35,py*0.35)*60+(vnoise(px*1.7,py*1.7)-0.5)*36;
+    var idx=(py*S+px)*4;d[idx]=d[idx+1]=d[idx+2]=v;d[idx+3]=255;
+  }
+  x.putImageData(img,0,0);
+  _paperBump=new T.CanvasTexture(c);
+  _paperBump.wrapS=_paperBump.wrapT=T.RepeatWrapping;
+  return _paperBump;
+}
+var _envMap=null;
+function envMap(){
+  if(_envMap)return _envMap;
+  var faces=[];
+  for(var f=0;f<6;f++){
+    var c=mkc(128),x=c.getContext('2d'),g=x.createLinearGradient(0,0,0,128);
+    if(f===2){g.addColorStop(0,'#fff2cf');g.addColorStop(1,'#8a6a3a');}
+    else if(f===3){g.addColorStop(0,'#2a1a0e');g.addColorStop(1,'#120a05');}
+    else{g.addColorStop(0,'#5a4630');g.addColorStop(0.45,'#2e4034');g.addColorStop(1,'#14100a');}
+    x.fillStyle=g;x.fillRect(0,0,128,128);
+    if(f===0||f===4){
+      var rg=x.createRadialGradient(64,34,4,64,34,52);
+      rg.addColorStop(0,'rgba(255,236,190,.95)');rg.addColorStop(1,'rgba(255,236,190,0)');
+      x.fillStyle=rg;x.fillRect(0,0,128,128);
+    }
+    faces.push(c);
+  }
+  _envMap=new T.CubeTexture(faces);_envMap.encoding=T.sRGBEncoding;_envMap.needsUpdate=true;
+  return _envMap;
+}
+function chipTextures(hex,label){
+  var col='#'+hex.toString(16).padStart(6,'0');
+  var c=mkc(256),x=c.getContext('2d');
+  x.fillStyle=col;x.beginPath();x.arc(128,128,128,0,Math.PI*2);x.fill();
+  var g=x.createRadialGradient(96,84,10,128,128,128);
+  g.addColorStop(0,'rgba(255,255,255,.34)');g.addColorStop(0.6,'rgba(255,255,255,0)');
+  g.addColorStop(1,'rgba(0,0,0,.30)');
+  x.fillStyle=g;x.beginPath();x.arc(128,128,128,0,Math.PI*2);x.fill();
+  x.fillStyle='#fffdf4';
+  for(var i=0;i<8;i++){x.save();x.translate(128,128);x.rotate(i/8*Math.PI*2);x.fillRect(-13,-128,26,34);x.restore();}
+  x.beginPath();x.arc(128,128,88,0,Math.PI*2);
+  x.lineWidth=5;x.strokeStyle='rgba(255,253,244,.92)';x.stroke();
+  x.beginPath();x.arc(128,128,76,0,Math.PI*2);x.fillStyle='rgba(0,0,0,.16)';x.fill();
+  x.fillStyle='#fffdf4';x.textAlign='center';x.textBaseline='middle';
+  x.font='900 54px sans-serif';x.fillText(label,128,130);
+  var top=new T.CanvasTexture(c);top.encoding=T.sRGBEncoding;top.anisotropy=4;
+  var sc=mkc(512,64),sx=sc.getContext('2d');
+  sx.fillStyle=col;sx.fillRect(0,0,512,64);
+  sx.fillStyle='#fffdf4';
+  for(var j=0;j<8;j++)sx.fillRect(j*64+19,0,26,64);
+  var sh=sx.createLinearGradient(0,0,0,64);
+  sh.addColorStop(0,'rgba(255,255,255,.30)');sh.addColorStop(0.5,'rgba(255,255,255,0)');
+  sh.addColorStop(1,'rgba(0,0,0,.34)');
+  sx.fillStyle=sh;sx.fillRect(0,0,512,64);
+  var side=new T.CanvasTexture(sc);side.encoding=T.sRGBEncoding;
+  return {top:top,side:side};
+}
+function wallTexture(){
+  var S=512,c=mkc(S),x=c.getContext('2d');
+  var g=x.createLinearGradient(0,0,0,S);
+  g.addColorStop(0,'#0d3d33');g.addColorStop(0.6,'#082a24');g.addColorStop(1,'#041713');
+  x.fillStyle=g;x.fillRect(0,0,S,S);
+  x.strokeStyle='rgba(255,216,61,.11)';x.lineWidth=2;
+  for(var i=-S;i<S*2;i+=64){
+    x.beginPath();x.moveTo(i,0);x.lineTo(i+S,S);x.stroke();
+    x.beginPath();x.moveTo(i+S,0);x.lineTo(i,S);x.stroke();
+  }
+  var cols=['rgba(236,28,36,.35)','rgba(255,203,5,.35)','rgba(0,166,81,.35)','rgba(27,127,212,.35)'];
+  var n=0;
+  for(var ry=32;ry<S;ry+=64)for(var rx=32;rx<S;rx+=64){
+    x.fillStyle=cols[(n++)%4];
+    x.save();x.translate(rx,ry);x.rotate(Math.PI/4);x.fillRect(-4,-4,8,8);x.restore();
+  }
+  var tex=new T.CanvasTexture(c);tex.encoding=T.sRGBEncoding;
+  tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.repeat.set(6,2);
+  return tex;
+}
+/* フェルト: 繊維ストローク＋4色リング印字。{map,bump} */
+function feltTextures(){
+  var S=1024,c=mkc(S),x=c.getContext('2d');
+  var bc=mkc(512),bx=bc.getContext('2d');
+  var g=x.createRadialGradient(S/2,S*0.42,60,S/2,S/2,S*0.52);
+  g.addColorStop(0,'#1d8563');g.addColorStop(0.55,'#0f5f47');g.addColorStop(1,'#06382a');
+  x.fillStyle=g;x.fillRect(0,0,S,S);
+  bx.fillStyle='#808080';bx.fillRect(0,0,512,512);
+  x.lineCap='round';bx.lineCap='round';
+  for(var i=0;i<16000;i++){
+    var fx=Math.random()*S,fy=Math.random()*S;
+    var ang=(Math.random()-0.5)*1.1+(Math.random()>.5?0:Math.PI/2);
+    var len=3+Math.random()*7,light=Math.random()>.46;
+    x.strokeStyle=light?'rgba(190,255,220,.055)':'rgba(0,20,10,.07)';
+    x.lineWidth=1.3;
+    x.beginPath();x.moveTo(fx,fy);x.lineTo(fx+Math.cos(ang)*len,fy+Math.sin(ang)*len);x.stroke();
+    if(i%2===0){
+      bx.strokeStyle=light?'rgba(255,255,255,.16)':'rgba(0,0,0,.16)';
+      bx.lineWidth=1.2;
+      bx.beginPath();bx.moveTo(fx/2,fy/2);
+      bx.lineTo(fx/2+Math.cos(ang)*len/2,fy/2+Math.sin(ang)*len/2);bx.stroke();
+    }
+  }
+  x.fillStyle='rgba(0,0,0,.045)';
+  for(var wy=0;wy<S;wy+=4)x.fillRect(0,wy,S,1);
+  x.fillStyle='rgba(255,255,255,.03)';
+  for(var wx=0;wx<S;wx+=4)x.fillRect(wx,0,1,S);
+  /* 4色アークの印字リング（自前デザイン） */
+  var cols=['#ec1c24','#ffcb05','#00a651','#1b7fd4'];
+  for(var a=0;a<4;a++){
+    x.beginPath();
+    x.arc(S/2,S/2,S*0.335,a*Math.PI/2+0.06,(a+1)*Math.PI/2-0.06);
+    x.lineWidth=15;x.strokeStyle=cols[a]+'55';x.stroke();
+    x.beginPath();
+    x.arc(S/2,S/2,S*0.462,a*Math.PI/2+0.04,(a+1)*Math.PI/2-0.04);
+    x.lineWidth=6;x.strokeStyle=cols[a]+'66';x.stroke();
+  }
+  x.beginPath();x.arc(S/2,S/2,S*0.30,0,Math.PI*2);
+  x.lineWidth=3;x.strokeStyle='rgba(255,246,227,.28)';x.stroke();
+  x.beginPath();x.arc(S/2,S/2,S*0.205,0,Math.PI*2);
+  x.lineWidth=2;x.setLineDash([10,9]);x.strokeStyle='rgba(255,246,227,.24)';x.stroke();
+  x.setLineDash([]);
+  var map=new T.CanvasTexture(c);map.encoding=T.sRGBEncoding;map.anisotropy=8;
+  var bump=new T.CanvasTexture(bc);bump.wrapS=bump.wrapT=T.RepeatWrapping;
+  return {map:map,bump:bump};
+}
+var FOUR=['#ec1c24','#ffcb05','#00a651','#1b7fd4'];
+function pinwheel(x,cx,cy,r,rot){
+  for(var i=0;i<4;i++){
+    x.save();x.translate(cx,cy);x.rotate((rot||0)+i*Math.PI/2);
+    x.fillStyle=FOUR[i];
+    x.beginPath();x.moveTo(0,0);
+    x.arc(0,0,r,-Math.PI/4,Math.PI/4);x.closePath();x.fill();
+    x.restore();
+  }
+}
 function cardTexture(card){
   var key=card.color+'/'+card.value;
   if(texCache[key])return texCache[key];
-  var c=document.createElement('canvas');c.width=256;c.height=368;
-  var x=c.getContext('2d');
-  rr(x,2,2,252,364,30);x.fillStyle='#fffdf4';x.fill();
-  x.save();rr(x,13,13,230,342,23);x.clip();
+  var W=320,H=460,c=mkc(W,H),x=c.getContext('2d');
+  rr(x,2,2,W-4,H-4,38);x.fillStyle='#fffdf4';x.fill();
+  x.save();rr(x,15,15,W-30,H-30,29);x.clip();
   if(card.color==='wild'){
-    var g=x.createLinearGradient(0,0,180,368);g.addColorStop(0,'#3a3a46');g.addColorStop(1,'#101016');
-    x.fillStyle=g;x.fillRect(0,0,256,368);
+    var g=x.createLinearGradient(0,0,220,H);
+    g.addColorStop(0,'#44445a');g.addColorStop(.55,'#22222f');g.addColorStop(1,'#0c0c13');
+    x.fillStyle=g;x.fillRect(0,0,W,H);
   }else{
-    var g2=x.createLinearGradient(0,0,150,368),cols=GRAD[card.color];
+    var g2=x.createLinearGradient(0,0,190,H),cols=GRAD[card.color];
     g2.addColorStop(0,cols[0]);g2.addColorStop(.55,cols[1]);g2.addColorStop(1,cols[2]);
-    x.fillStyle=g2;x.fillRect(0,0,256,368);
+    x.fillStyle=g2;x.fillRect(0,0,W,H);
   }
-  /* 斜め楕円 */
-  x.save();x.translate(128,184);x.rotate(-0.42);
-  x.beginPath();x.ellipse(0,0,82,138,0,0,Math.PI*2);
+  /* ハーフトーン網点（印刷物らしい地紋） */
+  x.fillStyle='rgba(255,255,255,.13)';
+  for(var hy=26;hy<H;hy+=26)for(var hx=26;hx<W;hx+=26){
+    var hr=1.6+2.6*Math.abs(Math.sin(hx*0.012+hy*0.009));
+    x.beginPath();x.arc(hx+((hy/26)%2)*13,hy,hr,0,Math.PI*2);x.fill();
+  }
+  x.fillStyle='rgba(0,0,0,.10)';
+  for(var hy2=39;hy2<H;hy2+=26)for(var hx2=39;hx2<W;hx2+=26){
+    x.beginPath();x.arc(hx2,hy2,1.7,0,Math.PI*2);x.fill();
+  }
+  /* 斜めカプセル帯（自前デザイン）＋影＋色ピンストライプ */
+  x.save();x.translate(W/2,H/2);x.rotate(-0.42);
+  x.save();x.translate(7,10);
+  rr(x,-92,-178,184,356,92);x.fillStyle='rgba(0,0,0,.30)';x.fill();x.restore();
+  var cg=x.createLinearGradient(-92,-178,92,178);
+  cg.addColorStop(0,'#ffffff');cg.addColorStop(.6,'#fffdf4');cg.addColorStop(1,'#f1e8d2');
+  rr(x,-92,-178,184,356,92);x.fillStyle=cg;x.fill();
+  rr(x,-80,-166,160,332,80);
+  x.lineWidth=5;
+  x.strokeStyle=card.color==='wild'?'rgba(20,20,30,.55)':INK[card.color];
+  x.stroke();
   if(card.color==='wild'){
-    var cg=x.createConicGradient?x.createConicGradient(0.78,0,0):null;
-    if(cg){cg.addColorStop(0,'#ec1c24');cg.addColorStop(.25,'#ec1c24');cg.addColorStop(.25,'#ffcb05');cg.addColorStop(.5,'#ffcb05');cg.addColorStop(.5,'#00a651');cg.addColorStop(.75,'#00a651');cg.addColorStop(.75,'#1b7fd4');cg.addColorStop(1,'#1b7fd4');x.fillStyle=cg;}
-    else x.fillStyle='#fff';
-  }else x.fillStyle='#fffdf8';
-  x.fill();x.restore();
-  /* 光沢 */
-  var sh=x.createLinearGradient(0,0,256,200);sh.addColorStop(0,'rgba(255,255,255,.28)');sh.addColorStop(.5,'rgba(255,255,255,0)');
-  x.fillStyle=sh;x.fillRect(0,0,256,368);
+    /* 帯の上下に4色ストライプ */
+    for(var si=0;si<4;si++){
+      x.fillStyle=FOUR[si];
+      x.fillRect(-80+si*40,-166,40,13);
+      x.fillRect(-80+si*40,153,40,13);
+    }
+  }
   x.restore();
+  /* 光沢帯 */
+  var sh=x.createLinearGradient(0,0,W,H*0.6);
+  sh.addColorStop(0,'rgba(255,255,255,.30)');
+  sh.addColorStop(.42,'rgba(255,255,255,.04)');
+  sh.addColorStop(.58,'rgba(255,255,255,0)');
+  x.fillStyle=sh;x.fillRect(0,0,W,H);
+  /* 内側の落とし影（白枠の段差） */
+  rr(x,15,15,W-30,H-30,29);
+  x.lineWidth=7;x.strokeStyle='rgba(0,0,0,.16)';x.stroke();
+  x.restore();
+  rr(x,15,15,W-30,H-30,29);
+  x.lineWidth=3;x.strokeStyle='rgba(255,255,255,.85)';x.stroke();
   var disp=(typeof VALUE_DISPLAY!=='undefined'&&VALUE_DISPLAY[card.value])||card.value;
   x.textAlign='center';x.textBaseline='middle';
   if(card.value==='wild'){
-    x.beginPath();x.arc(128,184,47,0,Math.PI*2);
-    var cg2=x.createConicGradient?x.createConicGradient(0.78,128,184):null;
-    if(cg2){cg2.addColorStop(0,'#ec1c24');cg2.addColorStop(.25,'#ec1c24');cg2.addColorStop(.25,'#ffcb05');cg2.addColorStop(.5,'#ffcb05');cg2.addColorStop(.5,'#00a651');cg2.addColorStop(.75,'#00a651');cg2.addColorStop(.75,'#1b7fd4');cg2.addColorStop(1,'#1b7fd4');x.fillStyle=cg2;}
-    x.fill();x.lineWidth=8;x.strokeStyle='#fffdf4';x.stroke();
+    /* 4色ピンホイール＋白縁＋中心星 */
+    x.save();
+    x.beginPath();x.arc(W/2,H/2,86,0,Math.PI*2);x.clip();
+    pinwheel(x,W/2,H/2,92,0.78);
+    var wg=x.createRadialGradient(W/2-30,H/2-36,8,W/2,H/2,92);
+    wg.addColorStop(0,'rgba(255,255,255,.42)');wg.addColorStop(.55,'rgba(255,255,255,0)');
+    wg.addColorStop(1,'rgba(0,0,0,.28)');
+    x.fillStyle=wg;x.fillRect(W/2-92,H/2-92,184,184);
+    x.restore();
+    x.beginPath();x.arc(W/2,H/2,86,0,Math.PI*2);
+    x.lineWidth=10;x.strokeStyle='#fffdf4';x.stroke();
+    x.lineWidth=3;x.strokeStyle='rgba(0,0,0,.30)';x.stroke();
+    x.beginPath();x.arc(W/2,H/2,30,0,Math.PI*2);
+    x.fillStyle='#fffdf4';x.fill();
+    x.fillStyle='#22222f';x.font='900 40px sans-serif';x.fillText('★',W/2,H/2+2);
   }else{
-    x.font='italic 900 '+(disp.length>2?74:118)+'px "Arial Black",Arial,sans-serif';
-    x.fillStyle=card.color==='wild'?'#ffffff':INK[card.color];
-    x.shadowColor='rgba(0,0,0,.28)';x.shadowOffsetY=4;
-    x.fillText(disp,128,190);x.shadowOffsetY=0;
+    var fs=disp.length>2?96:(disp.length>1?132:158);
+    x.font='italic 900 '+fs+'px "Arial Black",Arial,sans-serif';
+    x.lineWidth=10;x.strokeStyle='rgba(255,255,255,.92)';x.lineJoin='round';
+    x.strokeText(disp,W/2,H/2+8);
+    x.fillStyle=card.color==='wild'?'#22222f':INK[card.color];
+    x.shadowColor='rgba(0,0,0,.30)';x.shadowOffsetY=5;
+    x.fillText(disp,W/2,H/2+8);x.shadowOffsetY=0;
+    if(card.color==='wild'){ /* +4 の下に4色ドット */
+      for(var di=0;di<4;di++){
+        x.beginPath();x.arc(W/2-54+di*36,H/2+104,13,0,Math.PI*2);
+        x.fillStyle=FOUR[di];x.fill();
+        x.lineWidth=4;x.strokeStyle='#fffdf4';x.stroke();
+      }
+    }
   }
+  /* 角数字: 白チップ地に色文字（小さくても読める） */
   var corner=card.color==='wild'?'W':disp;
-  x.font='italic 900 40px "Arial Black",Arial,sans-serif';x.fillStyle='#fff';
-  x.shadowColor='rgba(0,0,0,.5)';x.shadowOffsetY=2;
-  x.fillText(corner,38,42);
-  x.save();x.translate(218,326);x.rotate(Math.PI);x.fillText(corner,0,0);x.restore();
-  var tex=new T.CanvasTexture(c);tex.anisotropy=4;tex.encoding=T.sRGBEncoding;
+  function cornerChip(cx,cy,flip){
+    x.save();x.translate(cx,cy);if(flip)x.rotate(Math.PI);
+    x.beginPath();x.arc(0,0,33,0,Math.PI*2);
+    x.fillStyle='rgba(0,0,0,.26)';x.fill();
+    x.save();x.translate(-2,-3);
+    x.beginPath();x.arc(0,0,33,0,Math.PI*2);
+    x.fillStyle='#fffdf4';x.fill();
+    x.lineWidth=4;
+    x.strokeStyle=card.color==='wild'?'#22222f':INK[card.color];
+    x.stroke();
+    x.font='italic 900 '+(corner.length>1?34:42)+'px "Arial Black",Arial,sans-serif';
+    x.fillStyle=card.color==='wild'?'#22222f':INK[card.color];
+    x.fillText(corner,0,3);
+    x.restore();x.restore();
+  }
+  cornerChip(50,54,false);cornerChip(W-50,H-54,true);
+  var tex=new T.CanvasTexture(c);tex.anisotropy=8;tex.encoding=T.sRGBEncoding;
   texCache[key]=tex;return tex;
 }
 function backTexture(){
   if(texCache.__back)return texCache.__back;
-  var c=document.createElement('canvas');c.width=256;c.height=368;var x=c.getContext('2d');
-  rr(x,2,2,252,364,30);x.fillStyle='#fffdf4';x.fill();
-  x.save();rr(x,13,13,230,342,23);x.clip();
-  var g=x.createLinearGradient(0,0,150,368);g.addColorStop(0,'#f0313a');g.addColorStop(.55,'#c11119');g.addColorStop(1,'#7d0a10');
-  x.fillStyle=g;x.fillRect(0,0,256,368);
-  x.save();x.translate(128,184);x.rotate(-0.42);
-  x.beginPath();x.ellipse(0,0,84,140,0,0,Math.PI*2);x.lineWidth=9;x.strokeStyle='rgba(255,253,244,.95)';x.stroke();
+  var W=320,H=460,c=mkc(W,H),x=c.getContext('2d');
+  rr(x,2,2,W-4,H-4,38);x.fillStyle='#fffdf4';x.fill();
+  x.save();rr(x,15,15,W-30,H-30,29);x.clip();
+  var g=x.createRadialGradient(W/2,H*0.4,30,W/2,H/2,H*0.72);
+  g.addColorStop(0,'#8f2438');g.addColorStop(.55,'#641426');g.addColorStop(1,'#380a16');
+  x.fillStyle=g;x.fillRect(0,0,W,H);
+  /* ダイヤ格子の地紋 */
+  x.lineWidth=1.6;
+  for(var i=-H;i<W+H;i+=26){
+    x.strokeStyle='rgba(255,216,61,.20)';
+    x.beginPath();x.moveTo(i,0);x.lineTo(i+H,H);x.stroke();
+    x.strokeStyle='rgba(255,255,255,.13)';
+    x.beginPath();x.moveTo(i+H,0);x.lineTo(i,H);x.stroke();
+  }
+  /* 斜めカプセルの輪郭（表面と対の自前モチーフ） */
+  x.save();x.translate(W/2,H/2);x.rotate(-0.42);
+  rr(x,-96,-184,192,368,96);
+  x.lineWidth=10;x.strokeStyle='rgba(255,253,244,.95)';x.stroke();
+  rr(x,-82,-170,164,340,82);
+  x.lineWidth=3;x.strokeStyle='rgba(255,216,61,.75)';x.stroke();
   x.restore();
-  var sh=x.createLinearGradient(0,0,256,200);sh.addColorStop(0,'rgba(255,255,255,.25)');sh.addColorStop(.5,'rgba(255,255,255,0)');
-  x.fillStyle=sh;x.fillRect(0,0,256,368);x.restore();
+  var sh=x.createLinearGradient(0,0,W,H*0.6);
+  sh.addColorStop(0,'rgba(255,255,255,.28)');
+  sh.addColorStop(.45,'rgba(255,255,255,0)');
+  x.fillStyle=sh;x.fillRect(0,0,W,H);
+  x.restore();
+  /* 中央エンブレム: 4色ピンホイール＋金環＋星（ロゴ不使用） */
   x.textAlign='center';x.textBaseline='middle';
-  x.font='italic 900 62px "Arial Black",Arial,sans-serif';
-  x.fillStyle='#ffe9a8';x.shadowColor='rgba(0,0,0,.55)';x.shadowOffsetY=4;
-  x.save();x.translate(128,184);x.rotate(-0.42);x.fillText('UNO!',0,0);x.restore();
-  var tex=new T.CanvasTexture(c);tex.anisotropy=4;tex.encoding=T.sRGBEncoding;
+  x.save();
+  x.beginPath();x.arc(W/2,H/2,80,0,Math.PI*2);x.clip();
+  pinwheel(x,W/2,H/2,86,0.78);
+  var eg=x.createRadialGradient(W/2-28,H/2-34,8,W/2,H/2,86);
+  eg.addColorStop(0,'rgba(255,255,255,.42)');eg.addColorStop(.55,'rgba(255,255,255,0)');
+  eg.addColorStop(1,'rgba(0,0,0,.30)');
+  x.fillStyle=eg;x.fillRect(W/2-86,H/2-86,172,172);
+  x.restore();
+  x.beginPath();x.arc(W/2,H/2,80,0,Math.PI*2);
+  x.lineWidth=9;x.strokeStyle='#f0bd45';x.stroke();
+  x.beginPath();x.arc(W/2,H/2,69,0,Math.PI*2);
+  x.lineWidth=2.5;x.strokeStyle='rgba(255,253,244,.9)';x.stroke();
+  x.beginPath();x.arc(W/2,H/2,28,0,Math.PI*2);
+  x.fillStyle='#fffdf4';x.fill();
+  x.fillStyle='#641426';x.font='900 38px sans-serif';x.fillText('★',W/2,H/2+2);
+  x.font='900 20px Georgia,serif';x.fillStyle='rgba(255,233,168,.92)';
+  x.fillText('P L A Y W E B',W/2,H/2+128);
+  var tex=new T.CanvasTexture(c);tex.anisotropy=8;tex.encoding=T.sRGBEncoding;
   texCache.__back=tex;return tex;
 }
 function faceMat(card){
   var key=card.color+'/'+card.value;
-  if(!matCache[key])matCache[key]=new T.MeshLambertMaterial({map:cardTexture(card)});
+  if(!matCache[key])matCache[key]=new T.MeshStandardMaterial({
+    map:cardTexture(card),roughness:0.36,metalness:0.0,
+    bumpMap:paperBump(),bumpScale:0.0016,envMap:envMap(),envMapIntensity:0.55});
   return matCache[key];
 }
+/* 面取りExtrude札（表=face / 裏=別メッシュ / 側面=edge） */
+var backGeo=null,glowGeo=null;
+function cardShape(w,h,r){
+  var s=new T.Shape(),x0=-w/2,y0=-h/2;
+  s.moveTo(x0+r,y0);
+  s.lineTo(x0+w-r,y0);s.quadraticCurveTo(x0+w,y0,x0+w,y0+r);
+  s.lineTo(x0+w,y0+h-r);s.quadraticCurveTo(x0+w,y0+h,x0+w-r,y0+h);
+  s.lineTo(x0+r,y0+h);s.quadraticCurveTo(x0,y0+h,x0,y0+h-r);
+  s.lineTo(x0,y0+r);s.quadraticCurveTo(x0,y0,x0+r,y0);
+  return s;
+}
+function remapUV(geo,w,h){
+  var uv=geo.attributes.uv;
+  for(var i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)/w+0.5,uv.getY(i)/h+0.5);
+  return geo;
+}
 function makeCard(card){
-  var m=new T.Mesh(cardGeo,[edgeMat,edgeMat,edgeMat,edgeMat,faceMat(card),backMat]);
+  var grp=new T.Group();
+  var body=new T.Mesh(cardGeo,[faceMat(card),edgeMat]);
+  body.castShadow=true;body.receiveShadow=true;body.name='body';
+  var back=new T.Mesh(backGeo,backMat);
+  back.position.z=-0.027;back.rotation.y=Math.PI;back.castShadow=true;
   /* 出せる札の光る縁（面マテリアルは共有なので縁は別メッシュ） */
-  var glow=new T.Mesh(new T.PlaneGeometry(1.3,1.8),
+  var glow=new T.Mesh(glowGeo,
     new T.MeshBasicMaterial({color:0xffd83d,transparent:true,opacity:.85,side:T.DoubleSide,depthWrite:false}));
-  glow.position.z=-0.045;glow.visible=false;glow.name='glow';m.add(glow);
-  return m;
+  glow.position.z=-0.035;glow.visible=false;glow.name='glow';
+  grp.add(glow);grp.add(body);grp.add(back);
+  grp.userData.body=body;
+  return grp;
+}
+function setCardBack(m){ /* 山札・相手札: 表面も裏デザインに */
+  if(m.userData.body)m.userData.body.material=[backMat,edgeMat];
 }
 function setBlob(mesh,x,y,z,rx,rz,op){
   var b=mesh.getObjectByName('blob');if(!b)return;
@@ -3608,41 +3917,102 @@ function initScene(){
   renderer=new T.WebGLRenderer({antialias:true,alpha:true});
   renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
   renderer.outputEncoding=T.sRGBEncoding;
+  renderer.toneMapping=T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure=1.18;
+  renderer.shadowMap.enabled=true;
+  renderer.shadowMap.type=T.PCFSoftShadowMap;
   wrap.appendChild(renderer.domElement);
   scene=new T.Scene();
-  scene.fog=new T.Fog(0x06231a,16,30);
-  camera=new T.PerspectiveCamera(46,1,0.1,60);
-  scene.add(new T.HemisphereLight(0xfff3d6,0x0a3d2c,0.95));
-  var key=new T.DirectionalLight(0xffe9c4,0.85);key.position.set(4,9,5);scene.add(key);
-  var rim=new T.PointLight(0xffd83d,0.55,20);rim.position.set(0,4.5,-3);scene.add(rim);
+  scene.fog=new T.Fog(0x06231a,20,42);
+  camera=new T.PerspectiveCamera(46,1,0.1,90);
+  scene.add(new T.HemisphereLight(0xfff3d6,0x0a3d2c,0.75));
+  var key=new T.DirectionalLight(0xfff1d8,1.25);key.position.set(5,10,4);
+  key.castShadow=true;
+  key.shadow.mapSize.set(1024,1024);
+  key.shadow.camera.left=-8;key.shadow.camera.right=8;
+  key.shadow.camera.top=8;key.shadow.camera.bottom=-8;
+  key.shadow.camera.near=2;key.shadow.camera.far=26;
+  key.shadow.bias=-0.0004;key.shadow.normalBias=0.02;
+  scene.add(key);
+  var rim=new T.PointLight(0xffd83d,0.5,20);rim.position.set(0,4.5,-3);scene.add(rim);
+  var fill=new T.PointLight(0x7dd3fc,0.3,24);fill.position.set(-7,3,-5);scene.add(fill);
 
-  cardGeo=new T.BoxGeometry(1.15,1.65,0.045);
-  edgeMat=new T.MeshLambertMaterial({color:0xf3ead2});
-  backMat=new T.MeshLambertMaterial({map:backTexture()});
-  /* ブロブ影テクスチャ */
-  var sc=document.createElement('canvas');sc.width=sc.height=128;var sx=sc.getContext('2d');
+  /* 面取り札ジオメトリ（1.15×1.65） */
+  cardGeo=new T.ExtrudeGeometry(cardShape(1.15,1.65,0.11),{
+    depth:0.032,bevelEnabled:true,bevelThickness:0.01,bevelSize:0.01,
+    bevelSegments:2,curveSegments:10});
+  cardGeo.translate(0,0,-0.016);
+  remapUV(cardGeo,1.15,1.65);
+  backGeo=remapUV(new T.ShapeGeometry(cardShape(1.15,1.65,0.11),10),1.15,1.65);
+  glowGeo=new T.ShapeGeometry(cardShape(1.29,1.79,0.15),8);
+  edgeMat=new T.MeshStandardMaterial({color:0xf6eeda,roughness:0.55,
+    bumpMap:paperBump(),bumpScale:0.002});
+  backMat=new T.MeshStandardMaterial({map:backTexture(),roughness:0.36,
+    bumpMap:paperBump(),bumpScale:0.0016,
+    envMap:envMap(),envMapIntensity:0.55});
+  /* ブロブ影テクスチャ（実影の補助） */
+  var sc=mkc(128),sx=sc.getContext('2d');
   var sg=sx.createRadialGradient(64,64,6,64,64,62);
   sg.addColorStop(0,'rgba(0,0,0,.85)');sg.addColorStop(1,'rgba(0,0,0,0)');
   sx.fillStyle=sg;sx.fillRect(0,0,128,128);
   shadowTex=new T.CanvasTexture(sc);
 
-  /* 卓: 木の縁＋フェルト */
-  var rimMesh=new T.Mesh(new T.CylinderGeometry(5.3,5.6,0.5,56),
-    new T.MeshLambertMaterial({color:0x4a2c17}));
-  rimMesh.position.y=-0.28;scene.add(rimMesh);
-  var feltC=document.createElement('canvas');feltC.width=feltC.height=512;var fx=feltC.getContext('2d');
-  var fg=fx.createRadialGradient(256,256,40,256,256,256);
-  fg.addColorStop(0,'#1a7a5c');fg.addColorStop(.6,'#0d5240');fg.addColorStop(1,'#07382b');
-  fx.fillStyle=fg;fx.fillRect(0,0,512,512);
-  fx.strokeStyle='rgba(255,246,227,.16)';fx.lineWidth=3;
-  [96,168,232].forEach(function(r){fx.beginPath();fx.arc(256,256,r,0,Math.PI*2);fx.stroke();});
-  fx.font='italic 900 92px "Arial Black",Arial,sans-serif';fx.textAlign='center';fx.textBaseline='middle';
-  fx.fillStyle='rgba(255,246,227,.07)';fx.fillText('UNO!',256,262);
-  for(var i=0;i<2600;i++){fx.fillStyle='rgba(255,255,255,'+(Math.random()*.05)+')';fx.fillRect(Math.random()*512,Math.random()*512,1.6,1.6);}
-  var feltTex=new T.CanvasTexture(feltC);feltTex.encoding=T.sRGBEncoding;feltTex.anisotropy=4;
-  var felt=new T.Mesh(new T.CircleGeometry(5.05,56),
-    new T.MeshLambertMaterial({map:feltTex}));
-  felt.rotation.x=-Math.PI/2;felt.position.y=0.0;scene.add(felt);
+  /* 背景の壁＋木床 */
+  var wall=new T.Mesh(new T.CylinderGeometry(19,19,20,40,1,true),
+    new T.MeshStandardMaterial({map:wallTexture(),roughness:0.95,side:T.BackSide}));
+  wall.position.y=3.4;scene.add(wall);
+  var floor=new T.Mesh(new T.CircleGeometry(30,48),
+    new T.MeshStandardMaterial({map:plankTexture(),color:0x5f4630,roughness:0.78,
+      envMap:envMap(),envMapIntensity:0.22}));
+  floor.rotation.x=-Math.PI/2;floor.position.y=-4.9;
+  floor.receiveShadow=true;scene.add(floor);
+
+  /* 卓: 木目レール＋革クッション＋真鍮スタッズ＋繊維フェルト */
+  var woodSide=woodTextures(9,1,false);
+  var woodMat=new T.MeshPhysicalMaterial({map:woodSide.map,bumpMap:woodSide.bump,
+    bumpScale:0.01,roughness:0.42,clearcoat:0.5,clearcoatRoughness:0.35,
+    envMap:envMap(),envMapIntensity:0.45});
+  var feltTex=feltTextures();
+  var feltMat=new T.MeshStandardMaterial({map:feltTex.map,bumpMap:feltTex.bump,
+    bumpScale:0.012,roughness:0.96});
+  var topMesh=new T.Mesh(new T.CylinderGeometry(5.3,5.55,0.5,80),
+    [woodMat,feltMat,woodMat]);
+  topMesh.position.y=-0.26;topMesh.receiveShadow=true;topMesh.castShadow=true;
+  scene.add(topMesh);
+  var railTex=woodTextures(11,1,false);
+  var rail=new T.Mesh(new T.TorusGeometry(5.32,0.3,20,110),
+    new T.MeshPhysicalMaterial({map:railTex.map,bumpMap:railTex.bump,bumpScale:0.008,
+      roughness:0.36,clearcoat:0.7,clearcoatRoughness:0.28,
+      envMap:envMap(),envMapIntensity:0.55}));
+  rail.rotation.x=Math.PI/2;rail.position.y=-0.12;rail.scale.z=0.58;
+  rail.castShadow=true;rail.receiveShadow=true;scene.add(rail);
+  var cushion=new T.Mesh(new T.TorusGeometry(4.98,0.11,14,110),
+    new T.MeshPhysicalMaterial({color:0x2e1c12,roughness:0.58,clearcoat:0.35,
+      clearcoatRoughness:0.5,bumpMap:paperBump(),bumpScale:0.004,
+      envMap:envMap(),envMapIntensity:0.3}));
+  cushion.rotation.x=Math.PI/2;cushion.position.y=-0.04;cushion.scale.z=0.62;
+  cushion.receiveShadow=true;scene.add(cushion);
+  var brassMat=new T.MeshStandardMaterial({color:0xd9a441,roughness:0.28,
+    metalness:0.92,envMap:envMap(),envMapIntensity:1.1});
+  var studGeo=new T.SphereGeometry(0.055,12,10);
+  for(var sti=0;sti<40;sti++){
+    var stud=new T.Mesh(studGeo,brassMat),sta=sti/40*Math.PI*2;
+    stud.position.set(Math.cos(sta)*5.32,0.03,Math.sin(sta)*5.32);
+    stud.scale.y=0.62;scene.add(stud);
+  }
+  /* 卓の脚: 旋盤加工風ラテ形状 */
+  var lathePts=[];
+  [[3.0,-4.9],[3.05,-4.72],[2.45,-4.58],[1.55,-4.25],[1.22,-3.5],
+   [1.38,-2.7],[1.16,-1.85],[1.52,-1.05],[2.2,-0.55],[2.7,-0.38],[2.7,-0.3]
+  ].forEach(function(p){lathePts.push(new T.Vector2(p[0],p[1]));});
+  var pedTex=woodTextures(6,2,true);
+  var pedestal=new T.Mesh(new T.LatheGeometry(lathePts,44),
+    new T.MeshPhysicalMaterial({map:pedTex.map,bumpMap:pedTex.bump,bumpScale:0.01,
+      roughness:0.48,clearcoat:0.4,clearcoatRoughness:0.4,
+      envMap:envMap(),envMapIntensity:0.35}));
+  pedestal.castShadow=true;pedestal.receiveShadow=true;scene.add(pedestal);
+  var pedTrim=new T.Mesh(new T.TorusGeometry(1.4,0.05,10,52),brassMat);
+  pedTrim.rotation.x=Math.PI/2;pedTrim.position.y=-2.68;scene.add(pedTrim);
 
   /* 現在の色の光輪＋進行方向リング */
   glowDisc=new T.Mesh(new T.CircleGeometry(1.55,40),
@@ -3651,7 +4021,7 @@ function initScene(){
   /* 山の下のブロブ影（シャドウマップ不使用） */
   [[-1.35,-0.42],[1.58,-0.42]].forEach(function(p){
     var bs=new T.Mesh(new T.PlaneGeometry(1.8,2.3),
-      new T.MeshBasicMaterial({map:shadowTex,transparent:true,opacity:.34,depthWrite:false}));
+      new T.MeshBasicMaterial({map:shadowTex,transparent:true,opacity:.18,depthWrite:false}));
     bs.rotation.x=-Math.PI/2;bs.position.set(p[0],0.01,p[1]);scene.add(bs);
   });
   ringGroup=new T.Group();ringGroup.position.set(0,0.03,-0.55);scene.add(ringGroup);
@@ -3659,8 +4029,10 @@ function initScene(){
   var ring=new T.Mesh(new T.TorusGeometry(2.3,0.035,8,72),ringMat);
   ring.rotation.x=Math.PI/2;ringGroup.add(ring);
   for(var a=0;a<3;a++){
-    var cone=new T.Mesh(new T.ConeGeometry(0.17,0.42,10),
-      new T.MeshLambertMaterial({color:0xffd83d,emissive:0x664d00}));
+    var cone=new T.Mesh(new T.ConeGeometry(0.17,0.42,14),
+      new T.MeshStandardMaterial({color:0xffd83d,roughness:0.3,metalness:0.55,
+        emissive:0x664d00,envMap:envMap(),envMapIntensity:0.8}));
+    cone.castShadow=true;
     var ang=a/3*Math.PI*2;
     cone.position.set(Math.cos(ang)*2.3,0.05,Math.sin(ang)*2.3);
     cone.rotation.z=-Math.PI/2;cone.rotation.y=-ang;
@@ -3670,16 +4042,42 @@ function initScene(){
     new T.MeshBasicMaterial({color:0xffd83d,transparent:true,opacity:.9}));
   drawRing.rotation.x=Math.PI/2;drawRing.position.set(-1.45,0.04,-0.55);drawRing.visible=false;scene.add(drawRing);
 
-  /* チップの山（装飾） */
-  var chipCols=[0xec1c24,0xffcb05,0x00a651,0x1b7fd4,0xfff6e3];
+  /* チップの山（額面＋白インサート付き）＋散らばり＋真鍮ボタン */
+  var chipDefs=[[0xec1c24,'100'],[0xffcb05,'500'],[0x00a651,'25'],[0x1b7fd4,'50']];
+  var chipGeo=new T.CylinderGeometry(0.31,0.31,0.085,40);
   [[-3.5,-2.2],[3.55,-2.0],[-3.8,1.3],[3.8,1.5]].forEach(function(p,si){
-    for(var k=0;k<5;k++){
-      var chip=new T.Mesh(new T.CylinderGeometry(0.3,0.3,0.09,22),
-        new T.MeshLambertMaterial({color:chipCols[(si+k)%5]}));
-      chip.position.set(p[0]+(Math.sin(si*7+k)*0.04),0.05+k*0.095,p[1]+(Math.cos(si*5+k)*0.04));
+    var ct=chipTextures(chipDefs[si][0],chipDefs[si][1]);
+    var topMat=new T.MeshPhysicalMaterial({map:ct.top,roughness:0.34,
+      clearcoat:0.55,clearcoatRoughness:0.3,envMap:envMap(),envMapIntensity:0.4});
+    var sideMat2=new T.MeshStandardMaterial({map:ct.side,roughness:0.42});
+    for(var k=0;k<6;k++){
+      var chip=new T.Mesh(chipGeo,[sideMat2,topMat,topMat]);
+      chip.position.set(p[0]+(Math.sin(si*7+k)*0.035),0.02+k*0.088,p[1]+(Math.cos(si*5+k)*0.035));
+      chip.rotation.y=(si*3+k)*0.7;
+      chip.castShadow=true;chip.receiveShadow=true;
       scene.add(chip);
     }
   });
+  [[-2.9,0.9,1],[3.0,0.75,2],[-3.25,0.45,3]].forEach(function(def){
+    var ct2=chipTextures(chipDefs[def[2]][0],chipDefs[def[2]][1]);
+    var loose=new T.Mesh(chipGeo,[
+      new T.MeshStandardMaterial({map:ct2.side,roughness:0.42}),
+      new T.MeshPhysicalMaterial({map:ct2.top,roughness:0.34,clearcoat:0.55,
+        envMap:envMap(),envMapIntensity:0.4}),
+      new T.MeshStandardMaterial({map:ct2.top,roughness:0.4})]);
+    loose.position.set(def[0],0.02,def[1]);
+    loose.rotation.y=def[2]*1.3;
+    loose.castShadow=true;loose.receiveShadow=true;
+    scene.add(loose);
+  });
+  var dealerBtn=new T.Mesh(new T.CylinderGeometry(0.32,0.34,0.1,40),brassMat);
+  dealerBtn.position.set(2.85,0.02,-0.15);
+  dealerBtn.castShadow=true;dealerBtn.receiveShadow=true;scene.add(dealerBtn);
+  var dealerStar=new T.Mesh(new T.CylinderGeometry(0.2,0.2,0.11,5),
+    new T.MeshStandardMaterial({color:0x8a5a10,roughness:0.35,metalness:0.85,
+      envMap:envMap(),envMapIntensity:0.9}));
+  dealerStar.position.copy(dealerBtn.position);dealerStar.position.y=0.035;
+  scene.add(dealerStar);
 
   handGroup=new T.Group();scene.add(handGroup);
   discardGroup=new T.Group();scene.add(discardGroup);
@@ -3738,7 +4136,7 @@ function buildDrawPile(){
   while(drawGroup.children.length)drawGroup.remove(drawGroup.children[0]);
   for(var i=0;i<9;i++){
     var m=makeCard({color:'wild',value:'wild'});
-    m.material=[edgeMat,edgeMat,edgeMat,edgeMat,backMat,backMat];
+    setCardBack(m);
     m.getObjectByName('glow').visible=false;
     m.scale.setScalar(1.22);
     m.position.set(-1.45+(i%3-1)*0.02,0.06+i*0.045,-0.55+((i+1)%3-1)*0.02);
@@ -3773,7 +4171,7 @@ function buildOpponents(){
     var show=Math.min(p.hand.length,7),mid=(show-1)/2;
     for(var c=0;c<show;c++){
       var m=makeCard({color:'wild',value:'wild'});
-      m.material=[edgeMat,edgeMat,edgeMat,edgeMat,backMat,backMat];
+      setCardBack(m);
       m.scale.setScalar(0.58);
       var off=c-mid;
       m.position.set(cx+off*0.3,0.62-Math.abs(off)*0.05,cz+Math.abs(off)*0.06);
