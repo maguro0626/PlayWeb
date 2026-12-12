@@ -456,6 +456,123 @@
     };
   }
 
+  /* ── スロット台（スロットコーナーの実台・複数台） ──
+     筐体前面にデータカウンター（総回転・BIG/REG・差枚）と
+     リール窓を描く。設定そのものは表示せず、データから示唆する。 */
+  function slotUnitTexture(u) {
+    var st = u.stats || { games: 0, big: 0, reg: 0, diff: 0 };
+    return canvasTex(256, 430, function (g) {
+      var gr = g.createLinearGradient(0, 0, 0, 430);
+      gr.addColorStop(0, '#2a1052'); gr.addColorStop(0.55, '#170a33'); gr.addColorStop(1, '#0d0620');
+      g.fillStyle = gr; g.fillRect(0, 0, 256, 430);
+      // マーキー
+      g.fillStyle = 'rgba(6,9,22,.92)';
+      g.beginPath(); g.roundRect(8, 8, 240, 56, 12); g.fill();
+      g.strokeStyle = '#f59e0b'; g.lineWidth = 3;
+      g.beginPath(); g.roundRect(8, 8, 240, 56, 12); g.stroke();
+      g.fillStyle = '#fde68a';
+      for (var i = 0; i < 8; i++) { g.beginPath(); g.arc(26 + i * 29, 16, 3.4, 0, 7); g.fill(); }
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = '#fff'; g.font = '900 27px sans-serif';
+      g.fillText(u.name, 128, 42);
+      g.fillStyle = '#f59e0b'; g.font = '900 19px sans-serif';
+      g.fillText(u.no + '番台', 128, 82);
+      // データカウンター
+      g.fillStyle = '#05070f';
+      g.beginPath(); g.roundRect(14, 96, 228, 74, 9); g.fill();
+      g.strokeStyle = 'rgba(103,232,249,.65)'; g.lineWidth = 2;
+      g.beginPath(); g.roundRect(14, 96, 228, 74, 9); g.stroke();
+      g.font = '800 15px sans-serif'; g.fillStyle = '#67e8f9';
+      g.fillText('総回転 ' + st.games.toLocaleString() + 'G', 128, 114);
+      g.fillStyle = '#fca5a5';
+      g.fillText('BIG ' + st.big + '回', 68, 140);
+      g.fillStyle = '#93c5fd';
+      g.fillText('REG ' + st.reg + '回', 188, 140);
+      g.fillStyle = st.diff >= 0 ? '#4ade80' : '#f87171';
+      g.font = '900 17px sans-serif';
+      g.fillText('差枚 ' + (st.diff >= 0 ? '+' : '') + st.diff.toLocaleString(), 128, 162);
+      // リール窓（3列×3段）
+      g.fillStyle = '#f8fafc';
+      g.beginPath(); g.roundRect(18, 182, 220, 150, 12); g.fill();
+      var syms = [['🍇', '7', '🔔'], ['7', '🍒', '7'], ['🔔', '🍇', 'BAR']];
+      for (var c = 0; c < 3; c++) {
+        for (var r = 0; r < 3; r++) {
+          var cx = 55 + c * 73, cy = 207 + r * 50;
+          g.fillStyle = r === 1 ? 'rgba(251,191,36,.28)' : 'rgba(15,23,42,.06)';
+          g.fillRect(cx - 34, cy - 24, 68, 48);
+          var s = syms[c][r];
+          g.font = s === '7' ? '900 42px sans-serif' : s === 'BAR' ? '900 24px sans-serif' : '34px sans-serif';
+          g.fillStyle = s === '7' ? (c === 1 ? '#2563eb' : '#dc2626') : '#111827';
+          g.fillText(s, cx, cy + 2);
+        }
+        if (c < 2) { g.fillStyle = '#94a3b8'; g.fillRect(90 + c * 73, 186, 4, 142); }
+      }
+      g.strokeStyle = '#f59e0b'; g.lineWidth = 4;
+      g.beginPath(); g.roundRect(18, 182, 220, 150, 12); g.stroke();
+      // 下部パネル（ボタン3つ）
+      g.fillStyle = 'rgba(0,0,0,.5)';
+      g.beginPath(); g.roundRect(18, 344, 220, 66, 12); g.fill();
+      ['#f87171', '#facc15', '#4ade80'].forEach(function (bc, bi) {
+        g.fillStyle = bc; g.beginPath(); g.arc(62 + bi * 66, 377, 17, 0, 7); g.fill();
+        g.fillStyle = 'rgba(255,255,255,.55)'; g.beginPath(); g.arc(56 + bi * 66, 370, 5, 0, 7); g.fill();
+      });
+    });
+  }
+  function buildSlotUnit(u) {
+    var g = new T.Group();
+    g.position.set(wx(u.x), 0, wz(u.y));
+    var bodyW = 96, bodyH = 178, bodyD = 78;
+    var front = new T.MeshBasicMaterial({ map: slotUnitTexture(u) });
+    var side = mat(0x2a1650, { emissive: 0x12082a });
+    var top = mat(0x3b1d6e, { emissive: 0x1c0a3d });
+    var back = mat(0x1a0d38);
+    var body = new T.Mesh(new T.BoxGeometry(bodyW, bodyH, bodyD), [side, side, top, back, front, back]);
+    body.position.y = bodyH / 2;
+    g.add(body);
+    var trimTop = new T.Mesh(new T.BoxGeometry(bodyW + 6, 7, bodyD + 6), mat(0x1e293b));
+    trimTop.position.y = bodyH + 2; g.add(trimTop);
+    // 告知ランプ（ペカり）
+    var lamp = new T.Mesh(new T.SphereGeometry(10, 12, 10), mat(0x475569, { emissive: 0x111827 }));
+    lamp.position.set(-bodyW / 2 + 15, bodyH - 16, bodyD / 2 + 4);
+    g.add(lamp);
+    var lampGlow = glowSprite(0xfde68a, 84, 0.0);
+    lampGlow.position.copy(lamp.position);
+    g.add(lampGlow);
+    var sglow = glowSprite(0xf59e0b, 150, 0.3);
+    sglow.position.set(0, bodyH * 0.5, bodyD / 2 + 14);
+    g.add(sglow);
+    var pool = new T.Mesh(new T.PlaneGeometry(210, 160),
+      new T.MeshBasicMaterial({ map: glowTex, color: 0xf59e0b, transparent: true, opacity: 0.26, blending: T.AdditiveBlending, depthWrite: false }));
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(0, 1.6, 40);
+    pool.renderOrder = 2;
+    g.add(pool);
+    var sh = blobShadow(64, 46, 0.5); sh.position.z = 8; g.add(sh);
+    // 椅子
+    var chair = new T.Group();
+    var seat = new T.Mesh(new T.CylinderGeometry(24, 24, 11, 18), mat(0x7c2d12));
+    seat.position.y = 44;
+    var backr = new T.Mesh(new T.BoxGeometry(44, 40, 9), mat(0x5b2109));
+    backr.position.set(0, 70, 22);
+    var leg = new T.Mesh(new T.CylinderGeometry(5, 15, 40, 10), mat(0x334155));
+    leg.position.y = 20;
+    chair.add(seat, backr, leg);
+    chair.position.set(0, 0, bodyD / 2 + 46);
+    g.add(chair);
+    var ring = new T.Mesh(new T.RingGeometry(46, 55, 40),
+      new T.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.9, side: T.DoubleSide, depthWrite: false }));
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(0, 2.4, bodyD / 2 + 46);
+    ring.visible = false;
+    ring.renderOrder = 3;
+    g.add(ring);
+    scene.add(g);
+    cabMap[u.id] = {
+      group: g, lamp: lamp, lampGlow: lampGlow, ring: ring, chair: chair,
+      sglow: sglow, bounce: 0, mini: false, m: u, slotUnit: true,
+    };
+  }
+
   /* ── 装飾（立体） ── */
   function labelSprite(text, size, color, bg) {
     var fs = 44;
@@ -744,6 +861,56 @@
       var gl = glowSprite(0xf472b6, 280, 0.3); gl.position.y = 130; g.add(gl);
       g.add(blobShadow(80, 56, 0.5));
     })();
+    // 屋台・ミニゲーム要素（arcade_fun.js）
+    (d.fun || []).forEach(function (s) {
+      var g = grp(s.x, s.y);
+      var col = parseInt(s.color.slice(1), 16);
+      var body = new T.Mesh(new T.BoxGeometry(150, 84, 84),
+        mat(col, { emissive: shade(s.color, 0.28) }));
+      body.position.y = 42; g.add(body);
+      var counter = new T.Mesh(new T.BoxGeometry(160, 14, 96), mat(0x7c4a2d));
+      counter.position.y = 90; g.add(counter);
+      // 屋根（紅白幕風の縞は色帯で表現）
+      [-62, 62].forEach(function (dx) {
+        var pole = new T.Mesh(new T.CylinderGeometry(5, 5, 190, 8), mat(0x5b3a24));
+        pole.position.set(dx, 95, 34); g.add(pole);
+      });
+      var roof = new T.Mesh(new T.BoxGeometry(172, 16, 108),
+        mat(col, { emissive: shade(s.color, 0.35) }));
+      roof.position.set(0, 196, 6); roof.rotation.x = 0.1; g.add(roof);
+      for (var i = 0; i < 6; i++) {
+        var bulb = new T.Mesh(new T.SphereGeometry(6.5, 10, 8),
+          mat(0xfde68a, { emissive: 0xc9a227 }));
+        bulb.position.set(-70 + i * 28, 182, 56);
+        g.add(bulb);
+      }
+      var em = labelSprite(s.emoji, 62, '#fff', null);
+      em.position.set(0, 128, 46); g.add(em);
+      var lb = labelSprite(s.name, 34, '#ffffff', 'rgba(10,14,34,.88)');
+      lb.position.y = 238; g.add(lb);
+      var gl = glowSprite(col, 300, 0.24); gl.position.y = 110; g.add(gl);
+      g.add(blobShadow(100, 60, 0.5));
+    });
+    // 隠し宝箱（日替わり出現）
+    if (d.chest) {
+      var cg = grp(d.chest.x, d.chest.y);
+      var done = window.PWArcadeFun && PWArcadeFun.chestOpenedToday();
+      var boxMesh = new T.Mesh(new T.BoxGeometry(62, 44, 48),
+        mat(done ? 0x78716c : 0xb45309, { emissive: done ? 0x1c1917 : 0x451a03 }));
+      boxMesh.position.y = 22; cg.add(boxMesh);
+      var lid = new T.Mesh(new T.BoxGeometry(68, 18, 54),
+        mat(done ? 0x57534e : 0xd97706, { emissive: done ? 0x1c1917 : 0x5b2a03 }));
+      lid.position.y = 52; cg.add(lid);
+      var band = new T.Mesh(new T.BoxGeometry(16, 64, 56),
+        mat(done ? 0xa8a29e : 0xfbbf24, { emissive: done ? 0x292524 : 0x7a5205 }));
+      band.position.y = 32; cg.add(band);
+      if (!done) {
+        var sp = labelSprite('✨', 40, '#fff', null);
+        sp.position.set(38, 92, 0); cg.add(sp);
+        var gl2 = glowSprite(0xfbbf24, 190, 0.4); gl2.position.y = 50; cg.add(gl2);
+      }
+      cg.add(blobShadow(48, 34, 0.5));
+    }
     // 提灯
     var lanternCols = [0xf472b6, 0x22d3ee, 0xfbbf24, 0xa78bfa, 0x4ade80];
     for (var li = 0; li < 24; li++) {
@@ -858,6 +1025,166 @@
       cone.position.set(3, HY + 52, 0); cone.rotation.z = 0.16; g.add(cone);
       var star = labelSprite('⭐', 26, '#fff', null);
       star.position.set(0, HY + 40, 22); g.add(star);
+    } else if (acc === 13) { // 7の髪飾り（カウンター限定）
+      var seven = labelSprite('7', 44, '#fde68a', 'rgba(127,29,29,.92)');
+      seven.position.set(22, HY + 26, 12); g.add(seven);
+      var gl7 = glowSprite(0xf59e0b, 62, 0.55);
+      gl7.position.set(22, HY + 26, 8); g.add(gl7);
+    } else if (acc === 14) { // さくらんぼピン
+      var pin = new T.Mesh(new T.BoxGeometry(18, 4, 3), mat(0xfbbf24, { emissive: 0x6b4a05 }));
+      pin.position.set(22, HY + 27, 13); pin.rotation.z = -0.35; g.add(pin);
+      [[17, HY + 15, 8], [29, HY + 9, 9.5]].forEach(function (c) {
+        var cherry = new T.Mesh(new T.SphereGeometry(c[2], 14, 12),
+          mat(0xdc2626, { emissive: 0x450a0a }));
+        cherry.position.set(c[0], c[1], 15); g.add(cherry);
+        var hl = new T.Mesh(new T.SphereGeometry(2.4, 8, 6),
+          mat(0xffffff, { transparent: true, opacity: 0.9 }));
+        hl.position.set(c[0] - 3, c[1] + 3.5, 15 + c[2] * 0.82); g.add(hl);
+        var stem = new T.Mesh(new T.CylinderGeometry(1.4, 1.8, 17, 6), mat(0x166534));
+        stem.position.set((c[0] + 25) / 2, c[1] + 12, 13);
+        stem.rotation.z = c[0] < 25 ? -0.55 : 0.3; g.add(stem);
+      });
+      var leaf = new T.Mesh(new T.SphereGeometry(8, 10, 8), mat(0x22c55e, { emissive: 0x052e12 }));
+      leaf.scale.set(1.35, 0.42, 0.6);
+      leaf.position.set(29, HY + 31, 13); leaf.rotation.z = 0.45; g.add(leaf);
+    } else if (acc === 15) { // 海賊帽（三つ角帽）
+      var pbrim = new T.Mesh(new T.CylinderGeometry(33, 35, 5, 20), mat(0x1f2430));
+      pbrim.scale.z = 0.84;
+      pbrim.position.y = HY + 23; pbrim.rotation.z = 0.07; g.add(pbrim);
+      var pcrown = new T.Mesh(new T.SphereGeometry(22, 16, 12), mat(0x2b3245, { emissive: 0x0a0e22 }));
+      pcrown.scale.set(1, 0.78, 0.86);
+      pcrown.position.set(0, HY + 29, -1); pcrown.rotation.z = 0.07; g.add(pcrown);
+      [-30, 30].forEach(function (dx) { // 左右の跳ね上げ
+        var flap = new T.Mesh(new T.BoxGeometry(12, 16, 26), mat(0x1f2430));
+        flap.position.set(dx, HY + 30, 0);
+        flap.rotation.z = dx < 0 ? 0.5 : -0.5; g.add(flap);
+      });
+      var pband = new T.Mesh(new T.TorusGeometry(22.5, 3, 8, 24), mat(0xb91c1c));
+      pband.rotation.x = Math.PI / 2; pband.scale.y = 0.86;
+      pband.position.set(0, HY + 25, -1); g.add(pband);
+      var ptr = new T.Mesh(new T.TorusGeometry(34, 1.8, 6, 28), mat(0xfbbf24, { emissive: 0x6b4a05 }));
+      ptr.rotation.x = Math.PI / 2; ptr.scale.y = 0.84;
+      ptr.position.y = HY + 23; g.add(ptr);
+      var skull = labelSprite('☠️', 30, '#fff', null);
+      skull.position.set(0, HY + 32, 20); g.add(skull);
+    } else if (acc === 16) { // うさ耳カチューシャ
+      var uband = new T.Mesh(new T.TorusGeometry(28, 4, 8, 24, Math.PI), mat(0xf9a8d4));
+      uband.position.y = HY + 6; g.add(uband);
+      [-14, 14].forEach(function (dx) {
+        var uear = new T.Mesh(new T.SphereGeometry(11, 12, 10), mat(0xffffff));
+        uear.scale.set(0.48, 1.75, 0.3);
+        uear.position.set(dx, HY + 50, 0);
+        uear.rotation.z = dx < 0 ? 0.16 : -0.16; g.add(uear);
+        var uinner = new T.Mesh(new T.SphereGeometry(8, 10, 8), mat(0xf9a8d4, { emissive: 0x450a2a }));
+        uinner.scale.set(0.34, 1.5, 0.2);
+        uinner.position.set(dx, HY + 49, 3.2);
+        uinner.rotation.z = uear.rotation.z; g.add(uinner);
+      });
+      var uheart = labelSprite('🎀', 24, '#fff', null);
+      uheart.position.set(0, HY + 34, 14); g.add(uheart);
+    } else if (acc === 17) { // 金のメダルペンダント
+      var chain = new T.Mesh(new T.TorusGeometry(17, 1.9, 8, 28),
+        mat(0xfbbf24, { emissive: 0x6b4a05 }));
+      chain.scale.y = 1.18;
+      chain.position.set(0, HY - 23, 18); g.add(chain);
+      [-1, 1].forEach(function (s) { // リボンV字
+        var rib = new T.Mesh(new T.BoxGeometry(7, 20, 2.6), mat(s < 0 ? 0x2563eb : 0xdc2626));
+        rib.position.set(s * 6.5, HY - 33, 22);
+        rib.rotation.z = s * 0.42; g.add(rib);
+      });
+      var medal = new T.Mesh(new T.CylinderGeometry(11, 11, 4, 22),
+        mat(0xfcd34d, { emissive: 0x8a5f06 }));
+      medal.rotation.x = Math.PI / 2;
+      medal.position.set(0, HY - 44, 24); g.add(medal);
+      var medalIn = new T.Mesh(new T.CylinderGeometry(8.4, 8.4, 4.6, 22),
+        mat(0xf59e0b, { emissive: 0x6b4a05 }));
+      medalIn.rotation.x = Math.PI / 2;
+      medalIn.position.copy(medal.position); g.add(medalIn);
+      var mstar = labelSprite('⭐', 17, '#fff', null);
+      mstar.position.set(0, HY - 44, 28); g.add(mstar);
+      var mgl = glowSprite(0xfbbf24, 52, 0.45);
+      mgl.position.set(0, HY - 44, 22); g.add(mgl);
+    } else if (acc === 18) { // テトリミノ髪飾り（Tミノ）
+      var tet = new T.Group();
+      [[-10, 0], [0, 0], [10, 0], [0, -10]].forEach(function (c) {
+        var cube = new T.Mesh(new T.BoxGeometry(9.6, 9.6, 9.6),
+          mat(0xa855f7, { emissive: 0x2a0a45 }));
+        cube.position.set(c[0], c[1], 0); tet.add(cube);
+        var face = new T.Mesh(new T.BoxGeometry(6.8, 6.8, 1.6),
+          mat(0xd8b4fe, { emissive: 0x3b1166 }));
+        face.position.set(c[0], c[1], 5); tet.add(face);
+      });
+      tet.position.set(23, HY + 27, 13);
+      tet.rotation.z = -0.18; tet.rotation.y = 0.25; g.add(tet);
+      var tpin = new T.Mesh(new T.BoxGeometry(16, 3.6, 3), mat(0xf8fafc));
+      tpin.position.set(18, HY + 18, 10); tpin.rotation.z = 0.5; g.add(tpin);
+    } else if (acc === 19) { // 爆弾ピアス
+      [-27, 27].forEach(function (dx) {
+        var link = new T.Mesh(new T.TorusGeometry(3.4, 1.3, 6, 14),
+          mat(0xfbbf24, { emissive: 0x6b4a05 }));
+        link.position.set(dx, HY - 1, 3); g.add(link);
+        var bomb = new T.Mesh(new T.SphereGeometry(8.6, 14, 12),
+          mat(0x1f2937, { emissive: 0x05070f }));
+        bomb.position.set(dx, HY - 13, 3); g.add(bomb);
+        var bhl = new T.Mesh(new T.SphereGeometry(2.6, 8, 6),
+          mat(0xffffff, { transparent: true, opacity: 0.75 }));
+        bhl.position.set(dx - 3, HY - 9.5, 9.5); g.add(bhl);
+        var bcap = new T.Mesh(new T.CylinderGeometry(3.6, 4.4, 4.5, 10), mat(0x6b7280));
+        bcap.position.set(dx, HY - 4.6, 3); g.add(bcap);
+        var fuse = new T.Mesh(new T.CylinderGeometry(1.1, 1.1, 8, 6), mat(0xb45309));
+        fuse.position.set(dx + (dx < 0 ? -2.4 : 2.4), HY - 0.5, 3);
+        fuse.rotation.z = dx < 0 ? 0.55 : -0.55; g.add(fuse);
+        var spark = glowSprite(0xfb923c, 26, 0.85);
+        spark.position.set(dx + (dx < 0 ? -4.6 : 4.6), HY + 3, 5); g.add(spark);
+      });
+    } else if (acc === 20) { // 發の髪飾り（麻雀牌）
+      var tile = new T.Group();
+      var tileBody = new T.Mesh(new T.BoxGeometry(21, 27, 7),
+        mat(0xf8fafc, { emissive: 0x22262e }));
+      tile.add(tileBody);
+      var tileBack = new T.Mesh(new T.BoxGeometry(21, 27, 2.4), mat(0x16a34a, { emissive: 0x052e12 }));
+      tileBack.position.z = -4.4; tile.add(tileBack);
+      var tileEdge = new T.Mesh(new T.BoxGeometry(22.4, 3, 7.6), mat(0xbbf7d0));
+      tileEdge.position.y = 13.4; tile.add(tileEdge);
+      var hatsu = labelSprite('發', 30, '#15803d', null);
+      hatsu.position.z = 5; tile.add(hatsu);
+      tile.position.set(23, HY + 26, 12);
+      tile.rotation.z = -0.14; tile.rotation.y = 0.22; g.add(tile);
+    } else if (acc === 21) { // 癒しのイヤーマフ
+      var eband = new T.Mesh(new T.TorusGeometry(28.5, 4.6, 8, 24, Math.PI),
+        mat(0xfbcfe8, { emissive: 0x2a0a1c }));
+      eband.position.y = HY + 5; g.add(eband);
+      [-28, 28].forEach(function (dx) {
+        var muff = new T.Mesh(new T.SphereGeometry(13, 14, 12),
+          mat(0xfdf2f8, { emissive: 0x2a1620 }));
+        muff.scale.set(0.55, 1, 1);
+        muff.position.set(dx, HY + 1, 0); g.add(muff);
+        var muffIn = new T.Mesh(new T.SphereGeometry(9, 12, 10), mat(0xf9a8d4));
+        muffIn.scale.set(0.4, 0.82, 0.82);
+        muffIn.position.set(dx + (dx < 0 ? -4 : 4), HY + 1, 0); g.add(muffIn);
+        for (var fi = 0; fi < 6; fi++) { // ふわふわの毛玉
+          var puff = new T.Mesh(new T.SphereGeometry(4.6, 8, 6), mat(0xffffff));
+          var fa = fi / 6 * Math.PI * 2;
+          puff.position.set(dx, HY + 1 + Math.cos(fa) * 11, Math.sin(fa) * 11);
+          g.add(puff);
+        }
+      });
+      var eheart = labelSprite('💗', 22, '#fff', null);
+      eheart.position.set(0, HY + 36, 10); g.add(eheart);
+    } else if (acc === 22) { // パドル髪飾り（卓球ラケット）
+      var pad = new T.Group();
+      var blade = new T.Mesh(new T.CylinderGeometry(13, 13, 3.4, 20),
+        mat(0xdc2626, { emissive: 0x450a0a }));
+      blade.rotation.x = Math.PI / 2; pad.add(blade);
+      var bladeBack = new T.Mesh(new T.CylinderGeometry(12.4, 12.4, 1.6, 20), mat(0x1f2937));
+      bladeBack.rotation.x = Math.PI / 2; bladeBack.position.z = -2.2; pad.add(bladeBack);
+      var grip2 = new T.Mesh(new T.BoxGeometry(6.5, 15, 4.4), mat(0xb45309));
+      grip2.position.y = -17; pad.add(grip2);
+      var ball = new T.Mesh(new T.SphereGeometry(5.4, 12, 10),
+        mat(0xffffff, { emissive: 0x2a2f45 }));
+      ball.position.set(13, 10, 5); pad.add(ball);
+      pad.position.set(26, HY + 29, 12);
+      pad.rotation.z = -0.85; pad.rotation.y = 0.2; g.add(pad);
     }
     return g;
   }
@@ -874,6 +1201,14 @@
     6: { body: 0x2563eb, belly: 0xfacc15, collar: 0xfacc15, belt: 0x374151, vest: true },
     7: { body: 0xa855f7, belly: 0xf5d0fe, collar: 0xffffff, belt: 0xfbbf24, skirt: 0x7c3aed, frill: true, star: true },
     8: { body: 0x9ca3af, belly: 0xd1d5db, collar: 0x6b7280, belt: 0x78350f, armor: true },
+    9: { body: 0x14532d, belly: 0xf8fafc, collar: 0xfbbf24, belt: 0x111827, tie: 0xf59e0b }, // カジノディーラー服（カウンター限定）
+    10: { body: 0x8a6d4b, belly: 0xe7dcc8, collar: 0x6b4f30, belt: 0x4a3421, detective: true }, // 探偵コート
+    11: { body: 0xf1f5f9, belly: 0xe2e8f0, collar: 0x94a3b8, belt: 0x64748b, space: true }, // 宇宙服
+    12: { body: 0xa5c8f0, belly: 0xdbeafe, collar: 0xffffff, belt: 0x7fb2e8, pajama: true }, // パジャマ
+    13: { body: 0xa9744f, belly: 0xf3e2c7, collar: 0x8a5a38, belt: 0xa9744f, bear: true }, // くまきぐるみ
+    14: { body: 0x1f2430, belly: 0x2b3245, collar: 0xffffff, belt: 0x111827, bunny: true }, // カジノバニー服
+    15: { body: 0x5b6b4a, belly: 0x8a7a5c, collar: 0xe8dcc4, belt: 0x4a3421, hunter: true }, // モンスターハンター服
+    16: { body: 0x2f4a3a, belly: 0x3d5c49, collar: 0xfbbf24, belt: 0x1c2b21, catArmy: true }, // にゃんこ軍服
   };
   function featherMesh(len, wid, color, emissive) {
     var f = new T.Mesh(new T.SphereGeometry(1, 10, 8), mat(color, { emissive: emissive || 0 }));
@@ -890,10 +1225,13 @@
       var outer = new T.Group();
       outer.position.set(side * 34, 6, 0);
       pivot.add(outer);
-      if (wing === 1) { // 天使の羽: 羽根3段
+      if (wing === 1 || wing === 6) { // 天使の羽 / 黄金の羽（カウンター限定）: 羽根3段
+        var gold = wing === 6;
         for (var r = 0; r < 3; r++) {
           for (var i = 0; i < 4 - (r === 2 ? 1 : 0); i++) {
-            var f = featherMesh(24 - r * 4, 6.5 - r, r === 0 ? 0xf8fafc : 0xe8eefc, 0x2a2f45);
+            var f = featherMesh(24 - r * 4, 6.5 - r,
+              gold ? (r === 0 ? 0xfcd34d : 0xf59e0b) : (r === 0 ? 0xf8fafc : 0xe8eefc),
+              gold ? 0x6b4a05 : 0x2a2f45);
             f.position.set(side * (14 + i * 11), 12 - r * 11 - i * 3.2, -r * 2);
             f.rotation.z = side * (0.55 - i * 0.16 - r * 0.1);
             (i >= 2 ? outer : pivot).add(f);
@@ -953,6 +1291,86 @@
         }
         var core = new T.Mesh(new T.SphereGeometry(6, 10, 8), mat(0x22d3ee, { emissive: 0x155e75 }));
         core.position.set(side * 4, 4, 2); pivot.add(core);
+      } else if (wing === 7) { // 妖精の羽: 半透明・発光の細長い羽＋きらめき
+        [[36, 20, 31, 11, 0.42, 0xa5f3fc], [31, -9, 27, 9.5, -0.22, 0xfbcfe8],
+         [23, 32, 22, 8, 0.78, 0xc4b5fd]].forEach(function (w, wi) {
+          var fwing = new T.Mesh(new T.SphereGeometry(1, 16, 12),
+            mat(w[5], { emissive: 0x155e75, transparent: true, opacity: 0.5,
+              side: T.DoubleSide, depthWrite: false }));
+          fwing.scale.set(w[2], w[3], 1.6);
+          fwing.position.set(side * w[0], w[1], -wi * 2.5);
+          fwing.rotation.z = side * w[4];
+          fwing.renderOrder = 3;
+          (wi === 0 ? outer : pivot).add(fwing);
+          if (wi === 0) fwing.position.x -= side * 34, fwing.position.y -= 6;
+          var vein = new T.Mesh(new T.CylinderGeometry(1.1, 0.6, w[2] * 1.7, 6),
+            mat(0xecfeff, { emissive: 0x67e8f9, transparent: true, opacity: 0.85 }));
+          vein.position.copy(fwing.position);
+          vein.rotation.z = Math.PI / 2 + side * w[4];
+          vein.renderOrder = 3;
+          (wi === 0 ? outer : pivot).add(vein);
+        });
+        var fgl = glowSprite(0xa5f3fc, 96, 0.5);
+        fgl.position.set(side * 30, 14, -4); pivot.add(fgl);
+        [[48, 34], [56, 6], [40, -18]].forEach(function (sp) {
+          var sparkle = labelSprite('✨', 17, '#fff', null);
+          sparkle.position.set(side * sp[0], sp[1], 2); pivot.add(sparkle);
+        });
+      } else if (wing === 8) { // ふわふわ綿羽: 白く丸い羽根の塊（描画のみ用意）
+        for (var wr = 0; wr < 3; wr++) {
+          for (var wi2 = 0; wi2 < 4 - (wr === 2 ? 1 : 0); wi2++) {
+            var puffW = new T.Mesh(new T.SphereGeometry(13 - wr * 2.2, 12, 10),
+              mat(wr === 0 ? 0xffffff : 0xf1f5f9, { emissive: 0x2a2f45 }));
+            puffW.scale.set(1.5, 0.72, 0.5);
+            puffW.position.set(side * (16 + wi2 * 15), 16 - wr * 10 - wi2 * 2, -wr * 3);
+            puffW.rotation.z = side * (0.34 - wi2 * 0.1 - wr * 0.08);
+            (wi2 >= 2 ? outer : pivot).add(puffW);
+            if (wi2 >= 2) puffW.position.x -= side * 34, puffW.position.y -= 6;
+          }
+        }
+        for (var wp = 0; wp < 5; wp++) { // 綿毛のほつれ
+          var fluff = new T.Mesh(new T.SphereGeometry(6.5, 10, 8), mat(0xffffff));
+          fluff.position.set(side * (12 + wp * 12), 24 - wp * 4.5, 3);
+          (wp >= 3 ? outer : pivot).add(fluff);
+          if (wp >= 3) fluff.position.x -= side * 34, fluff.position.y -= 6;
+        }
+        var wgl = glowSprite(0xffffff, 74, 0.32);
+        wgl.position.set(side * 28, 8, -4); pivot.add(wgl);
+      } else if (wing === 9) { // ロケット羽: ロケット2基＋炎（左右ピボットに1基ずつ）
+        var rocket = new T.Group();
+        var rbody = new T.Mesh(new T.CylinderGeometry(10.5, 11.5, 40, 14),
+          mat(0xe2e8f0, { emissive: 0x14181f }));
+        rocket.add(rbody);
+        var rnose = new T.Mesh(new T.ConeGeometry(10.5, 17, 14), mat(0xdc2626, { emissive: 0x450a0a }));
+        rnose.position.y = 28; rocket.add(rnose);
+        var rband = new T.Mesh(new T.CylinderGeometry(11.8, 11.8, 7, 14), mat(0x2563eb));
+        rband.position.y = 10; rocket.add(rband);
+        var rwindow = new T.Mesh(new T.CylinderGeometry(5, 5, 3, 14),
+          mat(0x7dd3fc, { emissive: 0x155e75 }));
+        rwindow.rotation.x = Math.PI / 2;
+        rwindow.position.set(0, 2, -11); rocket.add(rwindow);
+        for (var rf = 0; rf < 3; rf++) {
+          var rfin = new T.Mesh(new T.BoxGeometry(3, 17, 11), mat(0xdc2626, { emissive: 0x450a0a }));
+          var rfa = rf / 3 * Math.PI * 2 + 0.5;
+          rfin.position.set(Math.cos(rfa) * 11, -17, Math.sin(rfa) * 11);
+          rfin.rotation.y = -rfa; rocket.add(rfin);
+        }
+        var nozzle = new T.Mesh(new T.CylinderGeometry(6, 9.5, 9, 12), mat(0x475569));
+        nozzle.position.y = -24; rocket.add(nozzle);
+        var flame = new T.Mesh(new T.ConeGeometry(8, 30, 12),
+          mat(0xfb923c, { emissive: 0xc2410c, transparent: true, opacity: 0.92 }));
+        flame.rotation.x = Math.PI; flame.position.y = -42; rocket.add(flame);
+        var flameIn = new T.Mesh(new T.ConeGeometry(4.6, 20, 10),
+          mat(0xfde68a, { emissive: 0xc9a227, transparent: true, opacity: 0.95 }));
+        flameIn.rotation.x = Math.PI; flameIn.position.y = -37; rocket.add(flameIn);
+        var rgl = glowSprite(0xfb923c, 66, 0.55);
+        rgl.position.y = -44; rocket.add(rgl);
+        rocket.position.set(side * 17, 8, -4);
+        rocket.rotation.z = side * -0.16;
+        pivot.add(rocket);
+        var strapR = new T.Mesh(new T.BoxGeometry(20, 6, 4), mat(0x374151));
+        strapR.position.set(side * 7, 16, 2);
+        strapR.rotation.z = side * -0.16; pivot.add(strapR);
       }
       g.add(pivot);
       pivots.push(pivot); outers.push(outer);
@@ -967,6 +1385,12 @@
       2: { col: 0x4c1d95, trim: 0xc084fc, len: 68 },
       3: { col: 0x7f1d1d, trim: 0xfde68a, len: 74, fur: true },
       4: { col: 0x172554, trim: 0x93c5fd, len: 68, stars: true },
+      5: { col: 0x7c3aed, trim: 0xf472b6, len: 72, stars: true }, // 虹マント（カウンター限定）
+      6: { col: 0x4a5d3a, trim: 0x2f3d26, len: 66, camo: true }, // 迷彩マント
+      7: { col: 0xfbcfe8, trim: 0xffffff, len: 70, fur: true, fluffy: true }, // ふわふわ毛布マント
+      8: { col: 0x7f1d1d, trim: 0xfbbf24, len: 76, curtain: true }, // カジノカーテンマント
+      9: { col: 0x1d4ed8, trim: 0xf8fafc, len: 74, revolution: true }, // 革命マント
+      10: { col: 0x2a1245, trim: 0xa855f7, len: 78, witch: true }, // 魔女のマント
     };
     var d = defs[cape] || defs[1];
     var pivot = new T.Group();
@@ -1004,6 +1428,93 @@
     if (cape === 2) {
       var gem = new T.Mesh(new T.OctahedronGeometry(6), mat(0xc084fc, { emissive: 0x4c1d95 }));
       gem.position.set(0, -26, -12); pivot.add(gem);
+    }
+    if (d.camo) { // 迷彩パッチ（布の曲げに沿って背面へ）
+      var camoCols = [0x2f3d26, 0x6b7f4e, 0x8a7a52, 0x3d4f30];
+      for (var cp = 0; cp < 14; cp++) {
+        var patchC = new T.Mesh(new T.SphereGeometry(6 + (cp % 3) * 2.4, 10, 8),
+          mat(camoCols[cp % 4]));
+        var cpx = ((cp * 37) % 44) - 22, cpy = -12 - ((cp * 23) % 48);
+        var ct = -cpy / d.len;
+        patchC.scale.set(1.35, 0.85, 0.28);
+        patchC.position.set(cpx * (1 + ct * 0.22), cpy, -ct * ct * 18 - 2.2);
+        patchC.rotation.z = (cp % 5) * 0.5;
+        pivot.add(patchC);
+      }
+    }
+    if (d.fluffy) { // 毛布のふわふわ裾＋水玉＋ポンポン留め
+      for (var fp = 0; fp < 9; fp++) {
+        var hemPuff = new T.Mesh(new T.SphereGeometry(6.4, 10, 8), mat(0xffffff));
+        hemPuff.position.set(-28 + fp * 7, -d.len + 4, -19);
+        pivot.add(hemPuff);
+      }
+      for (var fd = 0; fd < 8; fd++) {
+        var dot = new T.Mesh(new T.SphereGeometry(4.2, 10, 8), mat(0xffffff));
+        var fdx = (fd % 4 - 1.5) * 13, fdy = -18 - Math.floor(fd / 4) * 26;
+        var ft = -fdy / d.len;
+        dot.scale.z = 0.35;
+        dot.position.set(fdx * (1 + ft * 0.22), fdy, -ft * ft * 18 - 2.4);
+        pivot.add(dot);
+      }
+      [-13, 13].forEach(function (dx) {
+        var pomC = new T.Mesh(new T.SphereGeometry(6, 10, 8), mat(0xf9a8d4));
+        pomC.position.set(dx, -4, 40); pivot.add(pomC);
+      });
+    }
+    if (d.curtain) { // カーテンの縦ドレープ＋金タッセル＋7
+      for (var cu = 0; cu < 7; cu++) {
+        var drape = new T.Mesh(new T.CylinderGeometry(3.6, 4.6, d.len - 8, 8),
+          mat(cu % 2 ? 0x991b1b : 0x6d1414, { emissive: 0x1c0505 }));
+        var cux = -24 + cu * 8;
+        drape.position.set(cux * 1.1, -d.len / 2 + 2, -11 - Math.abs(cux) * 0.12);
+        drape.rotation.x = 0.24;
+        pivot.add(drape);
+      }
+      for (var ta = 0; ta < 7; ta++) {
+        var tassel = new T.Mesh(new T.ConeGeometry(3.4, 11, 8),
+          mat(0xfbbf24, { emissive: 0x6b4a05 }));
+        tassel.rotation.x = Math.PI;
+        tassel.position.set(-27 + ta * 9, -d.len - 1, -19);
+        pivot.add(tassel);
+      }
+      var sevenC = labelSprite('7', 30, '#fde68a', 'rgba(69,10,10,.9)');
+      sevenC.position.set(0, -30, -14); pivot.add(sevenC);
+    }
+    if (d.revolution) { // 三色帯＋大きな星
+      [0x2563eb, 0xf8fafc, 0xdc2626].forEach(function (colR, ri) {
+        var bandR = new T.Mesh(new T.BoxGeometry(15, d.len - 6, 2.2), mat(colR));
+        bandR.position.set((ri - 1) * 16.5, -d.len / 2 + 2, -10.5);
+        bandR.rotation.x = 0.22;
+        pivot.add(bandR);
+      });
+      var revStar = labelSprite('⭐', 34, '#fff', null);
+      revStar.position.set(0, -28, -15); pivot.add(revStar);
+      var revGl = glowSprite(0xfde68a, 70, 0.4);
+      revGl.position.set(0, -28, -12); pivot.add(revGl);
+    }
+    if (d.witch) { // 月と星＋ギザギザ裾＋尖り襟
+      var moonC = labelSprite('🌙', 32, '#fff', null);
+      moonC.position.set(0, -26, -14); pivot.add(moonC);
+      [[-17, -16], [17, -20], [-13, -44], [14, -48], [0, -58]].forEach(function (s3) {
+        var wstar = labelSprite('⭐', 15, '#fff', null);
+        wstar.position.set(s3[0], s3[1], -10 - Math.abs(s3[1]) * 0.12);
+        pivot.add(wstar);
+      });
+      for (var wz = 0; wz < 8; wz++) {
+        var zig = new T.Mesh(new T.ConeGeometry(5, 14, 6), mat(0x2a1245, { emissive: 0x0d0518 }));
+        zig.rotation.x = Math.PI;
+        zig.position.set(-28 + wz * 8, -d.len - 2, -19);
+        pivot.add(zig);
+      }
+      [-1, 1].forEach(function (s) {
+        var wCollar = new T.Mesh(new T.ConeGeometry(9, 30, 8), mat(0x3b1a63, { emissive: 0x12042a }));
+        wCollar.position.set(s * 17, 10, -2);
+        wCollar.rotation.z = s * -0.5;
+        pivot.add(wCollar);
+      });
+      var wGem = new T.Mesh(new T.OctahedronGeometry(5.6),
+        mat(0xe879f9, { emissive: 0x701a75 }));
+      wGem.position.set(0, -6, 44); pivot.add(wGem);
     }
     return { group: pivot };
   }
@@ -1107,6 +1618,317 @@
       um.rotation.z = -0.14;
       g.add(um);
       anim.umbrella = um;
+    } else if (extra === 9) { // メダル袋同行（カウンター限定）
+      var bag = new T.Group();
+      var sack = new T.Mesh(new T.SphereGeometry(15, 14, 12), mat(0xb45309, { emissive: 0x2a1503 }));
+      sack.scale.set(1, 1.12, 0.92); sack.position.y = 15;
+      var neck2 = new T.Mesh(new T.CylinderGeometry(6, 9, 9, 10), mat(0x92400e));
+      neck2.position.y = 33;
+      var coin = new T.Mesh(new T.CylinderGeometry(8, 8, 2.6, 18), mat(0xfbbf24, { emissive: 0x6b4a05 }));
+      coin.rotation.x = Math.PI / 2; coin.position.set(0, 17, 13);
+      var coin2 = coin.clone(); coin2.position.set(-11, 4, 8); coin2.rotation.z = 0.5;
+      var gl9 = glowSprite(0xfbbf24, 54, 0.4); gl9.position.y = 16;
+      bag.add(sack, neck2, coin, coin2, gl9);
+      bag.position.set(46, 0, 14);
+      g.add(bag);
+      anim.pet = bag;
+    } else if (extra === 10) { // ラジカセ（背負い）
+      var boom = new T.Group();
+      var boomBody = new T.Mesh(new T.BoxGeometry(52, 30, 15),
+        mat(0x374151, { emissive: 0x0b1220 }));
+      boom.add(boomBody);
+      var boomFace = new T.Mesh(new T.BoxGeometry(48, 26, 2.4), mat(0x1f2937));
+      boomFace.position.z = -8; boom.add(boomFace);
+      [-15, 15].forEach(function (dx) { // スピーカー
+        var spk = new T.Mesh(new T.CylinderGeometry(10.5, 10.5, 3, 20), mat(0x111827));
+        spk.rotation.x = Math.PI / 2;
+        spk.position.set(dx, -2, -9.6); boom.add(spk);
+        var spkRing = new T.Mesh(new T.TorusGeometry(10.5, 1.8, 8, 22),
+          mat(0x22d3ee, { emissive: 0x0e7490 }));
+        spkRing.position.set(dx, -2, -10.6); boom.add(spkRing);
+        var spkCore = new T.Mesh(new T.SphereGeometry(4, 10, 8),
+          mat(0x9ca3af, { emissive: 0x1a1d24 }));
+        spkCore.scale.z = 0.5;
+        spkCore.position.set(dx, -2, -11); boom.add(spkCore);
+        var tweet = new T.Mesh(new T.CylinderGeometry(4.2, 4.2, 3, 14), mat(0x111827));
+        tweet.rotation.x = Math.PI / 2;
+        tweet.position.set(dx, 10, -9.6); boom.add(tweet);
+      });
+      var deck = new T.Mesh(new T.BoxGeometry(15, 12, 2.6), mat(0x0ea5e9, { emissive: 0x082f49 }));
+      deck.position.set(0, 4, -9.4); boom.add(deck);
+      [-4, 4].forEach(function (dx) {
+        var reel = new T.Mesh(new T.CylinderGeometry(2.8, 2.8, 3, 12), mat(0xf8fafc));
+        reel.rotation.x = Math.PI / 2;
+        reel.position.set(dx, 4, -10.4); boom.add(reel);
+      });
+      var handle = new T.Mesh(new T.TorusGeometry(19, 2.6, 8, 24, Math.PI), mat(0x9ca3af));
+      handle.position.y = 15; boom.add(handle);
+      var antenna = new T.Mesh(new T.CylinderGeometry(1, 1.4, 46, 6), mat(0xd1d5db));
+      antenna.position.set(30, 30, 0); antenna.rotation.z = -0.65; boom.add(antenna);
+      var antTip = new T.Mesh(new T.SphereGeometry(2.6, 8, 6),
+        mat(0xef4444, { emissive: 0x7f1d1d }));
+      antTip.position.set(44, 48, 0); boom.add(antTip);
+      var note = labelSprite('🎵', 24, '#fff', null);
+      note.position.set(-24, 26, -8); boom.add(note);
+      boom.position.set(0, 62, -31);
+      boom.rotation.x = 0.1;
+      g.add(boom);
+      [-1, 1].forEach(function (s) { // 背負いベルト
+        var bstrap = new T.Mesh(new T.BoxGeometry(6, 34, 2.6), mat(0x111827));
+        bstrap.position.set(s * 15, 64, 20);
+        bstrap.rotation.x = 0.14; g.add(bstrap);
+      });
+    } else if (extra >= 11 && extra <= 18) { // 同行系（跳ねる）
+      var buddy = new T.Group();
+      if (extra === 11) { // くまぬい同行
+        var kb = new T.Mesh(new T.SphereGeometry(13, 14, 12), mat(0xa9744f));
+        kb.scale.set(1, 1.08, 0.92); kb.position.y = 14; buddy.add(kb);
+        var kbelly = new T.Mesh(new T.SphereGeometry(9, 12, 10), mat(0xf3e2c7));
+        kbelly.scale.set(0.9, 1, 0.55); kbelly.position.set(0, 12, 8); buddy.add(kbelly);
+        var khead = new T.Mesh(new T.SphereGeometry(11.5, 14, 12), mat(0xb9835a));
+        khead.position.y = 32; buddy.add(khead);
+        [-9, 9].forEach(function (dx) {
+          var kear = new T.Mesh(new T.SphereGeometry(5.4, 10, 8), mat(0xa9744f));
+          kear.scale.z = 0.6; kear.position.set(dx, 41, 0); buddy.add(kear);
+          var keye = new T.Mesh(new T.SphereGeometry(1.9, 8, 6), mat(0x1f2937));
+          keye.position.set(dx * 0.45, 34, 10.4); buddy.add(keye);
+          var karm = new T.Mesh(new T.SphereGeometry(5.6, 10, 8), mat(0xa9744f));
+          karm.scale.set(0.7, 1.25, 0.7);
+          karm.position.set(dx * 1.5, 17, 2);
+          karm.rotation.z = dx < 0 ? 0.5 : -0.5; buddy.add(karm);
+          var kleg = new T.Mesh(new T.SphereGeometry(6.2, 10, 8), mat(0xa9744f));
+          kleg.scale.set(0.85, 0.65, 1.15);
+          kleg.position.set(dx * 0.75, 4, 7); buddy.add(kleg);
+        });
+        var kmuzzle = new T.Mesh(new T.SphereGeometry(5.6, 10, 8), mat(0xf3e2c7));
+        kmuzzle.scale.set(1.2, 0.75, 0.7); kmuzzle.position.set(0, 29, 9.5); buddy.add(kmuzzle);
+        var knose = new T.Mesh(new T.SphereGeometry(2.4, 8, 6), mat(0x4a2c1a));
+        knose.position.set(0, 30.6, 13); buddy.add(knose);
+        var kbow = labelSprite('🎀', 17, '#fff', null);
+        kbow.position.set(8, 40, 6); buddy.add(kbow);
+      } else if (extra === 12) { // ぱんだ同行
+        var pdb = new T.Mesh(new T.SphereGeometry(13.5, 14, 12), mat(0xf8fafc));
+        pdb.scale.set(1, 1.05, 0.94); pdb.position.y = 14; buddy.add(pdb);
+        var pdhead = new T.Mesh(new T.SphereGeometry(12, 14, 12), mat(0xffffff));
+        pdhead.position.y = 33; buddy.add(pdhead);
+        [-9.5, 9.5].forEach(function (dx) {
+          var pdear = new T.Mesh(new T.SphereGeometry(5.6, 10, 8), mat(0x1f2937));
+          pdear.scale.z = 0.6; pdear.position.set(dx, 42, 0); buddy.add(pdear);
+          var pdpatch = new T.Mesh(new T.SphereGeometry(4.4, 10, 8), mat(0x1f2937));
+          pdpatch.scale.set(0.8, 1.25, 0.45);
+          pdpatch.position.set(dx * 0.48, 35, 10);
+          pdpatch.rotation.z = dx < 0 ? -0.4 : 0.4; buddy.add(pdpatch);
+          var pdeye = new T.Mesh(new T.SphereGeometry(1.8, 8, 6), mat(0xffffff));
+          pdeye.position.set(dx * 0.48, 35.4, 11.8); buddy.add(pdeye);
+          var pdarm = new T.Mesh(new T.SphereGeometry(5.8, 10, 8), mat(0x1f2937));
+          pdarm.scale.set(0.7, 1.3, 0.7);
+          pdarm.position.set(dx * 1.45, 17, 2);
+          pdarm.rotation.z = dx < 0 ? 0.45 : -0.45; buddy.add(pdarm);
+          var pdleg = new T.Mesh(new T.SphereGeometry(6.4, 10, 8), mat(0x1f2937));
+          pdleg.scale.set(0.85, 0.65, 1.15);
+          pdleg.position.set(dx * 0.72, 4, 7); buddy.add(pdleg);
+        });
+        var pdnose = new T.Mesh(new T.SphereGeometry(2.6, 8, 6), mat(0x1f2937));
+        pdnose.scale.set(1.2, 0.75, 0.7); pdnose.position.set(0, 30.5, 11.4); buddy.add(pdnose);
+        var bamboo = new T.Mesh(new T.CylinderGeometry(2, 2, 30, 8), mat(0x65a30d));
+        bamboo.position.set(17, 20, 6); bamboo.rotation.z = -0.3; buddy.add(bamboo);
+        [[20, 33], [15, 36], [22, 27]].forEach(function (lf) {
+          var bleaf = new T.Mesh(new T.SphereGeometry(5.4, 8, 6), mat(0x4ade80));
+          bleaf.scale.set(1.4, 0.4, 0.6);
+          bleaf.position.set(lf[0], lf[1], 6);
+          bleaf.rotation.z = 0.6; buddy.add(bleaf);
+        });
+      } else if (extra === 13) { // スイカ同行
+        var melon = new T.Mesh(new T.SphereGeometry(15, 16, 14),
+          mat(0x2e9e4f, { emissive: 0x06350f }));
+        melon.scale.set(1, 0.92, 1); melon.position.y = 15; buddy.add(melon);
+        for (var ms = 0; ms < 6; ms++) { // 縞
+          var stripeM = new T.Mesh(new T.TorusGeometry(14.6, 2, 6, 24),
+            mat(0x14532d));
+          stripeM.scale.y = 0.92;
+          stripeM.position.y = 15;
+          stripeM.rotation.y = ms / 6 * Math.PI;
+          buddy.add(stripeM);
+        }
+        var mstem = new T.Mesh(new T.CylinderGeometry(1.8, 2.6, 9, 8), mat(0x65a30d));
+        mstem.position.set(2, 31, 0); mstem.rotation.z = -0.4; buddy.add(mstem);
+        [-5, 5].forEach(function (dx) {
+          var meye = new T.Mesh(new T.SphereGeometry(2.2, 8, 6), mat(0x1f2937));
+          meye.position.set(dx, 18, 13.4); buddy.add(meye);
+          var mcheek = new T.Mesh(new T.SphereGeometry(3.6, 8, 6),
+            mat(0xf9a8d4, { transparent: true, opacity: 0.8 }));
+          mcheek.scale.set(1, 0.66, 0.4);
+          mcheek.position.set(dx * 1.9, 13.5, 12); buddy.add(mcheek);
+          var mfoot = new T.Mesh(new T.SphereGeometry(4.6, 8, 6), mat(0x14532d));
+          mfoot.scale.set(1, 0.55, 1.3);
+          mfoot.position.set(dx * 1.3, 2.4, 6); buddy.add(mfoot);
+        });
+        var mmouth = new T.Mesh(new T.TorusGeometry(3.6, 1.3, 6, 12, Math.PI), mat(0x14532d));
+        mmouth.position.set(0, 14, 14.2); mmouth.rotation.z = Math.PI; buddy.add(mmouth);
+        var slice = new T.Mesh(new T.CylinderGeometry(9, 9, 3.4, 16, 1, false, 0, Math.PI),
+          mat(0xfb7185, { emissive: 0x4c0519, side: T.DoubleSide }));
+        slice.rotation.set(Math.PI / 2, 0, Math.PI);
+        slice.position.set(17, 8, 8); buddy.add(slice);
+      } else if (extra === 14) { // 白黒石同行（碁石ペア）
+        [[-9, 0x1f2937, 0xffffff], [10, 0xf8fafc, 0x1f2937]].forEach(function (st2, si) {
+          var stone = new T.Mesh(new T.SphereGeometry(12.5, 16, 12),
+            mat(st2[1], { emissive: si ? 0x22262e : 0x05070f }));
+          stone.scale.set(1, 0.78, 1);
+          stone.position.set(st2[0], 11 + si * 3, si * 4); buddy.add(stone);
+          [-4, 4].forEach(function (dx) {
+            var seye = new T.Mesh(new T.SphereGeometry(1.9, 8, 6), mat(st2[2]));
+            seye.position.set(st2[0] + dx, 14 + si * 3, 10.6 + si * 4); buddy.add(seye);
+          });
+          var sfoot = new T.Mesh(new T.SphereGeometry(4.4, 8, 6), mat(st2[1]));
+          sfoot.scale.set(1, 0.5, 1.25);
+          sfoot.position.set(st2[0], 2, 8 + si * 4); buddy.add(sfoot);
+        });
+        var goban = new T.Mesh(new T.BoxGeometry(34, 3.4, 26), mat(0xd9a95c));
+        goban.position.y = 1.6; buddy.add(goban);
+        for (var gl2 = 0; gl2 < 4; gl2++) {
+          var gline = new T.Mesh(new T.BoxGeometry(32, 0.8, 1.1), mat(0x8a5a38));
+          gline.position.set(0, 3.5, -9 + gl2 * 6); buddy.add(gline);
+        }
+      } else if (extra === 15) { // 猪鹿蝶同行（蝶）
+        var bfly = new T.Group();
+        [[-1, 0xf472b6, 16, 11, 0.55], [1, 0xf472b6, 16, 11, 0.55],
+         [-1, 0xa78bfa, 13, 9, -0.5], [1, 0xa78bfa, 13, 9, -0.5]].forEach(function (w2, wi3) {
+          var bwing = new T.Mesh(new T.SphereGeometry(1, 14, 10),
+            mat(w2[1], { emissive: 0x2a0a2e, transparent: true, opacity: 0.92, side: T.DoubleSide }));
+          bwing.scale.set(w2[2], w2[3], 1.8);
+          bwing.position.set(w2[0] * 14, wi3 < 2 ? 7 : -8, -2);
+          bwing.rotation.z = w2[0] * w2[4];
+          bfly.add(bwing);
+          var bspot = new T.Mesh(new T.SphereGeometry(3.6, 8, 6), mat(0xfdf2f8));
+          bspot.scale.z = 0.4;
+          bspot.position.set(w2[0] * 20, (wi3 < 2 ? 10 : -11), 0.5);
+          bfly.add(bspot);
+        });
+        var bbody = new T.Mesh(new T.SphereGeometry(6, 12, 10), mat(0x4a2c4a));
+        bbody.scale.set(0.72, 1.7, 0.72); bfly.add(bbody);
+        var bhead = new T.Mesh(new T.SphereGeometry(5.4, 12, 10), mat(0x5b3a5b));
+        bhead.position.y = 12; bfly.add(bhead);
+        [-1, 1].forEach(function (s) {
+          var ant = new T.Mesh(new T.CylinderGeometry(0.8, 0.8, 13, 5), mat(0x4a2c4a));
+          ant.position.set(s * 4.4, 20, 0);
+          ant.rotation.z = s * -0.55; bfly.add(ant);
+          var antBall = new T.Mesh(new T.SphereGeometry(2.4, 8, 6),
+            mat(0xfbbf24, { emissive: 0x6b4a05 }));
+          antBall.position.set(s * 8, 25.5, 0); bfly.add(antBall);
+          var beye = new T.Mesh(new T.SphereGeometry(1.5, 8, 6), mat(0xffffff));
+          beye.position.set(s * 2.4, 13.4, 4.6); bfly.add(beye);
+        });
+        var bgl = glowSprite(0xf472b6, 72, 0.4); bfly.add(bgl);
+        bfly.position.y = 30;
+        buddy.add(bfly);
+        var flower = labelSprite('🌸', 22, '#fff', null);
+        flower.position.set(0, 6, 8); buddy.add(flower);
+      } else if (extra === 16) { // たまご同行
+        var egg = new T.Mesh(new T.SphereGeometry(13.5, 16, 14),
+          mat(0xfff7e6, { emissive: 0x2e2410 }));
+        egg.scale.set(0.92, 1.18, 0.92); egg.position.y = 17; buddy.add(egg);
+        var shellTop = new T.Mesh(
+          new T.SphereGeometry(13.8, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.34),
+          mat(0xfde68a, { side: T.DoubleSide }));
+        shellTop.scale.set(0.92, 1.18, 0.92);
+        shellTop.position.set(3, 20, 0); shellTop.rotation.z = -0.35; buddy.add(shellTop);
+        for (var ez = 0; ez < 7; ez++) { // 割れ目のギザギザ
+          var ezig = new T.Mesh(new T.ConeGeometry(2.6, 6, 5), mat(0xfde68a));
+          var eza = ez / 7 * Math.PI * 2;
+          ezig.position.set(Math.cos(eza) * 10.6, 27 + (ez % 2) * 2.4, Math.sin(eza) * 10.6);
+          buddy.add(ezig);
+        }
+        [-4.6, 4.6].forEach(function (dx) {
+          var eeye = new T.Mesh(new T.SphereGeometry(2.1, 8, 6), mat(0x1f2937));
+          eeye.position.set(dx, 19, 11.6); buddy.add(eeye);
+          var echeek = new T.Mesh(new T.SphereGeometry(3.4, 8, 6),
+            mat(0xf9a8d4, { transparent: true, opacity: 0.8 }));
+          echeek.scale.set(1, 0.66, 0.4);
+          echeek.position.set(dx * 1.85, 15, 10.4); buddy.add(echeek);
+          var efoot = new T.Mesh(new T.SphereGeometry(4.4, 8, 6), mat(0xf59e0b));
+          efoot.scale.set(1, 0.5, 1.35);
+          efoot.position.set(dx * 1.25, 2.2, 6); buddy.add(efoot);
+        });
+        var ebeak = new T.Mesh(new T.ConeGeometry(3.2, 6.4, 8), mat(0xf97316));
+        ebeak.rotation.x = Math.PI / 2;
+        ebeak.position.set(0, 16.4, 12.6); buddy.add(ebeak);
+      } else if (extra === 17) { // マイク同行
+        var mic = new T.Group();
+        var micHead = new T.Mesh(new T.SphereGeometry(12.5, 16, 14),
+          mat(0x9ca3af, { emissive: 0x1a1d24 }));
+        micHead.position.y = 34; mic.add(micHead);
+        for (var mg = 0; mg < 3; mg++) { // グリルの横線
+          var grill = new T.Mesh(new T.TorusGeometry(12.2 - Math.abs(mg - 1) * 1.8, 1.1, 6, 22),
+            mat(0x4b5563));
+          grill.rotation.x = Math.PI / 2;
+          grill.position.y = 29 + mg * 5; mic.add(grill);
+        }
+        var micBand = new T.Mesh(new T.CylinderGeometry(8.6, 9.6, 6, 14),
+          mat(0xec4899, { emissive: 0x450a2a }));
+        micBand.position.y = 21; mic.add(micBand);
+        var micBody = new T.Mesh(new T.CylinderGeometry(6.4, 7.4, 26, 14),
+          mat(0x2b3245, { emissive: 0x0a0e22 }));
+        micBody.position.y = 6; mic.add(micBody);
+        var micBtn = new T.Mesh(new T.BoxGeometry(4, 8, 2.4),
+          mat(0x22d3ee, { emissive: 0x0e7490 }));
+        micBtn.position.set(0, 8, 6.8); mic.add(micBtn);
+        [-4, 4].forEach(function (dx) {
+          var meye2 = new T.Mesh(new T.SphereGeometry(1.9, 8, 6), mat(0x1f2937));
+          meye2.position.set(dx, 36, 11.4); mic.add(meye2);
+          var mfoot2 = new T.Mesh(new T.SphereGeometry(4.6, 8, 6), mat(0xec4899));
+          mfoot2.scale.set(1, 0.55, 1.3);
+          mfoot2.position.set(dx * 1.4, -8.4, 4); mic.add(mfoot2);
+        });
+        var mmouth2 = new T.Mesh(new T.TorusGeometry(3.4, 1.2, 6, 12, Math.PI), mat(0x1f2937));
+        mmouth2.position.set(0, 32.4, 12); mmouth2.rotation.z = Math.PI; mic.add(mmouth2);
+        var mnote = labelSprite('🎤', 20, '#fff', null);
+        mnote.position.set(15, 44, 4); mic.add(mnote);
+        var mgl2 = glowSprite(0xf472b6, 62, 0.4);
+        mgl2.position.y = 32; mic.add(mgl2);
+        mic.position.y = 12;
+        mic.rotation.z = 0.08;
+        buddy.add(mic);
+      } else if (extra === 18) { // 雲同行
+        var cloud = new T.Group();
+        [[0, 0, 0, 15], [-14, -3, 2, 11], [14, -3, 2, 11.5], [-7, 6, -3, 11], [8, 7, -3, 10.5]]
+          .forEach(function (c2) {
+            var puffC = new T.Mesh(new T.SphereGeometry(c2[3], 14, 12),
+              mat(0xffffff, { emissive: 0x2a2f45, transparent: true, opacity: 0.96 }));
+            puffC.scale.y = 0.78;
+            puffC.position.set(c2[0], c2[1], c2[2]);
+            cloud.add(puffC);
+          });
+        [-5, 5].forEach(function (dx) {
+          var ceye = new T.Mesh(new T.SphereGeometry(2.1, 8, 6), mat(0x334155));
+          ceye.position.set(dx, 1, 13.6); cloud.add(ceye);
+          var ccheek = new T.Mesh(new T.SphereGeometry(3.8, 8, 6),
+            mat(0xf9a8d4, { transparent: true, opacity: 0.85 }));
+          ccheek.scale.set(1, 0.66, 0.4);
+          ccheek.position.set(dx * 1.9, -3.4, 12.2); cloud.add(ccheek);
+        });
+        var cmouth = new T.Mesh(new T.TorusGeometry(3.4, 1.2, 6, 12, Math.PI), mat(0x334155));
+        cmouth.position.set(0, -2.6, 14); cmouth.rotation.z = Math.PI; cloud.add(cmouth);
+        var rainbow = new T.Mesh(new T.TorusGeometry(17, 2.6, 8, 24, Math.PI),
+          mat(0xf472b6, { emissive: 0x450a2a, transparent: true, opacity: 0.9 }));
+        rainbow.position.set(0, 8, -6); cloud.add(rainbow);
+        var rainbow2 = new T.Mesh(new T.TorusGeometry(13.4, 2.4, 8, 24, Math.PI),
+          mat(0xfbbf24, { emissive: 0x6b4a05, transparent: true, opacity: 0.9 }));
+        rainbow2.position.set(0, 8, -6); cloud.add(rainbow2);
+        var cgl = glowSprite(0xbae6fd, 80, 0.42); cloud.add(cgl);
+        cloud.position.y = 34;
+        buddy.add(cloud);
+        [[-12, 14], [0, 10], [12, 14]].forEach(function (dp) { // しずく
+          var drop = new T.Mesh(new T.SphereGeometry(3, 8, 6),
+            mat(0x7dd3fc, { emissive: 0x155e75, transparent: true, opacity: 0.85 }));
+          drop.scale.y = 1.5;
+          drop.position.set(dp[0], dp[1], 4);
+          buddy.add(drop);
+        });
+      }
+      buddy.scale.set(1.15, 1.15, 1.15);
+      buddy.position.set(46, 0, 14);
+      g.add(buddy);
+      anim.pet = buddy;
     }
     return { group: g, anim: anim };
   }
@@ -1208,6 +2030,196 @@
     if (outfit && outfit.star) {
       var ostar = labelSprite('⭐', 24, '#fff', null);
       ostar.position.set(0, 66, 25); inner.add(ostar);
+    }
+    if (outfit && outfit.detective) { // ケープレット＋チェック帯＋虫眼鏡＋鹿撃ち帽
+      var capelet = new T.Mesh(new T.CylinderGeometry(17, 34, 20, 18, 1, true),
+        mat(0x75592f, { side: T.DoubleSide }));
+      capelet.scale.z = 0.88; capelet.position.y = 72; inner.add(capelet);
+      for (var ci = 0; ci < 3; ci++) {
+        var check = new T.Mesh(new T.BoxGeometry(4.5, 34, 2.6),
+          mat(ci % 2 ? 0x6b4f30 : 0xcbb489));
+        check.position.set(-12 + ci * 12, 56, 23.5); inner.add(check);
+      }
+      var magRing = new T.Mesh(new T.TorusGeometry(8.5, 2, 8, 20),
+        mat(0xfbbf24, { emissive: 0x6b4a05 }));
+      magRing.position.set(19, 44, 24); inner.add(magRing);
+      var magLens = new T.Mesh(new T.CircleGeometry(7.6, 18),
+        mat(0xbfdbfe, { transparent: true, opacity: 0.35, side: T.DoubleSide, depthWrite: false }));
+      magLens.position.set(19, 44, 23.6); inner.add(magLens);
+      var magGrip = new T.Mesh(new T.CylinderGeometry(2.2, 2.6, 13, 8), mat(0x4a3421));
+      magGrip.position.set(24, 34, 24); magGrip.rotation.z = 0.6; inner.add(magGrip);
+      var dcap = new T.Mesh(new T.SphereGeometry(28, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        mat(0x8a6d4b, { side: T.DoubleSide }));
+      dcap.scale.set(1, 0.72, 1); dcap.position.set(0, 108, -1); inner.add(dcap);
+      [-1, 1].forEach(function (s) { // 前後のつば
+        var dbrim = new T.Mesh(new T.CylinderGeometry(24, 26, 3.4, 16, 1, false, -0.75, 1.5),
+          mat(0x75592f));
+        dbrim.position.set(0, 109, s * 7);
+        dbrim.rotation.y = s > 0 ? 0 : Math.PI; inner.add(dbrim);
+        var earFlap = new T.Mesh(new T.BoxGeometry(4, 15, 19), mat(0x6b4f30));
+        earFlap.position.set(s * 26, 104, 0); inner.add(earFlap);
+      });
+    }
+    if (outfit && outfit.space) { // ヘルメット＋胸パネル＋背負いタンク＋ワッペン
+      var helmet = new T.Mesh(new T.SphereGeometry(34, 20, 16),
+        mat(0xbae6fd, { transparent: true, opacity: 0.22, side: T.DoubleSide, depthWrite: false }));
+      helmet.position.y = 98; helmet.renderOrder = 4; inner.add(helmet);
+      var hrim = new T.Mesh(new T.TorusGeometry(27, 4.4, 8, 24), mat(0xcbd5e1, { emissive: 0x1a1d24 }));
+      hrim.rotation.x = Math.PI / 2; hrim.position.y = 76; inner.add(hrim);
+      var panel = new T.Mesh(new T.BoxGeometry(24, 19, 5), mat(0xe2e8f0, { emissive: 0x14181f }));
+      panel.position.set(0, 62, 23); panel.rotation.x = 0.08; inner.add(panel);
+      [[-7, 67, 0xef4444], [0, 67, 0x22c55e], [7, 67, 0x3b82f6], [-4, 58, 0xf59e0b], [4, 58, 0x22d3ee]]
+        .forEach(function (b) {
+          var btn = new T.Mesh(new T.CylinderGeometry(2.7, 2.7, 2.4, 10),
+            mat(b[2], { emissive: b[2] }));
+          btn.rotation.x = Math.PI / 2;
+          btn.position.set(b[0], b[1], 26); inner.add(btn);
+        });
+      var patch = labelSprite('🚀', 19, '#fff', null);
+      patch.position.set(-17, 74, 21); inner.add(patch);
+      [-11, 11].forEach(function (dx) {
+        var tank = new T.Mesh(new T.CylinderGeometry(8.5, 8.5, 34, 12), mat(0xcbd5e1));
+        tank.position.set(dx, 64, -26); inner.add(tank);
+        var tankCap = new T.Mesh(new T.SphereGeometry(8.5, 12, 8), mat(0x94a3b8));
+        tankCap.position.set(dx, 81, -26); inner.add(tankCap);
+      });
+      var hose = new T.Mesh(new T.TorusGeometry(15, 2.6, 8, 20, Math.PI), mat(0x64748b));
+      hose.position.set(17, 70, -8); hose.rotation.y = Math.PI / 2.4; inner.add(hose);
+    }
+    if (outfit && outfit.pajama) { // 前ボタン＋月と星＋ポケット
+      for (var pj = 0; pj < 3; pj++) {
+        var pbtn = new T.Mesh(new T.SphereGeometry(3, 10, 8), mat(0xffffff));
+        pbtn.position.set(0, 70 - pj * 12, 25 - pj * 1.2); inner.add(pbtn);
+      }
+      var moon = labelSprite('🌙', 22, '#fff', null);
+      moon.position.set(-14, 64, 23); inner.add(moon);
+      [[14, 70], [16, 54], [-15, 48]].forEach(function (s2) {
+        var pstar = labelSprite('⭐', 14, '#fff', null);
+        pstar.position.set(s2[0], s2[1], 22); inner.add(pstar);
+      });
+      var ppocket = new T.Mesh(new T.BoxGeometry(13, 11, 2.6), mat(0xffffff));
+      ppocket.position.set(13, 42, 22.5); inner.add(ppocket);
+      var nightcap = new T.Mesh(new T.ConeGeometry(15, 34, 14), mat(0x7fb2e8, { emissive: 0x12263f }));
+      nightcap.position.set(7, 128, -3); nightcap.rotation.z = -0.55; inner.add(nightcap);
+      var pom = new T.Mesh(new T.SphereGeometry(6.5, 10, 8), mat(0xffffff));
+      pom.position.set(16, 140, -3); inner.add(pom);
+    }
+    if (outfit && outfit.bear) { // フード耳＋マズル＋肉球＋しっぽ
+      var bhood = new T.Mesh(new T.TorusGeometry(28, 7.5, 10, 24), mat(0xa9744f));
+      bhood.position.set(0, 97, 2); inner.add(bhood);
+      [-19, 19].forEach(function (dx) {
+        var bearEar = new T.Mesh(new T.SphereGeometry(10.5, 12, 10), mat(0xa9744f));
+        bearEar.scale.z = 0.62;
+        bearEar.position.set(dx, 122, -1); inner.add(bearEar);
+        var bearIn = new T.Mesh(new T.SphereGeometry(6, 10, 8), mat(0xf3e2c7));
+        bearIn.scale.z = 0.4;
+        bearIn.position.set(dx, 122, 4.6); inner.add(bearIn);
+      });
+      var muzzle = new T.Mesh(new T.SphereGeometry(9, 12, 10), mat(0xf3e2c7));
+      muzzle.scale.set(1.25, 0.78, 0.62);
+      muzzle.position.set(0, 88, 22); inner.add(muzzle);
+      var bnose = new T.Mesh(new T.SphereGeometry(3.6, 10, 8), mat(0x4a2c1a));
+      bnose.scale.set(1.25, 0.8, 0.7);
+      bnose.position.set(0, 91, 28); inner.add(bnose);
+      [-17, 17].forEach(function (dx) {
+        var pawPad = new T.Mesh(new T.SphereGeometry(5.4, 10, 8), mat(0xf3e2c7));
+        pawPad.scale.set(1, 1.2, 0.45);
+        pawPad.position.set(dx, 50, 21); inner.add(pawPad);
+      });
+      var bearTail = new T.Mesh(new T.SphereGeometry(9, 12, 10), mat(0xf3e2c7));
+      bearTail.position.set(0, 38, -25); inner.add(bearTail);
+    }
+    if (outfit && outfit.bunny) { // うさ耳＋蝶ネクタイ＋カフス＋しっぽ
+      var bband = new T.Mesh(new T.TorusGeometry(27, 3.6, 8, 24, Math.PI), mat(0x1f2430));
+      bband.position.y = 102; inner.add(bband);
+      [-13, 13].forEach(function (dx) {
+        var bunEar = new T.Mesh(new T.SphereGeometry(10.5, 12, 10), mat(0x1f2430));
+        bunEar.scale.set(0.46, 1.8, 0.3);
+        bunEar.position.set(dx, 142, 0);
+        bunEar.rotation.z = dx < 0 ? 0.14 : -0.14; inner.add(bunEar);
+        var bunIn = new T.Mesh(new T.SphereGeometry(7.6, 10, 8), mat(0xf9a8d4));
+        bunIn.scale.set(0.32, 1.55, 0.2);
+        bunIn.position.set(dx, 141, 3);
+        bunIn.rotation.z = bunEar.rotation.z; inner.add(bunIn);
+      });
+      [-7, 7].forEach(function (dx) {
+        var bow = new T.Mesh(new T.SphereGeometry(6.5, 10, 8), mat(0xdc2626, { emissive: 0x450a0a }));
+        bow.scale.set(1.3, 0.78, 0.55);
+        bow.position.set(dx, 79, 22); inner.add(bow);
+        var cuff = new T.Mesh(new T.CylinderGeometry(9, 9, 8, 12), mat(0xffffff));
+        cuff.position.set(dx < 0 ? -34 : 34, 47, 0);
+        cuff.rotation.z = dx < 0 ? 0.22 : -0.22; inner.add(cuff);
+      });
+      var bowKnot = new T.Mesh(new T.SphereGeometry(4, 10, 8), mat(0xb91c1c));
+      bowKnot.position.set(0, 79, 24); inner.add(bowKnot);
+      var bunTail = new T.Mesh(new T.SphereGeometry(10, 12, 10), mat(0xffffff));
+      bunTail.position.set(0, 40, -25); inner.add(bunTail);
+      var chip = new T.Mesh(new T.CylinderGeometry(6.5, 6.5, 2.4, 18),
+        mat(0xf472b6, { emissive: 0x450a2a }));
+      chip.rotation.x = Math.PI / 2; chip.position.set(14, 62, 23); inner.add(chip);
+    }
+    if (outfit && outfit.hunter) { // 毛皮襟＋斜めベルト＋肩当て＋ポーチ
+      var furCollar = new T.Mesh(new T.TorusGeometry(19, 8, 10, 22), mat(0xe8dcc4));
+      furCollar.rotation.x = Math.PI / 2 - 0.28;
+      furCollar.position.set(0, 80, 2); inner.add(furCollar);
+      for (var hf = 0; hf < 8; hf++) {
+        var furPuff = new T.Mesh(new T.SphereGeometry(6, 8, 6), mat(0xf3ead2));
+        var hfa = hf / 8 * Math.PI * 2;
+        furPuff.position.set(Math.cos(hfa) * 19, 80 + Math.sin(hfa * 2) * 2, 2 + Math.sin(hfa) * 16);
+        inner.add(furPuff);
+      }
+      var strap = new T.Mesh(new T.BoxGeometry(9, 46, 3), mat(0x6b4a2f));
+      strap.position.set(0, 58, 23.5); strap.rotation.z = 0.62; inner.add(strap);
+      var strapBuckle = new T.Mesh(new T.BoxGeometry(11, 9, 4),
+        mat(0x9ca3af, { emissive: 0x1a1d24 }));
+      strapBuckle.position.set(0, 58, 25); inner.add(strapBuckle);
+      [-29, 29].forEach(function (dx) {
+        var hpauldron = new T.Mesh(new T.SphereGeometry(13, 12, 8), mat(0x7a6a4d));
+        hpauldron.scale.y = 0.72;
+        hpauldron.position.set(dx, 78, 0); inner.add(hpauldron);
+        var hspike = new T.Mesh(new T.ConeGeometry(4, 13, 8), mat(0xe8dcc4));
+        hspike.position.set(dx, 90, 0);
+        hspike.rotation.z = dx < 0 ? 0.35 : -0.35; inner.add(hspike);
+      });
+      var pouch = new T.Mesh(new T.BoxGeometry(15, 14, 8), mat(0x8a5a38));
+      pouch.position.set(22, 40, 17); pouch.rotation.y = -0.4; inner.add(pouch);
+      var fang = new T.Mesh(new T.ConeGeometry(3.4, 12, 8), mat(0xffffff));
+      fang.position.set(-12, 68, 24); fang.rotation.x = Math.PI; inner.add(fang);
+    }
+    if (outfit && outfit.catArmy) { // 肩章＋勲章＋猫耳帽＋星章
+      [-29, 29].forEach(function (dx) {
+        var epau = new T.Mesh(new T.BoxGeometry(17, 4.5, 15),
+          mat(0xfbbf24, { emissive: 0x6b4a05 }));
+        epau.position.set(dx, 80, 0);
+        epau.rotation.z = dx < 0 ? 0.18 : -0.18; inner.add(epau);
+        for (var fr = 0; fr < 4; fr++) {
+          var fringe = new T.Mesh(new T.CylinderGeometry(1.1, 1.1, 8, 5),
+            mat(0xfcd34d, { emissive: 0x6b4a05 }));
+          fringe.position.set(dx + (dx < 0 ? -7 : 7), 74, -5 + fr * 3.4);
+          inner.add(fringe);
+        }
+        var catEar2 = new T.Mesh(new T.ConeGeometry(9, 19, 8), mat(0x2f4a3a));
+        catEar2.position.set(dx * 0.62, 124, 0);
+        catEar2.rotation.z = dx < 0 ? 0.26 : -0.26; inner.add(catEar2);
+      });
+      var armyCap = new T.Mesh(new T.SphereGeometry(28, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        mat(0x2f4a3a, { side: T.DoubleSide }));
+      armyCap.scale.y = 0.66; armyCap.position.set(0, 110, -1); inner.add(armyCap);
+      var capBrim = new T.Mesh(new T.CylinderGeometry(25, 27, 3.4, 16, 1, false, -0.75, 1.5),
+        mat(0x1c2b21));
+      capBrim.position.set(0, 110, 6); inner.add(capBrim);
+      var capStar = labelSprite('⭐', 16, '#fff', null);
+      capStar.position.set(0, 116, 24); inner.add(capStar);
+      [[-14, 0xdc2626], [-5, 0xfbbf24], [4, 0x3b82f6]].forEach(function (md) {
+        var ribbon2 = new T.Mesh(new T.BoxGeometry(6, 9, 2.4), mat(md[1]));
+        ribbon2.position.set(md[0], 70, 24); inner.add(ribbon2);
+        var medal2 = new T.Mesh(new T.CylinderGeometry(4.6, 4.6, 2.4, 14),
+          mat(0xfcd34d, { emissive: 0x6b4a05 }));
+        medal2.rotation.x = Math.PI / 2;
+        medal2.position.set(md[0], 62, 24.5); inner.add(medal2);
+      });
+      var pawBadge = labelSprite('🐾', 18, '#fff', null);
+      pawBadge.position.set(16, 66, 22); inner.add(pawBadge);
     }
     // 羽・マント・装飾（背中側。アニメ参照を保持）
     var wingObj = av.wing ? wingMesh(av.wing) : null;
@@ -1322,6 +2334,88 @@
     } else if (hairStyle === 'short') {
       hair.scale.set(0.97, 0.72, 0.97);
       hair.position.y = 8;
+    } else if (hairStyle === 'twinbraid') { // 三つ編みツイン
+      [-29, 29].forEach(function (dx) {
+        var tbRibbon = new T.Mesh(new T.SphereGeometry(6.6, 10, 8), mat(0x38bdf8));
+        tbRibbon.scale.set(1.5, 0.7, 0.7);
+        tbRibbon.position.set(dx, 14, 3); headG.add(tbRibbon);
+        for (var tb = 0; tb < 6; tb++) {
+          var tbSeg = new T.Mesh(new T.SphereGeometry(10.5 - tb * 0.75, 10, 8), mat(hairCol));
+          tbSeg.scale.set(1, 0.8, 1);
+          tbSeg.position.set(dx + (tb % 2 ? 4.5 : -4.5) * (dx < 0 ? -1 : 1),
+            -2 - tb * 12.5, 5);
+          tbSeg.rotation.z = (tb % 2 ? 0.5 : -0.5) * (dx < 0 ? -1 : 1);
+          headG.add(tbSeg);
+        }
+        var tbTie = new T.Mesh(new T.SphereGeometry(5.4, 8, 8), mat(0xf472b6));
+        tbTie.position.set(dx, -80, 5); headG.add(tbTie);
+        var tbTip = new T.Mesh(new T.ConeGeometry(5, 14, 8), mat(hairCol));
+        tbTip.rotation.x = Math.PI;
+        tbTip.position.set(dx, -90, 5); headG.add(tbTip);
+      });
+    } else if (hairStyle === 'wolf') { // ウルフカット（トップ短め＋襟足長め・毛束）
+      hair.scale.set(0.98, 0.8, 0.98);
+      hair.position.y = 7;
+      var wolfBack = new T.Mesh(new T.SphereGeometry(26, 16, 12), mat(hairCol));
+      wolfBack.scale.set(1.0, 1.55, 0.7);
+      wolfBack.position.set(0, -26, -14); headG.add(wolfBack);
+      for (var wf = 0; wf < 7; wf++) { // 襟足の毛束（ギザギザ）
+        var wfLock = new T.Mesh(new T.ConeGeometry(6.4, 30 + (wf % 3) * 8, 7), mat(hairCol));
+        var wfA = (wf / 6 - 0.5) * 1.9;
+        wfLock.rotation.x = Math.PI;
+        wfLock.position.set(Math.sin(wfA) * 24, -52 - (wf % 3) * 5, -Math.cos(wfA) * 17);
+        wfLock.rotation.z = -Math.sin(wfA) * 0.35;
+        headG.add(wfLock);
+      }
+      [-25, 25].forEach(function (dx) { // サイドの毛束
+        for (var ws = 0; ws < 3; ws++) {
+          var wsLock = new T.Mesh(new T.ConeGeometry(5.6, 24 - ws * 4, 7), mat(hairCol));
+          wsLock.rotation.x = Math.PI;
+          wsLock.position.set(dx, -14 - ws * 13, 8 - ws * 5);
+          wsLock.rotation.z = dx < 0 ? 0.22 : -0.22;
+          headG.add(wsLock);
+        }
+      });
+      for (var wt = 0; wt < 5; wt++) { // トップの跳ね毛
+        var wtLock = new T.Mesh(new T.ConeGeometry(5, 17, 7), mat(hairCol));
+        wtLock.position.set(-16 + wt * 8, 30 + (wt % 2) * 4, -4 + (wt % 3) * 4);
+        wtLock.rotation.z = (wt - 2) * -0.32;
+        wtLock.rotation.x = -0.25;
+        headG.add(wtLock);
+      }
+    } else if (hairStyle === 'spacebuns') { // ダブルお団子
+      [-24, 24].forEach(function (dx) {
+        var sbun = new T.Mesh(new T.SphereGeometry(14.5, 14, 12), mat(hairCol));
+        sbun.position.set(dx, 30, -3); headG.add(sbun);
+        var sbunWrap = new T.Mesh(new T.TorusGeometry(13.4, 2.6, 8, 20), mat(hairCol));
+        sbunWrap.position.copy(sbun.position);
+        sbunWrap.rotation.x = Math.PI / 2.6;
+        sbunWrap.rotation.y = dx < 0 ? 0.5 : -0.5;
+        headG.add(sbunWrap);
+        var sbTie = new T.Mesh(new T.TorusGeometry(9, 3.2, 8, 18), mat(0xf472b6));
+        sbTie.position.set(dx * 0.88, 18, -3);
+        sbTie.rotation.x = Math.PI / 2.3;
+        sbTie.rotation.z = dx < 0 ? 0.4 : -0.4;
+        headG.add(sbTie);
+        var sbStar = labelSprite('⭐', 15, '#fff', null);
+        sbStar.position.set(dx, 32, 11); headG.add(sbStar);
+      });
+    } else if (hairStyle === 'sidepony') { // サイドポニー
+      var spTie = new T.Mesh(new T.SphereGeometry(8.6, 10, 8), mat(0xef4444));
+      spTie.position.set(28, 12, -2); headG.add(spTie);
+      var spBow = new T.Mesh(new T.SphereGeometry(6.4, 10, 8), mat(0xef4444, { emissive: 0x450a0a }));
+      spBow.scale.set(1.5, 0.7, 0.7);
+      spBow.position.set(30, 19, 4); headG.add(spBow);
+      for (var sp2 = 0; sp2 < 5; sp2++) {
+        var spSeg = new T.Mesh(new T.SphereGeometry(13.5 - sp2 * 1.7, 12, 10), mat(hairCol));
+        spSeg.scale.set(0.85, 1.3, 0.85);
+        spSeg.position.set(34 + Math.sin(sp2 * 1.25) * 5.5, -2 - sp2 * 20, -3);
+        spSeg.rotation.z = Math.sin(sp2 * 1.25) * 0.24;
+        headG.add(spSeg);
+      }
+      var spSide = new T.Mesh(new T.SphereGeometry(20, 14, 10), mat(hairCol));
+      spSide.scale.set(0.62, 1.35, 0.9);
+      spSide.position.set(-24, -14, -6); headG.add(spSide);
     }
     // 顔
     var eyeGeo = new T.SphereGeometry(3.4, 8, 8);
@@ -1495,9 +2589,24 @@
       cab.chair.visible = !occupied;
       var lc = LAMP_COL[seat.status] || LAMP_COL.empty;
       if (seat.status === 'recruiting' && Math.floor(now / 400) % 2) lc = [0x92600a, 0x92600a];
+      /* スロット台の告知ランプ（ペカり中は強く光る） */
+      if (cab.slotUnit) {
+        if (st.slotLamp === id) {
+          var on = Math.floor(now / 160) % 2 === 0;
+          lc = on ? [0xfde68a, 0xf59e0b] : [0xfff7cc, 0xfbbf24];
+          cab.lampGlow.material.color.setHex(0xfde68a);
+          cab.lampGlow.material.opacity = on ? 0.95 : 0.55;
+        } else if (st.slotSeat === id) {
+          lc = [0xf472b6, 0x9d174d];
+          cab.lampGlow.material.opacity = 0.35;
+        } else {
+          lc = [0x475569, 0x111827];
+          cab.lampGlow.material.opacity = 0;
+        }
+      }
       cab.lamp.material.color.setHex(lc[0]);
       cab.lamp.material.emissive.setHex(lc[1]);
-      cab.lampGlow.material.color.setHex(lc[0]);
+      if (!cab.slotUnit) cab.lampGlow.material.color.setHex(lc[0]);
       cab.sglow.material.opacity = 0.3 + 0.1 * Math.sin(now / 620 + cab.m.x * 0.7);
       if (seat.status === 'recruiting') {
         var t = (now % 1400) / 1400;
@@ -1818,7 +2927,9 @@
     });
     buildFloor(opts.corners);
     buildWalls(opts.corners);
-    opts.machines.forEach(function (m) { buildCabinet(m, m.x, m.y, false); });
+    /* スロットは代表エントリの筐体を置かず、コーナーの実台を並べる */
+    opts.machines.forEach(function (m) { if (m.id !== 'slot') buildCabinet(m, m.x, m.y, false); });
+    (opts.slotUnits || []).forEach(function (u) { buildSlotUnit(u); });
     if (opts.newShelf) {
       opts.machines.filter(function (m) { return m.isNew; }).slice(0, 3).forEach(function (m, i) {
         // 新台棚は本台と別IDで登録（状態表示は本台と共有しない簡易表示）

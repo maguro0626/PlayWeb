@@ -389,6 +389,18 @@
       },
       sendStamp: function (stamp) { emit('stamp', { id: 'me', stamp: stamp }); if (mode === 'ws') wsSend({ t: 'stamp', stamp: stamp }); },
       updateAvatar: function (avatar) { if (me) me.avatar = avatar; if (mode === 'ws') wsSend({ t: 'avatar', avatar: avatar }); },
+      /* ログイン確定が接続より遅れた場合の名前追従。
+         Firebase Auth は非同期に確定するため、接続時点では名前が
+         「ゲスト」のまま join してしまうことがある。確定後にここで
+         サーバーへ名前を送り直し、他クライアントへ pos で伝播させる。
+         再接続時の join でも me.name（更新済み）が使われる。 */
+      updateName: function (name) {
+        if (!me || !name || me.name === name) return;
+        me.name = name;
+        if (players.me) players.me.name = name;
+        if (mode === 'ws') wsSend({ t: 'avatar', avatar: me.avatar, name: name });
+        emit('snapshot', snapshot());
+      },
       sit: function (machineId) { if (me) me.machineId = machineId; updateSeat(machineId, 'me', true); if (mode === 'ws') wsSend({ t: 'sit', machineId: machineId, recruiting: !!recruitWanted[machineId] }); },
       stand: function () { if (me && me.machineId) { updateSeat(me.machineId, 'me', false); me.machineId = null; } if (mode === 'ws') wsSend({ t: 'stand' }); },
       setRecruiting: function (machineId, onFlag) {

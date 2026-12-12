@@ -13,6 +13,8 @@
 <script src="arcade_sound.js"></script>
 <script src="pw_currency.js"></script>
 <script src="arcade_gacha.js"></script>
+<script src="arcade_slot.js"></script>
+<script src="arcade_fun.js"></script>
 <script src="arcade_specview.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/three_loader.js"></script>
@@ -612,7 +614,7 @@
   <div class="swrow" id="extraRow"></div>
   <div class="cap">称号（ガチャ景品）</div>
   <div class="swrow" id="titleRow"></div>
-  <div class="sub" style="font-size:12px;color:var(--muted);font-weight:600">羽・マント・服・アクセサリ・装飾・称号は店内ガチャで集められます。カテゴリごとに1つずつ装備できます。</div>
+  <div class="sub" style="font-size:12px;color:var(--muted);font-weight:600">羽・マント・服・アクセサリ・装飾・称号は店内ガチャと、スロットコーナーのカウンター（メダル交換限定）で集められます。カテゴリごとに1つずつ装備できます。</div>
 </div>
 
 <!-- 設定 -->
@@ -654,14 +656,16 @@
 
 <div id="craneModal" style="position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;background:rgba(4,6,18,.66)">
   <div class="glass" style="width:min(370px,94vw);border-radius:22px;padding:16px;text-align:center">
-    <div style="font-weight:900;font-size:17px">🧸 クレーンゲーム <span style="color:var(--amber);font-size:13px">1回50コイン</span></div>
+    <div style="font-weight:900;font-size:17px">🧸 クレーンゲーム <span style="color:var(--amber);font-size:13px">1回50コイン・クレーン限定装備品</span></div>
     <canvas id="craneCv" width="330" height="400" style="width:100%;border-radius:14px;margin-top:10px;background:linear-gradient(180deg,#1e1b4b,#312e81)"></canvas>
-    <div id="craneMsg" style="min-height:22px;font-weight:800;font-size:14px;margin-top:8px">← → でアームを動かして、落とす！</div>
+    <div id="craneMsg" style="min-height:22px;font-weight:800;font-size:14px;margin-top:8px">◀▶と▲▼でアームを合わせて、落とす！</div>
     <div style="display:flex;gap:8px;margin-top:8px">
-      <button class="subbtn" id="craneLeft" style="flex:1">◀</button>
-      <button class="bigbtn" id="craneDrop" style="flex:2">⬇ 落とす（50🪙）</button>
-      <button class="subbtn" id="craneRight" style="flex:1">▶</button>
+      <button class="subbtn" id="craneLeft" style="flex:1;min-height:48px">◀</button>
+      <button class="subbtn" id="craneBack" style="flex:1;min-height:48px">▲奥</button>
+      <button class="subbtn" id="craneFront" style="flex:1;min-height:48px">▼手前</button>
+      <button class="subbtn" id="craneRight" style="flex:1;min-height:48px">▶</button>
     </div>
+    <button class="bigbtn" id="craneDrop" style="width:100%;margin-top:8px;min-height:52px">⬇ 落とす（50🪙）</button>
     <button class="subbtn" id="craneClose" style="width:100%;margin-top:8px">閉じる</button>
   </div>
 </div>
@@ -722,14 +726,6 @@ function sfx(name) { if (SND && soundStarted) SND.sfx(name); }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && soundStarted && SND) SND.init();
 });
-function cornerAt(x, y) {
-  return CORNERS.find(c => x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h) || null;
-}
-let rallyCheckT = 0;
-function updateMood() {
-  // スタンプラリー判定（0.5秒間隔）
-  if (performance.now() - rallyCheckT > 500) { rallyCheckT = performance.now(); checkRally(); }
-}
 function refreshSoundBtn() {
   const b = document.getElementById('soundBtn');
   const muted = SND ? SND.isMuted() : false;
@@ -790,6 +786,28 @@ const BODY_R = 26; // キャラの当たり半径
 function resolveBody(p, r) { if (COLLIDE) COLLIDE.resolve(p, r || BODY_R); }
 resolveBody(me); // 保存位置が筐体内なら押し出す
 let cam = { x: me.x, y: me.y };
+
+/* ── スロットコーナーのパチ屋ガヤガヤ（距離クロスフェード） ──
+   敷地（arcade_data.js の slot コーナー範囲）内は最大、境界から
+   離れるほど滑らかに下がる。音響側がBGM/環境音を譲らせる。 */
+const SLOT_CORNER = (CORNERS || []).find(c => c.key === 'slot') || null;
+let pachiCheckT = 0, pachiSentLevel = -1;
+function updatePachiProximity() {
+  if (!SND || !soundStarted || !SLOT_CORNER || !SND.setPachiLevel) return;
+  const nowMs = performance.now();
+  if (nowMs - pachiCheckT < 120) return;
+  pachiCheckT = nowMs;
+  const c = SLOT_CORNER;
+  const dx = Math.max(c.x - me.x, 0, me.x - (c.x + c.w));
+  const dy = Math.max(c.y - me.y, 0, me.y - (c.y + c.h));
+  const dist = Math.hypot(dx, dy); // 敷地内は0
+  const FADE = 460; // 境界からこの距離で無音まで落ちる
+  let level = dist <= 0 ? 1 : Math.max(0, 1 - dist / FADE);
+  level = level * level * (3 - 2 * level); // smoothstep
+  if (Math.abs(level - pachiSentLevel) < 0.01 && level !== 0 && level !== 1) return;
+  pachiSentLevel = level;
+  SND.setPachiLevel(level);
+}
 let focus = null;
 let camShake = 0; // trauma方式の微小キック
 
@@ -798,6 +816,10 @@ let camShake = 0; // trauma方式の微小キック
    前後2点間を線形補間する（geckos snapshot-interpolation 方式）。
    大きな跳び（ワープ・着席）は補間せずスナップする。 */
 const net = window.PWArcadeNet.create(MACHINES);
+/* ログイン状態は非同期に確定する（Firebase Auth）。接続時点で未確定だと
+   名前が「ゲスト」のまま join して他者からゲスト表示になるため、
+   確定・切替のたびに名前を送り直す。 */
+if (acct && acct.onGateChange) acct.onGateChange(() => { if (net.updateName) net.updateName(myName()); });
 const others = {};   // id -> {x,y,state,machineId,name,avatar,npc,face,walkPh,hist:[{t,x,y}]}
 const stampFx = {};  // id -> {stamp, until, born}
 const INTERP_DELAY = 210; // ms
@@ -1002,8 +1024,34 @@ updateModePill();
 if (window.PWSpecView) window.PWSpecView.mount(document.getElementById('specView'));
 refreshCoinPill();
 if (GACHA() && GACHA().onChange) GACHA().onChange(refreshCoinPill);
+/* 各ゲーム限定コレクション: プレイ回数を数え、解放条件を判定して通知 */
+function checkGameUnlocks(announce) {
+  const g = GACHA();
+  if (!g || !g.checkGameUnlocks) return [];
+  let got = [];
+  try { got = g.checkGameUnlocks() || []; } catch (e) { return []; }
+  if (announce && got.length) {
+    got.forEach((u, i) => {
+      const p = u.prize || u;
+      setTimeout(() => {
+        showMatchToast('🏆 ' + p.emoji + ' ' + p.name + ' を解放！（' + (u.condition || p.condition || 'ゲーム限定') + '）図鑑から装備できるよ', false);
+        sfx('match');
+        if (window.PWPixiFx) window.PWPixiFx.confetti();
+      }, 900 + i * 1600);
+    });
+    buildDress();
+  }
+  return got;
+}
 try {
   const sess = JSON.parse(sessionStorage.getItem('pw_arcade_session') || 'null');
+  if (sess && sess.machineId && sess.ts && Date.now() - sess.ts > 20000 && Date.now() - sess.ts < 2 * 3600 * 1000) {
+    const gpKey = 'pw_arcade_gameplays_v1';
+    const gp = JSON.parse(localStorage.getItem(gpKey) || '{}');
+    gp[sess.machineId] = (gp[sess.machineId] || 0) + 1;
+    localStorage.setItem(gpKey, JSON.stringify(gp));
+  }
+  setTimeout(() => checkGameUnlocks(true), 1500);
   if (sess && sess.ts && Date.now() - sess.ts > 45000 && Date.now() - sess.ts < 2 * 3600 * 1000) {
     const today = new Date().toDateString();
     const capKey = 'pw_arcade_playcoins';
@@ -1070,7 +1118,15 @@ function tapSelect(wx, wy) {
     const o = others[id];
     if (Math.abs(wx - o.x) < 56 && wy > o.y - 155 && wy < o.y + 50) { openPlayerPop(id, o); return; }
   }
+  for (const u of (window.PW_ARCADE_SLOT_UNITS || [])) {
+    if (Math.abs(wx - u.x) < 58 && wy > u.y - 118 && wy < u.y + 100) {
+      if (window.PWPixiFx) window.PWPixiFx.cabBounce(u.id);
+      if (window.PWArcadeSlot) window.PWArcadeSlot.openUnit(u.id);
+      return;
+    }
+  }
   for (const m of MACHINES) {
+    if (m.id === 'slot') continue;
     if (Math.abs(wx - m.x) < 86 && wy > m.y - 118 && wy < m.y + 100) {
       if (window.PWPixiFx) window.PWPixiFx.cabBounce(m.id);
       openPanel(m); return;
@@ -1126,8 +1182,8 @@ function poke() { me.lastAct = Date.now(); me.afk = false; focus = null; }
 /* ── 装飾オブジェクトの配置 ── */
 const DECOR = {
   jukebox: { x: 1740, y: 1268 },
-  rankBoard: { x: 760, y: 1268 },
-  prize: { x: 145, y: 1300 },
+  rankBoard: { x: 1520, y: 1168 },
+  prize: { x: 745, y: 1340 },
   plants: [[70, 90], [2490, 90], [70, 1360], [2490, 1360], [856, 90], [1704, 90], [856, 1360], [1704, 1360]],
   benches: [[430, 645], [2130, 645], [1275, 645]],
   gacha: [[1960, 1330], [2050, 1330], [2140, 1330]],
@@ -1136,8 +1192,10 @@ const DECOR = {
   crane: { x: 2280, y: 1318 },
   photo: { x: 430, y: 1006 },
   dance: { x: 1275, y: 1030 },
-  bulletin: { x: 700, y: 1310 },
+  bulletin: { x: 700, y: 645 },
   purikura: { x: 2280, y: 480 },
+  fun: window.PW_ARCADE_FUN_SPOTS || [],
+  chest: window.PW_ARCADE_CHEST || { x: 120, y: 560 },
 };
 
 /* ── コイン経済・小ネタ（ガチャモジュール連携） ── */
@@ -1167,7 +1225,7 @@ function openGachaUI() {
     sfx: name => sfx(name),
     onEquip(acc, title, parts) {
       savedAvatar.acc = acc; savedAvatar.title = title;
-      if (parts) ['wing', 'cape', 'outfit', 'extra'].forEach(k => { savedAvatar[k] = parts[k] || 0; });
+      if (parts) { ['wing', 'cape', 'outfit', 'extra'].forEach(k => { savedAvatar[k] = parts[k] || 0; }); if (typeof parts.style === 'number') savedAvatar.style = parts.style; }
       saveAvatar(); buildDress(); drawDressPreview();
     },
   });
@@ -1186,7 +1244,7 @@ const OMIKUJI = [
   ['中吉', 18, '対戦運上昇中。NPCに勝負を挑むと良いことがあるかも。', 30],
   ['小吉', 26, 'ガチャ運はまずまず。カプセルの色に注目。', 20],
   ['吉', 26, 'まったり遊ぶのが吉。翠ちゃんを撫でると運気アップ。', 15],
-  ['末吉', 14, '焦らず一歩ずつ。スタンプラリーを進めよう。', 10],
+  ['末吉', 14, '焦らず一歩ずつ。好きな台でまったり遊ぼう。', 10],
   ['凶', 8, '今日は観戦で研究の日。でもコインはあげる。', 5],
 ];
 function openOmikuji() {
@@ -1226,14 +1284,10 @@ function useVending() {
   if (window.PWPixiFx) window.PWPixiFx.joinBurst(me.x, me.y - 20);
 }
 
-/* 景品交換所: コレクション確認 */
+/* カウンター（景品交換所）: メダル購入・換金・景品交換は arcade_slot.js */
 function openPrizeCounter() {
-  const g = GACHA();
-  if (!g) return;
-  const all = g.prizes();
-  const owned = g.wallet().owned.length;
-  sfx('open');
-  showMatchToast('🧸 景品コレクション ' + owned + ' / ' + all.length + '（' + Math.round(owned / all.length * 100) + '%）　ガチャとクレーンで集めよう', false);
+  startSound();
+  if (window.PWArcadeSlot) window.PWArcadeSlot.openCounter();
 }
 
 /* フォトスポット */
@@ -1363,37 +1417,12 @@ function usePhotoSpot() {
   mission('photo');
 }
 
-/* スタンプラリー: 全コーナー訪問で報酬 */
-const rallyVisited = new Set(JSON.parse(localStorage.getItem('pw_arcade_rally') || '[]'));
-let rallyDoneDate = localStorage.getItem('pw_arcade_rally_done') || '';
-function checkRally() {
-  const c = cornerAt(me.x, me.y);
-  if (!c || rallyVisited.has(c.key)) return;
-  rallyVisited.add(c.key);
-  localStorage.setItem('pw_arcade_rally', JSON.stringify([...rallyVisited]));
-  const total = CORNERS.length;
-  if (rallyVisited.size >= total) {
-    const today = new Date().toDateString();
-    if (rallyDoneDate !== today) {
-      rallyDoneDate = today;
-      localStorage.setItem('pw_arcade_rally_done', today);
-      earnCoins(100, 'スタンプラリー完走');
-      if (window.PWPixiFx) window.PWPixiFx.confetti();
-    }
-    rallyVisited.clear();
-    localStorage.setItem('pw_arcade_rally', '[]');
-  } else {
-    showMatchToast('🗺️ スタンプラリー ' + rallyVisited.size + ' / ' + total + '（' + c.name + '）', false);
-    sfx('pop');
-  }
-}
-
 /* インタラクト可能オブジェクト（近接チップ＋タップ共通） */
 const INTERACTS = [
   { id: 'gacha', x: 2050, y: 1330, r: 150, label: '🎰 ガチャ', sub: '100コインで回せる', action: '🎰 回す', fn: openGachaUI },
   { id: 'omikuji', x: DECOR.omikuji.x, y: DECOR.omikuji.y, r: 95, label: '⛩️ おみくじ', sub: '1日1回・無料', action: '⛩️ 引く', fn: openOmikuji },
   { id: 'vending', x: DECOR.vending.x, y: DECOR.vending.y, r: 85, label: '🥤 自販機', sub: '10コインでスピードアップ', action: '🥤 買う', fn: useVending },
-  { id: 'prize', x: DECOR.prize.x, y: DECOR.prize.y, r: 120, label: '🧸 景品交換所', sub: 'コレクション確認', action: '🧸 見る', fn: openPrizeCounter },
+  { id: 'prize', x: DECOR.prize.x, y: DECOR.prize.y, r: 130, label: '💱 カウンター（景品交換所）', sub: 'メダル購入・換金・景品交換', action: '💱 カウンターへ', fn: openPrizeCounter },
   { id: 'photo', x: DECOR.photo.x, y: DECOR.photo.y, r: 95, label: '📸 フォトスポット', sub: '記念撮影', action: '📸 撮る', fn: usePhotoSpot },
   { id: 'jukebox', x: DECOR.jukebox.x, y: DECOR.jukebox.y, r: 85, label: '🎵 ジュークボックス', sub: '草沢聖愛 店内BGM', action: '⏭️ 次の曲', fn: () => cycleBgm() },
   { id: 'rank', x: DECOR.rankBoard.x, y: DECOR.rankBoard.y, r: 95, label: '🏆 ランキング', sub: '今日の台別トップ', action: '🏆 見る', fn: openRankBoard },
@@ -1562,7 +1591,379 @@ document.getElementById('craneDrop').onclick = () => {
   b.addEventListener('pointerdown', e => { e.preventDefault(); crane.dir = dir; });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => { if (crane.dir === dir) crane.dir = 0; }));
 });
-INTERACTS.push({ id: 'crane', x: DECOR.crane.x, y: DECOR.crane.y, r: 95, label: '🧸 クレーンゲーム', sub: '50コインでぬいぐるみ', action: '🧸 遊ぶ', fn: openCrane });
+INTERACTS.push({ id: 'crane', x: DECOR.crane.x, y: DECOR.crane.y, r: 95, label: '🧸 クレーンゲーム', sub: '50コインでクレーン限定装備品', action: '🧸 遊ぶ', fn: openCrane });
+
+/* ── クレーンゲーム 3D版 ──────────────────────────────
+   ガラス筐体＋ぬいぐるみ景品＋3本爪アームを Three.js で描画。
+   景品はクレーン限定装備品（arcade_gacha.js の source:'crane'）。
+   技法: 3本爪＋ガントリー移動＋落下影で狙いを見せる定番構成
+   （claw3d / claw-critters 等の Three.js クレーン事例を参照、
+   コード流用なし）。天井（5回失敗で次回確定）は従来仕様を維持。
+   Three.js が読めない環境では簡易2D描画にフォールバックする。 */
+const CRANE_FALLBACK_PRIZES = [
+  { id: 'acc16', name: 'うさ耳カチューシャ', emoji: '🐰', rarity: 'R', type: 'acc', acc: 16 },
+  { id: 'extra11', name: 'くまぬい同行', emoji: '🧸', rarity: 'R', type: 'extra', extra: 11 },
+  { id: 'outfit12', name: 'パジャマ', emoji: '🌙', rarity: 'SR', type: 'outfit', outfit: 12 },
+  { id: 'cape7', name: 'ふわふわ毛布マント', emoji: '🛏️', rarity: 'SR', type: 'cape', cape: 7 },
+  { id: 'extra12', name: 'ぱんだ同行', emoji: '🐼', rarity: 'SR', type: 'extra', extra: 12 },
+  { id: 'title11', name: 'クレーン職人', emoji: '🕹️', rarity: 'SR', type: 'title', title: 11 },
+  { id: 'outfit13', name: 'くまきぐるみ', emoji: '🐻', rarity: 'SSR', type: 'outfit', outfit: 13 },
+  { id: 'hair15', name: 'ウルフカット', emoji: '🐺', rarity: 'SR', type: 'hair', hair: 15 },
+];
+const crane3 = {
+  x: 0, z: 0, y: 150, dirX: 0, dirZ: 0, state: 'idle', held: null, prizes: [],
+  fails: +(localStorage.getItem('pw_arcade_crane_fails') || 0) || 0,
+  raf: 0, renderer: null, scene: null, camera: null, claw: null, carriage: null,
+  cable: null, prongs: [], shadow: null, ready: false, t: 0,
+};
+function cranePool() {
+  const g = GACHA();
+  const list = (g && g.cranePrizes) ? g.cranePrizes() : CRANE_FALLBACK_PRIZES;
+  return list.length ? list : CRANE_FALLBACK_PRIZES;
+}
+function cranePickPrize() {
+  const pool = cranePool();
+  const weights = { R: 55, SR: 35, SSR: 10, N: 55 };
+  const byR = {};
+  pool.forEach(p => { (byR[p.rarity] = byR[p.rarity] || []).push(p); });
+  let total = 0;
+  Object.keys(byR).forEach(r => { total += weights[r] || 10; });
+  let roll = Math.random() * total, rarity = 'R';
+  for (const r of Object.keys(byR)) { roll -= weights[r] || 10; if (roll <= 0) { rarity = r; break; } }
+  const arr = byR[rarity];
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+function craneReset3() {
+  crane3.prizes.forEach(p => { if (p.mesh && crane3.scene) crane3.scene.remove(p.mesh); });
+  crane3.prizes = [];
+  for (let i = 0; i < 9; i++) {
+    const def = cranePickPrize();
+    const p = {
+      def, x: -92 + (i % 3) * 92 + (Math.random() * 26 - 13),
+      z: -52 + Math.floor(i / 3) * 52 + (Math.random() * 18 - 9),
+      mesh: null, bobPh: Math.random() * 6,
+    };
+    if (crane3.ready) p.mesh = craneMakePrizeMesh(p);
+    crane3.prizes.push(p);
+  }
+  crane3.x = 0; crane3.z = 0; crane3.y = 150; crane3.state = 'idle'; crane3.held = null;
+}
+function craneEmojiSprite(emoji, size) {
+  const T = window.THREE;
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const g = cv.getContext('2d');
+  g.font = '96px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(emoji, 64, 70);
+  const tex = new T.CanvasTexture(cv);
+  const sp = new T.Sprite(new T.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+  sp.scale.set(size, size, 1);
+  return sp;
+}
+function craneMakePrizeMesh(p) {
+  const T = window.THREE;
+  const cols = { R: 0x60a5fa, SR: 0xf59e0b, SSR: 0xf43f5e, N: 0x94a3b8 };
+  const grp = new T.Group();
+  const mat = c => new T.MeshLambertMaterial({ color: c });
+  const body = new T.Mesh(new T.SphereGeometry(21, 18, 14), mat(cols[p.def.rarity] || 0x94a3b8));
+  body.scale.set(1, 0.88, 0.92); body.position.y = 19;
+  const belly = new T.Mesh(new T.SphereGeometry(13, 14, 10), mat(0xffffff));
+  belly.scale.set(1, 0.9, 0.55); belly.position.set(0, 15, 13);
+  grp.add(body, belly);
+  [-13, 13].forEach(dx => {
+    const ear = new T.Mesh(new T.SphereGeometry(8, 10, 8), mat(cols[p.def.rarity] || 0x94a3b8));
+    ear.position.set(dx, 37, 0); grp.add(ear);
+    const inner = new T.Mesh(new T.SphereGeometry(4.2, 8, 6), mat(0xfbcfe8));
+    inner.position.set(dx, 37, 5); grp.add(inner);
+  });
+  const face = craneEmojiSprite(p.def.emoji, 34);
+  face.position.set(0, 24, 20); grp.add(face);
+  const ring = new T.Mesh(new T.TorusGeometry(22, 2.2, 8, 28),
+    new T.MeshBasicMaterial({ color: cols[p.def.rarity] || 0x94a3b8 }));
+  ring.rotation.x = Math.PI / 2; ring.position.y = 2.5; grp.add(ring);
+  if (p.def.rarity === 'SSR') {
+    const glow = craneEmojiSprite('✨', 30); glow.position.set(20, 44, 8); grp.add(glow);
+  }
+  grp.position.set(p.x, 0, p.z);
+  crane3.scene.add(grp);
+  return grp;
+}
+function craneInit3D() {
+  const T = window.THREE;
+  if (!T || crane3.ready) return !!crane3.ready;
+  const cv = document.getElementById('craneCv');
+  const renderer = new T.WebGLRenderer({ canvas: cv, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(330, 400, false);
+  const scene = new T.Scene();
+  scene.background = new T.Color(0x141033);
+  scene.fog = new T.Fog(0x141033, 420, 760);
+  const camera = new T.PerspectiveCamera(42, 330 / 400, 1, 1200);
+  camera.position.set(0, 185, 345);
+  camera.lookAt(0, 52, 0);
+  scene.add(new T.HemisphereLight(0xdbeafe, 0x312e81, 0.95));
+  const key = new T.DirectionalLight(0xffffff, 0.75);
+  key.position.set(90, 260, 180); scene.add(key);
+  const pink = new T.PointLight(0xec4899, 0.85, 520);
+  pink.position.set(-130, 170, 90); scene.add(pink);
+  const cyan = new T.PointLight(0x22d3ee, 0.7, 520);
+  cyan.position.set(130, 150, 90); scene.add(cyan);
+  const mat = (c, o) => new T.MeshLambertMaterial(Object.assign({ color: c }, o || {}));
+  // 筐体: 床・背壁・側壁・ガラス・天井マーキー
+  const floor = new T.Mesh(new T.BoxGeometry(300, 10, 210), mat(0x312e81));
+  floor.position.y = -5; scene.add(floor);
+  const carpet = new T.Mesh(new T.PlaneGeometry(284, 194), mat(0x4c1d95));
+  carpet.rotation.x = -Math.PI / 2; carpet.position.y = 0.6; scene.add(carpet);
+  const back = new T.Mesh(new T.BoxGeometry(300, 230, 10), mat(0x1e1b4b));
+  back.position.set(0, 115, -104); scene.add(back);
+  [-148, 148].forEach(dx => {
+    const side = new T.Mesh(new T.BoxGeometry(8, 230, 210), mat(0x7c3aed));
+    side.position.set(dx, 115, 0); scene.add(side);
+  });
+  const glass = new T.Mesh(new T.PlaneGeometry(292, 218),
+    new T.MeshBasicMaterial({ color: 0xbfdbfe, transparent: true, opacity: 0.10, depthWrite: false }));
+  glass.position.set(0, 112, 104); scene.add(glass);
+  const marquee = new T.Mesh(new T.BoxGeometry(304, 42, 214), mat(0xdb2777));
+  marquee.position.y = 238; scene.add(marquee);
+  const sign = craneEmojiSprite('🧸', 44); sign.position.set(-96, 240, 112); scene.add(sign);
+  const sign2 = craneEmojiSprite('✨', 36); sign2.position.set(96, 240, 112); scene.add(sign2);
+  for (let i = 0; i < 9; i++) {
+    const bulb = new T.Mesh(new T.SphereGeometry(4.6, 8, 6),
+      new T.MeshBasicMaterial({ color: i % 2 ? 0xfde68a : 0xf9a8d4 }));
+    bulb.position.set(-128 + i * 32, 222, 108); scene.add(bulb);
+  }
+  // 景品口（手前左）
+  const chute = new T.Mesh(new T.BoxGeometry(74, 8, 58), mat(0x0f172a));
+  chute.position.set(-102, 3, 72); scene.add(chute);
+  const chuteFrame = new T.Mesh(new T.TorusGeometry(30, 3, 8, 4),
+    new T.MeshBasicMaterial({ color: 0xf59e0b }));
+  chuteFrame.rotation.x = Math.PI / 2; chuteFrame.rotation.z = Math.PI / 4;
+  chuteFrame.scale.set(1.25, 1, 1); chuteFrame.position.set(-102, 8, 72); scene.add(chuteFrame);
+  // レール＋キャリッジ＋ケーブル＋3本爪
+  [-70, 70].forEach(dz => {
+    const rail = new T.Mesh(new T.BoxGeometry(288, 6, 7), mat(0x475569));
+    rail.position.set(0, 212, dz); scene.add(rail);
+  });
+  const carriage = new T.Group();
+  const carBody = new T.Mesh(new T.BoxGeometry(44, 26, 40), mat(0xfacc15));
+  carriage.add(carBody);
+  const carLight = new T.Mesh(new T.SphereGeometry(6, 10, 8), new T.MeshBasicMaterial({ color: 0xef4444 }));
+  carLight.position.set(0, 17, 0); carriage.add(carLight);
+  scene.add(carriage);
+  const cable = new T.Mesh(new T.CylinderGeometry(2.2, 2.2, 1, 6), mat(0xe5e7eb));
+  scene.add(cable);
+  const claw = new T.Group();
+  const hub = new T.Mesh(new T.CylinderGeometry(11, 13, 12, 12), mat(0xf59e0b));
+  claw.add(hub);
+  const prongs = [];
+  for (let i = 0; i < 3; i++) {
+    const pivot = new T.Group();
+    const ang = i / 3 * Math.PI * 2 + Math.PI / 6;
+    pivot.rotation.y = -ang;
+    const arm = new T.Mesh(new T.CylinderGeometry(3.2, 2.2, 42, 8), mat(0xcbd5e1));
+    arm.position.set(13, -19, 0); arm.rotation.z = 0.52;
+    const tip = new T.Mesh(new T.ConeGeometry(3.6, 16, 8), mat(0x94a3b8));
+    tip.position.set(22, -42, 0); tip.rotation.z = 2.55;
+    pivot.add(arm, tip);
+    claw.add(pivot);
+    prongs.push(pivot);
+  }
+  scene.add(claw);
+  const shadow = new T.Mesh(new T.CircleGeometry(24, 24),
+    new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, depthWrite: false }));
+  shadow.rotation.x = -Math.PI / 2; shadow.position.y = 1.4; scene.add(shadow);
+  Object.assign(crane3, { renderer, scene, camera, claw, carriage, cable, prongs, shadow, ready: true });
+  crane3.prizes.forEach(p => { if (!p.mesh) p.mesh = craneMakePrizeMesh(p); });
+  return true;
+}
+function craneSaveFails() { try { localStorage.setItem('pw_arcade_crane_fails', String(crane3.fails)); } catch (e) {} }
+function craneWin(p) {
+  const g = GACHA();
+  const def = p.def;
+  let isNew = false;
+  if (g && g.grantPrize) isNew = g.grantPrize(def.id);
+  else if (g && g.hasPrize) isNew = !g.hasPrize(def.id);
+  if (isNew) {
+    if (def.type === 'hair') savedAvatar.style = def.hair;
+    else if (def.type && def[def.type]) savedAvatar[def.type] = def[def.type];
+    saveAvatar(); buildDress(); drawDressPreview();
+    craneMsg('🎉 ' + def.emoji + ' ' + def.name + ' ゲット！（クレーン限定・装備したよ）');
+  } else {
+    const refund = def.rarity === 'SSR' ? 450 : def.rarity === 'SR' ? 220 : 100;
+    earnCoins(refund, 'クレーン被り還元', true);
+    craneMsg('🎉 ' + def.emoji + ' ' + def.name + '（所持済み→ +' + refund + 'コイン）');
+  }
+  sfx('match');
+  if (window.PWPixiFx) window.PWPixiFx.confetti();
+}
+function craneStep3() {
+  const c = crane3;
+  if (c.state === 'idle') {
+    c.x = clamp(c.x + c.dirX * 3.2 * c.k, -118, 118);
+    c.z = clamp(c.z + c.dirZ * 2.6 * c.k, -66, 66);
+  } else if (c.state === 'down') {
+    c.y -= 3.4 * c.k;
+    if (c.y <= 46) {
+      c.y = 46; c.state = 'grab';
+      let best = null, bd = 1e9;
+      c.prizes.forEach(p => { const d = Math.hypot(p.x - c.x, p.z - c.z); if (d < bd) { bd = d; best = p; } });
+      const pity = c.fails >= 5;
+      const rareMul = best && best.def.rarity === 'SSR' ? 0.55 : best && best.def.rarity === 'SR' ? 0.78 : 1;
+      const chance = pity ? 1 : clamp(1.18 - bd / 58, 0.05, 0.94) * rareMul;
+      if (best && bd < 58 && Math.random() < chance) {
+        c.held = best;
+        c.prizes = c.prizes.filter(p => p !== best);
+        craneMsg('掴んだ！落ちるな…！');
+        sfx('pop');
+      } else {
+        c.held = null;
+        craneMsg(pity ? '天井なのに届かなかった…位置を合わせよう' : '空振り…');
+        sfx('error');
+      }
+      setTimeout(() => { if (crane.open) c.state = 'up'; }, 460);
+    }
+  } else if (c.state === 'up') {
+    c.y += 3.0 * c.k;
+    if (c.held && c.y > 84 && c.y < 118 && Math.random() < 0.011 && c.fails < 5) {
+      c.held.x = c.x + (Math.random() * 30 - 15);
+      c.held.z = clamp(c.z + (Math.random() * 24 - 12), -66, 66);
+      c.prizes.push(c.held);
+      c.held = null;
+      craneMsg('あーっ！落ちた…');
+      sfx('error');
+    }
+    if (c.y >= 150) {
+      c.y = 150;
+      if (c.held) c.state = 'carry';
+      else { c.state = 'idle'; c.fails++; craneSaveFails(); }
+    }
+  } else if (c.state === 'carry') {
+    c.x += (-102 - c.x) * Math.min(0.5, 0.055 * c.k);
+    c.z += (72 - c.z) * Math.min(0.5, 0.055 * c.k);
+    if (Math.hypot(c.x + 102, c.z - 72) < 7) {
+      const p = c.held; c.held = null; c.state = 'drop';
+      c.dropP = p; c.dropY = c.y - 34;
+      c.fails = 0; craneSaveFails();
+    }
+  } else if (c.state === 'drop') {
+    c.dropY -= 7 * c.k;
+    if (c.dropP && c.dropP.mesh) c.dropP.mesh.position.set(-102, Math.max(-46, c.dropY - 40), 72);
+    if (c.dropY <= 6) {
+      const p = c.dropP; c.dropP = null; c.state = 'idle';
+      if (p && p.mesh && c.scene) c.scene.remove(p.mesh);
+      if (p) craneWin(p);
+      if (c.prizes.length < 5) setTimeout(craneReset3, 900);
+    }
+  }
+}
+function craneDraw3() {
+  const c = crane3;
+  if (!c.ready) return;
+  c.t += 0.016;
+  c.carriage.position.set(c.x, 206, c.z);
+  c.claw.position.set(c.x, c.y, c.z);
+  const cableLen = Math.max(4, 196 - c.y);
+  c.cable.scale.y = cableLen;
+  c.cable.position.set(c.x, c.y + cableLen / 2 + 4, c.z);
+  const openAmt = c.state === 'grab' || c.held ? 0.16 : 0.62;
+  c.prongs.forEach(pv => { pv.rotation.x = 0; pv.children.forEach(() => {}); pv.rotation.z = 0; pv.scale.set(1, 1, 1); pv.rotation.y = pv.rotation.y; });
+  c.prongs.forEach((pv, i) => {
+    const base = i / 3 * Math.PI * 2 + Math.PI / 6;
+    pv.rotation.set(0, -base, 0);
+    pv.children[0].rotation.z = 0.18 + openAmt * 0.55;
+    pv.children[0].position.x = 7 + openAmt * 10;
+    pv.children[1].position.x = 13 + openAmt * 15;
+  });
+  c.shadow.position.set(c.x, 1.4, c.z);
+  const shScale = clamp(1.25 - (c.y - 46) / 220, 0.55, 1.25);
+  c.shadow.scale.set(shScale, shScale, 1);
+  c.prizes.forEach(p => {
+    if (!p.mesh) return;
+    p.mesh.position.set(p.x, Math.sin(c.t * 2 + p.bobPh) * 1.6, p.z);
+    p.mesh.rotation.y = Math.sin(c.t * 0.7 + p.bobPh) * 0.14;
+  });
+  if (c.held && c.held.mesh) {
+    c.held.mesh.position.set(c.x, c.y - 58 + Math.sin(c.t * 5) * 1.5, c.z);
+    c.held.mesh.rotation.z = Math.sin(c.t * 3.2) * 0.09;
+  }
+  c.camera.position.x = c.x * 0.16;
+  c.camera.lookAt(c.x * 0.35, 52, 0);
+  c.renderer.render(c.scene, c.camera);
+}
+function craneDraw2DFallback() {
+  const cv2 = document.getElementById('craneCv');
+  const g = cv2.getContext('2d');
+  g.clearRect(0, 0, 330, 400);
+  g.fillStyle = '#1e1b4b'; g.fillRect(0, 0, 330, 400);
+  crane3.prizes.forEach(p => {
+    g.font = '36px sans-serif'; g.textAlign = 'center';
+    g.fillText(p.def.emoji, 165 + p.x * 1.15, 330 + p.z * 0.55);
+  });
+  g.strokeStyle = '#cbd5e1'; g.lineWidth = 4;
+  g.beginPath(); g.moveTo(165 + crane3.x * 1.15, 30); g.lineTo(165 + crane3.x * 1.15, 330 - crane3.y * 1.55); g.stroke();
+  g.font = '30px sans-serif';
+  g.fillText('🪝', 165 + crane3.x * 1.15, 356 - crane3.y * 1.55);
+  if (crane3.held) g.fillText(crane3.held.def.emoji, 165 + crane3.x * 1.15, 392 - crane3.y * 1.55);
+}
+function craneLoop3(ts) {
+  if (!crane.open) return;
+  crane3.raf = requestAnimationFrame(craneLoop3);
+  const now = ts || performance.now();
+  crane3.k = clamp(((now - (crane3.lastTs || now)) / 16.7) || 1, 0.4, 4);
+  crane3.lastTs = now;
+  craneStep3();
+  if (crane3.ready) craneDraw3();
+  else craneDraw2DFallback();
+}
+/* 旧2D版の入口・操作を3D版へ差し替え */
+openCrane = function () {
+  startSound(); sfx('open');
+  crane.open = true;
+  if (!crane3.prizes.length) craneReset3();
+  document.getElementById('craneModal').style.display = 'flex';
+  craneMsg(crane3.fails >= 4 ? '🔥 天井間近！次こそ掴めるよ' : '◀▶と▲▼でアームを合わせて、落とす！');
+  const start = () => { craneInit3D(); if (!crane3.prizes.length) craneReset3(); };
+  if (window.THREE) start();
+  else if (window.PWLoadThree) window.PWLoadThree().then(start).catch(() => {});
+  cancelAnimationFrame(crane3.raf);
+  craneLoop3();
+};
+closeCrane = function () {
+  crane.open = false;
+  document.getElementById('craneModal').style.display = 'none';
+  cancelAnimationFrame(crane3.raf);
+  sfx('close');
+};
+document.getElementById('craneClose').onclick = closeCrane;
+document.getElementById('craneDrop').onclick = () => {
+  if (crane3.state !== 'idle') return;
+  const g = GACHA();
+  if (!g || !g.spendCoins(50)) { sfx('error'); craneMsg('🪙 コインが足りない（50コイン必要）'); return; }
+  refreshCoinPill();
+  crane3.state = 'down';
+  craneMsg('いけー！');
+  sfx('pop');
+};
+[['craneLeft', -1, 0], ['craneRight', 1, 0], ['craneBack', 0, -1], ['craneFront', 0, 1]].forEach(([id, dx, dz]) => {
+  const b = document.getElementById(id);
+  if (!b) return;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); crane3.dirX = dx; crane3.dirZ = dz; });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => {
+    if (crane3.dirX === dx && crane3.dirZ === dz) { crane3.dirX = 0; crane3.dirZ = 0; }
+  }));
+});
+const craneInteract = INTERACTS.find(i => i.id === 'crane');
+if (craneInteract) craneInteract.fn = openCrane;
+window.PWCraneDebug = { crane3, openCrane, closeCrane, craneReset3 };
+/* 屋台・ミニゲーム要素（arcade_fun.js）＋隠し宝箱 */
+DECOR.fun.forEach(s => INTERACTS.push({
+  id: 'fun_' + s.id, x: s.x, y: s.y, r: 110, label: s.label, sub: s.sub, action: s.action,
+  fn: () => { startSound(); if (window.PWArcadeFun) PWArcadeFun.open(s.id); },
+}));
+INTERACTS.push({
+  id: 'chest', x: DECOR.chest.x, y: DECOR.chest.y, r: 80,
+  label: '🎁 隠し宝箱', sub: '日替わりで現れる宝箱', action: '🎁 開ける',
+  fn: () => { startSound(); if (window.PWArcadeFun) PWArcadeFun.open('chest'); },
+});
 
 /* ベンチに座る */
 let benchSit = null;
@@ -1668,7 +2069,8 @@ function glRow(m) {
   const seatOcc = (net.seats()[m.id] || { occupants: [] }).occupants.filter(id => id !== 'me');
   const npcId = seatOcc.find(id => String(id).startsWith('npc-'));
   const realId = seatOcc.find(id => !String(id).startsWith('npc-'));
-  if (m.mode === 'solo') play.textContent = '▶ プレイ';
+  if (m.id === 'slot') play.textContent = '🎰 コーナーへ';
+  else if (m.mode === 'solo') play.textContent = '▶ プレイ';
   else if (realId && st.key === 'recruit') play.textContent = '⚔️ 参加';
   else if (npcId) play.textContent = '⚔️ 対戦';
   else if (realId) play.textContent = '👀 観戦';
@@ -1676,6 +2078,7 @@ function glRow(m) {
   play.title = '募集・参加・観戦';
   play.onclick = ev => {
     ev.stopPropagation();
+    if (m.id === 'slot') { warpTo(400, 1330); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
     if (m.mode !== 'solo' && realId && st.key === 'recruit') { joinMachine(m, realId, false); return; }
     if (m.mode !== 'solo' && npcId) { joinMachine(m, npcId, false); return; }
     if (m.mode !== 'solo' && realId) { spectateMachine(m); return; }
@@ -1686,6 +2089,7 @@ function glRow(m) {
   // プレースホルダが見える状態を作らない）。ワープは背後で進める。
   row.onclick = () => {
     sfx('tap');
+    if (m.id === 'slot') { warpTo(400, 1330); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
     openPanel(m);
     warpTo(m.x, Math.min(m.y + 118, WORLD.h - 60), () => refreshPanelIf(m.id));
   };
@@ -1825,6 +2229,7 @@ function openPanel(m) {
   if (m && m.id && byId[m.id]) m = byId[m.id];
   else if (m && m.id && String(m.id).endsWith('__new')) m = byId[String(m.id).slice(0, -5)] || m;
   if (!m) return;
+  if (m.id === 'slot') { if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
   panelMachine = m;
   sfx('open');
   document.getElementById('pTile').textContent = m.emoji || '🎰';
@@ -1927,6 +2332,7 @@ function refreshPanelIf(id) { if (panelMachine && panelMachine.id === id && pane
 document.getElementById('panelClose').onclick = () => { panel.classList.remove('open'); sfx('close'); };
 function sitMachine(m) {
   if (!m) return;
+  if (m.id === 'slot') { if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
   if (arcadeMode === 'ws' && isGuest() && m.mode !== 'solo') { sfx('error'); if (acct) acct.openModal(); return; }
   startSound(); sfx('sit');
   net.sit(m.id);
@@ -2025,9 +2431,11 @@ document.getElementById('specClose').onclick = () => {
 /* ── 近接プロンプト ── */
 const proxChip = document.getElementById('proxChip');
 let proxMachine = null, proxInteract = null, proxKey = '';
+let proxUnit = null;
 function updateProx(force) {
   let best = null, bestD = 1e9;
   for (const m of MACHINES) {
+    if (m.id === 'slot') continue;
     const d = Math.hypot(me.x - m.x, me.y - (m.y + 84));
     if (d < bestD) { bestD = d; best = m; }
   }
@@ -2036,16 +2444,30 @@ function updateProx(force) {
     const d = Math.hypot(me.x - it.x, me.y - it.y);
     if (d < bestID) { bestID = d; bestI = it; }
   }
+  let bestU = null, bestUD = 1e9;
+  for (const u of (window.PW_ARCADE_SLOT_UNITS || [])) {
+    const d = Math.hypot(me.x - u.x, me.y - (u.y + 84));
+    if (d < bestUD) { bestUD = d; bestU = u; }
+  }
+  const nearU = bestU && bestUD < (proxUnit === bestU ? 190 : 145) ? bestU : null;
   const nearM = best && bestD < (proxMachine === best ? 215 : 165) ? best : null; // ヒステリシス
   const nearI = bestI && bestID < bestI.r + (proxInteract === bestI ? 45 : 0) ? bestI : null;
   // 近い方を優先（インタラクトは少し優遇）
-  let useI = null, useM = null;
-  if (nearI && (!nearM || bestID < bestD + 30)) useI = nearI; else useM = nearM;
-  const key = useI ? 'i:' + useI.id : useM ? useM.id + ':' + machineState(useM).key : '';
-  if (!force && key === proxKey) { proxMachine = useM; proxInteract = useI; return; }
-  proxKey = key; proxMachine = useM; proxInteract = useI;
-  if (!useM && !useI) { proxChip.classList.remove('show'); return; }
-  if (useI) {
+  let useI = null, useM = null, useU = null;
+  if (nearU && (!nearM || bestUD < bestD) && (!nearI || bestUD < bestID + 30)) useU = nearU;
+  else if (nearI && (!nearM || bestID < bestD + 30)) useI = nearI; else useM = nearM;
+  const key = useU ? 'u:' + useU.id : useI ? 'i:' + useI.id : useM ? useM.id + ':' + machineState(useM).key : '';
+  if (!force && key === proxKey) { proxMachine = useM; proxInteract = useI; proxUnit = useU; return; }
+  proxKey = key; proxMachine = useM; proxInteract = useI; proxUnit = useU;
+  if (!useM && !useI && !useU) { proxChip.classList.remove('show'); return; }
+  if (useU) {
+    const info = window.PWArcadeSlot ? window.PWArcadeSlot.unitsInfo().find(i => i.id === useU.id) : null;
+    document.getElementById('proxName').textContent = '🎰 ' + useU.name + ' ' + useU.no + '番台';
+    document.getElementById('proxState').textContent = info
+      ? '総回転 ' + info.stats.games.toLocaleString() + 'G ／ ' + info.hint.label : '';
+    document.getElementById('proxSit').textContent = '🪑 座る';
+    document.getElementById('proxSpec').style.display = 'none';
+  } else if (useI) {
     document.getElementById('proxName').textContent = useI.label;
     document.getElementById('proxState').textContent = useI.sub;
     document.getElementById('proxSit').textContent = useI.action;
@@ -2059,7 +2481,8 @@ function updateProx(force) {
   proxChip.classList.add('show');
 }
 document.getElementById('proxSit').onclick = () => {
-  if (proxInteract) proxInteract.fn();
+  if (proxUnit && window.PWArcadeSlot) window.PWArcadeSlot.openUnit(proxUnit.id);
+  else if (proxInteract) proxInteract.fn();
   else if (proxMachine) openPanel(proxMachine);
 };
 document.getElementById('proxSpec').onclick = () => { if (proxMachine) spectateMachine(proxMachine); };
@@ -2256,7 +2679,9 @@ function togglePop(pop) {
   }
 }
 document.getElementById('stampBtn').onclick = () => togglePop(stampPop);
-document.getElementById('dressBtn').onclick = () => { togglePop(dressPop); drawDressPreview(); };
+document.getElementById('dressBtn').onclick = () => { buildDress(); togglePop(dressPop); drawDressPreview(); };
+/* ガチャ・景品入手やクラウド同期で所持品が増えたら、開いている装備欄へ即反映 */
+if (GACHA() && GACHA().onChange) GACHA().onChange(() => { if (dressPop.classList.contains('open')) { buildDress(); drawDressPreview(); } });
 document.getElementById('dressClose').onclick = () => { dressPop.classList.remove('open'); sfx('close'); };
 document.getElementById('settingsBtn').onclick = () => { togglePop(settingsPop); syncSettings(); };
 /* アップデート履歴（updates.js を初回だけ遅延読み込み） */
@@ -2320,24 +2745,31 @@ function buildSwatches(rowId, colors, key) {
 }
 function buildStyleRow() {
   const row = document.getElementById('styleRow'); row.innerHTML = '';
+  const g = GACHA();
+  const ownedHair = (g && g.ownedParts) ? g.ownedParts('hair') : [];
   AV.hairStyles.forEach((s, i) => {
+    const locked = i >= 14 && ownedHair.indexOf(i) < 0;
     const b = document.createElement('button'); b.className = 'wbtn' + (savedAvatar.style === i ? ' on' : '');
     b.style.minHeight = '46px'; b.style.height = '46px';
-    b.textContent = ['ふつう', 'キャップ', 'ツイン', 'モヒカン', 'ロング', 'ポニーテール', 'お団子', 'ツインテール', 'ボブ', 'アフロ', 'リーゼント', '編み込み', 'ショート', '姫カット'][i] || s;
+    if (locked) b.style.opacity = '0.55';
+    b.textContent = (HAIR_NAMES[i] || s) + (locked ? ' 🔒' + (HAIR_SOURCE[i] || '') : '');
     b.onclick = () => {
+      if (locked) { sfx('error'); showMatchToast('🔒 ' + (HAIR_NAMES[i] || s) + ' は' + (HAIR_SOURCE[i] || '限定') + 'だよ', false); return; }
       savedAvatar.style = i;
-      localStorage.setItem('pw_arcade_avatar', JSON.stringify(savedAvatar));
+      saveAvatar();
       sfx('pop'); buildDress(); drawDressPreview();
     };
     row.appendChild(b);
   });
 }
-const ACC_NAMES = ['なし', '🐱 猫耳', '🎀 リボン', '👑 王冠', '😇 天使の輪', '🕶️ サングラス', '⭐ 星の髪飾り', '🎧 ヘッドホン', '😈 悪魔の角', '🌸 花飾り', '🐾 にゃん太帽子', '🎩 メイド', '🧙 魔法使い帽子'];
-const WING_NAMES = ['なし', '🪽 天使の羽', '🦇 悪魔の羽', '🦋 蝶の羽', '🤖 機械の羽', '🐉 ドラゴンの翼'];
-const CAPE_NAMES = ['なし', '🧣 赤マント', '🔮 魔法マント', '👑 王様マント', '🌌 星空マント'];
-const OUTFIT_NAMES = ['なし', '🖤 メイド服', '👔 スーツ', '🧥 パーカー', '👘 和服', '👗 プリンセスドレス', '🦺 作業着', '🎤 アイドル衣装', '🛡️ 騎士の鎧'];
-const EXTRA_NAMES = ['なし', '🐈 猫のしっぽ', '🦊 狐のしっぽ', '👓 丸メガネ', '🎸 ギター', '🐤 ひよこ同行', '🫧 スライム同行', '🎈 風船', '☂️ 傘'];
-const TITLE_NAMES = ['', '常連さん', 'ガチャの神', 'スロットのヌシ', '音ゲーの達人', '深夜の住人', '翠ちゃんの友達', '景品コレクター', '伝説の客'];
+const ACC_NAMES = ['なし', '🐱 猫耳', '🎀 リボン', '👑 王冠', '😇 天使の輪', '🕶️ サングラス', '⭐ 星の髪飾り', '🎧 ヘッドホン', '😈 悪魔の角', '🌸 花飾り', '🐾 にゃん太帽子', '🎩 メイド', '🧙 魔法使い帽子', '🎰 7の髪飾り', '🍒 さくらんぼピン', '🏴‍☠️ 海賊帽', '🐰 うさ耳カチューシャ', '🏅 金のメダルペンダント', '🧱 テトリミノ髪飾り', '💣 爆弾ピアス', '🀄 發の髪飾り', '🎧 癒しのイヤーマフ', '🏓 パドル髪飾り'];
+const WING_NAMES = ['なし', '🪽 天使の羽', '🦇 悪魔の羽', '🦋 蝶の羽', '🤖 機械の羽', '🐉 ドラゴンの翼', '✨ 黄金の羽', '🧚 妖精の羽', '☁️ ふわふわ綿羽', '🚀 ロケット羽'];
+const CAPE_NAMES = ['なし', '🧣 赤マント', '🔮 魔法マント', '👑 王様マント', '🌌 星空マント', '🌈 虹マント', '🪖 迷彩マント', '🛏️ ふわふわ毛布マント', '🎭 カジノカーテンマント', '👑 革命マント', '🧙 魔女のマント'];
+const OUTFIT_NAMES = ['なし', '🖤 メイド服', '👔 スーツ', '🧥 パーカー', '👘 和服', '👗 プリンセスドレス', '🦺 作業着', '🎤 アイドル衣装', '🛡️ 騎士の鎧', '🃏 カジノディーラー服', '🕵️ 探偵コート', '🚀 宇宙服', '🌙 パジャマ', '🐻 くまきぐるみ', '🐰 カジノバニー服', '⚔️ モンスターハンター服', '🐾 にゃんこ軍服'];
+const EXTRA_NAMES = ['なし', '🐈 猫のしっぽ', '🦊 狐のしっぽ', '👓 丸メガネ', '🎸 ギター', '🐤 ひよこ同行', '🫧 スライム同行', '🎈 風船', '☂️ 傘', '🪙 メダル袋同行', '📻 ラジカセ', '🧸 くまぬい同行', '🐼 ぱんだ同行', '🍉 スイカ同行', '⚫ 白黒石同行', '🦋 猪鹿蝶同行', '🥚 たまご同行', '🎤 マイク同行', '☁️ 雲同行'];
+const TITLE_NAMES = ['', '常連さん', 'ガチャの神', 'スロットのヌシ', '音ゲーの達人', '深夜の住人', '翠ちゃんの友達', '景品コレクター', '伝説の客', '換金王', '深海の探索者', 'クレーン職人', '大富豪', '数独マスター', '王将', 'ワイルドカラー', '和太鼓マスター', '蛇使い', '高設定ハンター'];
+const HAIR_NAMES = ['ふつう', 'キャップ', 'ツイン', 'モヒカン', 'ロング', 'ポニーテール', 'お団子', 'ツインテール', 'ボブ', 'アフロ', 'リーゼント', '編み込み', 'ショート', '姫カット', '🎀 三つ編みツイン', '🐺 ウルフカット', '⭐ ダブルお団子', '🎗️ サイドポニー'];
+const HAIR_SOURCE = { 14: 'ガチャ限定', 15: 'クレーン限定', 16: 'スターリズム限定', 17: '景品交換所限定' };
 function buildPartRow(rowId, type, names) {
   const g = GACHA();
   const row = document.getElementById(rowId); if (!row) return;
@@ -2485,8 +2917,8 @@ function step(dt) {
   camShake *= Math.exp(-dt * 5.5);
   if (benchSit && me.moving) benchSit = null;
   stepCat(dt);
+  updatePachiProximity();
   updateProx(false);
-  updateMood();
   frameDt = dt;
   draw();
   requestAnimationFrame(loop);
@@ -2535,9 +2967,19 @@ const OUTFIT_2D = {
   6: { body: '#2563eb', belly: '#facc15', vest: 1 },
   7: { body: '#a855f7', belly: '#f5d0fe', skirt: '#7c3aed', frill: 1 },
   8: { body: '#9ca3af', belly: '#d1d5db', armor: 1 },
+  9: { body: '#14532d', belly: '#f8fafc', tie: '#f59e0b' },
+  10: { body: '#78716c', belly: '#e7e5e4', pocket: 1 },
+  11: { body: '#e2e8f0', belly: '#38bdf8', armor: 1 },
+  12: { body: '#93c5fd', belly: '#dbeafe', pocket: 1 },
+  13: { body: '#92400e', belly: '#fde68a' },
+  14: { body: '#111827', belly: '#f9a8d4', skirt: '#111827', frill: 1 },
+  15: { body: '#365314', belly: '#a3a380', vest: 1 },
+  16: { body: '#166534', belly: '#fef3c7', vest: 1 },
 };
-const WING_2D = { 1: '#f8fafc', 2: '#581c87', 3: '#f472b6', 4: '#475569', 5: '#b91c1c' };
-const CAPE_2D = { 1: '#b91c1c', 2: '#4c1d95', 3: '#7f1d1d', 4: '#172554' };
+const WING_2D = { 1: '#f8fafc', 2: '#581c87', 3: '#f472b6', 4: '#475569', 5: '#b91c1c', 6: '#fbbf24', 7: '#a5f3fc', 8: '#ffffff', 9: '#f97316' };
+const CAPE_2D = { 1: '#b91c1c', 2: '#4c1d95', 3: '#7f1d1d', 4: '#172554', 5: '#7c3aed', 6: '#3f6212', 7: '#fbcfe8', 8: '#831843', 9: '#991b1b', 10: '#312e81' };
+const ACC_EMOJI_2D = { 13: '7️⃣', 14: '🍒', 15: '🏴‍☠️', 16: '🐰', 17: '🏅', 18: '🧱', 19: '💣', 20: '🀄', 21: '🎧', 22: '🏓' };
+const EXTRA_EMOJI_2D = { 9: '🪙', 10: '📻', 11: '🧸', 12: '🐼', 13: '🍉', 14: '⚫', 15: '🦋', 16: '🥚', 17: '🎤', 18: '☁️' };
 /* ── ちびキャラ描画（Canvas2D / 着せ替えプレビュー共通） ──
    レイヤー順: 後ろ髪 → 脚 → 体 → 腕 → 頭 → 顔 → 前髪。
    基準: 足元 (x,y)、全高約84（scale=1）。 */
@@ -2668,6 +3110,25 @@ function drawAvatarShape(g, x, y, scale, p, now) {
     }
     g.fillStyle = '#38bdf8';
     g.beginPath(); g.arc(18, 4, 3.4, 0, 7); g.fill();
+  } else if (col.style === 'twinbraid') {
+    g.fillStyle = shade(col.hair, 0.88);
+    [-19, 19].forEach(dx => {
+      for (let k = 0; k < 6; k++) {
+        g.beginPath(); g.ellipse(dx + (k % 2 ? 3 : -2) * Math.sign(dx), -54 + k * 9, 6 - k * 0.35, 5.5, 0, 0, 7); g.fill();
+      }
+      g.fillStyle = '#ec4899';
+      g.beginPath(); g.arc(dx, 2, 3.4, 0, 7); g.fill();
+      g.fillStyle = shade(col.hair, 0.88);
+    });
+  } else if (col.style === 'wolf') {
+    g.fillStyle = shade(col.hair, 0.85);
+    g.beginPath();
+    g.moveTo(-18, -70); g.lineTo(-21, -38); g.lineTo(-13, -46); g.lineTo(-9, -30);
+    g.lineTo(0, -42); g.lineTo(9, -30); g.lineTo(13, -46); g.lineTo(21, -38); g.lineTo(18, -70);
+    g.closePath(); g.fill();
+  } else if (col.style === 'sidepony') {
+    g.fillStyle = shade(col.hair, 0.85);
+    g.beginPath(); g.ellipse(21, -44, 8, 24, -0.3, 0, 7); g.fill();
   }
   // 脚＋靴
   const legY = sitting ? -8 : -16;
@@ -2798,10 +3259,21 @@ function drawAvatarShape(g, x, y, scale, p, now) {
   } else if (col.style === 'hime') {
     g.beginPath(); g.roundRect(-17, -84, 34, 15, 5); g.fill();
     g.beginPath(); g.roundRect(-21, -78, 8, 34, 4); g.roundRect(13, -78, 8, 34, 4); g.fill();
-  } else if (col.style === 'ponytail' || col.style === 'long' || col.style === 'bob' || col.style === 'twintail' || col.style === 'braid') {
+  } else if (col.style === 'spacebuns') {
+    g.beginPath(); g.arc(0, -67, 18, Math.PI * 0.94, Math.PI * 2.06); g.closePath(); g.fill();
+    g.beginPath(); g.arc(-15, -84, 9, 0, 7); g.arc(15, -84, 9, 0, 7); g.fill();
+    g.fillStyle = '#facc15';
+    g.beginPath(); g.arc(-15, -84, 3, 0, 7); g.arc(15, -84, 3, 0, 7); g.fill();
+  } else if (col.style === 'wolf') {
+    g.beginPath();
+    g.moveTo(-17, -62); g.quadraticCurveTo(-19, -86, 0, -87);
+    g.quadraticCurveTo(19, -86, 17, -62); g.lineTo(10, -70); g.lineTo(4, -62);
+    g.lineTo(-2, -71); g.lineTo(-9, -62); g.closePath(); g.fill();
+  } else if (col.style === 'ponytail' || col.style === 'long' || col.style === 'bob' || col.style === 'twintail' || col.style === 'braid' || col.style === 'twinbraid' || col.style === 'sidepony') {
     g.beginPath(); g.arc(0, -67, 18, Math.PI * 0.94, Math.PI * 2.06); g.closePath(); g.fill();
     if (col.style === 'ponytail') { g.fillStyle = '#ec4899'; g.beginPath(); g.arc(face * -13, -80, 4, 0, 7); g.fill(); }
-    if (col.style === 'twintail') { g.fillStyle = '#ec4899'; g.beginPath(); g.arc(-17, -74, 4.4, 0, 7); g.arc(17, -74, 4.4, 0, 7); g.fill(); }
+    if (col.style === 'twintail' || col.style === 'twinbraid') { g.fillStyle = '#ec4899'; g.beginPath(); g.arc(-17, -74, 4.4, 0, 7); g.arc(17, -74, 4.4, 0, 7); g.fill(); }
+    if (col.style === 'sidepony') { g.fillStyle = '#f59e0b'; g.beginPath(); g.arc(16, -76, 4.4, 0, 7); g.fill(); }
   } else {
     g.beginPath();
     g.arc(0, -66, 18, Math.PI * 0.9, Math.PI * 2.1);
@@ -2930,6 +3402,14 @@ function drawAvatarShape(g, x, y, scale, p, now) {
     g.quadraticCurveTo(26, -78, 14, -86);
     g.quadraticCurveTo(3, -78, -8, -86);
     g.closePath(); g.fill();
+  } else if (EXTRA_EMOJI_2D[extra]) {
+    const hop = Math.abs(Math.sin(now / (walking ? 140 : 320) + (x % 5))) * (walking ? 7 : 3.5);
+    g.font = '24px sans-serif'; g.textAlign = 'center';
+    g.fillText(EXTRA_EMOJI_2D[extra], face * 32, -hop - 2);
+  }
+  if (ACC_EMOJI_2D[acc]) {
+    g.font = '22px sans-serif'; g.textAlign = 'center';
+    g.fillText(ACC_EMOJI_2D[acc], 14, -76);
   }
   g.restore();
 }
@@ -2943,6 +3423,8 @@ function draw() {
       panelId: panelMachine ? panelMachine.id : null,
       cat, stampFx, benchSit, titleNames: TITLE_NAMES, danceUntil,
       dt: frameDt, shake: shakeOffset(),
+      slotLamp: window.PWArcadeSlot ? window.PWArcadeSlot.lampUnit() : null,
+      slotSeat: window.PWArcadeSlot ? window.PWArcadeSlot.seatUnit() : null,
     });
     drawMini();
     return;
@@ -2976,7 +3458,9 @@ function draw2D() {
   ctx.translate(VW / 2 + sh.x, VH / 2 + sh.y); ctx.scale(s, s); ctx.translate(-cam.x, -cam.y);
   drawFloor2D(now);
   newShelfItems().forEach(it => drawCabinet2D(it.m, it.x, it.y, true, now));
-  MACHINES.slice().sort((a, b) => a.y - b.y).forEach(m => drawCabinet2D(m, m.x, m.y, false, now));
+  MACHINES.filter(m => m.id !== 'slot').slice().sort((a, b) => a.y - b.y).forEach(m => drawCabinet2D(m, m.x, m.y, false, now));
+  (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => drawCabinet2D(
+    { id: u.id, title: u.name + ' ' + u.no + '番台', emoji: '🎰', grad: '#b45309' }, u.x, u.y, false, now));
   const folks = folksList();
   folks.slice().sort((a, b) => a.y - b.y).forEach(p => {
     if (p.me) { ctx.strokeStyle = '#fde68a'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(p.x, p.y + 3, 26, 9, 0, 0, 7); ctx.stroke(); }
@@ -3145,6 +3629,28 @@ function drawDecor2D(now) {
   ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(jb.x, jb.y - 20, 5, 0, 7); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.font = '800 ' + fs(12) + 'px sans-serif';
   ctx.fillText('🎵 BGM', jb.x, jb.y + 30);
+  // 屋台・ミニゲーム要素
+  DECOR.fun.forEach(s => {
+    ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.ellipse(s.x, s.y + 46, 78, 13, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = shade(s.color, 0.72); rr(s.x - 75, s.y - 34, 150, 80, 12); ctx.fill();
+    ctx.fillStyle = s.color; rr(s.x - 75, s.y - 58, 150, 30, 10); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.92)';
+    for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.arc(s.x - 58 + i * 23, s.y - 43, 4, 0, 7); ctx.fill(); }
+    ctx.font = '40px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(s.emoji, s.x, s.y + 24);
+    ctx.fillStyle = '#fff'; ctx.font = '900 ' + fs(14) + 'px sans-serif';
+    ctx.fillText(s.name, s.x, s.y + 68);
+  });
+  // 隠し宝箱（開封済みなら空箱）
+  const ch = DECOR.chest;
+  const chestDone = window.PWArcadeFun && PWArcadeFun.chestOpenedToday();
+  ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.ellipse(ch.x, ch.y + 26, 36, 9, 0, 0, 7); ctx.fill();
+  ctx.font = '52px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(chestDone ? '📦' : '🎁', ch.x, ch.y + 18 + (chestDone ? 0 : Math.sin(now / 420) * 4));
+  if (!chestDone) {
+    ctx.font = '18px sans-serif';
+    ctx.fillText('✨', ch.x + 30, ch.y - 22 + Math.sin(now / 300) * 4);
+  }
 }
 function drawCabinet2D(m, x, y, mini, now) {
   const w = mini ? 104 : 150, h = mini ? 96 : 134;
@@ -3773,6 +4279,32 @@ function buildDecorEntitiesP() {
       s.position.set(-52 + j * 52, -48 - (j % 2) * 10); root.addChild(s);
     });
   });
+  // 屋台・ミニゲーム要素
+  DECOR.fun.forEach(s => decorEnt(s.x, s.y, 48, root => {
+    const g = G();
+    const col = hexInt(s.color);
+    g.beginFill(0x000000, 0.42); g.drawEllipse(4, 48, 80, 13); g.endFill();
+    g.beginFill(shadeInt(s.color, 0.62)); g.moveTo(-75, -34); g.lineTo(-60, -50); g.lineTo(90, -50); g.lineTo(75, -34); g.closePath(); g.endFill();
+    g.beginFill(shadeInt(s.color, 0.8)); g.drawRoundedRect(-75, -34, 150, 80, 12); g.endFill();
+    g.beginFill(col); g.drawRoundedRect(-75, -58, 150, 30, 10); g.endFill();
+    g.beginFill(0xffffff, 0.92);
+    for (let i = 0; i < 6; i++) g.drawCircle(-58 + i * 23, -43, 4);
+    g.endFill();
+    root.addChild(g);
+    const em = pText(s.emoji, 40, 0xffffff); em.anchor.set(0.5); em.position.set(0, 8); root.addChild(em);
+    const lb = pText(s.name, 14, 0xffffff, '900'); lb.anchor.set(0.5, 0); lb.position.set(0, 50); root.addChild(lb);
+  }));
+  // 隠し宝箱
+  decorEnt(DECOR.chest.x, DECOR.chest.y, 28, root => {
+    const g = G();
+    g.beginFill(0x000000, 0.42); g.drawEllipse(3, 28, 38, 10); g.endFill();
+    root.addChild(g);
+    const done = window.PWArcadeFun && PWArcadeFun.chestOpenedToday();
+    const t = pText(done ? '📦' : '🎁', 52, 0xffffff); t.anchor.set(0.5); t.position.set(0, -4); root.addChild(t);
+    if (!done) {
+      const sp = pText('✨', 20, 0xffffff); sp.anchor.set(0.5); sp.position.set(32, -34); root.addChild(sp);
+    }
+  });
 }
 
 /* 店内猫の翠（Pixiエンティティ） */
@@ -4011,7 +4543,9 @@ function buildCabinetP(m, x, y, mini) {
   return cab;
 }
 function buildCabinetsP() {
-  MACHINES.forEach(m => buildCabinetP(m, m.x, m.y, false));
+  MACHINES.forEach(m => { if (m.id !== 'slot') buildCabinetP(m, m.x, m.y, false); });
+  (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => buildCabinetP(
+    { id: u.id, title: u.name + ' ' + u.no + '番台', emoji: '🎰', grad: 'linear-gradient(135deg,#f59e0b,#7c2d12)' }, u.x, u.y, false));
   newShelfItems().forEach(it => buildCabinetP(it.m, it.x, it.y, true));
 }
 function drawLampP(cab, col) {
@@ -4663,6 +5197,7 @@ if (window.PWLoadThree && window.PWArcade3D) {
       window.PWArcade3D.init(THREE, {
         world: WORLD, corners: CORNERS, machines: MACHINES,
         decor: DECOR, avatarDef: AV, newShelf: window.PW_ARCADE_NEW_SHELF,
+        slotUnits: window.PWArcadeSlot ? window.PWArcadeSlot.unitsInfo() : [],
         getMe: () => me,
       });
       window.PWPixiFx = window.PWArcade3D.fx;
@@ -4676,8 +5211,24 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').then(reg => reg.update()).catch(() => {});
 }
 
+/* スロットコーナー連携フック */
+if (window.PWArcadeSlot) {
+  window.PWArcadeSlot.setHooks({
+    sfx, toast: (t) => showMatchToast(t, false),
+    closeSheets: () => closeSheets(null),
+    refreshCoinPill,
+    equipPrize: (p) => {
+      if (p && p.type === 'hair' && p.hair) { savedAvatar.style = p.hair; saveAvatar(); buildDress(); drawDressPreview(); }
+      else if (p && p.type && p[p.type]) { savedAvatar[p.type] = p[p.type]; saveAvatar(); buildDress(); }
+    },
+    warpTo,
+    getSlotSeat: () => net.seats()['slot'] || null,
+    spectateSlot: () => { const m = byId['slot']; if (m) spectateMachine(m); },
+  });
+}
+
 window.PW_ARCADE_DEBUG = {
-  me, net, openPanel, openPlayerPop, byId, others, joy, keys, collide: COLLIDE, startSound, soundState: () => ({ started: soundStarted, ctx: SND && SND.ctxState ? SND.ctxState() : null, bgm: SND && SND.bgmState ? SND.bgmState() : null }),
+  me, net, openPanel, openPlayerPop, byId, others, joy, keys, collide: COLLIDE, startSound, soundState: () => ({ started: soundStarted, ctx: SND && SND.ctxState ? SND.ctxState() : null, bgm: SND && SND.bgmState ? SND.bgmState() : null, pachi: SND && SND.pachiState ? SND.pachiState() : null }),
   setStick(x, y, mag) { const m = (mag === undefined ? 1 : mag); joy.active = true; joy.ox = VW / 2; joy.oy = VH / 2; joy.dx = x * m; joy.dy = y * m; joyShow(joy.ox, joy.oy); knobEl.style.left = (joy.ox + joy.dx * JOY_MAX) + 'px'; knobEl.style.top = (joy.oy + joy.dy * JOY_MAX) + 'px'; },
   releaseStick() { joy.active = false; joy.dx = joy.dy = 0; joyHide(); },
   rendererMode() { return (window.PWArcade3D && window.PWArcade3D.active) ? 'three' : pixiApp ? 'pixi' : 'canvas2d'; },

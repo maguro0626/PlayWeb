@@ -1,8 +1,11 @@
 /* ============================================================
    arcade_gacha.js — ゲーセン内ガチャ＋コイン経済モジュール
    店内コインで回すカプセルガチャ。景品は着せ替えパーツ
-   （avatar.acc / wing / cape / outfit / extra 番号）と称号
-   （avatar.title 番号）。カテゴリごとに1つ装備できる。
+   （avatar.acc / wing / cape / outfit / extra 番号、髪型は
+   avatar.style 番号）と称号（avatar.title 番号）。
+   カテゴリごとに1つ装備できる。入手経路は source で区別し、
+   ガチャ排出は source==='gacha' のみ（crane / counter / game は
+   それぞれクレーン・景品交換所・各ゲーム条件で入手）。
    保存: localStorage pw_arcade_wallet_v1（JSON一括）
    公開 API: window.PWArcadeGacha
    ============================================================ */
@@ -75,17 +78,82 @@
     { id: 'extra8',  name: '傘',               emoji: '☂️', rarity: 'R',   type: 'extra',  extra: 8 },
     { id: 'extra3',  name: '丸メガネ',         emoji: '👓', rarity: 'N',   type: 'extra',  extra: 3 },
     { id: 'extra5',  name: 'ひよこ同行',       emoji: '🐤', rarity: 'N',   type: 'extra',  extra: 5 },
-    { id: 'extra7',  name: '風船',             emoji: '🎈', rarity: 'N',   type: 'extra',  extra: 7 }
+    { id: 'extra7',  name: '風船',             emoji: '🎈', rarity: 'N',   type: 'extra',  extra: 7 },
+    /* ---- カウンター（景品交換所）限定: ガチャでは出ない。メダルでのみ交換可 ---- */
+    { id: 'acc13',    name: '7の髪飾り',        emoji: '🎰', rarity: 'SR',  type: 'acc',    acc: 13,    counterOnly: true, medalPrice: 300 },
+    { id: 'title9',   name: '換金王',           emoji: '💱', rarity: 'SR',  type: 'title',  title: 9,   counterOnly: true, medalPrice: 500 },
+    { id: 'outfit9',  name: 'カジノディーラー服', emoji: '🃏', rarity: 'SR',  type: 'outfit', outfit: 9,  counterOnly: true, medalPrice: 800 },
+    { id: 'extra9',   name: 'メダル袋同行',     emoji: '🪙', rarity: 'SSR', type: 'extra',  extra: 9,   counterOnly: true, medalPrice: 1200 },
+    { id: 'cape5',    name: '虹マント',         emoji: '🌈', rarity: 'SSR', type: 'cape',   cape: 5,    counterOnly: true, medalPrice: 2000 },
+    { id: 'wing6',    name: '黄金の羽',         emoji: '✨', rarity: 'SSR', type: 'wing',   wing: 6,    counterOnly: true, medalPrice: 3000 },
+    /* ---- ガチャ新規 ---- */
+    { id: 'acc14',    name: 'さくらんぼピン',   emoji: '🍒', rarity: 'R',   type: 'acc',    acc: 14,    source: 'gacha', sourceLabel: 'ガチャ限定' },
+    { id: 'acc15',    name: '海賊帽',           emoji: '🏴‍☠️', rarity: 'SR',  type: 'acc',    acc: 15,    source: 'gacha', sourceLabel: 'ガチャ限定' },
+    { id: 'wing7',    name: '妖精の羽',         emoji: '🧚', rarity: 'SR',  type: 'wing',   wing: 7,    source: 'gacha', sourceLabel: 'ガチャ限定' },
+    { id: 'cape6',    name: '迷彩マント',       emoji: '🪖', rarity: 'R',   type: 'cape',   cape: 6,    source: 'gacha', sourceLabel: 'ガチャ限定' },
+    { id: 'outfit10', name: '探偵コート',       emoji: '🕵️', rarity: 'SR',  type: 'outfit', outfit: 10, source: 'gacha', sourceLabel: 'ガチャ限定' },
+    { id: 'outfit11', name: '宇宙服',           emoji: '🚀', rarity: 'SSR', type: 'outfit', outfit: 11, source: 'gacha', sourceLabel: 'ガチャ限定' },
+    { id: 'extra10',  name: 'ラジカセ',         emoji: '📻', rarity: 'R',   type: 'extra',  extra: 10,  source: 'gacha', sourceLabel: 'ガチャ限定' },
+    { id: 'title10',  name: '深海の探索者',     emoji: '🌊', rarity: 'SR',  type: 'title',  title: 10,  source: 'gacha', sourceLabel: 'ガチャ限定' },
+    { id: 'hair14',   name: '三つ編みツイン',   emoji: '🎀', rarity: 'SR',  type: 'hair',   hair: 14,   source: 'gacha', sourceLabel: 'ガチャ限定' },
+    /* ---- クレーン限定: ガチャでは出ない ---- */
+    { id: 'acc16',    name: 'うさ耳カチューシャ', emoji: '🐰', rarity: 'R',   type: 'acc',    acc: 16,    source: 'crane', sourceLabel: 'クレーン限定' },
+    { id: 'extra11',  name: 'くまぬい同行',     emoji: '🧸', rarity: 'R',   type: 'extra',  extra: 11,  source: 'crane', sourceLabel: 'クレーン限定' },
+    { id: 'outfit12', name: 'パジャマ',         emoji: '🌙', rarity: 'SR',  type: 'outfit', outfit: 12, source: 'crane', sourceLabel: 'クレーン限定' },
+    { id: 'cape7',    name: 'ふわふわ毛布マント', emoji: '🛏️', rarity: 'SR',  type: 'cape',   cape: 7,    source: 'crane', sourceLabel: 'クレーン限定' },
+    { id: 'extra12',  name: 'ぱんだ同行',       emoji: '🐼', rarity: 'SR',  type: 'extra',  extra: 12,  source: 'crane', sourceLabel: 'クレーン限定' },
+    { id: 'title11',  name: 'クレーン職人',     emoji: '🕹️', rarity: 'SR',  type: 'title',  title: 11,  source: 'crane', sourceLabel: 'クレーン限定' },
+    { id: 'outfit13', name: 'くまきぐるみ',     emoji: '🐻', rarity: 'SSR', type: 'outfit', outfit: 13, source: 'crane', sourceLabel: 'クレーン限定' },
+    { id: 'hair15',   name: 'ウルフカット',     emoji: '🐺', rarity: 'SR',  type: 'hair',   hair: 15,   source: 'crane', sourceLabel: 'クレーン限定' },
+    /* ---- 景品交換所追加: メダルでのみ交換可 ---- */
+    { id: 'acc17',    name: '金のメダルペンダント', emoji: '🏅', rarity: 'SR',  type: 'acc',    acc: 17,    source: 'counter', sourceLabel: '景品交換所', counterOnly: true, medalPrice: 400 },
+    { id: 'hair17',   name: 'サイドポニー',     emoji: '🎗️', rarity: 'R',   type: 'hair',   hair: 17,   source: 'counter', sourceLabel: '景品交換所', counterOnly: true, medalPrice: 600 },
+    { id: 'cape8',    name: 'カジノカーテンマント', emoji: '🎭', rarity: 'SR',  type: 'cape',   cape: 8,    source: 'counter', sourceLabel: '景品交換所', counterOnly: true, medalPrice: 1000 },
+    { id: 'outfit14', name: 'カジノバニー服',   emoji: '🐰', rarity: 'SSR', type: 'outfit', outfit: 14, source: 'counter', sourceLabel: '景品交換所', counterOnly: true, medalPrice: 1500 },
+    { id: 'title12',  name: '大富豪',           emoji: '💰', rarity: 'SSR', type: 'title',  title: 12,  source: 'counter', sourceLabel: '景品交換所', counterOnly: true, medalPrice: 2500 },
+    /* ---- 各ゲーム限定: 記録達成 or 3回プレイで解放（checkGameUnlocks） ---- */
+    { id: 'acc18',    name: 'テトリミノ髪飾り', emoji: '🧱', rarity: 'SR', type: 'acc',    acc: 18,    source: 'game', sourceLabel: 'テトリス限定', gameId: 'tetris', condition: 'テトリスで10000点到達 or 3回プレイ', unlock: { keys: ['tetris_best'], threshold: 10000, plays: 3 } },
+    { id: 'extra13',  name: 'スイカ同行',       emoji: '🍉', rarity: 'SR', type: 'extra',  extra: 13,  source: 'game', sourceLabel: 'スイカゲーム限定', gameId: 'suica', condition: 'スイカゲームでベスト記録を作る or 3回プレイ', unlock: { keys: ['suica_best'], threshold: 1, plays: 3 } },
+    { id: 'title13',  name: '数独マスター',     emoji: '🧩', rarity: 'SR', type: 'title',  title: 13,  source: 'game', sourceLabel: 'ブロック数独限定', gameId: 'blockblast', condition: 'ブロック数独で5000点到達 or 3回プレイ', unlock: { keys: ['blocksudoku_best'], threshold: 5000, plays: 3 } },
+    { id: 'acc19',    name: '爆弾ピアス',       emoji: '💣', rarity: 'SR', type: 'acc',    acc: 19,    source: 'game', sourceLabel: 'マインスイーパー限定', gameId: 'minesweeper', condition: 'マインスイーパーでクリア記録を作る or 3回プレイ', unlock: { keys: ['ms_best_beginner', 'ms_best_easy'], threshold: 1, plays: 3 } },
+    { id: 'extra14',  name: '白黒石同行',       emoji: '⚫', rarity: 'SR', type: 'extra',  extra: 14,  source: 'game', sourceLabel: 'オセロ限定', gameId: 'reversi', condition: 'オセロで対局記録を作る or 3回プレイ', unlock: { keys: ['reversi_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'title14',  name: '王将',             emoji: '☗', rarity: 'SR', type: 'title',  title: 14,  source: 'game', sourceLabel: '将棋限定', gameId: 'shogi', condition: '将棋で対局記録を作る or 3回プレイ', unlock: { keys: ['shogi_record_v1', 'pwmatch_finseen_shogi'], threshold: 1, plays: 3 } },
+    { id: 'acc20',    name: '發の髪飾り',       emoji: '🀄', rarity: 'SR', type: 'acc',    acc: 20,    source: 'game', sourceLabel: '麻雀限定', gameId: 'majan', condition: '麻雀で対局記録を作る or 3回プレイ', unlock: { keys: ['majan_record_v1', 'majan_best'], threshold: 1, plays: 3 } },
+    { id: 'cape9',    name: '革命マント',       emoji: '👑', rarity: 'SR', type: 'cape',   cape: 9,    source: 'game', sourceLabel: '大富豪限定', gameId: 'daihugou', condition: '大富豪で対局記録を作る or 3回プレイ', unlock: { keys: ['daihugou_stats_v1', 'daihugou_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'extra15',  name: '猪鹿蝶同行',       emoji: '🦋', rarity: 'SR', type: 'extra',  extra: 15,  source: 'game', sourceLabel: '花札限定', gameId: 'hanahuda', condition: '花札で対局記録を作る or 3回プレイ', unlock: { keys: ['hanahuda_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'title15',  name: 'ワイルドカラー',   emoji: '🌈', rarity: 'SR', type: 'title',  title: 15,  source: 'game', sourceLabel: 'UNO限定', gameId: 'uno', condition: 'UNOで対局記録を作る or 3回プレイ', unlock: { keys: ['uno_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'outfit15', name: 'モンスターハンター服', emoji: '⚔️', rarity: 'SR', type: 'outfit', outfit: 15, source: 'game', sourceLabel: 'モンスターライズ限定', gameId: 'rpg', condition: 'モンスターライズで記録を作る or 3回プレイ', unlock: { keys: ['rpg_record_v1', 'mrise_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'extra16',  name: 'たまご同行',       emoji: '🥚', rarity: 'SR', type: 'extra',  extra: 16,  source: 'game', sourceLabel: 'モンスター育成限定', gameId: 'caring', condition: 'モンスター育成で記録を作る or 3回プレイ', unlock: { keys: ['caring_record_v1', 'monster_caring_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'acc21',    name: '癒しのイヤーマフ', emoji: '🎧', rarity: 'SR', type: 'acc',    acc: 21,    source: 'game', sourceLabel: 'ASMR工房限定', gameId: 'asmr', condition: 'ASMR工房で記録を作る or 3回プレイ', unlock: { keys: ['asmr_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'title16',  name: '和太鼓マスター',   emoji: '🥁', rarity: 'SR', type: 'title',  title: 16,  source: 'game', sourceLabel: '太鼓の超人限定', gameId: 'taiko', condition: '太鼓の超人でクリア記録を作る or 3回プレイ', unlock: { keys: ['taiko_best_v1', 'taiko_clear_v1'], threshold: 1, plays: 3 } },
+    { id: 'hair16',   name: 'ダブルお団子',     emoji: '⭐', rarity: 'SR', type: 'hair',   hair: 16,   source: 'game', sourceLabel: 'スターリズム限定', gameId: 'starrhythm', condition: 'スターリズムでクリア記録を作る or 3回プレイ', unlock: { keys: ['starrhythm_best_v1', 'starrhythm_clear_v1'], threshold: 1, plays: 3 } },
+    { id: 'extra17',  name: 'マイク同行',       emoji: '🎤', rarity: 'SR', type: 'extra',  extra: 17,  source: 'game', sourceLabel: 'バンドスタジオ限定', gameId: 'bandstudio', condition: 'バンドスタジオで記録を作る or 3回プレイ', unlock: { keys: ['bandstudio_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'cape10',   name: '魔女のマント',     emoji: '🧙', rarity: 'SR', type: 'cape',   cape: 10,   source: 'game', sourceLabel: 'まじょねこサバイバーズ限定', gameId: 'survivors', condition: 'まじょねこサバイバーズでベスト記録を作る or 3回プレイ', unlock: { keys: ['majoneko_survivors_best'], threshold: 1, plays: 3 } },
+    { id: 'acc22',    name: 'パドル髪飾り',     emoji: '🏓', rarity: 'SR', type: 'acc',    acc: 22,    source: 'game', sourceLabel: 'ブロック崩し限定', gameId: 'breakout', condition: 'ブロック崩しで5000点到達 or 3回プレイ', unlock: { keys: ['blockzushi_best'], threshold: 5000, plays: 3 } },
+    { id: 'extra18',  name: '雲同行',           emoji: '☁️', rarity: 'SR', type: 'extra',  extra: 18,  source: 'game', sourceLabel: 'ジャンプ＆ダッシュ限定', gameId: 'jump', condition: 'ジャンプ＆ダッシュで記録を作る or 3回プレイ', unlock: { keys: ['jump_record_v1', 'jump_best'], threshold: 1, plays: 3 } },
+    { id: 'title17',  name: '蛇使い',           emoji: '🐍', rarity: 'SR', type: 'title',  title: 17,  source: 'game', sourceLabel: 'スネーク限定', gameId: 'snake', condition: 'スネークでベスト記録を作る or 3回プレイ', unlock: { keys: ['snake_best_v1'], threshold: 1, plays: 3 } },
+    { id: 'outfit16', name: 'にゃんこ軍服',     emoji: '🐾', rarity: 'SR', type: 'outfit', outfit: 16, source: 'game', sourceLabel: 'にゃんこ小戦争限定', gameId: 'mofusen', condition: 'にゃんこ小戦争で記録を作る or 3回プレイ', unlock: { keys: ['mofusen_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'wing9',    name: 'ロケット羽',       emoji: '🚀', rarity: 'SR', type: 'wing',   wing: 9,    source: 'game', sourceLabel: 'ふっとばしアリーナ限定', gameId: 'knockback', condition: 'ふっとばしアリーナで記録を作る or 3回プレイ', unlock: { keys: ['knockback_save_v1', 'knockback_record_v1'], threshold: 1, plays: 3 } },
+    { id: 'title18',  name: '高設定ハンター',   emoji: '🎰', rarity: 'SR', type: 'title',  title: 18,  source: 'game', sourceLabel: 'スロット限定', gameId: 'slot', condition: 'スロットで記録を作る or 3回プレイ', unlock: { keys: ['slot_record_v1', 'pw_arcade_slot_record_v1'], threshold: 1, plays: 3 } }
   ];
+  /* 既存景品への source 付与（counterOnly は景品交換所、それ以外はガチャ）。
+     新規景品は定義側で明示済みなので上書きしない。 */
+  PRIZES.forEach(function (p) {
+    if (!p.source) p.source = p.counterOnly ? 'counter' : 'gacha';
+    if (!p.sourceLabel) p.sourceLabel = p.source === 'counter' ? '景品交換所' : 'ガチャ限定';
+    if (p.source === 'counter') p.counterOnly = true; /* 旧判定との互換 */
+  });
   /* カテゴリ表示名（図鑑・結果表示用） */
   var TYPE_LABEL = {
     acc: 'アクセサリ', wing: '羽', cape: 'マント',
-    outfit: '服', extra: '装飾', title: '称号'
+    outfit: '服', extra: '装飾', title: '称号', hair: '髪型'
   };
   var PRIZE_BY_ID = {};
   PRIZES.forEach(function (p) { PRIZE_BY_ID[p.id] = p; });
   var POOL = { N: [], R: [], SR: [], SSR: [] };
-  PRIZES.forEach(function (p) { POOL[p.rarity].push(p); });
+  /* ガチャの排出プールは source==='gacha' のみ
+     （景品交換所・クレーン・ゲーム限定は入らない） */
+  PRIZES.forEach(function (p) { if (p.source === 'gacha') POOL[p.rarity].push(p); });
 
   var MISSIONS = [
     { id: 'play',     label: '台で1回遊ぶ',       reward: 50, emoji: '🕹️' },
@@ -127,8 +195,17 @@
       var raw = root.localStorage && root.localStorage.getItem(STORE_KEY);
       if (!raw) return;
       var parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.coins === 'number' && parsed.coins !== W.coins) {
-        var keep = { pity: W.pity, ssrPity: W.ssrPity, owned: W.owned,
+      if (parsed && typeof parsed.coins === 'number') {
+        /* クラウド同期で localStorage が後から差し替わることがある。
+           所持品は「失われない」性質なので和集合で取り込み、残高は
+           外部（共通通貨・同期）の値を採用する。以前は coins が同じだと
+           読み直さず、owned は常にメモリ側で上書きしていたため、
+           同期で復元された装備品が装備欄に出てこなかった。 */
+        var ownedUnion = W.owned.slice();
+        (Array.isArray(parsed.owned) ? parsed.owned : []).forEach(function (id) {
+          if (ownedUnion.indexOf(id) < 0) ownedUnion.push(id);
+        });
+        var keep = { pity: W.pity, ssrPity: W.ssrPity, owned: ownedUnion,
                      daily: W.daily, streak: W.streak, lastDate: W.lastDate, totalPulls: W.totalPulls };
         W = Object.assign(freshWallet(), parsed, keep, { coins: parsed.coins });
       }
@@ -229,23 +306,142 @@
     W.totalPulls++;
     save(); notify();
     dailyMission('gacha');
-    return {
-      prize: { id: prize.id, name: prize.name, emoji: prize.emoji, rarity: prize.rarity,
-               type: prize.type, acc: prize.acc, title: prize.title,
-               wing: prize.wing, cape: prize.cape, outfit: prize.outfit, extra: prize.extra },
-      isNew: isNew, refund: refund
-    };
+    return { prize: publicPrize(prize), isNew: isNew, refund: refund };
   }
-  function prizes() {
-    return PRIZES.map(function (p) {
-      return { id: p.id, name: p.name, emoji: p.emoji, rarity: p.rarity, type: p.type,
-               acc: p.acc, title: p.title,
-               wing: p.wing, cape: p.cape, outfit: p.outfit, extra: p.extra,
-               rate: RATES[p.rarity] / POOL[p.rarity].length };
+  /* 景品の公開形（内部定義を直接渡さない） */
+  function publicPrize(p) {
+    return { id: p.id, name: p.name, emoji: p.emoji, rarity: p.rarity, type: p.type,
+             acc: p.acc, title: p.title, hair: p.hair,
+             wing: p.wing, cape: p.cape, outfit: p.outfit, extra: p.extra,
+             source: p.source, sourceLabel: p.sourceLabel,
+             gameId: p.gameId || null, condition: p.condition || null,
+             unlock: p.unlock ? { keys: (p.unlock.keys || []).slice(),
+                                  threshold: p.unlock.threshold,
+                                  plays: p.unlock.plays } : null,
+             counterOnly: !!p.counterOnly, medalPrice: p.medalPrice || 0,
+             rate: p.source === 'gacha' ? RATES[p.rarity] / POOL[p.rarity].length : 0 };
+  }
+  function prizes() { return PRIZES.map(publicPrize); }
+  /* カウンター（景品交換所）限定景品の一覧 */
+  function counterPrizes() {
+    return prizes().filter(function (p) { return p.source === 'counter'; });
+  }
+  /* クレーン限定景品の一覧 */
+  function cranePrizes() {
+    return prizes().filter(function (p) { return p.source === 'crane'; });
+  }
+  /* 各ゲーム限定景品の一覧 */
+  function gamePrizes() {
+    return prizes().filter(function (p) { return p.source === 'game'; });
+  }
+  /* localStorage の生値から「記録の数値」を取り出す。
+     数値文字列はそのまま、JSON は score/best/wins 等の最大数値
+     （該当キーが無ければ全数値の最大）、true は 1 とみなす。 */
+  function recordValue(raw) {
+    if (raw == null) return null;
+    var s = String(raw).trim();
+    if (s === '') return null;
+    var n = Number(s);
+    if (isFinite(n)) return n;
+    var v;
+    try { v = JSON.parse(s); } catch (e) { return null; }
+    var KEY_RE = /score|best|wins?|clear|record|count|plays?|level|points?|total|max|high/i;
+    function scan(x, keyed) {
+      if (typeof x === 'number') return isFinite(x) ? x : null;
+      if (x === true) return 1;
+      if (Array.isArray(x)) {
+        var best = null;
+        x.forEach(function (el) {
+          var r = scan(el, keyed);
+          if (r != null && (best == null || r > best)) best = r;
+        });
+        return best;
+      }
+      if (x && typeof x === 'object') {
+        var best = null, any = null;
+        Object.keys(x).forEach(function (k) {
+          var r = scan(x[k], KEY_RE.test(k));
+          if (r == null) return;
+          if (any == null || r > any) any = r;
+          if (KEY_RE.test(k) && (best == null || r > best)) best = r;
+        });
+        return best != null ? best : (keyed ? any : null);
+      }
+      return null;
+    }
+    var r = scan(v, false);
+    if (r != null) return r;
+    /* 該当キーが無い JSON は全数値の最大で判定する（記録系キー前提） */
+    function scanAll(x) {
+      if (typeof x === 'number') return isFinite(x) ? x : null;
+      if (x === true) return 1;
+      if (x && typeof x === 'object') {
+        var best = null;
+        Object.keys(x).forEach(function (k) {
+          var r2 = scanAll(x[k]);
+          if (r2 != null && (best == null || r2 > best)) best = r2;
+        });
+        return best;
+      }
+      return null;
+    }
+    return scanAll(v);
+  }
+  /* 各ゲーム限定景品の解放チェック。
+     記録キー（unlock.keys のいずれかが threshold 以上）か、
+     pw_arcade_gameplays_v1（arcade.html 側で加算）の
+     プレイ回数が unlock.plays 以上で解放。未所持のみ付与するので
+     何度呼んでも二重付与にならない。新規解放リストを返す。 */
+  function checkGameUnlocks() {
+    reloadExternal();
+    rollover();
+    var plays = {};
+    try {
+      var raw = root.localStorage && root.localStorage.getItem('pw_arcade_gameplays_v1');
+      var parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object') plays = parsed;
+    } catch (e) {}
+    var unlocked = [];
+    PRIZES.forEach(function (p) {
+      if (p.source !== 'game' || !p.unlock) return;
+      if (W.owned.indexOf(p.id) >= 0) return;
+      var pv = plays[p.gameId];
+      var playCount = (pv && typeof pv === 'object')
+        ? Number(pv.count != null ? pv.count : pv.plays) || 0
+        : Number(pv) || 0;
+      var ok = playCount >= (p.unlock.plays || 3);
+      if (!ok && p.unlock.threshold != null) {
+        ok = (p.unlock.keys || []).some(function (k) {
+          var val = null;
+          try { val = recordValue(root.localStorage && root.localStorage.getItem(k)); }
+          catch (e) {}
+          return val != null && val >= p.unlock.threshold;
+        });
+      }
+      if (!ok) return;
+      W.owned.push(p.id);
+      unlocked.push({ prize: publicPrize(p), condition: p.condition });
     });
+    if (unlocked.length) { save(); notify(); }
+    return unlocked;
   }
-  /* カテゴリ別に所持パーツ番号を返す（acc/wing/cape/outfit/extra/title） */
+  /* 景品を直接付与する（カウンター交換用）。既所持なら false */
+  function grantPrize(id) {
+    reloadExternal();
+    rollover();
+    if (!PRIZE_BY_ID[id] || W.owned.indexOf(id) >= 0) return false;
+    W.owned.push(id);
+    save(); notify();
+    return true;
+  }
+  function hasPrize(id) {
+    reloadExternal();
+    return W.owned.indexOf(id) >= 0;
+  }
+  /* カテゴリ別に所持パーツ番号を返す（acc/wing/cape/outfit/extra/title/hair。
+     hair は avatar.style の番号） */
   function ownedParts(type) {
+    reloadExternal(); /* 同期・他タブで増えた所持品も即反映する */
     return W.owned.map(function (id) { return PRIZE_BY_ID[id]; })
       .filter(function (p) { return p && p.type === type; })
       .map(function (p) { return p[type]; }).sort(function (a, b) { return a - b; });
@@ -331,6 +527,7 @@
     '.pwg-dex .pwg-cell.locked{opacity:.55;cursor:default}',
     '.pwg-dex .pwg-cell.eq{outline:3px solid #22d3ee;outline-offset:-3px}',
     '.pwg-eqtag{font-size:10px;color:#22d3ee;font-weight:900}',
+    '.pwg-src{font-size:9.5px;color:#a5b4fc;line-height:1.35;margin-top:3px;word-break:break-all}',
     '.pwg-sec{font-size:13px;font-weight:900;color:#a5b4fc;margin:12px 2px 6px}',
     '.pwg-mis{display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:13px;margin-bottom:6px;',
     'background:rgba(255,255,255,.05);border:1px solid rgba(148,163,255,.25);font-size:14px}',
@@ -411,7 +608,9 @@
         'SR以上まであと <b>' + (PITY_SR - w.pity) + '連</b> ／ SSR天井まであと <b>' + (PITY_SSR - w.ssrPity) + '連</b>' +
         (w.ssrPity + 1 >= SOFT_FROM ? '<br>🔥 SSR確率アップ中！' : '');
       $('.pwg-dex-pct').textContent =
-        Math.round(w.owned.length / PRIZES.length * 100) + '%';
+        Math.round(PRIZES.filter(function (p) {
+          return w.owned.indexOf(p.id) >= 0;
+        }).length / PRIZES.length * 100) + '%';
     }
     function confetti(big) {
       var cv = $('.pwg-confetti'), g = cv.getContext('2d');
@@ -523,35 +722,54 @@
     /* ---- 図鑑 ---- */
     function renderDex() {
       var w = wallet();
+      /* 未所持でも名前と入手方法を表示する（？？？にしない） */
+      function howTo(p) {
+        var s = p.sourceLabel || '';
+        if (p.source === 'counter' && p.medalPrice) s += ' メダル' + p.medalPrice.toLocaleString() + '枚';
+        else if (p.condition) s += '<br>' + p.condition;
+        return s;
+      }
       function section(title, type) {
         var html = '<div class="pwg-sec">' + title + '</div><div class="pwg-dex">';
         PRIZES.filter(function (p) { return p.type === type; })
           .sort(function (a, b) { return a[type] - b[type]; })
           .forEach(function (p) {
             var owned = w.owned.indexOf(p.id) >= 0;
-            var eq = owned && avatar[type] === p[type];
+            /* hair は avatar.style が髪型番号（avatar.hair は髪色） */
+            var eq = owned && (type === 'hair' ? avatar.style === p.hair
+                                               : avatar[type] === p[type]);
             html += '<div class="pwg-cell b-' + p.rarity + (owned ? '' : ' locked') + (eq ? ' eq' : '') +
               '" data-prize="' + p.id + '">' +
-              '<div class="e">' + (owned ? p.emoji : '❔') + '</div>' +
-              '<div class="n">' + (owned ? p.name : '？？？') + '</div>' +
+              '<div class="e">' + p.emoji + '</div>' +
+              '<div class="n">' + p.name + '</div>' +
               '<span class="pwg-rarity r-' + p.rarity + '" style="font-size:10px;padding:0 7px">' + p.rarity + '</span>' +
+              '<div class="pwg-src">' + howTo(p) + '</div>' +
               (eq ? '<div class="pwg-eqtag">装備中</div>' : '') + '</div>';
           });
         return html + '</div>';
       }
+      var ownedKnown = PRIZES.filter(function (p) {
+        return w.owned.indexOf(p.id) >= 0;
+      }).length;
       $('.pwg-page[data-page="dex"]').innerHTML =
-        '<div class="pwg-note">コンプ率 ' + Math.round(w.owned.length / PRIZES.length * 100) +
-        '%（' + w.owned.length + '/' + PRIZES.length + '）／ 所持品タップで装備・解除</div>' +
-        section('🪽 羽', 'wing') + section('🧣 マント', 'cape') +
-        section('👗 服', 'outfit') + section('🎩 アクセサリ', 'acc') +
-        section('✨ 装飾', 'extra') + section('🏷️ 称号', 'title');
+        '<div class="pwg-note">コンプ率 ' + Math.round(ownedKnown / PRIZES.length * 100) +
+        '%（' + ownedKnown + '/' + PRIZES.length + '）／ 所持品タップで装備・解除</div>' +
+        section('💇 髪型', 'hair') + section('🪽 羽', 'wing') +
+        section('🧣 マント', 'cape') + section('👗 服', 'outfit') +
+        section('🎩 アクセサリ', 'acc') + section('✨ 装飾', 'extra') +
+        section('🏷️ 称号', 'title');
       ov.querySelectorAll('[data-prize]').forEach(function (el) {
         el.addEventListener('click', function () {
           var p = PRIZE_BY_ID[el.getAttribute('data-prize')];
           if (wallet().owned.indexOf(p.id) < 0) { sfx('error'); return; }
-          avatar[p.type] = (avatar[p.type] === p[p.type]) ? 0 : p[p.type];
+          if (p.type === 'hair') {
+            /* 髪型番号は avatar.style。解除時は無料髪型の 0 に戻す */
+            avatar.style = (avatar.style === p.hair) ? 0 : p.hair;
+          } else {
+            avatar[p.type] = (avatar[p.type] === p[p.type]) ? 0 : p[p.type];
+          }
           sfx('tap');
-          /* 第3引数に全パーツを渡す（旧呼び出し側は acc/title のみ参照） */
+          /* 第3引数に全パーツ（style 含む）を渡す（旧呼び出し側は acc/title のみ参照） */
           onEquip(avatar.acc, avatar.title, Object.assign({}, avatar));
           renderDex();
         });
@@ -595,7 +813,10 @@
   root.PWArcadeGacha = {
     wallet: wallet, addCoins: addCoins, spendCoins: spendCoins,
     pull: pull, prizes: prizes, ownedAcc: ownedAcc, ownedTitles: ownedTitles,
-    ownedParts: ownedParts,
+    ownedParts: ownedParts, counterPrizes: counterPrizes,
+    cranePrizes: cranePrizes, gamePrizes: gamePrizes,
+    checkGameUnlocks: checkGameUnlocks,
+    grantPrize: grantPrize, hasPrize: hasPrize,
     dailyMission: dailyMission, missions: function () { return MISSIONS.slice(); },
     openUI: openUI, onChange: onChange,
     PULL_COST: PULL_COST
