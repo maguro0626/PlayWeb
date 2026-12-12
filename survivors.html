@@ -2310,7 +2310,7 @@ function xpForLevel(l){ return Math.max(2, Math.floor((5 + (l - 1) * 4 + Math.po
 function resetGame(){
   ensureDaily();
   S.time = 0; S.kills = 0; S.cleared = false; S.endless = false;
-  S.spawnT = 0; S.bossIdx = 0; S.nextBossAt = 180; S.bossRef = null; S.shake = 0; S.hurtFlash = 0;
+  S.spawnT = 0; S.bossIdx = 0; S.nextBossAt = 180; S.bossRef = null; S.miniRef = null; S.shake = 0; S.hurtFlash = 0;
   if (typeof JUICE !== 'undefined') JUICE.reset();
   S.gemsCollected = 0; S.shardsPaid = 0; S.clearBonusPaid = false; S.startGemPaid = false; S.lastShardGain = 0; S.statsCounted = false; S.timeCountedAt = 0;
   S.shardFrozen = false; S.runShardGain = 0;
@@ -2417,6 +2417,7 @@ function spawnMiniBoss(){
   const b = spawnEnemy('miniboss', foc.x + Math.cos(a) * d, foc.y + Math.sin(a) * d, 1 + S.miniIdx * .5);
   if (!b) return;
   S.miniIdx++;
+  S.miniRef = b; /* v229: 中ボスも画面上部バーで残量を見せる（updateHudが表示） */
   showBanner(`⚠ 中ボス「${stageDef().miniName}」あらわる！`);
   sfx.boss();
 }
@@ -2931,6 +2932,7 @@ function killEnemy(e){
     return;
   }
   if (e.type === 'miniboss') {
+    if (S.miniRef === e) S.miniRef = null;
     S.shake = Math.max(S.shake, 7); sfx.boom();
     dropGems(e.x, e.y, 60);
     if (Math.random() < MINIBOSS_CHEST_RATE && dropChest(e.x, e.y, 40)) showBanner('🎁 中ボスをたおした！ 宝箱だ！');
@@ -4762,8 +4764,17 @@ function updateHud(){
   hudText('tm', $('timerText'), fmtTime(S.time) + (S.endless ? ' ∞' : ''));
   hudStyle('tmC', $('timerText'), 'color', (!S.endless && S.time > clearTime() - 60) ? '#ffd94d' : '#fff');
   hudText('kl', $('killText'), '💀 ' + S.kills);
-  const boss = (NET.role === 'guest') ? S.guestBoss : (S.bossRef && !S.bossRef.dead ? S.bossRef : null);
-  if (boss) hudWidth('bsW', $('bossFill'), clamp(boss.hp / boss.maxHp * 100, 0, 100).toFixed(1) + '%');
+  /* v229: 上部バーはボス優先・いなければ中ボス。表示/名前もここで一元管理 */
+  const boss = (NET.role === 'guest') ? S.guestBoss
+    : (S.bossRef && !S.bossRef.dead ? S.bossRef
+    : (S.miniRef && !S.miniRef.dead ? S.miniRef : null));
+  if (boss) {
+    hudStyle('bsD', $('bossWrap'), 'display', 'block');
+    hudWidth('bsW', $('bossFill'), clamp(boss.hp / boss.maxHp * 100, 0, 100).toFixed(1) + '%');
+    if (NET.role !== 'guest')
+      hudText('bsN', $('bossName'), boss === S.bossRef
+        ? '👑 ' + stageDef().bossName : '👹 ' + stageDef().miniName);
+  } else hudStyle('bsD', $('bossWrap'), 'display', 'none');
   if (coopMode) {
     const partner = (NET.role === 'guest') ? P : P2;
     hudStyle('pwD', $('partnerWrap'), 'display', 'block');
@@ -8453,8 +8464,13 @@ SvPixi.prototype._drawRadar = function(now){
       basicMat({ transparent:true, opacity:.65, depthWrite:false, side:T.DoubleSide }), 64);
     inst.shadows = makeInst(new T.PlaneGeometry(2.3, 2.3),
       basicMat({ map:shadowTexture(), transparent:true, opacity:.52, depthWrite:false }), 420);
-    inst.hpBg = makeInst(new T.PlaneGeometry(1, 1), basicMat({ color:0x2a0f1c, transparent:true, opacity:.78, depthWrite:false, side:T.DoubleSide }), 400);
-    inst.hpFg = makeInst(new T.PlaneGeometry(1, 1), basicMat({ color:0x5ce88a, depthWrite:false, side:T.DoubleSide }), 400);
+    /* HPバー: 背景だけ半透明だと透明パスで後から描かれて前景を覆い、
+       中ボスのバーが黒い線にしか見えなかった（v229修正）。両方を透明＋
+       renderOrderで前景を後に描き、depthTest無効で木や敵に埋もれさせない。
+       前景色は2D表示と同じピンクに統一 */
+    inst.hpBg = makeInst(new T.PlaneGeometry(1, 1), basicMat({ color:0x2a0f1c, transparent:true, opacity:.78, depthWrite:false, depthTest:false, side:T.DoubleSide }), 400);
+    inst.hpFg = makeInst(new T.PlaneGeometry(1, 1), basicMat({ color:0xff5d7a, transparent:true, opacity:1, depthWrite:false, depthTest:false, side:T.DoubleSide }), 400);
+    inst.hpBg.renderOrder = 40; inst.hpFg.renderOrder = 41;
     inst.gems = makeInst(gemGeo(), vcBasic(), 460);
     inst.gemGlow = makeInst(new T.RingGeometry(.72, 1, 28),
       basicMat({ transparent:true, opacity:.55, depthWrite:false, side:T.DoubleSide, blending:T.AdditiveBlending }), 460);
@@ -9009,13 +9025,20 @@ SvPixi.prototype._drawRadar = function(now){
         setInst(inst.shadows, shadowN++, e.x, .8, e.y,
           e.r * (flyH ? .82 : 1.04), e.r * (flyH ? .82 : 1.04), 1, 0, -Math.PI / 2, 0);
       if (e.hp < e.maxHp && t !== 'boss' && hpN < 400) {
-        var w = Math.max(30, e.r * 1.8), frac = Math.max(0, e.hp / e.maxHp), hy = headY + 13;
-        dummy.position.set(e.x, hy, e.y); dummy.quaternion.copy(camera.quaternion); dummy.scale.set(w, 5.5, 1);
+        /* 中ボスは頭上バーも大きく太く（残量が一目で読めること） */
+        var big = (t === 'miniboss');
+        var w = big ? Math.max(92, e.r * 2.6) : Math.max(30, e.r * 1.8);
+        var frac = Math.max(0, e.hp / e.maxHp), hy = headY + (big ? 18 : 13);
+        dummy.position.set(e.x, hy, e.y); dummy.quaternion.copy(camera.quaternion); dummy.scale.set(w, big ? 10 : 5.5, 1);
         dummy.updateMatrix(); inst.hpBg.setMatrixAt(hpN, dummy.matrix);
         tmpV.setFromMatrixColumn(camera.matrix, 0);
         dummy.position.set(e.x - tmpV.x * w * (1 - frac) / 2, hy - tmpV.y * w * (1 - frac) / 2, e.y - tmpV.z * w * (1 - frac) / 2);
-        dummy.scale.set(Math.max(.1, w * frac), 3.6, 1); dummy.updateMatrix();
+        dummy.scale.set(Math.max(.1, w * frac), big ? 7 : 3.6, 1); dummy.updateMatrix();
         inst.hpFg.setMatrixAt(hpN, dummy.matrix);
+        /* makeInst の instanceColor は0初期化で、色を入れないと材質色×0=黒になる
+           （前景が黒く潰れて見えなかった真因。v229修正） */
+        tmpC2.setRGB(1, 1, 1);
+        inst.hpBg.setColorAt(hpN, tmpC2); inst.hpFg.setColorAt(hpN, tmpC2);
         dummy.rotation.set(0, 0, 0); hpN++;
       }
     }
@@ -10624,7 +10647,8 @@ function buildSnapshot(){
     time: S.time, kills: S.kills, gemsCollected: Math.floor(S.gemsCollected),
     team: { level: P.level, xp: Math.floor(P.xp), xpNext: P.xpNext },
     phase: S.state, endless: S.endless, cleared: S.cleared,
-    boss: (S.bossRef && !S.bossRef.dead) ? { hp: S.bossRef.hp, maxHp: S.bossRef.maxHp } : null,
+    boss: (S.bossRef && !S.bossRef.dead) ? { hp: S.bossRef.hp, maxHp: S.bossRef.maxHp, mini: false }
+      : (S.miniRef && !S.miniRef.dead) ? { hp: S.miniRef.hp, maxHp: S.miniRef.maxHp, mini: true } : null,
     players: pls.map((p, i) => {
       const wk = JSON.stringify(p.weapons) + '|' + JSON.stringify(p.passives);
       let wp = null;
@@ -10636,7 +10660,7 @@ function buildSnapshot(){
         wp
       };
     }),
-    enemies: enemies.filter(e => !e.dead && (e.elite || e.gold || e === S.bossRef || nearAny(e.x, e.y, R2))).map(e => [
+    enemies: enemies.filter(e => !e.dead && (e.elite || e.gold || e === S.bossRef || e === S.miniRef || nearAny(e.x, e.y, R2))).map(e => [
       e.eid, ENEMY_TYPE_IDX[e.type], Math.round(e.x), Math.round(e.y), Math.ceil(e.hp), Math.ceil(e.maxHp), Math.round(e.r),
       Math.round(e.flash * 100), (e.slowT > 0 ? 1 : 0) | (e.elite ? 2 : 0) | (e.gold ? 4 : 0), Math.round(e.wob * 100), e.fuse < 0 ? -1 : Math.round(e.fuse * 10)
     ]),
@@ -10800,7 +10824,7 @@ function applySnapshot(snap){
   checkDailyMarks();
   S.guestBoss = snap.boss || null;
   $('bossWrap').style.display = snap.boss ? 'block' : 'none';
-  if (snap.boss) $('bossName').textContent = '👑 ' + stageDef().bossName;
+  if (snap.boss) $('bossName').textContent = snap.boss.mini ? '👹 ' + stageDef().miniName : '👑 ' + stageDef().bossName;
   /* 第14弾: ゲスト側の効果音。ゲストは描画専用パスで、sfx の発火箇所（ホスト側シミュレーション）を
      一切通らないため無音だった。スナップショットの差分から拾える音はここで鳴らす */
   const meP = players[1], ptP = players[0], smP = snap.players[1], spP = snap.players[0];

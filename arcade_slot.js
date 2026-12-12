@@ -539,7 +539,7 @@
     view = 'play';
     playingUnit = info;
     lampOn = false;
-    /* 遊戯中はホール音（パチ屋ガヤガヤ）を約半分 -6dB に */
+    /* 遊戯中はホール音（パチ屋ガヤガヤ）を約1/4 -12dB に */
     if (root.PWArcadeSound && root.PWArcadeSound.setPachiDuck) root.PWArcadeSound.setPachiDuck(true);
     hooks.sfx('sit');
     hooks.onSeatUnit(info);

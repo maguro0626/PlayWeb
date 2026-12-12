@@ -22,7 +22,7 @@
   var muted = false;
   var bgmEnabled = true;
   var pachiLevel = 0;      /* 0..1 スロットコーナーへの近さ（位置判定側が設定） */
-  var pachiDuck = 1;       /* 遊戯中ダッキング倍率（1=通常 / 0.5=約-6dB） */
+  var pachiDuck = 1;       /* 遊戯中ダッキング倍率（1=通常 / 0.25=約-12dB） */
   try {
     muted = localStorage.getItem('pw_arcade_muted') === '1';
     bgmEnabled = localStorage.getItem('pw_arcade_bgm') !== '0';
@@ -690,11 +690,13 @@
     }
   }
 
-  /* 遊戯画面（slot.html iframe）表示中はホール音を約半分（-6dB）に
-     ダッキングし、離席で戻す。位置判定の setPachiLevel が後から
-     来ても倍率が効き続けるよう applyPachiLevel 側で掛ける。 */
+  /* 遊戯画面（slot.html iframe）表示中はホール音を約1/4（-12dB）に
+     ダッキングし、離席で戻す。環境音は優先度が最も低く、肝心の
+     スロット自体の効果音/BGM（主役）を邪魔しないための深さ。
+     位置判定の setPachiLevel が後から来ても倍率が効き続けるよう
+     applyPachiLevel 側で掛ける。 */
   function setPachiDuck(on) {
-    pachiDuck = on ? 0.5 : 1;
+    pachiDuck = on ? 0.25 : 1;
     if (ctx) applyPachiLevel(0.35);
   }
 
