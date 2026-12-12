@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <script src="arcade_live.js"></script>
 <style>
   :root{
@@ -142,7 +143,8 @@
 <div id="hallView">
   <div class="topbar" style="padding-left:0;padding-right:0;">
     <div class="logo">🎰 スロットホール</div>
-    <div class="pill">所持メダル <b id="walletPill">0</b></div>
+    <div class="pill">🪙 共通コイン <b id="walletPill">0</b></div>
+    <button class="hbtn" id="skinGachaBtn">🎁 筐体ガチャ</button>
     <div class="pill" id="dayPill">—</div>
     <div class="spacer"></div>
     <button class="hbtn viewToggleBtn" type="button" aria-label="2Dと3D表示を切り替える">3D / 2D</button>
@@ -156,7 +158,7 @@
     <button class="hbtn" id="raceEntryBtn">🏁 メダルレース</button>
     <button class="hbtn" id="resetBtn">データを初期化</button>
   </div>
-  <p class="note">ここは仮想のメダルだけを使う無料のゲームです。現実のお金とは一切関係ありません。<br>
+  <p class="note">プレイには全ゲーム共通コインを使います（現実のお金とは一切関係ありません）。コインは他のゲームのスコアでも貯まります。<br>
   台ごとに「設定」とデータが違います。データを読んで、座る台を選ぶのが実店舗の立ち回りです。</p>
 </div>
 
@@ -255,7 +257,7 @@
     <li>天井・ゾーン・RTはありません。純粋なノーマルタイプ（Aタイプ）です。</li>
   </ul>
   <h3>メダル</h3>
-  <p>所持メダルは全台共通です。メダルが尽きたら「メダル貸出」で無料で1000枚補充できます（現実のお金とは無関係の仮想メダルです）。クレジットが50を超えた分は所持メダルに貯まります。</p>
+  <p>ベットは全ゲーム共通コインから支出し、払い出しは共通コインへ戻ります。コインが足りない時は他のゲームでスコアを出して稼いでください。クレジットが50を超えた分は共通コインに貯まります。</p>
   <h3>2D/3D切替</h3>
   <p>画面上部の「●3D / ○2D」ボタンでいつでも切り替えられます（基本は3D、選択は保存されます）。回転中・ベット中でも状態はそのまま引き継がれます。</p>
   <h3>練習モード</h3>
@@ -772,6 +774,50 @@ function defaultSave() {
   const m = []; for (let i = 0; i < MACHINES; i++) m.push(emptyMachine());
   return { ver: 2, wallet: 1000, loans: 0, credit: 0, day: todayStr(), lastTs: Date.now(), machines: m, player: { games: 0, big: 0, reg: 0, best: 0 }, snd: 1 };
 }
+/* ---- 全ゲーム共通通貨（pw_currency.js）連携 ----
+   ベットは共通コインからクレジットへ投入し、払い出し・精算で戻す。
+   旧所持メダルは初回のみ共通コインへ合算移行する。 */
+function curBalance() { return window.PWCurrency ? PWCurrency.balance() : SV.wallet; }
+function migrateToCurrency() {
+  if (!SV || SV.currencyMigrated) return;
+  const old = Math.max(0, Math.floor(SV.wallet || 0)) + Math.max(0, Math.floor(SV.credit || 0));
+  if (window.PWCurrency && old > 0) PWCurrency.earn(old, 'スロット旧メダル移行');
+  SV.wallet = 0; SV.credit = 0; SV.currencyMigrated = 1;
+  saveGame();
+}
+function insertFromCurrency(maxIns) {
+  const want = Math.min(maxIns, curBalance());
+  if (want <= 0) return 0;
+  if (window.PWCurrency) { if (!PWCurrency.spend(want, 'スロット投入')) return 0; }
+  else SV.wallet -= want;
+  SV.credit += want;
+  return want;
+}
+function payoutToCurrency(n) {
+  if (n <= 0) return;
+  if (window.PWCurrency) PWCurrency.earn(n, 'スロット払い出し');
+  else SV.wallet += n;
+}
+let insufficientShownAt = 0;
+function showInsufficient() {
+  const now = Date.now();
+  if (now - insufficientShownAt < 2500) return;
+  insufficientShownAt = now;
+  let el = document.getElementById('curInsufficient');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'curInsufficient';
+    el.style.cssText = 'position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%);z-index:1400;' +
+      'background:rgba(20,12,44,.94);border:1px solid rgba(252,211,77,.65);border-radius:16px;padding:12px 16px;' +
+      'color:#fff7ed;font-weight:800;font-size:14px;text-align:center;box-shadow:0 12px 32px rgba(0,0,0,.5);max-width:92vw';
+    document.body.appendChild(el);
+  }
+  el.innerHTML = '🪙 共通コインが足りません（残高 ' + curBalance().toLocaleString() + '）<br>' +
+    '<span style="font-size:12.5px;color:#c7d2fe">他のゲームでスコアを出すとコインが貯まります</span>';
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = 'none'; }, 3600);
+}
 function saveGame() { if (!SV) return; SV.lastTs = Date.now(); try { localStorage.setItem(SAVE_KEY, JSON.stringify(SV)); } catch (e) {} }
 function migrateSave() {
   // v1→v2: 小役カウンタの再編（スイカ/チャンス目廃止、ぶどう・単独/重複カウンタ追加）。台データ・所持メダルは引き継ぐ
@@ -795,6 +841,7 @@ function loadGame() {
   migrateSave();
   for (const m of SV.machines) { if (!Array.isArray(m.yGraph)) m.yGraph = []; if (!m.today.graph) m.today.graph = [0]; m.today = Object.assign(emptyToday(), m.today); }
   AU.enabled = SV.snd !== 0;
+  migrateToCurrency();
   rolloverIfNeeded();
 }
 function rolloverDay() {
@@ -866,13 +913,13 @@ function symSVG(sym) {
   switch (sym) {
     // 7は発光（グロー）頼みにせず、図柄そのものを太く・大きく・濃く描いて視認させる（本人指摘対応）。
     // 太い暗色の輪郭でシルエットを確定させ、塗りは彩度が高く明度の低い濃色グラデーションにする。
-    case 'A': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="sv7r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff6b74"/><stop offset=".45" stop-color="#f0132d"/><stop offset="1" stop-color="#b3001b"/></linearGradient></defs><text x="24" y="41" text-anchor="middle" font-size="45" font-weight="900" font-style="italic" font-family="Arial Black,Arial,sans-serif" fill="none" stroke="#4d0208" stroke-width="7">7</text><text x="24" y="41" text-anchor="middle" font-size="45" font-weight="900" font-style="italic" font-family="Arial Black,Arial,sans-serif" fill="url(#sv7r)" stroke="#6d030c" stroke-width="1.4">7</text></svg>';
-    case 'B': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="sv7b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fc2ff"/><stop offset=".45" stop-color="#1668dc"/><stop offset="1" stop-color="#0a3d99"/></linearGradient></defs><text x="24" y="41" text-anchor="middle" font-size="45" font-weight="900" font-style="italic" font-family="Arial Black,Arial,sans-serif" fill="none" stroke="#03183d" stroke-width="7">7</text><text x="24" y="41" text-anchor="middle" font-size="45" font-weight="900" font-style="italic" font-family="Arial Black,Arial,sans-serif" fill="url(#sv7b)" stroke="#062a5e" stroke-width="1.4">7</text></svg>';
-    case 'R': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="svBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4a58"/><stop offset=".5" stop-color="#17171f"/><stop offset="1" stop-color="#2e2e3a"/></linearGradient></defs><rect x="0.5" y="10.5" width="47" height="27" rx="5" fill="url(#svBar)" stroke="#f0c040" stroke-width="3.6"/><text x="24" y="32.5" text-anchor="middle" font-size="19" font-weight="900" letter-spacing="2" font-family="Arial Black,Arial,sans-serif" fill="#ffedb0">BAR</text></svg>';
+    case 'A': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="sv7r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff6b74"/><stop offset=".45" stop-color="#f0132d"/><stop offset="1" stop-color="#b3001b"/></linearGradient></defs><text x="24" y="41" text-anchor="middle" font-size="45" font-weight="900" font-style="italic" font-family="Arial Black,Arial,sans-serif" fill="none" stroke="#4d0208" stroke-width="7">7</text><text x="24" y="41" text-anchor="middle" font-size="45" font-weight="900" font-style="italic" font-family="Arial Black,Arial,sans-serif" fill="url(#sv7r)" stroke="#6d030c" stroke-width="1.4">7</text><path d="M10 8h28l-3 6H13z" fill="#ffd9dc" opacity=".55"/><path d="M30 14l-9 26h6l8-24z" fill="#ffffff" opacity=".28"/></svg>';
+    case 'B': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="sv7b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fc2ff"/><stop offset=".45" stop-color="#1668dc"/><stop offset="1" stop-color="#0a3d99"/></linearGradient></defs><text x="24" y="41" text-anchor="middle" font-size="45" font-weight="900" font-style="italic" font-family="Arial Black,Arial,sans-serif" fill="none" stroke="#03183d" stroke-width="7">7</text><text x="24" y="41" text-anchor="middle" font-size="45" font-weight="900" font-style="italic" font-family="Arial Black,Arial,sans-serif" fill="url(#sv7b)" stroke="#062a5e" stroke-width="1.4">7</text><path d="M10 8h28l-3 6H13z" fill="#d9ecff" opacity=".6"/><path d="M30 14l-9 26h6l8-24z" fill="#ffffff" opacity=".3"/></svg>';
+    case 'R': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="svBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4a58"/><stop offset=".5" stop-color="#17171f"/><stop offset="1" stop-color="#2e2e3a"/></linearGradient></defs><rect x="0.5" y="10.5" width="47" height="27" rx="5" fill="url(#svBar)" stroke="#f0c040" stroke-width="3.6"/><rect x="3" y="13" width="42" height="9" rx="4" fill="#ffffff" opacity=".16"/><text x="24" y="32.5" text-anchor="middle" font-size="19" font-weight="900" letter-spacing="2" font-family="Arial Black,Arial,sans-serif" fill="#ffedb0">BAR</text></svg>';
     case 'G': return '<svg viewBox="0 0 48 48"><defs><radialGradient id="svGr" cx=".35" cy=".3" r=".9"><stop offset="0" stop-color="#c99df5"/><stop offset=".55" stop-color="#8b46c7"/><stop offset="1" stop-color="#5b2385"/></radialGradient></defs><path d="M24 10c1-4 5-6 9-6-1 4-3 7-7 8" fill="#3f9e4d" stroke="#1e6b2c" stroke-width="1.6"/><path d="M24 12v-4" stroke="#5a3a1a" stroke-width="2.6" stroke-linecap="round"/><g fill="url(#svGr)" stroke="#43186b" stroke-width="1.3"><circle cx="15" cy="19" r="6.4"/><circle cx="24" cy="17" r="6.6"/><circle cx="33" cy="19" r="6.4"/><circle cx="19.5" cy="27" r="6.6"/><circle cx="28.5" cy="27" r="6.6"/><circle cx="24" cy="35" r="6.4"/></g><g fill="#e9d5ff" opacity=".75"><ellipse cx="12.8" cy="16.6" rx="2.1" ry="1.4"/><ellipse cx="21.8" cy="14.6" rx="2.1" ry="1.4"/><ellipse cx="17.4" cy="24.6" rx="2" ry="1.3"/></g></svg>';
     case 'E': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="svBel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe98a"/><stop offset=".55" stop-color="#f7b731"/><stop offset="1" stop-color="#cf8503"/></linearGradient></defs><path d="M24 7c-6.8 0-11.6 5.2-11.6 12.4 0 5.8-1.5 8-3.2 10.2-.7.9.1 2.3 1.3 2.3h26.9c1.2 0 2-1.4 1.3-2.3-1.7-2.2-3.2-4.4-3.2-10.2C35.6 12.2 30.8 7 24 7z" fill="url(#svBel)" stroke="#8a5c00" stroke-width="2"/><ellipse cx="19" cy="13" rx="4.4" ry="2.6" fill="#fff6c9" opacity=".8"/><circle cx="24" cy="36" r="4.6" fill="#e08e00" stroke="#8a5c00" stroke-width="1.7"/><rect x="21.4" y="2.8" width="5.2" height="5.4" rx="2.2" fill="#8a5c00"/></svg>';
     case 'C': return '<svg viewBox="0 0 48 48"><defs><radialGradient id="svCh1" cx=".35" cy=".3" r=".95"><stop offset="0" stop-color="#ff9aa5"/><stop offset=".5" stop-color="#f21f2c"/><stop offset="1" stop-color="#a30d18"/></radialGradient><radialGradient id="svCh2" cx=".35" cy=".3" r=".95"><stop offset="0" stop-color="#ffb3ba"/><stop offset=".5" stop-color="#ff4757"/><stop offset="1" stop-color="#b3121f"/></radialGradient></defs><path d="M23 15c2-5 7-9 13-10 4-.7 7 0 8 1-1 4-4 8-9 10-4 1.6-9 1-12-1z" fill="#3f9e4d" stroke="#1e6b2c" stroke-width="1.7"/><path d="M24 16c-1-4 1-8 4-10" fill="none" stroke="#5a3a1a" stroke-width="2.4" stroke-linecap="round"/><circle cx="16.5" cy="30" r="11" fill="url(#svCh1)" stroke="#7c0a14" stroke-width="2"/><circle cx="32.5" cy="32" r="9.2" fill="url(#svCh2)" stroke="#7c0a14" stroke-width="2"/><ellipse cx="12.6" cy="25" rx="3.6" ry="2.3" fill="#ffd9dc" opacity=".85"/><ellipse cx="29.4" cy="27.6" rx="2.9" ry="1.9" fill="#ffd9dc" opacity=".8"/></svg>';
-    case 'P': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="svSt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a5ecff"/><stop offset=".55" stop-color="#37c8f5"/><stop offset="1" stop-color="#0e7ba6"/></linearGradient></defs><path d="M24 3.5l5.9 13.2 14.3 1.7-10.4 9.5 2.9 14L24 34.3l-12.7 7.6 2.9-14L3.8 18.4l14.3-1.7z" fill="url(#svSt)" stroke="#0a5578" stroke-width="2" stroke-linejoin="round"/><ellipse cx="19.5" cy="16.5" rx="3.2" ry="2.1" fill="#e6faff" opacity=".9"/><text x="24" y="29.5" text-anchor="middle" font-size="6.4" font-weight="900" fill="#06384f" letter-spacing=".4">REPLAY</text></svg>';
+    case 'P': return '<svg viewBox="0 0 48 48"><defs><linearGradient id="svSt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a5ecff"/><stop offset=".55" stop-color="#37c8f5"/><stop offset="1" stop-color="#0e7ba6"/></linearGradient></defs><path d="M24 3.5l5.9 13.2 14.3 1.7-10.4 9.5 2.9 14L24 34.3l-12.7 7.6 2.9-14L3.8 18.4l14.3-1.7z" fill="url(#svSt)" stroke="#0a5578" stroke-width="2" stroke-linejoin="round"/><ellipse cx="19.5" cy="16.5" rx="3.2" ry="2.1" fill="#e6faff" opacity=".9"/><path d="M24 3.5l5.9 13.2L24 24z" fill="#ffffff" opacity=".35"/><path d="M24 24l12.7 17.8L24 34.3z" fill="#06384f" opacity=".18"/><text x="24" y="29.5" text-anchor="middle" font-size="6.4" font-weight="900" fill="#06384f" letter-spacing=".4">REPLAY</text></svg>';
     case 'M': return '<svg viewBox="0 0 48 48"><path d="M11 15L8 5l9 5.4M37 15l3-10-9 5.4" fill="#f7e8d8" stroke="#8a6d4f" stroke-width="1.9" stroke-linejoin="round"/><circle cx="24" cy="26" r="16.5" fill="#fdf3e3" stroke="#8a6d4f" stroke-width="2"/><circle cx="18" cy="24" r="2" fill="#33261a"/><circle cx="30" cy="24" r="2" fill="#33261a"/><path d="M21.8 29.6q2.2 1.8 4.4 0" stroke="#33261a" stroke-width="1.7" fill="none" stroke-linecap="round"/><circle cx="13.8" cy="29.5" r="2.7" fill="#ffb3c2" opacity=".85"/><circle cx="34.2" cy="29.5" r="2.7" fill="#ffb3c2" opacity=".85"/><path d="M17.5 12.5q6.5-3.4 13 0l-1.6 4q-4.9-2.4-9.8 0z" fill="#ff5b8a" stroke="#c22a54" stroke-width="1.4"/></svg>';
   }
   return sym;
@@ -922,7 +969,7 @@ function bossHint() {
   return lines[(new Date().getDate() + (SV ? SV.loans : 0)) % lines.length];
 }
 function renderHall() {
-  $('walletPill').textContent = SV.wallet.toLocaleString();
+  $('walletPill').textContent = curBalance().toLocaleString();
   $('dayPill').textContent = '📅 ' + SV.day.replace(/-/g, '/') + ' 営業中';
   $('bossText').textContent = bossHint();
   $('sndBtn').textContent = AU.enabled ? '🔊 音ON' : '🔇 音OFF';
@@ -1008,7 +1055,7 @@ function raceActive() { return !!(NET.race && NET.race.active && !NET.race.ended
 function totalMedals() {
   if (raceActive()) return G ? G.raceMedals : 0;
   if (G && G.practice) return G.pracMedals;
-  return SV.credit + SV.wallet;
+  return SV.credit + curBalance();
 }
 function maxBetN() { return G && G.mode !== 'normal' ? 2 : 3; }
 
@@ -1048,7 +1095,7 @@ function stand(silent) {
     if (G.betTimer) clearTimeout(G.betTimer);
   }
   // クレジットは精算して所持メダルへ
-  if (!G || !G.practice) { SV.wallet += SV.credit; SV.credit = 0; }
+  if (!G || !G.practice) { payoutToCurrency(SV.credit); SV.credit = 0; saveGame(); }
   cur = -1; G = null;
   $('machineView').classList.add('hidden');
   $('raceBar').classList.add('hidden');
@@ -1069,8 +1116,8 @@ function updateMachineUI() {
   DISP.diff = diffStr(t.diff);
   DISP.diffColor = t.diff > 0 ? '#ff8291' : t.diff < 0 ? '#6db9ff' : '#ffe9a8';
   if (raceActive()) { DISP.credit = String(G.raceMedals); DISP.wallet = String(NET.race.oppMedals); DISP.walletLabel = '相手メダル'; }
-  else if (G.practice) { DISP.credit = String(G.pracMedals); DISP.wallet = SV.wallet.toLocaleString(); DISP.walletLabel = '所持メダル'; }
-  else { DISP.credit = String(SV.credit); DISP.wallet = SV.wallet.toLocaleString(); DISP.walletLabel = '所持メダル'; }
+  else if (G.practice) { DISP.credit = String(G.pracMedals); DISP.wallet = curBalance().toLocaleString(); DISP.walletLabel = '共通コイン'; }
+  else { DISP.credit = String(SV.credit); DISP.wallet = curBalance().toLocaleString(); DISP.walletLabel = '共通コイン'; }
   DISP.win = G.lastWin || 0;
   DISP.bet = G.betCount;
   DISP.replay = !!G.freeNext;
@@ -1091,7 +1138,7 @@ function updateMachineUI() {
 function poolBalance() {
   if (raceActive() || (NET.race && !NET.race.ended)) return G.raceMedals;
   if (G.practice) return Infinity; // 練習は自動補充
-  return SV.credit + SV.wallet;
+  return SV.credit + curBalance();
 }
 function takeCoin() {
   // 1枚だけベットする。成功で true。実機同様、ベットした瞬間にメダルが減る。
@@ -1103,8 +1150,8 @@ function takeCoin() {
     if (G.pracMedals < 1) G.pracMedals += 1000;
     G.pracMedals -= 1; return true;
   }
-  if (SV.credit < 1) { const ins = Math.min(SV.wallet, 50 - SV.credit); SV.credit += ins; SV.wallet -= ins; }
-  if (SV.credit < 1) return false;
+  if (SV.credit < 1) insertFromCurrency(50 - SV.credit);
+  if (SV.credit < 1) { showInsufficient(); return false; }
   SV.credit -= 1;
   G.machine.today.diff -= 1;
   return true;
@@ -1155,7 +1202,10 @@ function lendAction() {
   AU.init();
   if (G.practice) { G.pracMedals += 1000; }
   else if (raceActive() || (NET.race && !NET.race.ended)) { return; }
-  else { SV.wallet += 1000; SV.loans++; saveGame(); }
+  else {
+    if (insertFromCurrency(50 - SV.credit) <= 0 && SV.credit < 1) { showInsufficient(); updateMachineUI(); return; }
+    saveGame();
+  }
   AU.bet();
   G.trayBumpT = performance.now();
   updateMachineUI();
@@ -1165,7 +1215,7 @@ function addPay(n) {
   if (raceActive()) { G.raceMedals += n; return; }
   if (G.practice) { G.pracMedals += n; return; }
   SV.credit += n;
-  if (SV.credit > 50) { SV.wallet += SV.credit - 50; SV.credit = 50; }
+  if (SV.credit > 50) { payoutToCurrency(SV.credit - 50); SV.credit = 50; }
   G.machine.today.diff += n;
 }
 
@@ -1502,9 +1552,8 @@ function autoPlay(n) {
   const applyMedals = (bet, pay) => {
     let need = bet;
     const fc = Math.min(SV.credit, need); SV.credit -= fc; need -= fc;
-    if (need > 0) SV.wallet -= need;
-    if (SV.wallet < 0) { SV.wallet += 1000; SV.loans++; }
-    if (pay > 0) { SV.credit += pay; if (SV.credit > 50) { SV.wallet += SV.credit - 50; SV.credit = 50; } }
+    if (need > 0) { const ins = insertFromCurrency(need); SV.credit -= Math.min(SV.credit, ins); }
+    if (pay > 0) { SV.credit += pay; if (SV.credit > 50) { payoutToCurrency(SV.credit - 50); SV.credit = 50; } }
   };
   let played = 0;
   while (played < n) {
@@ -1788,7 +1837,7 @@ function bindUI() {
     const box = (lb, vl) => '<div class="statBox"><div class="lb">' + lb + '</div><div class="vl">' + vl + '</div></div>';
     $('myStats').innerHTML = box('総ゲーム', p.games.toLocaleString()) + box('BIG', p.big) + box('REG', p.reg) +
       box('合算', (p.big + p.reg) > 0 ? '1/' + (p.games / (p.big + p.reg)).toFixed(1) : '—') + box('ベスト（1日）', '+' + p.best + '枚') +
-      box('所持メダル', SV.wallet.toLocaleString()) + box('貸出回数', SV.loans) + box('クレジット', SV.credit);
+      box('共通コイン', curBalance().toLocaleString()) + box('クレジット', SV.credit);
     $('myNote').textContent = '「ベスト（1日）」はその日の差枚の自己ベストです。台データは各台の詳細から見られます。';
     $('myWrap').classList.remove('hidden');
   };
@@ -1799,6 +1848,38 @@ function bindUI() {
     SV = defaultSave(); saveGame(); stand(true); renderHall();
     alert('初期化しました');
   };
+  /* 筐体スキンガチャ（共通通貨・共通ガチャ基盤） */
+  const SLOT_SKINS = [
+    { id:'skin_crimson', name:'クリムゾン筐体', emoji:'🔴', rarity:'N',  desc:'深紅の筐体', shell:0x330a12, crown:0x701a2a, strip:0xff4d5e, hue:-55 },
+    { id:'skin_ocean',   name:'オーシャン筐体', emoji:'🔵', rarity:'N',  desc:'深海ブルーの筐体', shell:0x0a1a33, crown:0x1a3a70, strip:0x4da6ff, hue:35 },
+    { id:'skin_forest',  name:'フォレスト筐体', emoji:'🟢', rarity:'R',  desc:'森の緑の筐体', shell:0x0a2a16, crown:0x1a5c34, strip:0x3ddc84, hue:95 },
+    { id:'skin_sakura',  name:'さくら筐体',     emoji:'🌸', rarity:'R',  desc:'桜色の筐体', shell:0x33101f, crown:0x8c2a52, strip:0xff7ad9, hue:-25 },
+    { id:'skin_gold',    name:'ゴールド筐体',   emoji:'👑', rarity:'SR', desc:'金ピカの筐体', shell:0x2a1e05, crown:0x8c6a10, strip:0xffd34d, hue:-95 },
+    { id:'skin_aurora',  name:'オーロラ筐体',   emoji:'🌌', rarity:'SR', desc:'オーロラ色の筐体', shell:0x06222a, crown:0x0f5c66, strip:0x2ee6c8, hue:70 },
+    { id:'skin_royal',   name:'ロイヤルセブン', emoji:'💎', rarity:'SSR',desc:'伝説の筐体', shell:0x1a0a2e, crown:0x5c1a8c, strip:0xc44dff, hue:0 },
+    { id:'skin_rainbow', name:'レインボー筐体', emoji:'🌈', rarity:'SSR',desc:'虹色に輝く筐体', shell:0x141428, crown:0x33335c, strip:0xffffff, hue:140 },
+  ];
+  window.__applySlotSkin = function (id) {
+    const skin = SLOT_SKINS.find(x => x.id === id) || null;
+    (window.__slotSkinMats || []).forEach(({ mat, role }) => {
+      if (!mat.color) return;
+      const def = { shell:0x160a33, crown:0x3a2370, strip:0x8a5cff }[role];
+      mat.color.setHex(skin ? skin[role] : def);
+    });
+    const cv = document.getElementById('cv2dMach');
+    if (cv) cv.style.filter = skin ? 'hue-rotate(' + skin.hue + 'deg)' : '';
+  };
+  if (window.PWCurrency) window.__applySlotSkin(PWCurrency.equippedSkin('slot'));
+  const skinBtn = $('skinGachaBtn');
+  if (skinBtn) skinBtn.onclick = () => {
+    AU.init();
+    if (!window.PWCurrency) return;
+    PWCurrency.openGacha({
+      gameId: 'slot', title: '筐体スキンガチャ', pool: SLOT_SKINS, price: 100,
+      onEquip: id => { window.__applySlotSkin(id); renderHall(); },
+    });
+  };
+  if (window.PWCurrency) PWCurrency.onChange(() => { renderHall(); if (G) updateMachineUI(); });
   $('hallHelpBtn').onclick = () => $('helpWrap').classList.remove('hidden');
   $('helpCloseBtn').onclick = () => $('helpWrap').classList.add('hidden');
   $('sndBtn').onclick = () => {
@@ -2079,11 +2160,15 @@ function drawMachine(now) {
   machTf = { x: x0, y: y0, u: u };
   g.save(); g.translate(x0, y0); g.scale(u, u);
   /* 筐体 */
-  var cab = g.createLinearGradient(0, 0, 0, 822);
-  cab.addColorStop(0, '#241448'); cab.addColorStop(0.5, '#180b30'); cab.addColorStop(1, '#100826');
+  var cab = g.createLinearGradient(0, 0, 520, 822);
+  cab.addColorStop(0, '#3d1e7a'); cab.addColorStop(0.35, '#24104e'); cab.addColorStop(0.7, '#180b30'); cab.addColorStop(1, '#0f0626');
   g.fillStyle = cab; RR2(g, 2, 2, 516, 818, 34); g.fill();
-  g.strokeStyle = 'rgba(255,211,77,.55)'; g.lineWidth = 3; g.stroke();
-  g.fillStyle = '#6d3df0'; g.fillRect(6, 60, 6, 700); g.fillRect(508, 60, 6, 700);
+  var sheen2 = g.createLinearGradient(0, 0, 520, 822);
+  sheen2.addColorStop(0, 'rgba(255,255,255,.16)'); sheen2.addColorStop(0.4, 'rgba(255,255,255,0)'); sheen2.addColorStop(1, 'rgba(255,220,150,.08)');
+  g.fillStyle = sheen2; RR2(g, 2, 2, 516, 818, 34); g.fill();
+  g.strokeStyle = 'rgba(255,211,77,.7)'; g.lineWidth = 3; g.stroke();
+  g.fillStyle = '#8a5cff'; g.fillRect(6, 60, 6, 700); g.fillRect(508, 60, 6, 700);
+  g.fillStyle = 'rgba(217,169,44,.8)'; g.fillRect(14, 100, 492, 2.5); g.fillRect(14, 452, 492, 2.5); g.fillRect(14, 700, 492, 2.5);
   /* 告知ランプ（ペカリ・実機位置＝窓左下寄りの意匠を2Dでは上部左に集約せず左上に配置） */
   var glow = lampGlowAmt(now);
   if (glow > 0.02) {
@@ -2209,7 +2294,7 @@ function drawMachine(now) {
     g.strokeStyle = '#8a7434'; g.lineWidth = 2; g.stroke();
   }
   roundBtn(322, 562, 38, 'MAX', 'BET', 'maxbet', ['#3a2c5e', '#191029', 'rgba(255,211,77,.55)', '#ffe9a8']);
-  roundBtn(448, 562, 34, '貸出', '1000枚', 'lend', ['#3a2c5e', '#191029', 'rgba(255,211,77,.55)', '#ffe9a8']);
+  roundBtn(448, 562, 34, '補充', '共通コイン', 'lend', ['#3a2c5e', '#191029', 'rgba(255,211,77,.55)', '#ffe9a8']);
   /* レバー（左） */
   var ok = leverOk2();
   var lp = now - (G.leverPullT || -1e9);
@@ -2934,8 +3019,11 @@ function drawStrip(reel) {
       g.save();
       g.translate(x + CELL / 2, h / 2);
       g.rotate(Math.PI / 2); // 筒のUV方向に合わせる（上が円周方向）
-      if (symReady && SYM_IMG[sym]) g.drawImage(SYM_IMG[sym], -30, -30, 60, 60);
+      g.shadowColor='rgba(60,40,10,.35)'; g.shadowBlur=3; g.shadowOffsetY=2;
+      if (symReady && SYM_IMG[sym]) g.drawImage(SYM_IMG[sym], -32, -32, 64, 64);
       else { g.fillStyle = '#4a3b28'; g.font = '900 30px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(sym, 0, 0); }
+      g.shadowBlur=0; g.shadowOffsetY=0;
+      if (false) { g.fillStyle = '#4a3b28'; g.font = '900 30px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(sym, 0, 0); }
       g.restore();
     }
   };
@@ -3046,7 +3134,7 @@ function drawLowerPanel(g, w, h) {
   let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   for (let i = 0; i < 26; i++) star(rnd() * w, rnd() * h, 3 + rnd() * 6, rnd() * 3);
   star(w * 0.16, h / 2, 13, 0.4); star(w * 0.84, h / 2, 13, 1.1);
-  g.fillStyle = 'rgba(255,227,150,.92)'; g.font = '900 25px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = 'rgba(255,227,150,.92)'; g.font = '900 ' + Math.round(h * 0.46) + 'px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.shadowColor = 'rgba(255,170,40,.7)'; g.shadowBlur = 8;
   g.fillText('★ LUMINOUS SEVEN ★', w / 2, h / 2);
   g.shadowBlur = 0;
@@ -3101,8 +3189,9 @@ function buildMachine(THREE) {
   scene.background = new THREE.Color(0x07040e);
   scene.fog = new THREE.Fog(0x07040e, 10, 22);
   const camera = new THREE.PerspectiveCamera(33, 1, 0.1, 60);
-  scene.add(new THREE.HemisphereLight(0xd8ccff, 0x140a20, 0.55));
-  const key = new THREE.DirectionalLight(0xfff1d6, 0.8); key.position.set(2.5, 4, 6); scene.add(key);
+  scene.add(new THREE.HemisphereLight(0xd8ccff, 0x140a20, 0.42));
+  const key = new THREE.DirectionalLight(0xfff1d6, 1.05); key.position.set(2.5, 4, 6); scene.add(key);
+  const topGlow = new THREE.PointLight(0xffd9a0, 0.55, 9); topGlow.position.set(0, 4.6, 2.2); scene.add(topGlow);
   const rimL = new THREE.DirectionalLight(0xff9ad5, 0.22); rimL.position.set(-6, 3, 4); scene.add(rimL);
   const rimR = new THREE.DirectionalLight(0x7ac8ff, 0.18); rimR.position.set(6, 2, 4); scene.add(rimR);
   const lampLight = new THREE.PointLight(0xffa63e, 0, 8); lampLight.position.set(-1.9, 3.4, 1.4); scene.add(lampLight);
@@ -3156,10 +3245,11 @@ function buildMachine(THREE) {
   hole.lineTo(-HX, HY0 + HR); hole.absarc(-HX + HR, HY0 + HR, HR, Math.PI, Math.PI * 1.5);
   shape.holes.push(hole);
   const shellGeo = new THREE.ExtrudeGeometry(shape, { depth: 30, bevelEnabled: true, bevelThickness: 3, bevelSize: 3, bevelSegments: 3, curveSegments: 14 });
-  const shell = new THREE.Mesh(shellGeo, resinMat(0x24124a, 0.34, 0.004, 0.004, 0.62));
+  const shell = new THREE.Mesh(shellGeo, resinMat(0x160a33, 0.3, 0.004, 0.004, 0.85));
+  (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: shell.material, role: 'shell' });
   shell.position.z = -33; cab.add(shell);
   // 筐体背面ボックス（側面の奥行き・放熱スリット付き）
-  const rearBox = new THREE.Mesh(roundedBoxGeo(492, 788, 56, 20), resinMat(0x1d113e, 0.46, 0.004, 0.004, 0.4));
+  const rearBox = new THREE.Mesh(roundedBoxGeo(492, 788, 56, 20), resinMat(0x120826, 0.42, 0.004, 0.004, 0.55));
   rearBox.position.z = -62; cab.add(rearBox);
   const ventMat = new THREE.MeshBasicMaterial({ color: 0x0a0518 });
   for (const sx of [-1, 1]) {
@@ -3178,6 +3268,7 @@ function buildMachine(THREE) {
   for (const [sx, sy] of [[-238, 388], [238, 388], [-238, -388], [238, -388]]) addScrew(cab, sx, sy, 3, 5.5);
   // 天面クラウン＋底面キックプレート
   const crown = new THREE.Mesh(roundedBoxGeo(528, 18, 44, 9), resinMat(0x3a2370, 0.3, 0.005, 0.005, 0.7));
+  (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: crown.material, role: 'crown' });
   crown.position.set(0, 403, -16); cab.add(crown);
   const crownTrim = new THREE.Mesh(roundedBoxGeo(528, 5, 46, 2.4), goldMat);
   crownTrim.position.set(0, 393, -16); cab.add(crownTrim);
@@ -3186,10 +3277,42 @@ function buildMachine(THREE) {
   // サイドの光帯（芯＋拡散カバー）
   for (const sx of [-1, 1]) {
     const strip = new THREE.Mesh(roundedBoxGeo(7, 740, 8, 3.4), new THREE.MeshBasicMaterial({ color: 0x8a5cff }));
+    (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: strip.material, role: 'strip' });
     strip.position.set(sx * 266, 0, -8); cab.add(strip);
     const cover = new THREE.Mesh(roundedBoxGeo(10, 748, 5, 2.4),
       new THREE.MeshPhysicalMaterial({ color: 0xb79aff, transparent: true, opacity: 0.28, roughness: 0.16, clearcoat: 1, envMapIntensity: 0.9, depthWrite: false }));
     cover.position.set(sx * 266, 0, -3); cab.add(cover);
+  }
+  // 前面装飾パネル: 平坦な紫一色を解消する意匠層（窓・ボタンには重ならない帯域のみ）
+  const panelTex = (top, mid, bot) => makeTex(512, 128, (g, w, h) => {
+    const gr = g.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, top); gr.addColorStop(0.5, mid); gr.addColorStop(1, bot);
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    const sheen = g.createLinearGradient(0, 0, w, h);
+    sheen.addColorStop(0, 'rgba(255,255,255,.20)'); sheen.addColorStop(0.35, 'rgba(255,255,255,0)');
+    sheen.addColorStop(0.7, 'rgba(0,0,0,.18)'); sheen.addColorStop(1, 'rgba(255,220,150,.10)');
+    g.fillStyle = sheen; g.fillRect(0, 0, w, h);
+    let seed = 13; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let i = 0; i < 90; i++) {
+      g.fillStyle = 'rgba(255,227,150,' + (0.15 + rnd() * 0.5) + ')';
+      const x = rnd() * w, y = rnd() * h, r = 0.8 + rnd() * 1.8;
+      g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    }
+    g.fillStyle = 'rgba(217,169,44,.85)'; g.fillRect(0, 0, w, 3); g.fillRect(0, h - 3, w, 3);
+  }, 2);
+  const addPanel = (w, h, x, y, tex) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+      new THREE.MeshStandardMaterial({ map: tex.tex, roughness: 0.28, metalness: 0.25, envMapIntensity: 0.9 }));
+    m.position.set(x, y, 0.5); cab.add(m); return m;
+  };
+  addPanel(492, 118, 0, 322, panelTex('#3d1e7a', '#24104e', '#150832'));   // 上部帯（ロゴ背後）
+  addPanel(492, 86, 0, -118, panelTex('#2c1458', '#1a0b3c', '#0f0626'));   // 窓下帯
+  addPanel(492, 150, 0, -238, panelTex('#331a66', '#1e0f45', '#120830'));  // デッキ帯
+  for (const sx of [-1, 1]) { // 側面ウィング（奥行きと陰影）
+    const wing = new THREE.Mesh(roundedBoxGeo(16, 760, 70, 7), resinMat(0x2a1656, 0.3, 0.004, 0.004, 0.8));
+    wing.position.set(sx * 262, 0, -30); cab.add(wing);
+    const wingTrim = new THREE.Mesh(roundedBoxGeo(4, 740, 6, 2), goldMat);
+    wingTrim.position.set(sx * 252, 0, 4); cab.add(wingTrim);
   }
   // --- 告知ランプ（実機ジャグラーと同位置：リール窓の左下隅＝窓下帯の左端。横長ドーム＋オリジナル面） ---
   const domeBase = new THREE.Mesh(new THREE.SphereGeometry(34, 40, 28), metalMat(0x9aa2b5, 0.3, 0.02, 0.02, 1.05));
@@ -3258,9 +3381,9 @@ function buildMachine(THREE) {
   const drumSideMat = metalMat(0x3a3f52, 0.38, 0.02, 0.02, 0.85);
   const drumHubMat = metalMat(0xd9a92c, 0.32, 0.02, 0.02, 0.95);
   for (let r = 0; r < 3; r++) {
-    const st = makeTex(21 * CELL, 128, drawStrip(r), 2); // 2倍解像度で図柄（7/BAR）の輪郭を鮮明に
+    const st = makeTex(21 * CELL, 128, drawStrip(r), 3); // 3倍解像度で図柄の輪郭・光沢を鮮明に
     st.tex.wrapS = THREE.RepeatWrapping;
-    st.tex.anisotropy = 4;
+    st.tex.anisotropy = 8;
     const geo = new THREE.CylinderGeometry(REEL_R, REEL_R, 118, 64, 1, true);
     geo.rotateZ(Math.PI / 2);
     // バックライト（実機のリール内照明）: テクスチャ自体を面発光させ、暗い図柄（7/BAR）も沈まないようにする。
@@ -3418,7 +3541,7 @@ function buildMachine(THREE) {
   };
   mkBtn(-54, 56, 30, 15, drawBtnTop('MAX', 'BET'), 'maxbet');
   mkBtn(-242, 48, 27, 14, drawBtnTop('1', 'BET'), 'bet1');
-  mkBtn(204, -16, 28, 14, drawBtnTop('貸出', '1000枚'), 'lend');
+  mkBtn(204, -16, 28, 14, drawBtnTop('補充', '共通コイン'), 'lend');
   // ドアキー（装飾・実機のデッキ右端。座金＋シリンダー＋鍵穴）
   const keyWasher = new THREE.Mesh(new THREE.CylinderGeometry(15, 16, 4, 28), goldMat);
   keyWasher.rotation.x = Math.PI / 2; keyWasher.position.set(248, -16, 1); deck.add(keyWasher);
@@ -3450,12 +3573,14 @@ function buildMachine(THREE) {
   ballSeam.position.z = 60; leverGroup.add(ballSeam);
   addHit(106, 112, 72, -202, -8, 26, 'lever');
   // --- 下部パネル（実機と同位置：デッキと受け皿の間） ---
-  const lpTex = makeTex(448, 68, drawLowerPanel, 2);
-  const lpBack = new THREE.Mesh(roundedBoxGeo(460, 80, 8, 14), resinMat(0x2a0812, 0.38, 0.006, 0.006, 0.6));
-  lpBack.position.set(0, -272, -1); cab.add(lpBack);
-  const lpMesh = new THREE.Mesh(new THREE.PlaneGeometry(448, 68), new THREE.MeshBasicMaterial({ map: lpTex.tex }));
-  lpMesh.position.set(0, -272, 4); cab.add(lpMesh);
-  for (const [sx, sy] of [[-218, -272 + 30], [218, -272 + 30], [-218, -272 - 30], [218, -272 - 30]]) addScrew(cab, sx, sy, 4, 3.6);
+  /* デッキ前縁（y≈-258・手前へ張り出す）に上半分が隠れないよう、
+     デッキと受け皿（上端y≈-311）の隙間に収まる高さ・位置にする */
+  const lpTex = makeTex(448, 44, drawLowerPanel, 2);
+  const lpBack = new THREE.Mesh(roundedBoxGeo(460, 52, 8, 14), resinMat(0x2a0812, 0.38, 0.006, 0.006, 0.6));
+  lpBack.position.set(0, -285, -1); cab.add(lpBack);
+  const lpMesh = new THREE.Mesh(new THREE.PlaneGeometry(448, 44), new THREE.MeshBasicMaterial({ map: lpTex.tex }));
+  lpMesh.position.set(0, -285, 4); cab.add(lpMesh);
+  for (const [sx, sy] of [[-218, -285 + 17], [218, -285 + 17], [-218, -285 - 17], [218, -285 - 17]]) addScrew(cab, sx, sy, 4, 3.6);
   // --- メダル受け皿（ヘアライン金属・面取り・前縁レール・内張り） ---
   const tray = new THREE.Group(); tray.position.set(0, -344, 20); cab.add(tray);
   const trayMat = metalMat(0xaab2c4, 0.34, 0.012, 0.012, 1.0);

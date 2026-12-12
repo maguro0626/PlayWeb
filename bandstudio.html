@@ -9,6 +9,7 @@
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_currency.js"></script>
 <style>
 :root{
   --ink:#f4f1ff; --ink-dim:#b9b4d9; --amber:#ffb340; --pink:#ff5d8f; --cyan:#39d0ff; --violet:#8b7bff;
@@ -633,6 +634,10 @@ h2.scr-title{font-size:19px;color:var(--paper)}
       <div class="logo">バンドスタジオ<small>BAND STUDIO</small></div>
       <div class="title-sub">えらんで演奏、つくって作曲。みんなで合奏できる音楽スタジオ。</div>
       <div class="fanbar">⭐ ファン <b id="fanCount">0</b> 人 <span class="chip" id="fanRank">駆け出しバンド</span></div>
+      <div style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap">
+        <span id="bsCoinRow"></span>
+        <button class="btn" id="bsSkinGachaBtn" style="min-height:48px">🎁 ステージ衣装ガチャ（🪙100）</button>
+      </div>
       <div class="menu-cards">
         <button class="mode-card" data-go="play"><span class="ic" style="background:rgba(255,179,64,.18)"><svg viewBox="0 0 24 24" fill="none" stroke="#ffb340" stroke-width="2"><path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg></span><h3>ひとりで演奏</h3><p>パートを選んで演奏。タイプは4種＋タッチ</p></button>
         <button class="mode-card" data-go="ensemble"><span class="ic" style="background:rgba(57,208,255,.16)"><svg viewBox="0 0 24 24" fill="none" stroke="#39d0ff" stroke-width="2"><circle cx="8" cy="9" r="3"/><circle cx="17" cy="9" r="3"/><path d="M3 20c0-3 2.5-5 5-5s5 2 5 5M12 20c0-3 2.5-5 5-5s5 2 5 5"/></svg></span><h3>みんなで合奏</h3><p>2人でパートを分担して同時演奏</p></button>
@@ -724,6 +729,8 @@ h2.scr-title{font-size:19px;color:var(--paper)}
       <div id="resFullCombo">✨ フルコンボ！</div>
       <div class="comment-box"><div class="who">🎤 スタジオマスターの講評</div><div id="resComment">—</div></div>
       <div class="chip" id="resFans" style="display:none">—</div>
+      <div id="bsCoinGain" style="font-size:17px;font-weight:900;color:#b45309;min-height:22px"></div>
+      <div id="bsCoinRow2" style="display:flex;justify-content:center"></div>
       <div id="resRankUp"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
         <button class="btn primary" id="resRetry">↻ もう一度</button>
@@ -5302,5 +5309,69 @@ window.BS2={SONGS,INSTS,KITS,INST_MAP,CHORDS,CHORD_TYPES,playTone,playDrum,playC
 
 </script>
 <script src="friends.js"></script>
+<script>
+/* ---- 全ゲーム共通通貨＋ステージ衣装ガチャ（pw_currency.js） ----
+   財布はゲーセンコイン共通。スキンはローカル表示のみ（合奏同期に影響なし）。
+   技法のみ参照（コード流用なし）:
+   - バナー別天井・確率表示: https://git.bachmannj.ch/Fretux/linuxdistro-roguelite/src/commit/fdde7f9d80734c42382bc19ae93cc4735780dfcf/gacha.md
+   - スキン/ショップ管理（所持・装備の分離）: https://www.construct.net/en/game-assets/addons/character-shop-system-5595 */
+(function () {
+  'use strict';
+  if (!window.PWCurrency) return;
+  var BS_SKINS = [
+    { id:'bs_crimson', name:'クリムゾン衣装', emoji:'🎸', rarity:'N',   desc:'真紅のステージ衣装と楽器', hue:-55, sat:1.25, accent:'#ff5d5d' },
+    { id:'bs_ocean',   name:'オーシャン衣装', emoji:'🎹', rarity:'N',   desc:'深海ブルーのステージ',     hue:35,  sat:1.2,  accent:'#4da6ff' },
+    { id:'bs_forest',  name:'フォレスト衣装', emoji:'🌿', rarity:'R',   desc:'森の緑の衣装',             hue:95,  sat:1.2,  accent:'#3ddc84' },
+    { id:'bs_sakura',  name:'さくら衣装',     emoji:'🌸', rarity:'R',   desc:'桜色の衣装と楽器',         hue:-25, sat:1.3,  accent:'#ff7ad9' },
+    { id:'bs_gold',    name:'ゴールド衣装',   emoji:'👑', rarity:'SR',  desc:'金ピカの主役衣装',         hue:-95, sat:1.45, accent:'#ffd34d' },
+    { id:'bs_aurora',  name:'オーロラ衣装',   emoji:'🌌', rarity:'SR',  desc:'オーロラ色に輝くステージ', hue:70,  sat:1.4,  accent:'#2ee6c8' },
+    { id:'bs_royal',   name:'ロイヤル衣装',   emoji:'💎', rarity:'SSR', desc:'伝説の紫の衣装',           hue:130, sat:1.5,  accent:'#c44dff' },
+    { id:'bs_rainbow', name:'レインボー衣装', emoji:'🌈', rarity:'SSR', desc:'虹色のステージ衣装',       hue:180, sat:1.6,  accent:'#ff8ab0' }
+  ];
+  window.__applyBandstudioSkin = function (id) {
+    var skin = null;
+    for (var i = 0; i < BS_SKINS.length; i++) if (BS_SKINS[i].id === id) skin = BS_SKINS[i];
+    var f = skin ? 'hue-rotate(' + skin.hue + 'deg) saturate(' + skin.sat + ')' : '';
+    ['titleBg', 'stageCv', 'stagePixiCv', 'scoreCv', 'scorePixiCv', 'bs3dCv'].forEach(function (cid) {
+      var el = document.getElementById(cid);
+      if (el) el.style.filter = f;
+    });
+    if (skin) document.documentElement.style.setProperty('--amber', skin.accent);
+    else document.documentElement.style.removeProperty('--amber');
+    document.body.dataset.bsSkin = skin ? skin.id : '';
+  };
+  window.__bsSkins = BS_SKINS;
+  PWCurrency.mountPill(document.getElementById('bsCoinRow'));
+  PWCurrency.mountPill(document.getElementById('bsCoinRow2'));
+  window.__applyBandstudioSkin(PWCurrency.equippedSkin('bandstudio'));
+  var btn = document.getElementById('bsSkinGachaBtn');
+  if (btn) btn.addEventListener('click', function () {
+    PWCurrency.openGacha({
+      gameId: 'bandstudio', title: 'ステージ衣装ガチャ', pool: BS_SKINS, price: 100,
+      onEquip: function (id) { window.__applyBandstudioSkin(id); }
+    });
+  });
+  /* 演奏結果時に共通コイン付与（二重付与防止: 結果オブジェクト単位＋一意token）。
+     スコアは100点満点のため、基盤換算（k=0.0001）で5〜50枚に収まるよう
+     4000倍して渡す（100点=40枚、フルコンボで+5枚）。 */
+  var awardedRes = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
+  if (typeof showResult === 'function') {
+    var origShowResult = showResult;
+    showResult = function (res) {
+      origShowResult(res);
+      try {
+        if (!res || (awardedRes && awardedRes.has(res))) return;
+        if (awardedRes) awardedRes.add(res);
+        var fullCombo = res.total > 0 && res.counts && res.counts.miss === 0 && !res.counts.tail;
+        var score = Math.max(0, res.score || 0) * 4000 + (fullCombo ? 50000 : 0);
+        var token = 'bandstudio:' + Date.now() + ':' + Math.random().toString(36).slice(2, 8);
+        var coins = PWCurrency.earnFromScore('bandstudio', score, token);
+        var el = document.getElementById('bsCoinGain');
+        if (el) el.textContent = coins > 0 ? '🪙 共通コイン +' + coins : '';
+      } catch (e) {}
+    };
+  }
+})();
+</script>
 </body>
 </html>
