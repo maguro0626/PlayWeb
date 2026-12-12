@@ -8,6 +8,7 @@
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <style>
   :root{
     /* トークン: 漆(背景) / 毛氈(場) / 金糸 / 生成り / 朱 / 藍(CPU) */
@@ -1356,7 +1357,7 @@ async function startRound(){
   showToast(`第${roundNum}局　${roundNum}月・${MONTH_FLOWER[roundNum]}`);
   if(first==='player'){
     phase='p-hand';busy=false;
-    setStat('あなたの番です ― 手札からカードを選んでください');
+    setStat('あなたの番です ― 手札をタップで選択、もう1回タップで出します');
     render();
   }else if(typeof NET!=='undefined' && NET.mode==='host' && !NET.cpuTakeover){
     phase='g-hand';busy=false;
@@ -1457,7 +1458,8 @@ function renderField(){
   const hint=document.getElementById('field-hint');
   if(phase==='p-hand'&&selCard){
     const n=field.filter(f=>f.m===selCard.m).length;
-    hint.innerText = n>0 ? `${selCard.m}月の札が ${n} 枚あります` : `${selCard.m}月の札はありません`;
+    hint.innerText = (n>0 ? `${selCard.m}月の札が ${n} 枚あります` : `${selCard.m}月の札はありません`)
+      + ' ― もう1回タップで出す';
   }else if(phase==='p-field'||phase==='draw-field'){
     hint.innerText='合わせる札を選んでください';
   }else hint.innerText='';
@@ -1479,7 +1481,8 @@ function renderPlayerHand(){
     wrap.innerHTML=svgCard(card, dealAnim?'card-deal-anim':'');
     const cd=wrap.firstElementChild;
     if(dealAnim) cd.style.animationDelay=(200+i*45)+'ms';
-    if(phase==='p-hand'){
+    cd.dataset.cardId=card.id;
+    if(phase==='p-hand'||phase==='p-field'){
       cd.classList.add('hoverable');
       if(selCard&&selCard.id===card.id)cd.classList.add('selected');
       cd.onclick=()=>pSelectHand(card);
@@ -1563,19 +1566,61 @@ function animScore(id,val){
 // ══════════════════════════════════════════════════════════════
 //  PLAYER INTERACTIONS
 // ══════════════════════════════════════════════════════════════
+/* 誤タップ防止の2タップ出し（2026-12-12 ユーザー指示）:
+   1回目タップ＝選択（浮き上がり＋金枠、場の同月札が光る）、
+   同じ札をもう1回タップ＝確定（出す。同月2枚の時だけ従来どおり
+   場札選択フェーズへ）。別の札タップで選択切替、札以外タップで解除。
+   2D DOM / 3D レイキャスト / ゲスト送信の全経路が selCard を共有。
+   技法: balaborde/pili-pili PlayerHand の two-tap selection
+   （選択札が浮き上がり拡大・最前面）
+   https://deepwiki.com/balaborde/pili-pili/4.3.4-player-display
+   「1回目で arm、2回目で確定」は ClemL/mahjong の2タップ打牌と同型
+   https://github.com/cleml/mahjong/commit/3729fe9641821b335ed0864df8d28dca8d03d512 */
+function handSelectStat(card){
+  const n=field.filter(f=>f.m===card.m).length;
+  if(n===2)return card.name+' を選択中 ― もう1回タップで合わせ先を選ぶ';
+  if(n===0)return card.name+' を選択中 ― もう1回タップで場に置く';
+  if(n>=3)return card.name+' を選択中 ― もう1回タップで全取り！';
+  return card.name+' を選択中 ― もう1回タップで取る！';
+}
 function pSelectHand(card){
   if(typeof NET!=='undefined' && NET.mode==='guest'){ guestSelectHand(card); return; }
-  if(phase!=='p-hand'||busy)return;
-  if(selCard&&selCard.id===card.id){selCard=null;sfx.click();renderPlayerHand();renderField();setStat('手札からカードを選んでください');return;}
-  selCard=card;
-  sfx.select();
+  if(busy)return;
+  /* 場札選択中に手札をタップしたら選び直しに戻る（既存2段階の取消） */
+  if(phase==='p-field'){
+    phase='p-hand';fieldOpts=null;selCard=card;sfx.select();
+    renderPlayerHand();renderField();setStat(handSelectStat(card));return;
+  }
+  if(phase!=='p-hand')return;
+  if(!selCard||selCard.id!==card.id){
+    selCard=card;sfx.select();
+    renderPlayerHand();renderField();setStat(handSelectStat(card));return;
+  }
+  /* 同じ札の2回目タップで確定 */
   const matches=field.filter(f=>f.m===card.m);
-  renderPlayerHand();renderField();
-  if(matches.length===0){setStat(card.name+' → 場に置く');setTimeout(()=>execPlayToField(card,null),520);}
-  else if(matches.length===1){setStat(card.name+' × '+matches[0].name+' を取る！');setTimeout(()=>execPlayToField(card,matches[0]),520);}
-  else if(matches.length>=3){setStat(card.name+' → 全取り！');setTimeout(()=>execPlayToField(card,'all'),520);}
-  else{fieldOpts=matches;phase='p-field';renderField();setStat('場のどのカードと合わせますか？');}
+  sfx.select();
+  if(matches.length===2){
+    fieldOpts=matches;phase='p-field';
+    renderPlayerHand();renderField();setStat('場のどのカードと合わせますか？');return;
+  }
+  busy=true; /* 確定後の遅延中に別の札へ切り替わらないよう固定 */
+  if(matches.length===0){setStat(card.name+' → 場に置く');setTimeout(()=>execPlayToField(card,null),200);}
+  else if(matches.length===1){setStat(card.name+' × '+matches[0].name+' を取る！');setTimeout(()=>execPlayToField(card,matches[0]),200);}
+  else{setStat(card.name+' → 全取り！');setTimeout(()=>execPlayToField(card,'all'),200);}
 }
+/* 手札・ボタン以外（場・余白など）をタップしたら選択解除。
+   場札選択フェーズ（p-field / draw-field）では解除しない。
+   3Dキャンバスは pick() 側で処理するため除外する */
+document.addEventListener('click',e=>{
+  if(!selCard||phase!=='p-hand'||busy)return;
+  const t=e.target;
+  if(!t||typeof t.closest!=='function')return;
+  /* 選択時は手札DOMを作り直すため、クリック対象の札は切り離されて
+     '#player-hand .hana-card' に一致しなくなる。札自身のクラスで判定 */
+  if(t.closest('.hana-card.hoverable, .hana-card.selected, button, .overlay, header, #stage3d, canvas'))return;
+  selCard=null;renderPlayerHand();renderField();
+  setStat('手札をタップで選択、もう1回タップで出します');
+});
 
 function pSelectField(fc){
   if(typeof NET!=='undefined' && NET.mode==='guest'){
@@ -1594,16 +1639,27 @@ function pSelectField(fc){
 // ゲスト: 手札選択はローカルで合わせ先まで決めてから act として送る
 function guestSelectHand(card){
   if(NET.phase!=='playing'||NET.awaiting!=='play'||NET.actSent)return;
-  if(selCard&&selCard.id===card.id){selCard=null;sfx.click();renderPlayerHand();renderField();setStat('手札からカードを選んでください');return;}
-  selCard=card;
-  sfx.select();
+  /* 場札選択中に手札をタップしたら選び直しに戻る */
+  if(phase==='p-field'){
+    phase='p-hand';fieldOpts=null;selCard=card;sfx.select();
+    renderPlayerHand();renderField();setStat(handSelectStat(card));return;
+  }
+  if(phase!=='p-hand')return;
+  /* ソロと同じ2タップ: 1回目＝選択、同じ札の2回目＝確定送信 */
+  if(!selCard||selCard.id!==card.id){
+    selCard=card;sfx.select();
+    renderPlayerHand();renderField();setStat(handSelectStat(card));return;
+  }
   const matches=field.filter(f=>f.m===card.m);
-  renderPlayerHand();renderField();
-  if(matches.length===2){fieldOpts=matches;phase='p-field';renderField();setStat('場のどのカードと合わせますか？');return;}
+  sfx.select();
+  if(matches.length===2){
+    fieldOpts=matches;phase='p-field';
+    renderPlayerHand();renderField();setStat('場のどのカードと合わせますか？');return;
+  }
   NET.actSent=true;NET.awaiting=null;
   const fieldArg = matches.length===0 ? null : (matches.length===1 ? matches[0].id : 'all');
   setStat(matches.length? card.name+' → 取る！' : card.name+' → 場に置く');
-  setTimeout(()=>{ netSendTo(NET.conn,{t:'act',play:card.id,field:fieldArg}); phase='cpu'; render(); },420);
+  setTimeout(()=>{ netSendTo(NET.conn,{t:'act',play:card.id,field:fieldArg}); phase='cpu'; render(); },200);
 }
 
 async function execPlayToField(handCard,fieldMatch){
@@ -1814,7 +1870,7 @@ async function nextTurn(who){
     }
     setStat('CPU思考中...');showCpuThinking(true);busy=false;await sleep(850);await cpuTurn();
   }
-  else{phase='p-hand';selCard=null;busy=false;setStat('手札からカードを選んでください');render();netBroadcastState();}
+  else{phase='p-hand';selCard=null;busy=false;setStat('手札をタップで選択、もう1回タップで出します');render();netBroadcastState();}
 }
 
 async function checkRoundEnd(){
@@ -1981,6 +2037,12 @@ function showMatchResult(){
   document.getElementById('result-p').innerText=totalP;
   document.getElementById('result-c').innerText=totalCPU;
   d.innerText=`全${matchLen}局の累計点で勝敗が決まりました。${totalP>totalCPU?'見事な打ち回しでした！':totalCPU>totalP?'次は役の完成度とこいこいの判断で巻き返しましょう。':'互角の名勝負でした。'}`;
+  /* 共通通貨: 自分の累計点＋勝敗ボーナスで付与（負けでも少額、同一結果は二重防止）。
+     オンラインのゲスト側も totalP=自分 に変換済みのため自分の分のみになる。 */
+  if(window.__pwCurEarn){
+    __pwCurEarn(totalP + (totalP > totalCPU ? 80 : totalP === totalCPU ? 40 : 0),
+      'final:' + totalP + '-' + totalCPU + ':' + matchLen);
+  }
   document.getElementById('result-overlay').classList.remove('hidden');
 }
 
@@ -3081,7 +3143,7 @@ function applyNetState(st){
   if(st.drawn!=null) showDrawn(DECK_DATA[st.drawn]); else hideDrawn();
   render();
   // ステータス文は視点に合わせて組み立てる
-  if(st.awaiting==='play') setStat('あなたの番です ― 手札からカードを選んでください');
+  if(st.awaiting==='play') setStat('あなたの番です ― 手札をタップで選択、もう1回タップで出します');
   else if(st.awaiting==='drawField') setStat('めくり札の合わせ先を選んでください');
   else if(st.awaiting==='koi') setStat('役ができました！ こいこいしますか？');
   else if(phase==='end'){
@@ -3204,7 +3266,7 @@ async function restoreHanaMidState(){
   showToast(`第${roundNum}局の途中から再開しました`);
   if(mid.turn==='player'){
     phase='p-hand';busy=false;
-    setStat('あなたの番です ― 手札からカードを選んでください');
+    setStat('あなたの番です ― 手札をタップで選択、もう1回タップで出します');
     render();
   }else{
     phase='cpu';busy=true;
@@ -4185,7 +4247,15 @@ function raycastEntry(cx,cy){
 }
 function pick(cx,cy){
   var e=raycastEntry(cx,cy);
-  if(!e||e.cardId==null) return;
+  if(!e||e.cardId==null){
+    /* 札以外タップで選択解除（場札選択フェーズでは維持）。
+       選択札は desiredList で浮き上がり＋金リング表示される */
+    if(phase==='p-hand' && selCard && !busy){
+      selCard=null;renderPlayerHand();renderField();
+      setStat('手札をタップで選択、もう1回タップで出します');
+    }
+    return;
+  }
   if(e.hitType==='hand'){
     var hc=(playerHand||[]).filter(function(c){return c.id===e.cardId;})[0];
     if(hc) pSelectHand(hc);
@@ -4194,6 +4264,10 @@ function pick(cx,cy){
     if(!fc) return;
     if(phase==='p-field') pSelectField(fc);
     else if(phase==='draw-field') pSelectDrawField(fc);
+    else if(phase==='p-hand' && selCard && !busy){
+      selCard=null;renderPlayerHand();renderField();
+      setStat('手札をタップで選択、もう1回タップで出します');
+    }
   }
 }
 function projectCard(id){
@@ -4228,6 +4302,95 @@ window.__pw3d={
 });
 
 applyMode(false);
+})();
+</script>
+<script>
+/* ===== 共通通貨＋毛氈・札スキンガチャ（pw_currency.js） =====
+   技法参照（コード流用なし）:
+   - テーマを属性/変数で切り替え場・札の色を一括変更する設計:
+     https://deepwiki.com/bluicezhen/TapMe/4.1-theme-system
+   - 3D卓（#stage3d）にも同じ色調フィルタを掛け、2D/3Dで見た目を揃える:
+     https://paprika3d.com/docs/guides/threejs-change-material-color-configurator */
+(function(){
+  if (!window.PWCurrency) return;
+  var GAME = 'hanahuda';
+  var SKINS = [
+    { id:'hn_ai',      name:'藍毛氈',     emoji:'🔵', rarity:'N',   desc:'藍色の毛氈と札',       f:'hue-rotate(155deg) saturate(1.15)' },
+    { id:'hn_sakura',  name:'桜毛氈',     emoji:'🌸', rarity:'N',   desc:'桜色に染まる毛氈',     f:'hue-rotate(-24deg) saturate(1.2) brightness(1.07)' },
+    { id:'hn_midori',  name:'若葉毛氈',   emoji:'🍃', rarity:'R',   desc:'若葉色の毛氈',         f:'hue-rotate(78deg) saturate(1.3)' },
+    { id:'hn_yuyake',  name:'夕焼け毛氈', emoji:'🌇', rarity:'R',   desc:'茜色の夕景毛氈',       f:'hue-rotate(-38deg) saturate(1.4) contrast(1.05)' },
+    { id:'hn_murasaki',name:'紫苑毛氈',   emoji:'🟣', rarity:'SR',  desc:'高貴な紫の毛氈',       f:'hue-rotate(105deg) saturate(1.35)', glow:'rgba(168,85,247,.7)' },
+    { id:'hn_kin',     name:'金襴毛氈',   emoji:'✨', rarity:'SR',  desc:'金色に輝く毛氈と札',   f:'hue-rotate(-18deg) saturate(1.8) brightness(1.13)', glow:'rgba(245,197,66,.8)' },
+    { id:'hn_yozora',  name:'星空毛氈',   emoji:'🌌', rarity:'SSR', desc:'星空を映す伝説の毛氈', f:'hue-rotate(188deg) saturate(1.5) contrast(1.1)', glow:'rgba(96,165,250,.9)' },
+    { id:'hn_niji',    name:'虹毛氈',     emoji:'🌈', rarity:'SSR', desc:'虹色に弾ける毛氈',     f:'hue-rotate(238deg) saturate(2) brightness(1.06)', glow:'rgba(244,114,182,.9)' }
+  ];
+  function applySkin(id){
+    var s = null;
+    for (var i = 0; i < SKINS.length; i++) if (SKINS[i].id === id) s = SKINS[i];
+    var st = document.getElementById('pw-skin-style');
+    if (!st){ st = document.createElement('style'); st.id = 'pw-skin-style'; document.head.appendChild(st); }
+    st.textContent = s ? '#stage3d,#field-wrap,#player-hand,#cpu-hand,#player-caps,#cpu-caps{filter:' + s.f +
+      (s.glow ? ' drop-shadow(0 0 14px ' + s.glow + ')' : '') + ';}' : '';
+  }
+  window.__pwApplySkin = applySkin;
+  var lastSig = '', lastAt = 0;
+  window.__pwCurEarn = function(score, sig){
+    sig = String(sig || '');
+    var now = Date.now();
+    if (sig && sig === lastSig && now - lastAt < 120000) return 0;
+    lastSig = sig; lastAt = now;
+    var got = PWCurrency.earnFromScore(GAME, score, GAME + ':' + sig + ':' + now);
+    if (got > 0){
+      var t = document.createElement('div');
+      t.textContent = '🪙 +' + got + ' コイン獲得！';
+      t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:1400;' +
+        'background:rgba(10,8,28,.92);color:#fcd34d;font-weight:900;font-size:16px;padding:12px 22px;' +
+        'border:1px solid rgba(252,211,77,.7);border-radius:999px;pointer-events:none;' +
+        'box-shadow:0 10px 30px rgba(0,0,0,.5);transition:opacity .4s,transform .4s';
+      document.body.appendChild(t);
+      setTimeout(function(){ t.style.opacity = '0'; t.style.transform = 'translateX(-50%) translateY(-14px)'; }, 1900);
+      setTimeout(function(){ t.remove(); }, 2400);
+    }
+    return got;
+  };
+  function makeBar(){
+    var bar = document.createElement('span');
+    bar.className = 'pw-cur-bar';
+    bar.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex:none';
+    var pill = PWCurrency.mountPill(bar);
+    if (pill){ pill.style.minHeight = '44px'; pill.style.padding = '5px 9px'; pill.style.fontSize = '13px'; }
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'pw-gacha-btn';
+    btn.textContent = '🎁ガチャ';
+    btn.setAttribute('aria-label', '毛氈・札スキンガチャを開く');
+    btn.style.cssText = 'min-height:44px;padding:8px 10px;border-radius:999px;cursor:pointer;font-weight:900;' +
+      'font-size:13px;color:#1a1005;background:linear-gradient(135deg,#fcd34d,#f59e0b);border:none;box-shadow:0 3px 0 #92400e;flex:none;white-space:nowrap';
+    btn.addEventListener('click', function(){
+      PWCurrency.openGacha({ gameId:GAME, title:'毛氈・札スキンガチャ', pool:SKINS, price:100, onEquip:applySkin });
+    });
+    bar.appendChild(btn);
+    return bar;
+  }
+  function init(){
+    var matchbar = document.getElementById('matchbar');
+    if (matchbar){
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:flex-end;padding:4px 10px 0;flex:none';
+      row.appendChild(makeBar());
+      matchbar.parentNode.insertBefore(row, matchbar.nextSibling);
+    }
+    /* タイトル画面（開始オーバーレイ）にも入口を置く */
+    var startInner = document.querySelector('#start-overlay .ov-inner');
+    if (startInner){
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:center;margin-top:12px';
+      row.appendChild(makeBar());
+      startInner.appendChild(row);
+    }
+    applySkin(PWCurrency.equippedSkin(GAME));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 </script>
 <script>window.PW_GAME='hanahuda';window.PW_JOIN_CFG={openers:[]};</script>

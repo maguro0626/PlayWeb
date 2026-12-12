@@ -9,6 +9,7 @@
 <script src="arcade_live.js"></script>
 <script src="lib/tex_data.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <style>
 :root{--bg:#150a10;--accent:#e63946;--accent2:#3a86ff;--panel:rgba(255,255,255,.06);--line:rgba(255,255,255,.13);--txt:#fff7ea;--sub:#cdb49b;--gold:#ffc93c;--don:#ff5a48;--katsu:#5ea0ff}
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
@@ -879,13 +880,28 @@ body{background:
   #autoBadge{top:auto;bottom:8px;left:auto;right:8px}
 }
 </style>
+<style>
+/* 共通通貨＋スキンガチャ（pw_currency.js）: ピルは選曲の情報行、プレイ中は
+   songArea/soloPane ごと隠れるため譜面を邪魔しない。スキンは装飾部のみ */
+#pwCoinSlot{flex:none;display:inline-flex}
+#pwCoinSlot .pwc-pill{min-height:30px;padding:3px 10px;font-size:13px}
+.pwCoinLine{font-size:16px;font-weight:900;color:#fcd34d;background:rgba(10,8,28,.72);border:1px solid rgba(252,211,77,.65);border-radius:999px;padding:5px 16px}
+html.pw-skin-on #stageWrap{box-shadow:inset 0 0 0 3px var(--pwSkinAccent),inset 0 0 26px var(--pwSkinGlow)}
+html.pw-skin-on .ttl::after{background:linear-gradient(90deg,var(--pwSkinAccent),var(--gold),var(--pwSkinAccent2))}
+html.pw-skin-on #resultPanel::before{background:repeating-linear-gradient(90deg,var(--pwSkinAccent) 0 34px,#fff3dd 34px 68px)}
+@media (orientation:landscape) and (min-width:700px){
+  .wrap:not(.playing) #infoRow{display:flex;position:absolute;top:4px;right:64px;z-index:31}
+  .wrap:not(.playing) #infoRow .rateBox,.wrap:not(.playing) #infoRow .dailyBox{display:none}
+  .wrap:not(.playing) .ttlRow{padding-right:176px}
+}
+</style>
 </head>
 <body>
 <div class="wrap" id="wrapEl">
 <div class="ttlRow"><div class="ttl" id="playerLine"><span id="plName">ゲスト</span><span class="plSep">・</span><span class="plDan" id="plDan">見習い</span></div><button id="danBtn" type="button">🏅 称号</button><button id="viewBtn2" class="viewToggleBtn" type="button" title="表示切替（3D／2D）" aria-label="表示切替（現在3D）">3D</button></div>
 <div id="modeSeg"><button data-m="solo" class="on">1人用</button><button data-m="online">オンライン対戦</button></div>
 <div id="songArea">
-<div id="infoRow"><span class="rateBox">⭐ レーティング <b id="ratingVal">0.0</b></span><span class="dailyBox" id="dailyLine">📅 今日のチャレンジ：-</span></div>
+<div id="infoRow"><span class="rateBox">⭐ レーティング <b id="ratingVal">0.0</b></span><span class="dailyBox" id="dailyLine">📅 今日のチャレンジ：-</span><span id="pwCoinSlot"></span></div>
 <div id="genreTabs"></div>
 <div id="filterChips"></div>
 <div class="songList" id="songList"></div>
@@ -893,7 +909,7 @@ body{background:
 <div id="diffSegWrap"><div id="diffSeg"></div></div>
 </div>
 <div id="soloPane">
-<div class="subBtnRow"><button id="randomBtn" class="btn sub">🎲 ランダム</button><button id="stampBtn" class="btn sub">📖 スタンプ帳</button><button id="recordsBtn" class="btn sub">📊 記録</button><button id="editorBtn" class="btn sub hidden">🛠 譜面エディタ</button></div>
+<div class="subBtnRow"><button id="randomBtn" class="btn sub">🎲 ランダム</button><button id="stampBtn" class="btn sub">📖 スタンプ帳</button><button id="recordsBtn" class="btn sub">📊 記録</button><button id="pwSkinBtn" class="btn sub" type="button">🎁 スキンガチャ</button><button id="editorBtn" class="btn sub hidden">🛠 譜面エディタ</button></div>
 <div id="startRow" style="display:flex;gap:8px">
 <button id="startBtn" class="btn">▶ 演奏スタート</button>
 <button id="optBtn" class="btn sub" type="button">⚙️ オプション</button>
@@ -4756,6 +4772,7 @@ function startSong() {
   vocalHits = 0;
   popups = []; hitFx = []; bursts = []; flyNotes = []; drumWaves = []; comboShown = 0; particles = initParticles(curSong.theme);
   mascotHopT = mascotSadT = mascotJoyT = -1e9; /* マスコットのリアクション状態も曲ごとにリセット */
+  pwCoinToken = 'taiko:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
   playing = true;
   wrapEl.classList.add('playing');
   wrapEl.classList.add('ingame');
@@ -4910,6 +4927,12 @@ function finishSong() {
   fpsRingDump('finish');
   taikoSyncHold(false);
   resultFromTest = testPlayActive && !!edSession; /* v122: テストプレイのリザルトには「エディタに戻る」を出す */
+  /* 共通コイン付与（スコア連動＋クリアで+10枚相当。オート/テストは対象外、
+     カスタム譜面・練習・対戦は通常通り。tokenで二重付与防止） */
+  pwCoinEarned = 0;
+  if (window.PWCurrency && !isAutoPlay() && !testPlayActive) {
+    pwCoinEarned = PWCurrency.earnFromScore('taiko', totalScore + (res.clear ? 200000 : 0), pwCoinToken);
+  }
   renderSongList();
   if (mode === 'online') { finishOnline(res, totalScore, isBest); return; }
   showResult(res, totalScore, isBest, null);
@@ -4932,6 +4955,7 @@ function showResult(res, totalScore, isBest, vsInfo) {
     + (counts.bad === 0 && totalJudged > 0 ? '<div class="fcBig">🎉 FULL COMBO！</div>' : '')
     + '<div class="rscore">' + totalScore.toLocaleString() + ' 点</div>'
     + '<div class="accLine">正確さ ' + Math.round(res.acc * 100) + '% ・ 魂ゲージ ' + Math.round(gauge) + '%</div>'
+    + (pwCoinEarned > 0 ? '<div class="pwCoinLine">🪙 +' + pwCoinEarned + ' コイン獲得！' + (res.clear ? '（クリアボーナス込み）' : '') + ' 残高 ' + (window.PWCurrency ? PWCurrency.balance().toLocaleString() : '-') + '</div>' : '')
     + '<div class="rdetail">良 ' + counts.good + ' ・ 可 ' + counts.ok + ' ・ 不可 ' + counts.bad + '<br>最大コンボ ' + maxCombo + '</div>';
   if (isAutoPlay()) html += '<div class="rdetail" style="font-weight:900;color:#7dd3fc">🤖 オートプレイ（記録は残りません）</div>';
   else if (customPlayActive) html += '<div class="rdetail" style="font-weight:900;color:#f0abfc">🎨 カスタム譜面のため記録は残りません</div>';
@@ -6008,6 +6032,7 @@ function drawScene(t, dt) {
   var use3d = pwView3D();
   if (use3d) {
     ctx.clearRect(-6, -6, CW + 12, CH + 12);
+    if (pwSkin3dDirty) pwSkinApply3D();
     try { pw3dRender(t, dt, lg, playState, theme); }
     catch (e) { pw3dFail(e); use3d = false; }
   }
@@ -6021,6 +6046,7 @@ function drawScene(t, dt) {
     ctx.fillRect(0, stageTop, CW, CH - stageTop);
   }
   drawBackdrop(theme, t, dt);
+  pwSkinBackdrop(t);
   /* 踊り子：状態で人数が変わり、拍に合わせて跳ねる（drawImage のみ） */
   var dancerN = playState === 'fever' ? 6 : (playState === 'good' ? 4 : 2);
   var dancerH = clamp(CH * 0.105, 34, 66);
@@ -6047,6 +6073,7 @@ function drawScene(t, dt) {
   var laneSp = getLaneSprite(laneY, laneH, judgeX, playState === 'fever' ? 'fever' : 'normal');
   if (laneSp) ctx.drawImage(laneSp.c, 0, laneSp.y0, CW, laneSp.h);
   else { ctx.save(); drawLaneBandStatic(ctx, CW, laneY, laneH, judgeX, playState); ctx.restore(); }
+  pwSkinLaneFrame(laneY, laneH);
   /* 判定枠は音符より先に描く（音符が枠に隠れないように） */
   drawDrum(judgeX, laneY, laneH, playState);
   /* 流れる音符（常に太鼓より手前に描く） */
@@ -6502,6 +6529,14 @@ function drawDrum(x, y, laneH, state) {
     ctx.lineWidth = 4.6; ctx.strokeStyle = '#4bccbe'; ctx.stroke();
     ctx.globalAlpha = 1;
   }
+  /* スキン装飾：判定円の外側の点線リングのみ（円自体・寸法は不変） */
+  if (pwSkinCur) {
+    ctx.globalAlpha = 0.75; ctx.strokeStyle = pwSkinCur.accent; ctx.lineWidth = 2;
+    if (ctx.setLineDash) ctx.setLineDash([4, 5]);
+    ctx.beginPath(); ctx.arc(x, y, JR + 5, 0, 6.29); ctx.stroke();
+    if (ctx.setLineDash) ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
   ctx.restore();
 }
 /* 大太鼓の静的部分（台座・胴・革の巻き込み・鋲）はスプライトに焼いて
@@ -6695,6 +6730,7 @@ function drawBigDrum(t) {
   var bd = bigDrumGeom();
   /* 太鼓本体（台座付きの実物の和太鼓。面に文字なし） */
   drawDrumBody(bd.x, bd.y, bd.R);
+  pwSkinDrumDecor(bd.x, bd.y, bd.R);
   /* 叩いた時の波紋（面から広がる輪＋外周の衝撃波） */
   var wNow = performance.now();
   drumWaves = drumWaves.filter(function (w) { return wNow - w.t0 < 520; });
@@ -8233,6 +8269,116 @@ function pw3dRender(t, dt, lg, playState, theme) {
   pw3dSyncBtn();
   if (pwView === '3d') pw3dEnsure();
   window.__pwTaiko3d = pw3d;
+})();
+
+/* ============================================================
+   共通通貨＋太鼓スキンガチャ（pw_currency.js）
+   技法参照（コード流用なし）: スキンを「装飾レイヤーの差し替え」として
+   分離し譜面要素に触れない構成は OpenTaiko / PyTaiko のスキン分離、
+   レセプター寸法を固定したまま装飾だけ替える作法は osu!mania
+   スキニングガイドを参照（URLは報告参照）。
+   スキンは胴の意匠・レーン枠・判定円外リング・背景テーマのみ。
+   ノーツ色/大きさ/軌道/速度・判定枠寸法・レーン形は不変。
+   ============================================================ */
+var PW_TAIKO_SKINS = [
+  { id:'tk_sakura', name:'桜吹雪の胴', emoji:'🌸', rarity:'N', desc:'桜色の胴飾りと花びら背景', accent:'#ff8ac2', accent2:'#ffc2dd', bg:'#2a1220', motif:'petal' },
+  { id:'tk_wave', name:'青海波の胴', emoji:'🌊', rarity:'N', desc:'藍の波模様フレーム', accent:'#3fa7d6', accent2:'#9be7ff', bg:'#0d1b2e', motif:'wave' },
+  { id:'tk_matcha', name:'抹茶の胴', emoji:'🍵', rarity:'N', desc:'深緑の落ち着いた意匠', accent:'#7fb069', accent2:'#cfe8b8', bg:'#14231a', motif:'leaf' },
+  { id:'tk_sunset', name:'夕焼け祭り', emoji:'🌇', rarity:'R', desc:'夕空オレンジの提灯色', accent:'#ff8a3c', accent2:'#ffd34d', bg:'#2b1408', motif:'lantern' },
+  { id:'tk_indigo', name:'藍染め夜祭り', emoji:'🏮', rarity:'R', desc:'藍と朱の夜祭りテーマ', accent:'#5b8cff', accent2:'#ff6b5e', bg:'#0c1230', motif:'lantern' },
+  { id:'tk_gold', name:'金箔の胴', emoji:'👑', rarity:'SR', desc:'金箔と黒漆の高級意匠', accent:'#f5c542', accent2:'#fff0b3', bg:'#241a05', motif:'coin' },
+  { id:'tk_aurora', name:'オーロラ太鼓', emoji:'🌌', rarity:'SR', desc:'極光グリーンの背景テーマ', accent:'#2ee6c8', accent2:'#7c5cff', bg:'#06222a', motif:'star' },
+  { id:'tk_rainbow', name:'虹色超人太鼓', emoji:'🌈', rarity:'SSR', desc:'伝説の虹色フレーム', accent:'#ff5d8f', accent2:'#3fd6ff', bg:'#1a0a2e', motif:'rainbow' }
+];
+var pwSkinCur = null, pwSkin3dDirty = true, pwCoinToken = '', pwCoinEarned = 0;
+function pwSkinById(id) { for (var i = 0; i < PW_TAIKO_SKINS.length; i++) if (PW_TAIKO_SKINS[i].id === id) return PW_TAIKO_SKINS[i]; return null; }
+function pwSkinApply(id) {
+  pwSkinCur = pwSkinById(id);
+  pwSkin3dDirty = true;
+  var root = document.documentElement;
+  if (pwSkinCur) {
+    root.classList.add('pw-skin-on');
+    root.style.setProperty('--pwSkinAccent', pwSkinCur.accent);
+    root.style.setProperty('--pwSkinAccent2', pwSkinCur.accent2);
+    root.style.setProperty('--pwSkinGlow', pwSkinCur.accent + '55');
+  } else root.classList.remove('pw-skin-on');
+}
+function pwSkinApply3D() {
+  pwSkin3dDirty = false;
+  if (!pw3d.ready || !pw3d.mats || !pw3d.scene) { pwSkin3dDirty = true; return; }
+  var M = pw3d.mats, s = pwSkinCur;
+  function setEmissive(mat, hex, inten) { if (mat && mat.emissive) { mat.emissive.set(hex); if (inten != null) mat.emissiveIntensity = inten; } }
+  function setColor(mat, hex) { if (mat && mat.color) mat.color.set(hex); }
+  /* 胴（drumBody/vermillion）・提灯・レール・床・背景のみ。ノーツ/判定素材は不変 */
+  setColor(M.drumBody, s ? s.accent : '#ffffff');
+  setColor(M.vermillion, s ? s.accent2 : '#ffffff');
+  setEmissive(M.lanternA, s ? s.accent : '#ff9a44');
+  setEmissive(M.lanternB, s ? s.accent2 : '#f0643c');
+  setEmissive(M.rail, s ? s.accent : '#ff8a3c');
+  setEmissive(M.floor, s ? s.accent : '#ff7a3c');
+  setColor(M.stud, s ? s.accent : '#3a3a42');
+  if (pw3d.scene.background && pw3d.scene.background.set) pw3d.scene.background.set(s ? s.bg : '#20101c');
+}
+function pwSkinBackdrop(t) {
+  if (!pwSkinCur) return;
+  var s = pwSkinCur;
+  ctx.save();
+  ctx.globalAlpha = 0.16; ctx.fillStyle = s.bg; ctx.fillRect(0, 0, CW, CH);
+  ctx.globalAlpha = 0.5; ctx.fillStyle = s.accent;
+  /* 画面端のモチーフ列（レーン帯の上下の余白だけ。譜面には重ねない） */
+  for (var i = 0; i < 14; i++) {
+    var mx = (i + 0.5) * CW / 14, my = 12 + Math.sin(t * 1.4 + i * 1.3) * 3;
+    if (s.motif === 'rainbow') ctx.fillStyle = 'hsl(' + ((i * 36 + t * 40) % 360) + ',90%,68%)';
+    ctx.beginPath();
+    if (s.motif === 'petal' || s.motif === 'leaf') ctx.ellipse(mx, my, 5, 3, i, 0, 6.29);
+    else if (s.motif === 'wave') ctx.arc(mx, my, 4, Math.PI, 6.29);
+    else ctx.arc(mx, my, s.motif === 'coin' ? 4 : 3, 0, 6.29);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 0.85; ctx.strokeStyle = s.accent; ctx.lineWidth = 3;
+  ctx.strokeRect(1.5, 1.5, CW - 3, CH - 3);
+  ctx.restore();
+}
+function pwSkinLaneFrame(laneY, laneH) {
+  if (!pwSkinCur) return;
+  ctx.save();
+  ctx.globalAlpha = 0.9; ctx.fillStyle = pwSkinCur.accent;
+  ctx.fillRect(0, laneY - laneH / 2 - 3, CW, 3);
+  ctx.fillRect(0, laneY + laneH / 2, CW, 3);
+  ctx.globalAlpha = 0.55; ctx.fillStyle = pwSkinCur.accent2;
+  for (var x = 14; x < CW; x += 36) {
+    ctx.beginPath(); ctx.arc(x, laneY - laneH / 2 - 8, 2.4, 0, 6.29); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, laneY + laneH / 2 + 8, 2.4, 0, 6.29); ctx.fill();
+  }
+  ctx.restore();
+}
+function pwSkinDrumDecor(x, y, R) {
+  if (!pwSkinCur) return;
+  var s = pwSkinCur;
+  ctx.save();
+  /* 胴の外周リング＋鋲の色替え（革面・タップ境界は不変） */
+  ctx.globalAlpha = 0.92; ctx.strokeStyle = s.accent; ctx.lineWidth = Math.max(3, R * 0.055);
+  ctx.beginPath(); ctx.arc(x, y, R * 0.975, 0, 6.29); ctx.stroke();
+  ctx.fillStyle = s.accent2;
+  for (var i = 0; i < 28; i++) {
+    var a = i / 28 * 6.283 + 0.11;
+    if (s.motif === 'rainbow') ctx.fillStyle = 'hsl(' + (i * 13) + ',90%,68%)';
+    ctx.beginPath(); ctx.arc(x + Math.cos(a) * R * 0.905, y + Math.sin(a) * R * 0.905, Math.max(2.4, R * 0.034), 0, 6.29); ctx.fill();
+  }
+  ctx.restore();
+}
+(function pwCurrencyInit() {
+  if (!window.PWCurrency) return;
+  var slot = $('pwCoinSlot'); if (slot) PWCurrency.mountPill(slot);
+  pwSkinApply(PWCurrency.equippedSkin('taiko'));
+  var btn = $('pwSkinBtn');
+  if (btn) btn.addEventListener('click', function () {
+    PWCurrency.openGacha({ gameId: 'taiko', title: '太鼓スキンガチャ', pool: PW_TAIKO_SKINS, price: 100,
+      onEquip: function (id) { pwSkinApply(id); },
+      sfx: function () { try { blip(); } catch (e) {} } });
+  });
+  window.__pwTaikoSkin = { pool: PW_TAIKO_SKINS, current: function () { return pwSkinCur && pwSkinCur.id; },
+    apply: pwSkinApply, earned: function () { return pwCoinEarned; } };
 })();
 
 fitCanvas();

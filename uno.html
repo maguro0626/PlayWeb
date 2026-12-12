@@ -8,6 +8,7 @@
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <style>
   :root{
     --ink:#f5f2ea; --ink-dim:rgba(245,242,234,.62); --panel:rgba(20,10,14,.55);
@@ -444,6 +445,26 @@ body::before{background:
   box-shadow:0 6px 0 rgba(0,0,0,.25),0 28px 46px rgba(0,0,0,.55),0 0 0 3.5px #fff,0 0 30px rgba(255,216,61,.9);}
 .uno-card.not-playable{opacity:.82;filter:saturate(.68) brightness(.94);}
 .uno-card.drawn-hl{transform:translateY(-20px);}
+/* 2タップ確定: 1回目タップで大きく浮き上がって金グロー＋バッジ、
+   出せない札は赤い縁＋「出せない」バッジで再タップしても出ないことを明示 */
+.uno-card.selected,.uno-card.selected:hover,.uno-card.selected:active{
+  transform:translateY(-40px) scale(1.1); opacity:1; filter:none; cursor:pointer;
+  box-shadow:0 8px 0 rgba(0,0,0,.25),0 30px 48px rgba(0,0,0,.55),
+    0 0 0 3.5px #fffdf4,0 0 0 6.5px #ffd83d,0 0 36px rgba(255,216,61,.95);}
+.uno-card.selected-blocked,.uno-card.selected-blocked:hover,.uno-card.selected-blocked:active{
+  transform:translateY(-30px) scale(1.06); filter:saturate(.55) brightness(.92);
+  box-shadow:0 6px 0 rgba(0,0,0,.25),0 24px 40px rgba(0,0,0,.5),
+    0 0 0 3.5px #fffdf4,0 0 0 6.5px #ec1c24,0 0 28px rgba(236,28,36,.8);}
+.uno-card.selected::after{
+  /* 札の overflow:hidden で切れないよう、札幅に収まる短い文言にする */
+  content:"もう1回！"; position:absolute; left:50%; bottom:5px; transform:translateX(-50%);
+  background:#14100a; color:#ffd83d; border:1.5px solid #ffd83d;
+  font-size:9px; font-weight:900; letter-spacing:0; white-space:nowrap;
+  padding:2px 5px; border-radius:999px; z-index:6; pointer-events:none;}
+.uno-card.selected-blocked::after{content:"出せない"; background:#b91c1c; color:#fff; border-color:#fff;}
+/* 手札の端の札ではバッジが画面外に切れないよう内側へ寄せる */
+.uno-card.selected-edge-l::after{left:0; transform:none;}
+.uno-card.selected-edge-r::after{left:auto; right:0; transform:none;}
 #player-area.active-now{background:radial-gradient(72% 110% at 50% 108%,rgba(255,216,61,.16),transparent 72%);}
 #btn-pass{min-height:44px !important;padding:10px 18px !important;font-size:13px !important;border-radius:999px !important;}
 #p-uno-badge{font-size:11px !important;padding:6px 13px !important;}
@@ -634,6 +655,31 @@ body.pw3d .npc-card-row .uno-card{display:none;} /* 相手の手札は3Dの扇�
 @media (max-width:480px){#dir-badge{display:none;}#round-info{font-size:9.5px !important;}}
 .btn-view[aria-pressed="true"]{background:rgba(255,216,61,.22);border-color:rgba(255,216,61,.65);color:#ffe9a8;}
 </style>
+<style>
+/* ===== 共通コイン＋スキンガチャ（pw_currency.js） =====
+   テーマ切替は CSS変数＋body[data-pw-skin] のトークン方式（裏面は自前デザイン）。
+   技法参照（コード流用なし）:
+   https://instagit.com/Nutlope/hallmark/how-to-implement-a-custom-theme-system-in-hallmark/ */
+.pw-cur-row{display:flex;align-items:center;gap:8px;margin:10px 0 2px}
+.pw-cur-row .pwc-pill{min-height:44px}
+.pw-gacha-btn{flex:1;min-height:48px;border-radius:14px;cursor:pointer;font-family:inherit;
+  font-size:15px;font-weight:900;color:#3a2703;border:1px solid #b8860b;
+  background:linear-gradient(180deg,#ffe9a8,#ffd83d 55%,#e0a52e);
+  box-shadow:0 5px 14px rgba(224,165,46,.35),inset 0 1px 0 rgba(255,255,255,.7)}
+.pw-gacha-btn:active{transform:translateY(2px)}
+.pw-earn{margin-top:10px;text-align:center;font-size:16px;font-weight:900;
+  color:#fcd34d;text-shadow:0 2px 8px rgba(0,0,0,.5)}
+/* スキン装備時: 卓背景・カード裏面・楕円リング・星に反映（表面の色は不変） */
+body[data-pw-skin]{
+  background:radial-gradient(105% 72% at 50% 34%,var(--pw-felt1),var(--pw-felt2) 52%,var(--pw-felt3) 100%);
+}
+body[data-pw-skin] .card-back{
+  background:linear-gradient(150deg,var(--pw-back1) 0%,var(--pw-back2) 55%,var(--pw-back3) 100%);
+}
+body[data-pw-skin] .card-back .card-oval{border-color:var(--pw-accent)}
+body[data-pw-skin] .card-back-inner{color:var(--pw-accent)}
+body[data-pw-skin] .glass-bar{border-bottom-color:var(--pw-accent)}
+</style>
 </head>
 <body>
 
@@ -658,6 +704,9 @@ body.pw3d .npc-card-row .uno-card{display:none;} /* 相手の手札は3Dの扇�
       <div class="stat-box"><div class="sv" id="st-rate">-</div><div class="sl">勝率</div></div>
       <div class="stat-box"><div class="sv" id="st-rounds">0</div><div class="sl">ラウンド勝利</div></div>
     </div>
+
+    <div class="pw-cur-row"><span id="pw-pill-slot"></span>
+      <button class="pw-gacha-btn" type="button" onclick="openPwGacha()">🎁 スキンガチャ 🪙100</button></div>
 
     <div class="settings-card">
       <div>
@@ -839,6 +888,7 @@ body.pw3d .npc-card-row .uno-card{display:none;} /* 相手の手札は3Dの扇�
     <div id="round-title" style="font-size:19px;font-weight:900;">ラウンド終了</div>
     <div id="round-sub" style="font-size:11.5px;color:var(--ink-dim);margin-top:4px;font-weight:700;"></div>
     <table class="result-table" id="round-table"></table>
+    <div class="pw-earn" id="round-earn"></div>
     <button onclick="nextRound()" class="primary-btn" style="margin-top:14px;">次のラウンドへ ▶</button>
     <button onclick="backToSetup()" class="ghost-btn">メニューに戻る</button>
   </div>
@@ -851,6 +901,7 @@ body.pw3d .npc-card-row .uno-card{display:none;} /* 相手の手札は3Dの扇�
     <div id="end-title" style="font-size:21px;font-weight:900;"></div>
     <div id="end-sub" style="font-size:12px;color:var(--ink-dim);margin-top:5px;font-weight:700;"></div>
     <table class="result-table" id="end-table"></table>
+    <div class="pw-earn" id="end-earn"></div>
     <button onclick="startMatch()" class="primary-btn" style="margin-top:14px;">もう一度プレイ</button>
     <button onclick="backToSetup()" class="ghost-btn">メニューに戻る</button>
   </div>
@@ -973,6 +1024,10 @@ function refreshSoundBtns(){
    STATE
 ============================================================ */
 let G={};
+/* 2タップ確定の選択中カード（表示専用の状態。セーブ・同期には入れない）。
+   オンラインのゲスト側は状態同期で手札オブジェクトが作り直されるため、
+   id がある札は renderHand で id 照合して選択を引き継ぐ。 */
+let selectedHandCard=null;
 let colorPickResolve=null;
 let timerIds=[];
 
@@ -1223,6 +1278,7 @@ async function beginTurn(idx){
   if(G.phase!=='playing')return;
   G.currentIdx=idx;
   G.drawnCard=null;
+  selectedHandCard=null;
   /* ターン内ドローガードはターン開始でリセットする（このターンではまだ引いていない） */
   G.turnDrew=false;
   if(G.netDrewTurn)delete G.netDrewTurn[idx];
@@ -1380,7 +1436,37 @@ function applyDrawTo(victimIdx,n){
 /* ============================================================
    PLAYER ACTIONS
 ============================================================ */
+/* 2タップ確定（誤タップ防止）: 1回目タップで選択（浮き上がり＋強調）、
+   同じ札をもう1回タップで確定して出す。別の札をタップしたら選択切替。
+   出せない札も選択はできるが赤い「出せない」表示になり、再タップしても出ない。
+   2Dの手札クリックと3DのRaycasterタップはどちらもここを通る。
+   戻り値: 'selected' | 'blocked' | 'played' | null（3D側の飛翔演出判定用） */
+function playerTapCard(ci,el){
+  if(!G||G.phase!=='playing'||G.busy||G.currentIdx!==0)return null;
+  const p=G.players[0];
+  const card=p.hand[ci];if(!card)return null;
+  const top=topCard();
+  const playable=canPlay(card,top,G.activeColor)&&(G.drawnCard===null||G.drawnCard===card);
+  const isSelected=selectedHandCard===card||
+    (selectedHandCard&&selectedHandCard.id&&card.id&&selectedHandCard.id===card.id);
+  if(isSelected){
+    if(!playable){
+      Snd.bad();
+      showToast('この札は出せません','🚫');
+      renderHand();
+      return 'blocked';
+    }
+    selectedHandCard=null;
+    playerPlayCard(ci,el);
+    return 'played';
+  }
+  selectedHandCard=card;
+  Snd.click();
+  renderHand();
+  return playable?'selected':'blocked';
+}
 function playerPlayCard(ci,el){
+  selectedHandCard=null;
   if(NET.active&&!NET.host){netGuestPlayCard(ci);return;}
   if(G.phase!=='playing'||G.busy||G.currentIdx!==0)return;
   const p=G.players[0];
@@ -1461,6 +1547,7 @@ async function afterPlayerPlay(card){
 }
 
 function playerDraw(){
+  selectedHandCard=null;
   if(NET.active&&!NET.host){
     /* ゲスト: 1ターン1枚。ホスト側にも同じガードはあるが、状態同期が返る前に
        連打すると act が2通送れてしまうため、送信側でもターン内は1回だけ送る。
@@ -1509,6 +1596,7 @@ function playerDraw(){
 }
 
 function playerPass(){
+  selectedHandCard=null;
   if(NET.active&&!NET.host){netSendAct({pass:true});return;}
   if(G.phase!=='playing'||G.currentIdx!==0)return;
   G.drawnCard=null;
@@ -1688,6 +1776,11 @@ function endRound(winnerIdx){
 
   const matchOver=G.target===0||G.scores[winnerIdx]>=G.target;
   if(G.online)netOnEndRound(winnerIdx,gains,roundPts,matchOver);
+  /* 共通コイン: 自分（ソロ/ホスト）のラウンド結果分のみ。tokenで二重防止 */
+  if(window.__pwUnoAward){
+    const pwKey=(G.online?('host:'+NET.code):('solo:'+STATS.rounds))+':'+G.round+':'+G.scores.join('-');
+    window.__pwUnoLastCoins=window.__pwUnoAward(isPlayer,roundPts,handPoints(G.players[0]),pwKey);
+  }
   addTimer(()=>{
     if(matchOver)showMatchEnd(winnerIdx,roundPts);
     else showRoundResult(winnerIdx,roundPts,gains);
@@ -1715,6 +1808,8 @@ function showRoundResult(winnerIdx,roundPts,gains){
   document.getElementById('round-sub').textContent=
     `ROUND ${G.round} 終了 — ${w.name} が ${roundPts}点 ゲット！ 目標 ${G.target}点まで あと ${Math.max(0,G.target-Math.max(...G.scores))}点`;
   document.getElementById('round-table').innerHTML=resultRows(winnerIdx,gains);
+  document.getElementById('round-earn').textContent=
+    window.__pwUnoLastCoins>0?'🪙 共通コイン +'+window.__pwUnoLastCoins+' 枚ゲット！':'';
   showEl('overlay-round');
 }
 
@@ -1740,6 +1835,8 @@ function showMatchEnd(winnerIdx,roundPts){
       :`目標 ${G.target}点 到達！ 全 ${G.round} ラウンドの激闘でした`;
   const gains=G.players.map((p,i)=>i===winnerIdx?0:handPoints(p));
   document.getElementById('end-table').innerHTML=resultRows(winnerIdx,gains);
+  document.getElementById('end-earn').textContent=
+    window.__pwUnoLastCoins>0?'🪙 共通コイン +'+window.__pwUnoLastCoins+' 枚ゲット！':'';
   showEl('overlay-end');
   if(isPlayer){Snd.win();spawnConfetti(true);}
   else Snd.lose();
@@ -1868,6 +1965,12 @@ function renderHand(highlightDrawn=false){
   const avail=(hand.clientWidth||360)-46;
   const step=n<=1?0:Math.max(24,Math.min(54,Math.floor((avail-cw)/(n-1))));
   const mid=(n-1)/2;
+  /* 選択の引き継ぎ: 同期で手札が作り直されたら id で同じ札に付け替え、
+     手札から消えていたら選択を捨てる */
+  if(selectedHandCard&&!p.hand.includes(selectedHandCard)){
+    selectedHandCard=selectedHandCard.id
+      ?(p.hand.find(c=>c.id===selectedHandCard.id)||null):null;
+  }
 
   p.hand.forEach((card,ci)=>{
     const wrapper=document.createElement('div');
@@ -1881,19 +1984,25 @@ function renderHand(highlightDrawn=false){
     const playable=isMyTurn&&canPlay(card,top,G.activeColor)&&
       (G.drawnCard===null||G.drawnCard===card);
     const isDrawnCard=G.drawnCard&&G.drawnCard===card;
+    const isSelected=isMyTurn&&selectedHandCard===card;
+    if(isSelected)wrapper.style.zIndex=ci+50; /* バッジが隣の札に隠れないよう前面へ */
 
     let extraClass='';
-    if(isDrawnCard)extraClass='drawn-hl';
+    if(isSelected)extraClass=(playable?'selected':'selected selected-blocked')+
+      (ci===0?' selected-edge-l':(ci===n-1?' selected-edge-r':''));
+    else if(isDrawnCard)extraClass='drawn-hl';
     else if(isMyTurn&&playable)extraClass='playable';
     else if(isMyTurn&&!playable)extraClass='not-playable';
 
     const cardDiv=document.createElement('div');
     cardDiv.className=`uno-card ${extraClass} card-${card.color==='wild'?'wild':card.color}`;
+    cardDiv.dataset.ci=ci;
     cardDiv.innerHTML=cardInnerHTML(card);
 
-    if((isMyTurn&&playable)||isDrawnCard){
+    /* 2タップ確定: 出せる札も出せない札もまず選択し、再タップで確定する */
+    if(isMyTurn){
       cardDiv.style.cursor='pointer';
-      cardDiv.onclick=e=>playerPlayCard(ci,e.currentTarget);
+      cardDiv.onclick=e=>playerTapCard(ci,e.currentTarget);
     }
     wrapper.appendChild(cardDiv);
     hand.appendChild(wrapper);
@@ -3274,6 +3383,11 @@ function netShowRoundEnd(msg){
   NET.shownRound=msg.round;
   juiceScoreFly((msg.winner-NET.mySeat+4)%4,msg.roundPts);
   const you=NET.mySeat;
+  /* 共通コイン: ゲスト自身のラウンド結果分のみ。tokenで再送時の二重付与を防止 */
+  const pwCoins=window.__pwUnoAward
+    ?window.__pwUnoAward(msg.winner===you,msg.roundPts,msg.handPts[you],
+        'guest:'+NET.code+':'+msg.round+':'+msg.scores.join('-')):0;
+  const pwEarn=pwCoins>0?'🪙 共通コイン +'+pwCoins+' 枚ゲット！':'';
   const order=msg.players.map((p,i)=>i).sort((a,b)=>msg.scores[b]-msg.scores[a]);
   const rows=order.map(i=>{
     const p=msg.players[i];
@@ -3302,6 +3416,7 @@ function netShowRoundEnd(msg){
         ?`1本勝負 — ${msg.players[msg.winner].name} が上がって ${msg.roundPts}点 ゲット`
         :`目標 ${msg.target}点 到達！ 全 ${msg.round} ラウンドの激闘でした`;
     document.getElementById('end-table').innerHTML=rows;
+    document.getElementById('end-earn').textContent=pwEarn;
     waitBtn(document.querySelector('#overlay-end .primary-btn'));
     showEl('overlay-end');
     if(champ===you){Snd.win();spawnConfetti(true);}else Snd.lose();
@@ -3312,6 +3427,7 @@ function netShowRoundEnd(msg){
     document.getElementById('round-sub').textContent=
       `ROUND ${msg.round} 終了 — ${w.name} が ${msg.roundPts}点 ゲット！ 目標 ${msg.target}点まで あと ${Math.max(0,msg.target-Math.max(...msg.scores))}点`;
     document.getElementById('round-table').innerHTML=rows;
+    document.getElementById('round-earn').textContent=pwEarn;
     waitBtn(document.querySelector('#overlay-round .primary-btn'));
     showEl('overlay-round');
     if(msg.winner===you)Snd.roundWin();else Snd.lose();
@@ -3446,10 +3562,91 @@ function consumeJoinParamFallback(){
 </script>
 <script>
 /* ============================================================
+   共通コイン＋スキンガチャ（pw_currency.js / 財布はゲーセンと共通）
+   スキンはカード裏面＋卓背景＋アクセントの配色セット（自前デザイン、
+   公式ロゴ・意匠は使わない）。2DはCSS変数、3DはCanvasTexture
+   再生成（__pwSkinRefresh3D）で反映。
+   技法参照（コード流用なし）:
+   - data属性＋CSS変数トークンでテーマ切替:
+     https://instagit.com/Nutlope/hallmark/how-to-implement-a-custom-theme-system-in-hallmark/
+   - Canvasに描いてCanvasTexture化し、描き直したら差し替える:
+     https://codehs.com/tut/three-js-textures
+   ============================================================ */
+(function(){
+'use strict';
+if(!window.PWCurrency)return;
+var POOL=[
+  {id:'uno_mint',name:'ミントソーダ',rarity:'N',emoji:'🥤',desc:'ミント色の裏面と青緑の卓',
+   back:['#8ff5d2','#2ec4a6','#12755f'],felt:['#1d8563','#0f5f47','#06382a'],accent:'#d8fff2'},
+  {id:'uno_sakura',name:'さくらミルク',rarity:'N',emoji:'🌸',desc:'桜ミルク色の裏面と梅色の卓',
+   back:['#ffd6e7','#f79ec4','#c95d8f'],felt:['#9c4a72','#6e2f50','#3a1628'],accent:'#fff0f6'},
+  {id:'uno_lemon',name:'レモネード',rarity:'N',emoji:'🍋',desc:'レモン色の裏面と深緑の卓',
+   back:['#fff3a3','#ffd83d','#d99a06'],felt:['#2c7040','#1c5230','#0b2e1a'],accent:'#7a5200'},
+  {id:'uno_deepsea',name:'深海ブルー',rarity:'R',emoji:'🌊',desc:'深海色の裏面と藍色の卓',
+   back:['#5db9ff','#1b7fd4','#0a3a6e'],felt:['#1d4e7a','#12365a','#071c33'],accent:'#cdeaff'},
+  {id:'uno_sunset',name:'夕焼けオレンジ',rarity:'R',emoji:'🌇',desc:'夕焼け色の裏面と茜色の卓',
+   back:['#ffb37a','#f97316','#b23c06'],felt:['#8f4a2c','#5f2f1a','#2e150b'],accent:'#ffe4c7'},
+  {id:'uno_neon',name:'ネオンナイト',rarity:'SR',emoji:'🌃',desc:'漆黒の裏面にネオンの星、卓は夜色',
+   back:['#3b2f63','#1c1440','#090614'],felt:['#2c2456','#1a1440','#0a0720'],accent:'#22d3ee'},
+  {id:'uno_candy',name:'キャンディポップ',rarity:'SR',emoji:'🍬',desc:'キャンディ色の裏面と紫の卓',
+   back:['#f9a8d4','#e84393','#8e1e5c'],felt:['#6d3fc4','#47257f','#22103f'],accent:'#ffe4f1'},
+  {id:'uno_carnival',name:'虹色カーニバル',rarity:'SSR',emoji:'🌈',desc:'虹色の裏面と金星の深藍の卓',
+   back:['#f472b6','#f59e0b','#06b6d4'],felt:['#3b2f8f','#241a63','#0e0830'],accent:'#fde68a'}
+];
+function applySkin(id){
+  var sk=null;
+  for(var i=0;i<POOL.length;i++)if(POOL[i].id===id)sk=POOL[i];
+  var root=document.documentElement;
+  if(sk){
+    document.body.setAttribute('data-pw-skin',sk.id);
+    root.style.setProperty('--pw-back1',sk.back[0]);
+    root.style.setProperty('--pw-back2',sk.back[1]);
+    root.style.setProperty('--pw-back3',sk.back[2]);
+    root.style.setProperty('--pw-felt1',sk.felt[0]);
+    root.style.setProperty('--pw-felt2',sk.felt[1]);
+    root.style.setProperty('--pw-felt3',sk.felt[2]);
+    root.style.setProperty('--pw-accent',sk.accent);
+    window.__pwSkin=sk;
+  }else{
+    document.body.removeAttribute('data-pw-skin');
+    window.__pwSkin=null;
+  }
+  if(window.__pwSkinRefresh3D){try{window.__pwSkinRefresh3D();}catch(e){}}
+}
+window.openPwGacha=function(){
+  PWCurrency.openGacha({
+    gameId:'uno',title:'UNOスキンガチャ',pool:POOL,price:100,
+    onEquip:applySkin,
+    sfx:function(n){
+      if(typeof Snd==='undefined')return;
+      if(n==='coin')Snd.good();
+      else if(n==='notify')Snd.win();
+      else if(n==='error')Snd.bad();
+      else Snd.click();
+    }
+  });
+};
+/* 勝敗→スコア換算（k=0.1）: 勝ち=200+獲得点*2（約25〜50枚）、
+   負け=50+max(0,100-残り手札点)（約5〜15枚、負けでも少額） */
+var lastAward={key:null,coins:0};
+window.__pwUnoAward=function(won,roundPts,myHandPts,key){
+  if(key&&lastAward.key===key)return lastAward.coins;
+  var score=won?200+(roundPts||0)*2:50+Math.max(0,100-(myHandPts||0));
+  var coins=PWCurrency.earnFromScore('uno',score,'uno:'+key);
+  lastAward={key:key,coins:coins};
+  return coins;
+};
+var slot=document.getElementById('pw-pill-slot');
+if(slot)PWCurrency.mountPill(slot);
+applySkin(PWCurrency.equippedSkin('uno'));
+})();
+</script>
+<script>
+/* ============================================================
    3D表示層（Three.js r128 / PWLoadThree）
    ルール・セーブ・マルチ・入力判定は既存コードが正。ここは
    G の状態を読んで立体の卓に描き、タップを既存の
-   playerPlayCard / playerDraw へ渡すだけの表示層。
+   playerTapCard（2タップ確定）/ playerDraw へ渡すだけの表示層。
    技法: Canvasテクスチャのカード面、面取りExtrude札、扇形手札、
    Raycaster選択、パーティクル。
    2026-12-12 モデル品質向上: 外部アセット不使用・全て手続き生成
@@ -3622,8 +3819,11 @@ function wallTexture(){
 function feltTextures(){
   var S=1024,c=mkc(S),x=c.getContext('2d');
   var bc=mkc(512),bx=bc.getContext('2d');
+  var skF=window.__pwSkin;
   var g=x.createRadialGradient(S/2,S*0.42,60,S/2,S/2,S*0.52);
-  g.addColorStop(0,'#1d8563');g.addColorStop(0.55,'#0f5f47');g.addColorStop(1,'#06382a');
+  g.addColorStop(0,skF?skF.felt[0]:'#1d8563');
+  g.addColorStop(0.55,skF?skF.felt[1]:'#0f5f47');
+  g.addColorStop(1,skF?skF.felt[2]:'#06382a');
   x.fillStyle=g;x.fillRect(0,0,S,S);
   bx.fillStyle='#808080';bx.fillRect(0,0,512,512);
   x.lineCap='round';bx.lineCap='round';
@@ -3791,8 +3991,11 @@ function backTexture(){
   var W=320,H=460,c=mkc(W,H),x=c.getContext('2d');
   rr(x,2,2,W-4,H-4,38);x.fillStyle='#fffdf4';x.fill();
   x.save();rr(x,15,15,W-30,H-30,29);x.clip();
+  var skB=window.__pwSkin;
   var g=x.createRadialGradient(W/2,H*0.4,30,W/2,H/2,H*0.72);
-  g.addColorStop(0,'#8f2438');g.addColorStop(.55,'#641426');g.addColorStop(1,'#380a16');
+  g.addColorStop(0,skB?skB.back[0]:'#8f2438');
+  g.addColorStop(.55,skB?skB.back[1]:'#641426');
+  g.addColorStop(1,skB?skB.back[2]:'#380a16');
   x.fillStyle=g;x.fillRect(0,0,W,H);
   /* ダイヤ格子の地紋 */
   x.lineWidth=1.6;
@@ -3975,6 +4178,17 @@ function initScene(){
   var feltTex=feltTextures();
   var feltMat=new T.MeshStandardMaterial({map:feltTex.map,bumpMap:feltTex.bump,
     bumpScale:0.012,roughness:0.96});
+  /* スキン装備時: 裏面・フェルトのCanvasTextureを描き直して差し替える */
+  window.__pwSkinRefresh3D=function(){
+    if(backMat){
+      if(texCache.__back){texCache.__back.dispose();delete texCache.__back;}
+      backMat.map=backTexture();backMat.needsUpdate=true;
+    }
+    var ft=feltTextures(),oldF=feltMat.map,oldFb=feltMat.bumpMap;
+    feltMat.map=ft.map;feltMat.bumpMap=ft.bump;feltMat.needsUpdate=true;
+    if(oldF)oldF.dispose();
+    if(oldFb)oldFb.dispose();
+  };
   var topMesh=new T.Mesh(new T.CylinderGeometry(5.3,5.55,0.5,80),
     [woodMat,feltMat,woodMat]);
   topMesh.position.y=-0.26;topMesh.receiveShadow=true;topMesh.castShadow=true;
@@ -4227,16 +4441,21 @@ function syncHand(){
     var off=ci-mid;
     var playable=myTurn&&top&&canPlay(card,top,G.activeColor)&&(G.drawnCard===null||G.drawnCard===card);
     var isDrawn=G.drawnCard&&G.drawnCard===card;
+    /* 2タップ確定の選択表示: 選択札は一段高く浮いて大きく、出せる札は金・
+       出せない札は赤のグローにする（2Dのバッジ表示と対応） */
+    var isSel=myTurn&&typeof selectedHandCard!=='undefined'&&selectedHandCard&&
+      (selectedHandCard===card||(selectedHandCard.id&&card.id&&selectedHandCard.id===card.id));
     var lift=(playable||isDrawn)?0.42:0;
-    if(ci===hoverCi&&playable)lift+=0.34;
+    if(ci===hoverCi&&playable&&!isSel)lift+=0.34;
+    if(isSel)lift=playable?1.05:0.72;
     m.userData.tx=off*step;
     m.userData.ty=(aspect<0.75?0.34:(aspect<1.2?0.3:0.42))-Math.abs(off)*0.055+lift;
-    m.userData.tz=(aspect>1.2?3.55:4.15)+Math.abs(off)*0.1-(playable?0.22:0);
+    m.userData.tz=(aspect>1.2?3.55:4.15)+Math.abs(off)*0.1-(playable?0.22:0)-(isSel?0.3:0);
     m.userData.trx=-0.52;m.userData.try=off*-0.045;m.userData.trz=off*-0.085;
-    m.userData.ts=(ci===hoverCi&&playable)?1.14:1.0;
+    m.userData.ts=isSel?1.18:((ci===hoverCi&&playable)?1.14:1.0);
     var glow=m.getObjectByName('glow');
-    glow.visible=!!(playable||isDrawn);
-    glow.material.color.setHex(isDrawn?0x60a5fa:0xffd83d);
+    glow.visible=!!(playable||isDrawn||isSel);
+    glow.material.color.setHex(isSel?(playable?0xffd83d:0xec1c24):(isDrawn?0x60a5fa:0xffd83d));
     setBlob(m,0.14,-0.35,-0.55,0,0,0.42);
   });
 }
@@ -4353,19 +4572,15 @@ function onUp(e){
   var hit=pick(e);if(!hit)return;
   if(hit.type==='draw'){if(typeof playerDraw==='function')playerDraw();return;}
   var m=handMeshes[hit.ci];
-  if(m&&typeof G!=='undefined'&&G.players&&G.players[0]){
-    var card=G.players[0].hand[hit.ci];
-    var top=(typeof topCard==='function')?topCard():null;
-    var ok=card&&top&&canPlay(card,top,G.activeColor)&&G.currentIdx===0&&G.phase==='playing'&&!G.busy&&
-           (G.drawnCard===null||G.drawnCard===card);
-    if(ok){ /* 出すアニメーション用の複製を飛ばす */
-      var fly=makeCard(card);fly.position.copy(m.position);fly.rotation.copy(m.rotation);
-      fly.scale.copy(m.scale);scene.add(fly);
-      flyers.push({mesh:fly,t:0,from:m.position.clone()});
-      burst(m.position.x,m.position.y+0.4,m.position.z,card);
-    }
+  var card=(typeof G!=='undefined'&&G.players&&G.players[0])?G.players[0].hand[hit.ci]:null;
+  /* 2タップ確定: 1回目は選択だけ（飛翔演出なし）、再タップで確定した時だけ飛ばす */
+  var result=(typeof playerTapCard==='function')?playerTapCard(hit.ci,null):null;
+  if(result==='played'&&m&&card){
+    var fly=makeCard(card);fly.position.copy(m.position);fly.rotation.copy(m.rotation);
+    fly.scale.copy(m.scale);scene.add(fly);
+    flyers.push({mesh:fly,t:0,from:m.position.clone()});
+    burst(m.position.x,m.position.y+0.4,m.position.z,card);
   }
-  if(typeof playerPlayCard==='function')playerPlayCard(hit.ci,null);
 }
 
 /* ---------- ループ ---------- */

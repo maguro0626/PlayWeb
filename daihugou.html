@@ -8,6 +8,7 @@
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <style>
   :root{
     --cw: clamp(48px, 13.5vw, 68px);
@@ -666,6 +667,20 @@ details.rules-help summary{min-height:44px; display:flex; align-items:center; co
   z-index:20;
 }
 #my-hand .pcard.dim{filter:brightness(.74) saturate(.45)}
+/* 2タップ確定: 出せる選択は金グロー＋「もう1回で出す」バッジで明示する */
+#my-hand .pcard.selected.confirmable{
+  box-shadow:0 18px 32px rgba(0,0,0,.6), 0 0 0 3px var(--gold), 0 0 0 6px rgba(255,253,244,.95), 0 0 26px rgba(245,196,81,.85);
+}
+#my-hand .pcard.selected.sel-badge::after{
+  content:"もう1回で出す"; position:absolute; left:50%; bottom:-12px; transform:translateX(-50%);
+  background:#1c1206; color:var(--gold); border:1.5px solid var(--gold);
+  font-size:10px; font-weight:900; letter-spacing:.04em; white-space:nowrap;
+  padding:2px 8px; border-radius:999px; z-index:21; pointer-events:none;
+  box-shadow:0 4px 10px rgba(0,0,0,.5);
+}
+/* 手札の端の札ではバッジが画面外に切れないよう内側へ寄せる */
+#my-hand .pcard.selected.sel-badge-l::after{left:0; transform:none}
+#my-hand .pcard.selected.sel-badge-r::after{left:auto; right:0; transform:none}
 #my-hand .finished-msg{
   color:var(--gold-pale); background:rgba(0,0,0,.4);
   padding:10px 22px; border-radius:999px; border:1px solid rgba(233,185,73,.5);
@@ -773,6 +788,43 @@ body.pw3d-on #controls .btn-col, body.pw3d-on #my-info{
 header .hbtns{display:flex; gap:7px; align-items:center}
 @media (max-width:420px){ header .ttl{font-size:16px} #view-btn{min-width:58px; padding:0 8px} #sound-btn{padding:0 8px} }
 </style>
+<style>
+/* ===== 共通コイン＋スキンガチャ（pw_currency.js） =====
+   テーマ切替は CSS変数＋body[data-pw-skin] のトークン方式。
+   技法参照（コード流用なし）:
+   https://instagit.com/Nutlope/hallmark/how-to-implement-a-custom-theme-system-in-hallmark/ */
+.pw-cur-row{display:flex;align-items:center;gap:8px;margin:10px 0 2px}
+.pw-cur-row .pwc-pill{min-height:44px}
+.pw-gacha-btn{flex:1;min-height:48px;border-radius:12px;cursor:pointer;font-family:inherit;
+  font-size:15px;font-weight:900;color:#3a2703;border:1px solid var(--gold-deep);
+  background:linear-gradient(180deg,#ffe9a8,#f5c451 55%,#e0a52e);
+  box-shadow:0 5px 14px rgba(224,165,46,.35),inset 0 1px 0 rgba(255,255,255,.7)}
+.pw-gacha-btn:active{transform:translateY(2px)}
+.pw-earn{margin-top:10px;text-align:center;font-size:16px !important;font-weight:900;
+  color:#fcd34d;text-shadow:0 2px 8px rgba(0,0,0,.5)}
+/* スキン装備時: 卓・カード裏面（CPU扇）・札縁・ヘッダーに反映。革命時は赤卓を優先 */
+body[data-pw-skin]:not(.revolution-active){
+  background:
+    radial-gradient(130% 80% at 50% 30%, rgba(255,233,168,.10), rgba(255,233,168,0) 55%),
+    repeating-linear-gradient(45deg, rgba(255,255,255,.016) 0 2px, rgba(255,255,255,0) 2px 4px),
+    repeating-linear-gradient(-45deg, rgba(0,0,0,.05) 0 2px, rgba(0,0,0,0) 2px 4px),
+    radial-gradient(120% 95% at 50% 0%, var(--pw-felt1) 0%, var(--pw-felt2) 42%, var(--pw-felt3) 100%);
+}
+body[data-pw-skin] .cpu .fan i{
+  background:
+    repeating-linear-gradient(45deg,rgba(255,255,255,.30) 0 1.5px,rgba(255,255,255,0) 1.5px 5px),
+    repeating-linear-gradient(-45deg,rgba(255,255,255,.30) 0 1.5px,rgba(255,255,255,0) 1.5px 5px),
+    linear-gradient(160deg,var(--pw-back1),var(--pw-back2) 55%,var(--pw-back3));
+  border-color:var(--pw-accent);
+}
+body[data-pw-skin] #felt{
+  box-shadow:0 0 0 9px #3a2417,0 0 0 11px var(--pw-accent),
+    inset 0 0 70px rgba(0,0,0,.5),0 20px 44px rgba(0,0,0,.4);
+}
+body[data-pw-skin] #felt::before{color:var(--pw-accent);opacity:.20}
+body[data-pw-skin] .pcard{border-color:var(--pw-accent)}
+body[data-pw-skin] header{border-bottom-color:var(--pw-accent)}
+</style>
 </head>
 <body>
 
@@ -796,6 +848,8 @@ header .hbtns{display:flex; gap:7px; align-items:center}
       <h2>👑 大富豪</h2>
       <p class="sub">DAIHUGOU</p>
       <div class="stats-box" id="stats-box">戦績はまだありません。最初のラウンドを始めよう！</div>
+      <div class="pw-cur-row"><span id="pw-pill-slot"></span>
+        <button class="pw-gacha-btn" type="button" onclick="openPwGacha()">🎁 スキンガチャ 🪙100</button></div>
 
       <div class="grp-label">対戦相手（CPU）</div>
       <div class="seg" id="seg-cpu">
@@ -1739,6 +1793,9 @@ async function endRound() {
   }
   saveStats();
   renderStreakLabel();
+  /* 共通コイン: 自分の順位分のみ（tokenで二重付与防止） */
+  const pwCoins = window.__pwDaiAward
+    ? window.__pwDaiAward(me.rankPos, game.players.length, 'solo:' + stats.rounds) : 0;
 
   const sorted = [...game.rankMap].sort((a, b) => a.pos - b.pos);
   const medals = ['🥇', '🥈', '🥉', '4️⃣', '5️⃣'];
@@ -1748,6 +1805,7 @@ async function endRound() {
       <span><span class="medal">${medals[i] || ''}</span> ${p.name}</span>
       <span class="rname">${p.rank}</span></div>`;
   });
+  if (pwCoins > 0) html += `<div class="pw-earn">🪙 共通コイン +${pwCoins} 枚ゲット！</div>`;
   const pct = Math.round((stats.first / stats.rounds) * 100);
   html += `<div style="margin-top:10px; font-size:12.5px; color:#b9c8bf; text-align:center">
     通算 ${stats.rounds} ラウンド ／ 大富豪 ${stats.first} 回（${pct}%）／ 現在 ${stats.streak} 連勝中</div>`;
@@ -1775,12 +1833,23 @@ function isMyTurn() {
   }
   return game.state === 'playing' && game.players.length > 0 && game.turnIndex === 0;
 }
+/* 2タップ確定（誤タップ防止）: 1回目タップで選択（浮き上がり＋強調）、
+   出せる選択になっている状態で選択中の札をもう1回タップすると確定して出す。
+   まだ出せない組み合わせ（枚数違い・弱い等）の時は再タップでその札の選択を
+   解除できるので、複数枚の組み直しも従来通りできる。「出す」ボタンも従来通り。
+   2Dの手札クリックと3DのRaycasterタップはどちらもここを通る。 */
 function toggleCardSelection(cardId) {
   if (!isMyTurn() || game.animating) return;
   const player = game.players[0];
   const card = player.hand.find(c => c.id === cardId);
   if (!card) return;
-  card.selected = !card.selected;
+  if (card.selected) {
+    const selected = player.hand.filter(c => c.selected);
+    if (isValidPlay(evaluatePlay(selected))) { handlePlayerPlay(); return; }
+    card.selected = false;
+  } else {
+    card.selected = true;
+  }
   SoundFX.select();
   renderHand();
   updatePlayerControls();
@@ -1827,11 +1896,13 @@ function updatePlayerControls() {
   btnPass.classList.toggle('off', locked);
   btnHint.classList.toggle('off', locked);
   btnPass.classList.remove('pulse');
-  if (locked) return;
+  if (locked) { btnPlay.classList.remove('pulse'); return; }
   const player = game.players[0];
   const selected = player.hand.filter(c => c.selected);
   const ok = isValidPlay(evaluatePlay(selected));
   btnPlay.classList.toggle('off', !ok);
+  /* 出せる選択の間は「出す」も光らせ、再タップ確定と両方の導線を見せる */
+  btnPlay.classList.toggle('pulse', ok);
   if (playableOptions(player).length === 0) btnPass.classList.add('pulse');
 }
 function handlePlayerPass() {
@@ -1963,9 +2034,23 @@ function renderHand(dealAnim) {
     const need = cards.length * cw;
     overlap = need > avail ? Math.min(cw - 16, (need - avail) / (cards.length - 1)) : -5;
   }
+  /* 2タップ確定の表示: 現在の選択が出せる役なら選択札を金グローにし、
+     一番右の選択札に「もう1回で出す」バッジを付ける（重なりで隠れない位置） */
+  const selCards = cards.filter(c => c.selected);
+  const selValid = myTurn && selCards.length > 0 && isValidPlay(evaluatePlay(selCards));
+  const badgeId = selValid ? selCards[selCards.length - 1].id : null;
   cards.forEach((card, i) => {
     const el = cardEl(card);
-    if (card.selected) el.classList.add('selected');
+    el.dataset.cardId = card.id;
+    if (card.selected) {
+      el.classList.add('selected');
+      if (selValid) el.classList.add('confirmable');
+      if (card.id === badgeId) {
+        el.classList.add('sel-badge');
+        if (i === 0) el.classList.add('sel-badge-l');
+        else if (i === cards.length - 1) el.classList.add('sel-badge-r');
+      }
+    }
     if (myTurn) {
       if (playableIds.has(card.id)) el.classList.add('playable');
       else el.classList.add('dim');
@@ -3021,6 +3106,9 @@ function netHostEndRound() {
   }
   saveStats();
   renderStreakLabel();
+  /* 共通コイン: ホスト自身の順位分のみ */
+  const pwCoins = window.__pwDaiAward
+    ? window.__pwDaiAward(me.rankPos, game.players.length, 'host:' + NET.code + ':' + game.roundNum) : 0;
   netBroadcastState();
   const sorted = [...game.rankMap].sort((a, b) => a.pos - b.pos);
   const medals = ['🥇', '🥈', '🥉', '4️⃣'];
@@ -3030,6 +3118,7 @@ function netHostEndRound() {
       <span><span class="medal">${medals[i] || ''}</span> ${escapeHtml(p.name)}</span>
       <span class="rname">${p.rank}</span></div>`;
   });
+  if (pwCoins > 0) html += `<div class="pw-earn">🪙 共通コイン +${pwCoins} 枚ゲット！</div>`;
   if (me.rankPos === 0) { SoundFX.fanfare(); spawnConfetti(70); }
   else if (me.rankPos === game.players.length - 1) SoundFX.lose();
   else SoundFX.finish();
@@ -3235,12 +3324,16 @@ function netGuestShowResult(st) {
      冒頭の NET.resultRound ガードにより同一ラウンドの再送では二重記録しない。
      1位（大富豪）='win'、それ以外='lose'。 */
   if (myRes && window.PWFriends && PWFriends.recordMatch) PWFriends.recordMatch(myRes.pos === 0 ? 'win' : 'lose');
+  /* 共通コイン: ゲスト自身の順位分のみ（resultRoundガード＋tokenで二重防止） */
+  const pwCoins = (myRes && window.__pwDaiAward)
+    ? window.__pwDaiAward(myRes.pos, sorted.length, 'guest:' + NET.code + ':' + st.roundNum) : 0;
   let html = '';
   sorted.forEach((r, i) => {
     html += `<div class="rank-row ${r.id === myId ? 'me' : ''}">
       <span><span class="medal">${medals[i] || ''}</span> ${escapeHtml(r.name)}</span>
       <span class="rname">${r.rank}</span></div>`;
   });
+  if (pwCoins > 0) html += `<div class="pw-earn">🪙 共通コイン +${pwCoins} 枚ゲット！</div>`;
   if (myRes && myRes.pos === 0) { SoundFX.fanfare(); spawnConfetti(70); }
   showModal(
     myRes && myRes.pos === 0 ? '👑 大富豪！' : 'ラウンド結果',
@@ -3337,6 +3430,85 @@ pwArcadeAutoConnect();
 </script>
 <script>
 /* ============================================================
+   共通コイン＋スキンガチャ（pw_currency.js / 財布はゲーセンと共通）
+   スキンはカード裏面＋卓フェルト＋アクセントの配色セット。
+   2DはCSS変数、3DはCanvasTexture再生成（__pwSkinRefresh3D）で反映。
+   技法参照（コード流用なし）:
+   - data属性＋CSS変数トークンでテーマ切替:
+     https://instagit.com/Nutlope/hallmark/how-to-implement-a-custom-theme-system-in-hallmark/
+   - Canvasに描いてCanvasTexture化し、描き直したら差し替える:
+     https://codehs.com/tut/three-js-textures
+   ============================================================ */
+(function () {
+  'use strict';
+  if (!window.PWCurrency) return;
+  var POOL = [
+    { id: 'dai_seiji', name: '青磁の裏面', rarity: 'N', emoji: '🩵', desc: '青磁色の裏面と深い青緑の卓',
+      back: ['#7fd4c9', '#2e8f86', '#14524c'], felt: ['#2a8f7d', '#17685a', '#083a32'], accent: '#a7f3ea' },
+    { id: 'dai_sakura', name: '桜色の卓', rarity: 'N', emoji: '🌸', desc: '桜ピンクの裏面と梅色の卓',
+      back: ['#ffc7dd', '#f28bb4', '#b84a7d'], felt: ['#9c4a72', '#6e2f50', '#3a1628'], accent: '#ffd6e7' },
+    { id: 'dai_komorebi', name: '木漏れ日グリーン', rarity: 'N', emoji: '🌿', desc: '若葉色の裏面と明るい緑の卓',
+      back: ['#b7e48a', '#6fbf4a', '#35702a'], felt: ['#4da35e', '#2c7040', '#123d22'], accent: '#dcf7b8' },
+    { id: 'dai_konpeki', name: '紺碧ギヨシェ', rarity: 'R', emoji: '💙', desc: '紺碧の裏面に金格子、卓は深い藍',
+      back: ['#4a7dd4', '#274b9f', '#101f4d'], felt: ['#2c4a8f', '#1a2f63', '#0a1430'], accent: '#f5c451' },
+    { id: 'dai_wine', name: 'ワインレッドの貴賓席', rarity: 'R', emoji: '🍷', desc: 'ワイン色の裏面とボルドーの卓',
+      back: ['#c94f6d', '#8a243f', '#4a0f20'], felt: ['#8f3350', '#5f1f36', '#2e0d1a'], accent: '#f3b8c6' },
+    { id: 'dai_obsidian', name: '黒曜石と金箔', rarity: 'SR', emoji: '🖤', desc: '漆黒の裏面に金箔、卓は炭色',
+      back: ['#4a4a55', '#23232b', '#0c0c10'], felt: ['#3d3d47', '#26262e', '#101014'], accent: '#f5c451' },
+    { id: 'dai_amethyst', name: '紫水晶の宮殿', rarity: 'SR', emoji: '🔮', desc: '紫水晶の裏面とすみれ色の卓',
+      back: ['#c4a1f5', '#8b5cf6', '#4c1d95'], felt: ['#6d3fc4', '#47257f', '#22103f'], accent: '#e9d5ff' },
+    { id: 'dai_crown', name: '王冠の虹箔', rarity: 'SSR', emoji: '👑', desc: '虹箔の裏面と金縁の深藍の卓。大富豪の証',
+      back: ['#f472b6', '#f59e0b', '#06b6d4'], felt: ['#3b2f8f', '#241a63', '#0e0830'], accent: '#fde68a' }
+  ];
+  function applySkin(id) {
+    var sk = null;
+    for (var i = 0; i < POOL.length; i++) if (POOL[i].id === id) sk = POOL[i];
+    var root = document.documentElement;
+    if (sk) {
+      document.body.setAttribute('data-pw-skin', sk.id);
+      root.style.setProperty('--pw-back1', sk.back[0]);
+      root.style.setProperty('--pw-back2', sk.back[1]);
+      root.style.setProperty('--pw-back3', sk.back[2]);
+      root.style.setProperty('--pw-felt1', sk.felt[0]);
+      root.style.setProperty('--pw-felt2', sk.felt[1]);
+      root.style.setProperty('--pw-felt3', sk.felt[2]);
+      root.style.setProperty('--pw-accent', sk.accent);
+      window.__pwSkin = sk;
+    } else {
+      document.body.removeAttribute('data-pw-skin');
+      window.__pwSkin = null;
+    }
+    if (window.__pwSkinRefresh3D) { try { window.__pwSkinRefresh3D(); } catch (e) {} }
+  }
+  window.openPwGacha = function () {
+    PWCurrency.openGacha({
+      gameId: 'daihugou', title: '大富豪スキンガチャ', pool: POOL, price: 100,
+      onEquip: applySkin,
+      sfx: function (n) {
+        if (typeof SoundFX === 'undefined') return;
+        if (n === 'coin') SoundFX.finish();
+        else if (n === 'notify') SoundFX.fanfare();
+        else if (n === 'error') SoundFX.lock();
+        else SoundFX.click();
+      }
+    });
+  };
+  /* 順位→スコア換算: score=(人数-順位)*2 → k=5で1位40〜50枚、最下位10枚 */
+  var lastAward = { key: null, coins: 0 };
+  window.__pwDaiAward = function (pos, total, key) {
+    if (key && lastAward.key === key) return lastAward.coins;
+    var score = Math.max(1, (total - pos) * 2);
+    var coins = PWCurrency.earnFromScore('daihugou', score, 'daihugou:' + key);
+    lastAward = { key: key, coins: coins };
+    return coins;
+  };
+  var slot = document.getElementById('pw-pill-slot');
+  if (slot) PWCurrency.mountPill(slot);
+  applySkin(PWCurrency.equippedSkin('daihugou'));
+})();
+</script>
+<script>
+/* ============================================================
    大富豪 3D表示層（Three.js r128）
    ルール・セーブ・マルチ・入力処理には一切触れず、既存の game 状態を
    毎フレーム読み取って立体カードへ同期するだけの描画層。
@@ -3399,6 +3571,20 @@ pwArcadeAutoConnect();
     applyMode();
   }
   if (btn) btn.addEventListener('click', toggleView);
+  /* スキン装備時: 裏面・フェルトのCanvasTextureを描き直して差し替える */
+  window.__pwSkinRefresh3D = function () {
+    if (backMat) {
+      var oldB = backMat.map;
+      backMat.map = backTexture(); backMat.needsUpdate = true;
+      if (oldB) oldB.dispose();
+    }
+    if (feltMat) {
+      var ft = feltTextures(), oldF = feltMat.map, oldFb = feltMat.bumpMap;
+      feltMat.map = ft.map; feltMat.bumpMap = ft.bump; feltMat.needsUpdate = true;
+      if (oldF) oldF.dispose();
+      if (oldFb) oldFb.dispose();
+    }
+  };
 
   function ensureThree() {
     if (started || loading) return;
@@ -3837,8 +4023,11 @@ pwArcadeAutoConnect();
     roundRectPath(x, 1, 1, W - 2, H - 2, 32);
     x.fillStyle = '#fffdf4'; x.fill();
     x.save(); roundRectPath(x, 13, 13, W - 26, H - 26, 24); x.clip();
+    var skB = window.__pwSkin;
     var g = x.createRadialGradient(W / 2, H * 0.4, 30, W / 2, H / 2, H * 0.72);
-    g.addColorStop(0, '#31599f'); g.addColorStop(.55, '#1d3a80'); g.addColorStop(1, '#0d1f4d');
+    g.addColorStop(0, skB ? skB.back[0] : '#31599f');
+    g.addColorStop(.55, skB ? skB.back[1] : '#1d3a80');
+    g.addColorStop(1, skB ? skB.back[2] : '#0d1f4d');
     x.fillStyle = g; x.fillRect(0, 0, W, H);
     /* ギヨシェ格子: 斜線2方向＋交点の点 */
     x.lineWidth = 1.6;
@@ -3866,7 +4055,8 @@ pwArcadeAutoConnect();
     x.save(); x.translate(W / 2, H / 2);
     x.beginPath(); x.arc(0, 0, 86, 0, Math.PI * 2);
     var mg = x.createRadialGradient(-26, -34, 8, 0, 0, 88);
-    mg.addColorStop(0, '#27498f'); mg.addColorStop(1, '#0a1c44');
+    mg.addColorStop(0, skB ? skB.back[1] : '#27498f');
+    mg.addColorStop(1, skB ? skB.back[2] : '#0a1c44');
     x.fillStyle = mg; x.fill();
     x.lineWidth = 5; x.strokeStyle = '#e9b949'; x.stroke();
     x.beginPath(); x.arc(0, 0, 74, 0, Math.PI * 2);
@@ -3897,8 +4087,11 @@ pwArcadeAutoConnect();
   function feltTextures() {
     var S = 1024, c = makeCanvas(S, S), x = c.getContext('2d');
     var bc = makeCanvas(512, 512), bx = bc.getContext('2d');
+    var skF = window.__pwSkin;
     var g = x.createRadialGradient(S / 2, S * .42, 60, S / 2, S / 2, S * .52);
-    g.addColorStop(0, '#218a5e'); g.addColorStop(.55, '#146647'); g.addColorStop(1, '#083824');
+    g.addColorStop(0, skF ? skF.felt[0] : '#218a5e');
+    g.addColorStop(.55, skF ? skF.felt[1] : '#146647');
+    g.addColorStop(1, skF ? skF.felt[2] : '#083824');
     x.fillStyle = g; x.fillRect(0, 0, S, S);
     bx.fillStyle = '#808080'; bx.fillRect(0, 0, 512, 512);
     x.lineCap = 'round'; bx.lineCap = 'round';
@@ -4429,7 +4622,7 @@ pwArcadeAutoConnect();
         list.push({ card: card, zone: 'hand',
           pos: new THREE.Vector3(
             mid * spacing,
-            baseY - mid * mid * (portrait ? 0.014 : 0.006) + (sel ? 0.42 : 0),
+            baseY - mid * mid * (portrait ? 0.014 : 0.006) + (sel ? 0.5 : 0),
             (rows === 2 ? (row === 0 ? 4.55 : 5.05) : (portrait ? 4.8 : 3.6)) + (sel ? -0.3 : 0)),
           euler: new THREE.Euler(-0.3, mid * 0.035, -mid * (portrait ? 0.05 : 0.028)),
           scale: (sel ? 1.0 : 0.92) * (portrait ? 0.8 : 0.9) });
@@ -4499,6 +4692,15 @@ pwArcadeAutoConnect();
     var g = gameState();
     var k = 1 - Math.exp(-dt * 9);
     refreshHighlights(g);
+    /* 2タップ確定: 現在の選択が出せる役かどうか（選択札のグロー色に反映） */
+    var selValid = false;
+    try {
+      if (g && g.players && g.players[0] && myTurnNow &&
+          typeof evaluatePlay === 'function' && typeof isValidPlay === 'function') {
+        var selCards = g.players[0].hand.filter(function (c) { return c.selected; });
+        selValid = selCards.length > 0 && isValidPlay(evaluatePlay(selCards));
+      }
+    } catch (e) { selValid = false; }
     var want = desiredCards(), seen = {};
     want.forEach(function (w) {
       seen[w.card.id] = true;
@@ -4527,7 +4729,14 @@ pwArcadeAutoConnect();
       /* 選択グロー＋出せる札の金み／出せない札の減光 */
       var glow = m.group.getObjectByName('glow');
       var sel = w.zone === 'hand' && w.card.selected;
-      if (glow) glow.visible = !!sel;
+      if (glow) {
+        glow.visible = !!sel;
+        /* 出せる選択は明るい金＋脈動、出せない選択は落ち着いた金縁に留める */
+        if (sel) {
+          glow.material.color.setHex(selValid ? 0xffd83d : 0xb98a2e);
+          glow.material.opacity = selValid ? 0.85 + Math.sin(elapsed * 7) * 0.15 : 0.65;
+        }
+      }
       var mat = faceMats[w.card.id];
       if (mat) {
         if (sel) { mat.emissive.setHex(0x8a5a00); mat.color.setHex(0xffffff); }
