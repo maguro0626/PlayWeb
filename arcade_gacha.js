@@ -1,7 +1,8 @@
 /* ============================================================
    arcade_gacha.js — ゲーセン内ガチャ＋コイン経済モジュール
-   店内コインで回すカプセルガチャ。景品は着せ替えアクセサリ
-   （avatar.acc 番号）と称号（avatar.title 番号）。
+   店内コインで回すカプセルガチャ。景品は着せ替えパーツ
+   （avatar.acc / wing / cape / outfit / extra 番号）と称号
+   （avatar.title 番号）。カテゴリごとに1つ装備できる。
    保存: localStorage pw_arcade_wallet_v1（JSON一括）
    公開 API: window.PWArcadeGacha
    ============================================================ */
@@ -45,8 +46,42 @@
     { id: 'title1',  name: '常連さん',         emoji: '☕', rarity: 'N',   type: 'title', title: 1 },
     { id: 'title3',  name: 'スロットのヌシ',   emoji: '🎰', rarity: 'N',   type: 'title', title: 3 },
     { id: 'title4',  name: '音ゲーの達人',     emoji: '🎵', rarity: 'N',   type: 'title', title: 4 },
-    { id: 'title5',  name: '深夜の住人',       emoji: '🌙', rarity: 'N',   type: 'title', title: 5 }
+    { id: 'title5',  name: '深夜の住人',       emoji: '🌙', rarity: 'N',   type: 'title', title: 5 },
+    /* ---- 羽（avatar.wing） ---- */
+    { id: 'wing1',   name: '天使の羽',         emoji: '🪽', rarity: 'SSR', type: 'wing',   wing: 1 },
+    { id: 'wing5',   name: 'ドラゴンの翼',     emoji: '🐉', rarity: 'SSR', type: 'wing',   wing: 5 },
+    { id: 'wing2',   name: '悪魔の羽',         emoji: '🦇', rarity: 'SR',  type: 'wing',   wing: 2 },
+    { id: 'wing3',   name: '蝶の羽',           emoji: '🦋', rarity: 'SR',  type: 'wing',   wing: 3 },
+    { id: 'wing4',   name: '機械の羽',         emoji: '🤖', rarity: 'R',   type: 'wing',   wing: 4 },
+    /* ---- マント（avatar.cape） ---- */
+    { id: 'cape3',   name: '王様マント',       emoji: '👑', rarity: 'SSR', type: 'cape',   cape: 3 },
+    { id: 'cape2',   name: '魔法マント',       emoji: '🔮', rarity: 'SR',  type: 'cape',   cape: 2 },
+    { id: 'cape4',   name: '星空マント',       emoji: '🌌', rarity: 'SR',  type: 'cape',   cape: 4 },
+    { id: 'cape1',   name: '赤マント',         emoji: '🧣', rarity: 'R',   type: 'cape',   cape: 1 },
+    /* ---- 服（avatar.outfit） ---- */
+    { id: 'outfit5', name: 'プリンセスドレス', emoji: '👗', rarity: 'SSR', type: 'outfit', outfit: 5 },
+    { id: 'outfit7', name: 'アイドル衣装',     emoji: '🎤', rarity: 'SSR', type: 'outfit', outfit: 7 },
+    { id: 'outfit1', name: 'メイド服',         emoji: '🖤', rarity: 'SR',  type: 'outfit', outfit: 1 },
+    { id: 'outfit4', name: '和服',             emoji: '👘', rarity: 'SR',  type: 'outfit', outfit: 4 },
+    { id: 'outfit8', name: '騎士の鎧',         emoji: '🛡️', rarity: 'SR',  type: 'outfit', outfit: 8 },
+    { id: 'outfit2', name: 'スーツ',           emoji: '👔', rarity: 'R',   type: 'outfit', outfit: 2 },
+    { id: 'outfit3', name: 'パーカー',         emoji: '🧥', rarity: 'N',   type: 'outfit', outfit: 3 },
+    { id: 'outfit6', name: '作業着',           emoji: '🦺', rarity: 'N',   type: 'outfit', outfit: 6 },
+    /* ---- その他装飾（avatar.extra） ---- */
+    { id: 'extra2',  name: '狐のしっぽ',       emoji: '🦊', rarity: 'SR',  type: 'extra',  extra: 2 },
+    { id: 'extra1',  name: '猫のしっぽ',       emoji: '🐈', rarity: 'R',   type: 'extra',  extra: 1 },
+    { id: 'extra4',  name: 'ギター',           emoji: '🎸', rarity: 'R',   type: 'extra',  extra: 4 },
+    { id: 'extra6',  name: 'スライム同行',     emoji: '🫧', rarity: 'R',   type: 'extra',  extra: 6 },
+    { id: 'extra8',  name: '傘',               emoji: '☂️', rarity: 'R',   type: 'extra',  extra: 8 },
+    { id: 'extra3',  name: '丸メガネ',         emoji: '👓', rarity: 'N',   type: 'extra',  extra: 3 },
+    { id: 'extra5',  name: 'ひよこ同行',       emoji: '🐤', rarity: 'N',   type: 'extra',  extra: 5 },
+    { id: 'extra7',  name: '風船',             emoji: '🎈', rarity: 'N',   type: 'extra',  extra: 7 }
   ];
+  /* カテゴリ表示名（図鑑・結果表示用） */
+  var TYPE_LABEL = {
+    acc: 'アクセサリ', wing: '羽', cape: 'マント',
+    outfit: '服', extra: '装飾', title: '称号'
+  };
   var PRIZE_BY_ID = {};
   PRIZES.forEach(function (p) { PRIZE_BY_ID[p.id] = p; });
   var POOL = { N: [], R: [], SR: [], SSR: [] };
@@ -196,7 +231,8 @@
     dailyMission('gacha');
     return {
       prize: { id: prize.id, name: prize.name, emoji: prize.emoji, rarity: prize.rarity,
-               type: prize.type, acc: prize.acc, title: prize.title },
+               type: prize.type, acc: prize.acc, title: prize.title,
+               wing: prize.wing, cape: prize.cape, outfit: prize.outfit, extra: prize.extra },
       isNew: isNew, refund: refund
     };
   }
@@ -204,19 +240,18 @@
     return PRIZES.map(function (p) {
       return { id: p.id, name: p.name, emoji: p.emoji, rarity: p.rarity, type: p.type,
                acc: p.acc, title: p.title,
+               wing: p.wing, cape: p.cape, outfit: p.outfit, extra: p.extra,
                rate: RATES[p.rarity] / POOL[p.rarity].length };
     });
   }
-  function ownedAcc() {
+  /* カテゴリ別に所持パーツ番号を返す（acc/wing/cape/outfit/extra/title） */
+  function ownedParts(type) {
     return W.owned.map(function (id) { return PRIZE_BY_ID[id]; })
-      .filter(function (p) { return p && p.type === 'acc'; })
-      .map(function (p) { return p.acc; }).sort(function (a, b) { return a - b; });
+      .filter(function (p) { return p && p.type === type; })
+      .map(function (p) { return p[type]; }).sort(function (a, b) { return a - b; });
   }
-  function ownedTitles() {
-    return W.owned.map(function (id) { return PRIZE_BY_ID[id]; })
-      .filter(function (p) { return p && p.type === 'title'; })
-      .map(function (p) { return p.title; }).sort(function (a, b) { return a - b; });
-  }
+  function ownedAcc() { return ownedParts('acc'); }
+  function ownedTitles() { return ownedParts('title'); }
   function onChange(cb) { if (typeof cb === 'function') listeners.push(cb); }
 
   /* ============================================================
@@ -317,7 +352,9 @@
     opts = opts || {};
     var onEquip = typeof opts.onEquip === 'function' ? opts.onEquip : function () {};
     var sfx = typeof opts.sfx === 'function' ? opts.sfx : function () {};
-    var avatar = Object.assign({ hair: 0, body: 0, style: 0, acc: 0, title: 0 }, opts.avatar || {});
+    var avatar = Object.assign(
+      { hair: 0, body: 0, style: 0, acc: 0, title: 0, wing: 0, cape: 0, outfit: 0, extra: 0 },
+      opts.avatar || {});
     if (!document.getElementById('pwg-style')) {
       var st = document.createElement('style');
       st.id = 'pwg-style'; st.textContent = CSS;
@@ -338,7 +375,7 @@
           '<div class="pwg-machine"><div class="pwg-dome"></div>' +
             '<div class="pwg-base"><div style="font-weight:900;font-size:14px">1回 🪙100</div>' +
             '<div class="pwg-slot"><div class="pwg-drop"></div></div></div></div>' +
-          '<div class="pwg-result"><div class="pwg-r-meta">ハンドルを回して景品ゲット！<br>アクセサリと称号が当たるよ</div></div>' +
+          '<div class="pwg-result"><div class="pwg-r-meta">ハンドルを回して景品ゲット！<br>羽・マント・服・アクセサリ・称号が当たるよ</div></div>' +
           '<div class="pwg-btns"><button class="pwg-pull pwg-pull1">1回まわす<br><small>🪙100</small></button>' +
           '<button class="pwg-pull pwg-pull10">10連まわす<br><small>🪙1000</small></button></div>' +
           '<div class="pwg-pity"></div>' +
@@ -404,7 +441,7 @@
         '<div class="pwg-r-emoji">' + p.emoji + '</div>' +
         '<div><span class="pwg-rarity r-' + p.rarity + '">' + p.rarity + '</span></div>' +
         '<div class="pwg-r-name">' + p.name + '</div>' +
-        '<div class="pwg-r-meta">' + (p.type === 'acc' ? 'アクセサリ' : '称号') + ' ／ ' +
+        '<div class="pwg-r-meta">' + (TYPE_LABEL[p.type] || p.type) + ' ／ ' +
           (res.isNew ? '<span class="pwg-new">NEW!</span> 図鑑から装備できるよ'
                      : '被り… 🪙' + res.refund + ' 還元') + '</div>';
       if (p.rarity === 'SSR') { confetti(true); sfx('match'); }
@@ -489,11 +526,10 @@
       function section(title, type) {
         var html = '<div class="pwg-sec">' + title + '</div><div class="pwg-dex">';
         PRIZES.filter(function (p) { return p.type === type; })
-          .sort(function (a, b) { return (a.acc || a.title) - (b.acc || b.title); })
+          .sort(function (a, b) { return a[type] - b[type]; })
           .forEach(function (p) {
             var owned = w.owned.indexOf(p.id) >= 0;
-            var eq = owned && ((type === 'acc' && avatar.acc === p.acc) ||
-                               (type === 'title' && avatar.title === p.title));
+            var eq = owned && avatar[type] === p[type];
             html += '<div class="pwg-cell b-' + p.rarity + (owned ? '' : ' locked') + (eq ? ' eq' : '') +
               '" data-prize="' + p.id + '">' +
               '<div class="e">' + (owned ? p.emoji : '❔') + '</div>' +
@@ -506,15 +542,17 @@
       $('.pwg-page[data-page="dex"]').innerHTML =
         '<div class="pwg-note">コンプ率 ' + Math.round(w.owned.length / PRIZES.length * 100) +
         '%（' + w.owned.length + '/' + PRIZES.length + '）／ 所持品タップで装備・解除</div>' +
-        section('🎩 アクセサリ', 'acc') + section('🏷️ 称号', 'title');
+        section('🪽 羽', 'wing') + section('🧣 マント', 'cape') +
+        section('👗 服', 'outfit') + section('🎩 アクセサリ', 'acc') +
+        section('✨ 装飾', 'extra') + section('🏷️ 称号', 'title');
       ov.querySelectorAll('[data-prize]').forEach(function (el) {
         el.addEventListener('click', function () {
           var p = PRIZE_BY_ID[el.getAttribute('data-prize')];
           if (wallet().owned.indexOf(p.id) < 0) { sfx('error'); return; }
-          if (p.type === 'acc') avatar.acc = (avatar.acc === p.acc) ? 0 : p.acc;
-          else avatar.title = (avatar.title === p.title) ? 0 : p.title;
+          avatar[p.type] = (avatar[p.type] === p[p.type]) ? 0 : p[p.type];
           sfx('tap');
-          onEquip(avatar.acc, avatar.title);
+          /* 第3引数に全パーツを渡す（旧呼び出し側は acc/title のみ参照） */
+          onEquip(avatar.acc, avatar.title, Object.assign({}, avatar));
           renderDex();
         });
       });
@@ -557,6 +595,7 @@
   root.PWArcadeGacha = {
     wallet: wallet, addCoins: addCoins, spendCoins: spendCoins,
     pull: pull, prizes: prizes, ownedAcc: ownedAcc, ownedTitles: ownedTitles,
+    ownedParts: ownedParts,
     dailyMission: dailyMission, missions: function () { return MISSIONS.slice(); },
     openUI: openUI, onChange: onChange,
     PULL_COST: PULL_COST

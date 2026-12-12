@@ -13,6 +13,10 @@
      不足時は消費せず不足を返す: https://deepwiki.com/qinfyy/of-ps/5.4-gacha-system
    - 通貨は「ラベル付き数値」として台帳で一元管理し、表示は
      購読で追従する: https://archive.org/details/github.com-Flaque-merchant.js_-_2017-12-02_20-47-30
+   - レスポンシブ: モーダルは max-height:100dvh 相当＋内部スクロールで
+     上下切れを防ぐ https://github.com/archetech/archon/issues/2086 、
+     clamp()/min()/min-width:0 で横溢れを防ぐ
+     https://github.com/chandanjainhp/iphone-local-transfer
    ============================================================ */
 (function () {
   'use strict';
@@ -265,14 +269,23 @@
     '.pwc-pill .pwc-delta{font-size:12px;opacity:0;transition:opacity .25s}',
     '.pwc-pill.pwc-pop{animation:pwcPop .35s cubic-bezier(.2,1.8,.4,1)}',
     '@keyframes pwcPop{0%{transform:scale(1)}40%{transform:scale(1.14)}100%{transform:scale(1)}}',
-    '.pwc-overlay{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;',
+    /* 横画面(844x390)でも上下が切れないよう、オーバーレイ側に余白を持たせ
+       パネルは 100dvh 内に収めて内部スクロールにする（中央寄せのまま
+       内容がはみ出すと上端へ戻れないため、max-height+overflow が必須） */
+    /* z-index は共通ヘッダー(#pwHeader:99995)より上。横画面でパネル上端が
+       ヘッダー裏に隠れてタイトル・閉じるが見えなくなるのを防ぐ */
+    '.pwc-overlay{position:fixed;inset:0;z-index:100100;display:flex;align-items:center;justify-content:center;box-sizing:border-box;',
+    'padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));',
     'background:rgba(4,6,18,.72);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);',
     '-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;',
     'font-family:"Hiragino Maru Gothic ProN","Hiragino Sans",sans-serif;color:#eef2ff}',
-    '.pwc-panel{width:min(94vw,400px);max-height:92dvh;overflow-y:auto;border-radius:22px;padding:14px;',
+    '.pwc-panel{box-sizing:border-box;width:min(94vw,400px);max-height:calc(100dvh - 16px);overflow-y:auto;overscroll-behavior:contain;',
+    '-webkit-overflow-scrolling:touch;border-radius:22px;padding:14px;',
     'background:linear-gradient(165deg,rgba(30,34,72,.94),rgba(12,14,38,.96));',
     'border:1px solid rgba(148,163,255,.35);box-shadow:0 18px 50px rgba(0,0,0,.6)}',
-    '.pwc-head{display:flex;align-items:center;gap:8px}',
+    /* スクロールしてもタイトルと閉じるボタンが常に見えるよう sticky 化 */
+    '.pwc-head{display:flex;align-items:center;gap:8px;position:sticky;top:-14px;z-index:2;margin:-14px -14px 0;padding:10px 14px 6px;',
+    'background:linear-gradient(180deg,rgba(30,34,72,.98),rgba(30,34,72,.92));border-radius:22px 22px 0 0}',
     '.pwc-title{font-size:18px;font-weight:900;text-shadow:0 0 14px rgba(244,114,182,.7)}',
     '.pwc-close{margin-left:auto;width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.25);',
     'background:rgba(255,255,255,.08);color:#fff;font-size:17px;cursor:pointer;flex:none}',
@@ -304,7 +317,22 @@
     '.pwc-cell .e{font-size:26px;line-height:1.2}.pwc-cell .n{font-size:10px;font-weight:700;line-height:1.25;min-height:25px}',
     '.pwc-cell.locked{opacity:.5;cursor:default}.pwc-cell.eq{outline:3px solid #22d3ee;outline-offset:-3px}',
     '.pwc-cell.b-R{border-color:#3b82f6}.pwc-cell.b-SR{border-color:#f59e0b}.pwc-cell.b-SSR{border-color:#f43f5e}',
-    '.pwc-sec{font-size:13px;font-weight:900;color:#a5b4fc;margin:14px 2px 4px}'
+    '.pwc-sec{font-size:13px;font-weight:900;color:#a5b4fc;margin:14px 2px 4px}',
+    /* 横画面・低背画面では横幅を使ってコンパクト化し、タイトル／閉じる／
+       排出率までをスクロールなしで見せる（コレクションだけ下へスクロール） */
+    '@media (orientation:landscape) and (max-height:500px){',
+    '.pwc-panel{width:min(96vw,680px);max-height:calc(100dvh - 12px);padding:10px 14px;border-radius:18px}',
+    '.pwc-head{top:-10px;margin:-10px -14px 0;padding:6px 14px 4px;border-radius:18px 18px 0 0}',
+    '.pwc-title{font-size:16px}.pwc-close{width:44px;height:44px}',
+    '.pwc-stage{min-height:0;padding:4px 0 0;gap:2px}',
+    '.pwc-capsule{width:48px;height:48px;font-size:24px}',
+    '.pwc-name{font-size:16px}.pwc-meta{font-size:12px;line-height:1.45}',
+    '.pwc-btn{min-height:48px;margin-top:6px}.pwc-sub{min-height:44px;margin-top:6px}',
+    '.pwc-rates{margin-top:6px;font-size:11px;line-height:1.5}',
+    '.pwc-sec{margin:8px 2px 2px}',
+    '.pwc-dex{grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px;margin-top:6px}',
+    '.pwc-cell{min-height:62px;padding:5px 2px 4px}.pwc-cell .e{font-size:20px}.pwc-cell .n{min-height:20px}',
+    '}'
   ].join('');
   function injectCSS() {
     if (typeof document === 'undefined' || document.getElementById('pwc-style')) return;
@@ -386,8 +414,9 @@
       btn.textContent = canAfford(price) ? '1回まわす 🪙' + price
         : 'コイン不足（あと 🪙' + (price - balance()) + '）他のゲームで稼ごう';
       ov.querySelector('.pwc-rates').innerHTML =
-        '排出率 SSR 3% / SR 12% / R 25% / N 60%（10連でSR以上保証・30連でSSR天井）<br>' +
-        'SR以上まであと ' + (PITY_SR - st.pity) + '連 ／ SSR天井まであと ' + (PITY_SSR - st.ssrPity) + '連';
+        /* まとめて引くボタンは無く1回ずつ引く仕様のため回数で表記する */
+        '排出率 SSR 3% / SR 12% / R 25% / N 60%（10回引くまでにSR以上保証・30回引くまでにSSR天井）<br>' +
+        'SR以上まであと ' + (PITY_SR - st.pity) + '回 ／ SSR天井まであと ' + (PITY_SSR - st.ssrPity) + '回';
       var dex = ov.querySelector('.pwc-dex');
       dex.innerHTML = '';
       pool.forEach(function (p) {

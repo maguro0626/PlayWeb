@@ -313,6 +313,53 @@ body{background:
   16%{transform:translate(11px,-9px) rotate(.5deg)}27%{transform:translate(-9px,-6px) rotate(-.35deg)}
   40%{transform:translate(7px,5px) rotate(.28deg)}55%{transform:translate(-5px,3px)}70%{transform:translate(3px,-2px)}85%{transform:translate(-1.5px,1px)}}
 @media (prefers-reduced-motion:reduce){ #boardWrap.boomShake{animation:none} }
+</style>
+<style>
+/* ===== レスポンシブ修正 (2026-12-12) =====
+   技法: 100dvh＋minmax(0,1fr) のグリッドで「盤面=可変・操作=固定カラム」に分け、
+   盤面は残り領域いっぱいに広げてパンで見る（Phaser Scale.FIT/CENTER_BOTH の
+   考え方をDOMグリッドへ置換。出典: https://gist.github.com/louisho5/d6318b784c9bf280f15385d144dbda58
+   および 100dvh/aspect-ratio のシェル: https://verified-skill.com/skills/paean-ai/deeptide/responsive-canvas-game ）。
+   案内（panHint/hint3d）は盤面オーバーレイをやめ、盤面外の固定高バーに置いて
+   最下行・最上行のセルに重ならないようにする。 */
+#hintBar{flex:none;height:30px;display:flex;align-items:center;justify-content:center;margin-top:4px}
+#panHint,#hint3d{position:static;transform:none;display:none;opacity:1;
+  background:rgba(10,12,16,.88);border:1px solid var(--steel-edge);border-radius:999px;
+  color:var(--txt);font-size:12px;font-weight:700;padding:5px 14px;white-space:nowrap;pointer-events:none}
+#boardWrap.pannable:not(.panned) ~ #hintBar #panHint{display:block}
+#boardWrap.view3d.zoomable ~ #hintBar #hint3d{display:block}
+#boardWrap.view3d ~ #hintBar #panHint{display:none}
+/* 縦: フラグ／コイン／ガチャを1行に収め、盤面の高さを稼ぐ */
+.panel .modeRow{flex-wrap:nowrap;gap:6px;align-items:center;width:100%}
+.panel #flagMode{width:auto;flex:1 1 auto;min-width:0;max-width:none;padding:0 4px;font-size:12px;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pwPillSlot{flex:none}
+.panel #pwGachaBtn{flex:none;padding:0 8px;font-size:12.5px;white-space:nowrap}
+@media (orientation:landscape) and (max-height:560px){
+  /* 横: ヘッダー圧縮＋遊び方は縦画面へ譲り、盤面左・操作右カラムで一画面に収める */
+  header{padding:2px 10px 0;max-width:none}
+  header .hbtn{min-height:38px}
+  .helpDetails{display:none}
+  .panel{width:calc(100vw - 16px);max-width:none;margin:4px 8px 6px;padding:6px 10px;overflow:hidden;
+    display:grid;grid-template-columns:minmax(0,1fr) 252px;
+    grid-template-rows:auto auto minmax(0,1fr) auto auto;column-gap:12px;row-gap:4px}
+  #boardWrap{grid-column:1;grid-row:1/6;margin-top:0;min-height:0;height:100%}
+  .controls{grid-column:2;grid-row:1;flex-direction:column;align-items:stretch;gap:6px;margin-bottom:0}
+  .controls .seg{justify-content:center}
+  .controls .seg button{flex:1;padding:0 4px;font-size:12px;min-height:38px}
+  .hud{grid-column:2;grid-row:2;margin-bottom:0}
+  .hud::after{display:none}
+  #face{width:44px;height:44px;font-size:24px}
+  .lcd{font-size:18px;min-width:76px;padding:3px 8px}
+  #hintBar{grid-column:2;grid-row:3;align-self:start;margin-top:0}
+  .msg{grid-column:2;grid-row:4;margin-top:0;min-height:0;font-size:14px}
+  .panel .best{display:none}
+  .panel .modeRow{grid-column:2;grid-row:5;margin-top:0;flex-wrap:wrap;gap:5px}
+  .panel #flagMode{flex:1 1 auto;min-height:42px}
+  .panel #pwGachaBtn{min-height:42px}
+  #hintBar{height:28px}
+  .onlinePanel{grid-column:2;grid-row:3/6;overflow-y:auto;margin-top:0;padding-top:8px}
+  .panel:has(.onlinePanel.show) #hintBar,.panel:has(.onlinePanel.show) .msg,.panel:has(.onlinePanel.show) .modeRow{display:none}
+}
 </style></head>
 <body>
 <header>
@@ -340,7 +387,8 @@ body{background:
     <button id="face" title="リスタート">😊</button>
     <div class="lcdWrap"><span class="lcdLabel">タイム</span><div class="lcd blue" id="timer">000</div></div>
   </div>
-  <div id="boardWrap"><div id="board"></div><div id="board3d"></div><div id="fxLayer"></div><canvas id="boomFx"></canvas><div id="panHint">↔ ドラッグで盤面を移動</div><div id="hint3d">🤏 ピンチで拡大・ドラッグで移動</div></div>
+  <div id="boardWrap"><div id="board"></div><div id="board3d"></div><div id="fxLayer"></div><canvas id="boomFx"></canvas></div>
+  <div id="hintBar"><span id="panHint">↔ ドラッグで盤面を移動</span><span id="hint3d">🤏 ピンチで拡大・ドラッグで移動</span></div>
   <div class="msg" id="msg"></div>
   <div class="best" id="best"></div>
   <div class="modeRow"><button class="hbtn" id="flagMode">🚩 フラグモード: OFF</button><span id="pwPillSlot"></span><button class="hbtn" id="pwGachaBtn" type="button">🎁 スキンガチャ</button></div>
@@ -937,12 +985,18 @@ function init(){
 function calcCellSize(){
   const vw = document.documentElement.clientWidth || window.innerWidth;
   const chrome = vw <= 480 ? 42 : 54; // ≤480px: margin16+border2+padding24 / それ以外: margin20+border2+padding32
-  const avail = vw - chrome;
-  const MIN_CELL = 26; // これ未満は指で押せない
-  /* ギャップ 3/2/1px のうちセルが最大になる組み合わせを選ぶ（同点ならギャップ大を優先） */
+  /* 盤面ラッパーの実寸（横画面の右カラム分を除いた幅・高さ）でフィット判定する。
+     幅だけ見ると横画面で縦に圧縮されて見えるため、高さも必ず見る */
+  const wrap = $('boardWrap');
+  const availW = (wrap && wrap.clientWidth) || (vw - chrome);
+  const availH = (wrap && wrap.clientHeight) || Infinity;
+  const MIN_CELL = 26; // これ未満は指で押せない（収まらない分はパンで見る）
+  /* ギャップ 3/2/1px のうち、縦横とも収まる範囲でセルが最大になる組み合わせを選ぶ */
   let best = { size: 6, gap: 1 };
   for(const gap of [3, 2, 1]){
-    const size = Math.min(32, Math.floor((avail - (W - 1) * gap) / W));
+    const sizeW = Math.floor((availW - (W - 1) * gap) / W);
+    const sizeH = availH === Infinity ? 32 : Math.floor((availH - (H - 1) * gap) / H);
+    const size = Math.min(32, sizeW, sizeH);
     if(size > best.size) best = { size, gap };
   }
   if(best.size >= MIN_CELL) return best;
@@ -1030,7 +1084,7 @@ window.addEventListener('pointercancel', e=>{
 $('board').addEventListener('click', e=>{
   if(suppressClick){ suppressClick=false; e.stopPropagation(); e.preventDefault(); }
 }, true);
-if(window.ResizeObserver){ try{ new ResizeObserver(()=>clampPan()).observe($('boardWrap')); }catch(e){} }
+if(window.ResizeObserver){ try{ let _bw=0,_bh=0; new ResizeObserver(()=>{ const w=$('boardWrap'); if(w && (w.clientWidth!==_bw || w.clientHeight!==_bh)){ _bw=w.clientWidth; _bh=w.clientHeight; applyBoardSize(); } else clampPan(); }).observe($('boardWrap')); }catch(e){} }
 window.addEventListener('load', ()=>applyBoardSize());
 const idx=(x,y)=>y*W+x;
 const inB=(x,y)=>x>=0&&x<W&&y>=0&&y<H;

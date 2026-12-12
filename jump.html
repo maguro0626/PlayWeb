@@ -353,6 +353,60 @@ html,body{overscroll-behavior:none;}
   #panel #start-btn{margin-top:auto}
 }
 </style>
+<style>
+/* ===== レスポンシブ修正 (2026-12-12) =====
+   技法: ゲーム画面は残り領域いっぱいに広げ、描画側は cover スケール
+   （縦横比を保ち、地面側に寄せて余分だけ切る）で歪ませない。
+   100dvh＋minmax(0,1fr)＋sticky アクションで一画面に収める
+   （出典: https://verified-skill.com/skills/paean-ai/deeptide/responsive-canvas-game
+   の 100dvh/aspect-ratio シェル、https://gist.github.com/louisho5/d6318b784c9bf280f15385d144dbda58
+   の FIT/CENTER_BOTH の考え方）。選択パネルは横画面では画面右の
+   オーバーレイ、プレイ中は消してコースを全幅にする。 */
+/* HUD進捗: コース名／バー／％をグリッドで分け、バーは min-width:0 で
+   縮める。名前が長くてもバーが名前に重ならない */
+#hud-stage{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr) auto;align-items:center;column-gap:10px}
+#hud-stage .nm{max-width:11em;overflow:hidden;text-overflow:ellipsis}
+/* 進捗ノブ(::after)が0%時にバーの左へ7pxはみ出してコース名に被るため余白を確保 */
+#prog-wrap{min-width:0;margin-left:8px}
+#hud,#race-bar{flex:none}
+#prog-pct{min-width:0}
+body{height:100dvh;overflow:hidden}
+main{flex:1;min-height:0;width:100%}
+#game-container{aspect-ratio:auto;min-height:0}
+#panel{min-height:0;overflow-y:auto;overscroll-behavior:none}
+#start-btn{position:sticky;bottom:0;z-index:3}
+@media (orientation:portrait){
+  header{padding:4px 10px 6px}
+  main{padding:8px 10px calc(8px + env(safe-area-inset-bottom));gap:8px;max-width:none}
+  #hud{padding:6px 10px 9px;row-gap:2px}
+  #hud-stage{padding:0 2px 4px}
+  #game-container{flex:1 1 auto;margin:0;width:100%}
+  body:not(.playing) #game-container{flex:0 0 min(30dvh,270px);margin:0;border-left:4px solid var(--ink);border-right:4px solid var(--ink);border-radius:18px}
+  /* プレイ中は前方視界が潰れない範囲（最大48dvh）まで大きくし、余りは下へ */
+  body.playing #game-container{margin-top:0;max-height:48dvh}
+  #panel{flex:1 1 auto}
+  body.playing #panel{display:none}
+  body.playing #jump-btn{margin-top:auto}
+  main>footer{display:none}
+}
+@media (orientation:landscape) and (min-width:700px){
+  header{padding:3px 12px 5px}
+  main{position:relative;display:flex;flex-direction:column;max-width:none;padding:6px 10px 8px;gap:6px}
+  #hud{flex:none;padding:3px 10px 6px}
+  #hud-stage .nm{font-size:13px}
+  #prog-pct{font-size:16px}
+  .hud-num{font-size:15px}
+  #hearts{font-size:14px}
+  body:not(.playing) #view-btn{right:calc(min(318px,42vw) + 26px)}
+  #race-bar{flex:none}
+  #game-container{flex:1 1 auto;width:100%;margin:0;align-self:stretch;justify-self:stretch}
+  #panel{position:absolute;top:64px;right:18px;bottom:14px;width:min(318px,42vw);z-index:20;
+    background:linear-gradient(180deg,rgba(255,248,231,.96),rgba(255,248,231,.94));padding:11px}
+  body.playing #panel{display:none}
+  #jump-btn.on{position:fixed;right:18px;bottom:14px;z-index:50;width:180px;height:58px;font-size:16px}
+  main>footer{display:none}
+}
+</style>
 </head>
 <body>
 <header>
@@ -2024,7 +2078,10 @@ JpPixi.prototype.onResize = function(){
   if (!r.width || !r.height) return;
   this.view.style.width = r.width + 'px'; this.view.style.height = r.height + 'px';
   this.stage.resize(r.width, r.height);
-  this.stage.root.scale.set(r.width / CW, r.height / CH);
+  /* 2D版と同じ cover スケール（歪ませず、地面側に寄せる） */
+  const s = Math.max(r.width / CW, r.height / CH);
+  this.stage.root.scale.set(s, s);
+  this.stage.root.position.set(0, r.height - CH * s);
 };
 JpPixi.prototype._fill = function(g, col, mul){
   const c = window.PWPixi.color(col);
@@ -3800,6 +3857,9 @@ Jp3d.prototype.onResize = function(){
   this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
   this.renderer.setSize(w, h, false);
   this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+  /* 縦長・正方形寄りでは水平視野が潰れるため、縦FOVを広げて前方視界を確保する */
+  this.aspect = w / h;
+  this.baseFov = Math.max(43, Math.min(64, 43 * Math.pow(2 / Math.max(.45, this.aspect), .35)));
 };
 Jp3d.prototype.applyTheme = function(st){
   const T = window.THREE;
@@ -3896,15 +3956,17 @@ Jp3d.prototype.draw = function(){
   const playing = gameState === 'PLAYING' || gameState === 'COUNTDOWN';
 
   /* カメラ: 少し上から見下ろし、進行方向（右）を広く取る。速度で僅かにFOVキック */
-  const targetFov = playing && level ? 43 + Math.max(0, Math.min(4.5, (level.speed - 6) * 1.1)) - (goalSlow ? 3.5 : 0) : 43;
+  const baseFov = this.baseFov || 43;
+  const targetFov = playing && level ? baseFov + Math.max(0, Math.min(4.5, (level.speed - 6) * 1.1)) - (goalSlow ? 3.5 : 0) : baseFov;
   this.fov += (targetFov - this.fov) * 0.05;
   if (Math.abs(this.camera.fov - this.fov) > 0.01){ this.camera.fov = this.fov; this.camera.updateProjectionMatrix(); }
   let shX = 0, shY = 0;
   const _fsh = fxShakeOffset(); shX = _fsh.x / 100; shY = _fsh.y / 100;
   const sway = menu ? Math.sin(frame * 0.012) * 0.3 : 0;
   const camOffY = -(camY + camDip) / 100;
-  this.camera.position.set(2.15 + sway + shX, 2.42 + camOffY + shY, 8.1);
-  this.camera.lookAt(2.15 + sway * 0.6 + shX, 1.5 + camOffY + shY, 0);
+  const camAhead = (this.aspect && this.aspect < 1.3) ? (1.3 - this.aspect) * 1.1 : 0;
+  this.camera.position.set(2.15 + camAhead + sway + shX, 2.42 + camOffY + shY, 8.1);
+  this.camera.lookAt(2.15 + camAhead + sway * 0.6 + shX, 1.5 + camOffY + shY, 0);
 
   /* 雲・丘・沿道（パララックス＋プール再利用で無限に流れる） */
   this.clouds3d.forEach((c, i) => { c.visible = true;
@@ -4418,14 +4480,21 @@ document.addEventListener('visibilitychange', () => {
 /* ---------- リサイズ（DPR対応） ---------- */
 function fitCanvas(){
   const r = container.getBoundingClientRect();
+  if (!r.width || !r.height) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(r.width * dpr);
-  canvas.height = Math.round(r.width / 2 * dpr);
-  ctx.setTransform(canvas.width / CW, 0, 0, canvas.width / CW, 0, 0);
+  canvas.height = Math.round(r.height * dpr);
+  /* cover スケール: 縦横比を保って画面いっぱいに広げ、余分は空側（上）と
+     進行方向の先（右）だけを切る。地面とプレイヤーは常に見える。
+     以前は高さ=幅/2 前提で、コンテナを広げると縦に引き伸ばされていた */
+  const s = Math.max(r.width / CW, r.height / CH) * dpr;
+  ctx.setTransform(s, 0, 0, s, 0, canvas.height - CH * s);
   if (jpPixi) jpPixi.onResize();
   if (jp3d) jp3d.onResize();
 }
 window.addEventListener('resize', fitCanvas);
+/* メニュー⇄プレイでパネル表示が変わりコンテナ寸法が変わるため追従する */
+if (window.ResizeObserver){ try{ new ResizeObserver(()=>fitCanvas()).observe(container); }catch(e){} }
 
 /* ================================================================
    オンライン対戦「ゴールレース」（PeerJS / WebRTC P2P）

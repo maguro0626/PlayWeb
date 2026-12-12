@@ -293,6 +293,33 @@ html,body{overscroll-behavior:none;}
 }
 </style>
 <style>
+/* 低背横画面(844x390等): 左右パネルをスクロール頼みにせず一画面へ収める。
+   HOW TOは省き、NEXT/図鑑を圧縮して下端切れをなくす（flex+min-height:0+
+   100dvh基準の予約領域。タップ対象44pxは維持） */
+@media (orientation: landscape) and (min-width: 700px) and (max-height: 560px){
+  main.layout{align-items:stretch}
+  .side{overflow:hidden;gap:6px;min-height:0}
+  .side .card{padding:6px 10px;border-radius:13px}
+  .side .card h2{font-size:10px;letter-spacing:.1em;margin-bottom:3px;white-space:nowrap}
+  .side .card:has(.howto){display:none}
+  .side .score-num{font-size:20px}
+  .side .best-num{font-size:12px;margin-top:2px}
+  .side .sc-gacha-btn{margin-top:6px}
+  .side .next-cv-wrap{width:48px;height:48px;flex-basis:48px}
+  .side #nextCanvas,.side #nextPixiCanvas{width:48px;height:48px}
+  .side .next-wrap{gap:9px}
+  .side .next-name{font-size:15px}
+  .side .next-hint{display:none}
+  .evo-list{gap:0}
+  .evo-arrow{display:none}
+  .evo-row{padding:0 4px;gap:6px;line-height:1.35}
+  .evo-row .dot{width:16px!important;height:16px!important}
+  .evo-row .nm{font-size:11.5px}
+  .evo-row:last-child .nm{font-size:12px}
+  .evo-row .pt{font-size:10px}
+}
+</style>
+<style>
 /* 共通コイン＋スキンガチャ（pw_currency.js） */
 .sc-coin-pill{display:flex;justify-content:center}
 .sc-gacha-btn{width:100%;margin-top:9px;min-height:44px;border-color:#e8b93e;color:#8a5a00;
@@ -703,6 +730,41 @@ function scEarnCoins(){
         pool: SC_SKINS.map(s => ({ id:s.id, name:s.name, rarity:s.rarity, emoji:s.emoji, desc:s.desc })),
         onEquip: scApplySkin,
         sfx: name => { if (name === "coin" || name === "notify") sfxMerge(6); else if (name === "error") tone(160,.12,"square",.06); else sfxClick(); }
+      });
+      /* 「10連でSR以上保証」表記と整合させる10連ボタン。
+         中身は通常の1回引き×10（天井カウンタは共通仕様のまま）で、
+         10回連続ならSR以上が最低1回保証される。価格も100×10。 */
+      const ovs = document.querySelectorAll(".pwc-overlay");
+      const ov = ovs[ovs.length - 1];
+      const single = ov && ov.querySelector(".pwc-pull");
+      if (!ov || !single || ov.querySelector(".sc-pull10")) return;
+      const ten = document.createElement("button");
+      ten.type = "button";
+      ten.className = "pwc-btn sc-pull10";
+      ten.style.marginTop = "8px";
+      const refreshTen = () => {
+        const ok = PWCurrency.balance() >= 1000;
+        ten.disabled = !ok;
+        ten.textContent = ok ? "10連まわす 🪙1000（SR以上保証）"
+          : "10連まわす 🪙1000（SR以上保証・コイン不足）";
+      };
+      refreshTen();
+      single.after(ten);
+      let pulling = false;
+      ten.addEventListener("click", async () => {
+        if (pulling) return;
+        pulling = true;
+        ten.disabled = true;
+        single.style.pointerEvents = "none";
+        for (let i = 0; i < 10; i++) {
+          if (!document.body.contains(ov) || PWCurrency.balance() < 100) break;
+          ten.textContent = "10連中… " + (i + 1) + " / 10";
+          single.click();
+          await new Promise(r => setTimeout(r, 730));
+        }
+        single.style.pointerEvents = "";
+        pulling = false;
+        if (document.body.contains(ov)) refreshTen();
       });
     });
   });
