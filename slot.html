@@ -28,6 +28,11 @@
   button:active{transform:scale(.96)}
   button:disabled{opacity:.45; cursor:default;}
   .hidden{display:none !important}
+  /* パチ屋棟から埋め込まれた時（arcadeモード）: アカウントヘッダーと
+     練習・レース導線を隠し、戻る導線は「立つ」1つに絞る */
+  body.arcade-mode{--pw-header-h:0px}
+  body.arcade-mode #pwHeader{display:none !important}
+  body.arcade-mode #practiceBtn, body.arcade-mode #raceBar{display:none !important}
   .led{color:var(--led); font-weight:900; font-variant-numeric:tabular-nums; letter-spacing:.05em; text-shadow:0 0 8px rgba(255,190,60,.55);}
 
   /* ===== トップバー ===== */
@@ -318,6 +323,38 @@
    ================================================================ */
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+/* ---------- パチ屋棟モード（arcade.html から埋め込み） ----------
+   ?arcade=1&unit=slot1&no=1&name=..&model=luminous&setting=5&base=g,b,r,d,cur,gr,ch
+   台番号・設定・データ初期値は親（arcade_slot.js）が日替わり抽選して渡す。
+   財布はメダル（pw_slot_medals_v1）を単一財布として共有し、
+   自分の実績デルタとセッションは共有キーへ書き戻す。
+   パラメータが無い時は従来の単体ホールとしてそのまま動く。 */
+const ARCADE = (() => {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.get('arcade') !== '1') return null;
+    const baseNums = String(q.get('base') || '').split(',').map(v => Number(v) || 0);
+    return {
+      unit: q.get('unit') || 'slot1',
+      no: clamp(Number(q.get('no')) || 1, 1, 99),
+      name: q.get('name') || 'ルミナスセブン',
+      model: q.get('model') || 'luminous',
+      nameEn: (q.get('model') === 'midnight') ? 'MIDNIGHT SEVEN' : 'LUMINOUS SEVEN',
+      setting: clamp(Number(q.get('setting')) || 1, 1, 6),
+      base: {
+        games: baseNums[0] || 0, big: baseNums[1] || 0, reg: baseNums[2] || 0,
+        diff: baseNums[3] || 0, cur: baseNums[4] || 0,
+        grape: baseNums[5] || 0, cherry: baseNums[6] || 0
+      }
+    };
+  } catch (e) { return null; }
+})();
+if (ARCADE) document.body.classList.add('arcade-mode');
+function arcadePost(type, extra) {
+  if (!ARCADE) return;
+  try { parent.postMessage(Object.assign({ type }, extra || {}), location.origin); } catch (e) {}
+}
 
 /* ---------- 実機挙動の定数（調査値・出典は仕様書「実機挙動」節） ---------- */
 const WAIT_MS = 4100;        // ウェイト: 前回リール回転開始から次回回転開始までの最短間隔（遊技機規則）
@@ -814,12 +851,29 @@ function defaultSave() {
 /* ---- 全ゲーム共通通貨（pw_currency.js）連携 ----
    ベットは共通コインからクレジットへ投入し、払い出し・精算で戻す。
    旧所持メダルは初回のみ共通コインへ合算移行する。 */
-function curBalance() { return window.PWCurrency ? PWCurrency.balance() : SV.wallet; }
+/* パチ屋モードの財布はメダル（pw_slot_medals_v1）が単一財布。
+   購入・換金は親のカウンターで行い、ここでは増減だけを共有する。 */
+const MEDAL_KEY = 'pw_slot_medals_v1';
+function arcadeMedals() {
+  try {
+    const p = JSON.parse(localStorage.getItem(MEDAL_KEY) || 'null');
+    return p && typeof p.medals === 'number' ? Math.max(0, Math.floor(p.medals)) : 0;
+  } catch (e) { return 0; }
+}
+function arcadeSetMedals(n) {
+  try { localStorage.setItem(MEDAL_KEY, JSON.stringify({ medals: Math.max(0, Math.floor(n)) })); } catch (e) {}
+  arcadePost('pwslot-medals');
+}
+function curBalance() {
+  if (ARCADE) return arcadeMedals();
+  return window.PWCurrency ? PWCurrency.balance() : SV.wallet;
+}
 /* 移行済みフラグはセーブ本体とは別キーにも残す。セーブの初期化・巻き戻し（クラウド同期で
    移行前のセーブが戻る等）で SV.currencyMigrated が消えても、二重加算を防ぐため。
    このキーも通常の素キーなので account.js の同期対象になり、他端末でも効く。 */
 const CURRENCY_MIGRATED_KEY = 'slot_currency_migrated_v1';
 function migrateToCurrency() {
+  if (ARCADE) return; // パチ屋モードでは単体ホールの移行処理を走らせない
   if (!SV || SV.currencyMigrated) return;
   if (!window.PWCurrency) return; // 共通コインが読めていない時は移行せず次回に回す（旧メダルを消さない）
   let already = false;
@@ -834,14 +888,16 @@ function migrateToCurrency() {
 function insertFromCurrency(maxIns) {
   const want = Math.min(maxIns, curBalance());
   if (want <= 0) return 0;
-  if (window.PWCurrency) { if (!PWCurrency.spend(want, 'スロット投入')) return 0; }
+  if (ARCADE) arcadeSetMedals(arcadeMedals() - want);
+  else if (window.PWCurrency) { if (!PWCurrency.spend(want, 'スロット投入')) return 0; }
   else SV.wallet -= want;
   SV.credit += want;
   return want;
 }
 function payoutToCurrency(n) {
   if (n <= 0) return;
-  if (window.PWCurrency) PWCurrency.earn(n, 'スロット払い出し');
+  if (ARCADE) arcadeSetMedals(arcadeMedals() + n);
+  else if (window.PWCurrency) PWCurrency.earn(n, 'スロット払い出し');
   else SV.wallet += n;
 }
 let insufficientShownAt = 0;
@@ -858,13 +914,84 @@ function showInsufficient() {
       'color:#fff7ed;font-weight:800;font-size:14px;text-align:center;box-shadow:0 12px 32px rgba(0,0,0,.5);max-width:92vw';
     document.body.appendChild(el);
   }
-  el.innerHTML = '🪙 共通コインが足りません（残高 ' + curBalance().toLocaleString() + '）<br>' +
-    '<span style="font-size:12.5px;color:#c7d2fe">他のゲームでスコアを出すとコインが貯まります</span>';
+  el.innerHTML = ARCADE
+    ? '🎰 メダルが足りません（残り ' + curBalance().toLocaleString() + '枚）<br>' +
+      '<span style="font-size:12.5px;color:#c7d2fe">「立つ」→ カウンターでメダルを購入しよう（1コイン=10メダル）</span>'
+    : '🪙 共通コインが足りません（残高 ' + curBalance().toLocaleString() + '）<br>' +
+      '<span style="font-size:12.5px;color:#c7d2fe">他のゲームでスコアを出すとコインが貯まります</span>';
   el.style.display = 'block';
   clearTimeout(el._t);
   el._t = setTimeout(() => { el.style.display = 'none'; }, 3600);
 }
-function saveGame() { if (!SV) return; SV.lastTs = Date.now(); try { localStorage.setItem(SAVE_KEY, JSON.stringify(SV)); } catch (e) {} }
+/* パチ屋モードの保存: 台データの「自分の実績デルタ」と
+   セッション（ボーナス/フラグ保持・クレジット）を共有キーへ書く。
+   親（arcade_slot.js）はデルタを初期値に足してデータカウンターを出す。 */
+const DAY_STATS_KEY = 'pw_slot_day_stats_v1';
+const SESSION_KEY = 'pw_slot_sessions_v1';
+function arcadeTodayStr() {
+  const d = new Date();
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+}
+function arcadeLoadDelta() {
+  try {
+    const p = JSON.parse(localStorage.getItem(DAY_STATS_KEY) || 'null');
+    if (p && p.date === arcadeTodayStr() && p.units && p.units[ARCADE.unit]) return p.units[ARCADE.unit];
+  } catch (e) {}
+  return {};
+}
+function arcadeLoadSession() {
+  try {
+    const p = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+    if (p && p[ARCADE.unit]) return p[ARCADE.unit];
+  } catch (e) {}
+  return null;
+}
+function arcadeSave() {
+  if (!SV || !ARCADE) return;
+  const m = SV.machines[0];
+  const t = m.today, b = ARCADE.base;
+  try {
+    let ds = null;
+    try { ds = JSON.parse(localStorage.getItem(DAY_STATS_KEY) || 'null'); } catch (e) {}
+    if (!ds || ds.date !== arcadeTodayStr() || !ds.units) ds = { date: arcadeTodayStr(), units: {} };
+    ds.units[ARCADE.unit] = {
+      games: t.games - b.games, big: t.big - b.big, reg: t.reg - b.reg,
+      diff: t.diff - b.diff, cur: t.cur,
+      grape: t.grape - b.grape, cherry: t.cherry - b.cherry,
+      bell: t.bell, mascot: t.mascot, soloB: t.soloB, soloR: t.soloR,
+      chB: t.chB, chR: t.chR, hist: t.hist.slice(0, 30), graph: t.graph.slice(-60)
+    };
+    localStorage.setItem(DAY_STATS_KEY, JSON.stringify(ds));
+  } catch (e) {}
+  try {
+    let all = {};
+    try { all = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}') || {}; } catch (e) {}
+    const prev = all[ARCADE.unit] || {};
+    all[ARCADE.unit] = Object.assign({}, prev, {
+      credit: SV.credit,
+      mode: (typeof G !== 'undefined' && G) ? G.mode : (prev.mode || 'normal'),
+      heldBonus: (typeof G !== 'undefined' && G) ? G.heldBonus : (prev.heldBonus || null),
+      bonusVia: (typeof G !== 'undefined' && G) ? G.bonusVia : (prev.bonusVia || null),
+      lampOn: (typeof G !== 'undefined' && G) ? !!G.lampOn : !!prev.lampOn,
+      freeNext: (typeof G !== 'undefined' && G) ? !!G.freeNext : !!prev.freeNext,
+      sgLeft: (typeof G !== 'undefined' && G) ? G.sgLeft : (prev.sgLeft || 0),
+      jacLeft: (typeof G !== 'undefined' && G) ? G.jacLeft : (prev.jacLeft || 0),
+      jacCount: (typeof G !== 'undefined' && G) ? G.jacCount : (prev.jacCount || 0),
+      regLeft: (typeof G !== 'undefined' && G) ? G.regLeft : (prev.regLeft || 0),
+      inBonus: (typeof G !== 'undefined' && G) ? !!G.inBonus : !!prev.inBonus,
+      bonusGames: (typeof G !== 'undefined' && G) ? G.bonusGames : (prev.bonusGames || 0),
+      bonusPaySum: (typeof G !== 'undefined' && G) ? G.bonusPaySum : (prev.bonusPaySum || 0),
+      bonusBetSum: (typeof G !== 'undefined' && G) ? G.bonusBetSum : (prev.bonusBetSum || 0)
+    });
+    localStorage.setItem(SESSION_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
+function saveGame() {
+  if (!SV) return;
+  SV.lastTs = Date.now();
+  if (ARCADE) { arcadeSave(); return; }
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(SV)); } catch (e) {}
+}
 function migrateSave() {
   // v1→v2: 小役カウンタの再編（スイカ/チャンス目廃止、ぶどう・単独/重複カウンタ追加）。台データ・所持メダルは引き継ぐ
   if (!SV || SV.ver === 2) return;
@@ -880,6 +1007,41 @@ function migrateSave() {
   SV.ver = 2;
 }
 function loadGame() {
+  if (ARCADE) {
+    /* パチ屋モード: 親から渡された設定・データ初期値＋自分のデルタで
+       台を組み立てる。単体ホールのセーブ（slot_save_v1）には触れない。 */
+    const delta = arcadeLoadDelta();
+    const sess = arcadeLoadSession();
+    const b = ARCADE.base;
+    const today = Object.assign(emptyToday(), {
+      games: b.games + (delta.games || 0), big: b.big + (delta.big || 0),
+      reg: b.reg + (delta.reg || 0), diff: b.diff + (delta.diff || 0),
+      cur: delta.cur != null ? delta.cur : b.cur,
+      grape: b.grape + (delta.grape || 0), cherry: b.cherry + (delta.cherry || 0),
+      bell: delta.bell || 0, mascot: delta.mascot || 0,
+      soloB: delta.soloB || 0, soloR: delta.soloR || 0,
+      chB: delta.chB || 0, chR: delta.chR || 0,
+      hist: Array.isArray(delta.hist) ? delta.hist : [],
+      graph: Array.isArray(delta.graph) && delta.graph.length ? delta.graph : [b.diff]
+    });
+    const machines = [];
+    for (let i = 0; i < MACHINES; i++) machines.push(emptyMachine());
+    machines[0] = {
+      setting: ARCADE.setting, today,
+      total: { games: today.games, big: today.big, reg: today.reg },
+      yday: { setting: 0, games: 0, big: 0, reg: 0, diff: 0 }, yGraph: []
+    };
+    let snd = 1;
+    try { const old = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); if (old && old.snd === 0) snd = 0; } catch (e) {}
+    SV = {
+      ver: 2, wallet: 0, loans: 0,
+      credit: sess && typeof sess.credit === 'number' ? Math.max(0, Math.floor(sess.credit)) : 0,
+      currencyMigrated: 1, day: todayStr(), lastTs: Date.now(),
+      machines, player: { games: 0, big: 0, reg: 0, best: 0 }, snd
+    };
+    AU.enabled = SV.snd !== 0;
+    return;
+  }
   let raw = null;
   try { raw = localStorage.getItem(SAVE_KEY); } catch (e) {}
   if (raw) { try { SV = JSON.parse(raw); } catch (e) { SV = null; } }
@@ -1078,12 +1240,14 @@ function drawGraph(cv, m) {
 function openDetail(i) {
   detailIdx = i;
   const m = SV.machines[i];
-  $('detailTitle').textContent = (i + 1) + '番台 ルミナスセブン' + (npcState[i].occupied && cur !== i ? '（使用中）' : '');
+  $('detailTitle').textContent = ARCADE
+    ? ARCADE.no + '番台 ' + ARCADE.name
+    : (i + 1) + '番台 ルミナスセブン' + (npcState[i].occupied && cur !== i ? '（使用中）' : '');
   $('detailStats').innerHTML = statGridHTML(m);
   $('detailHist').innerHTML = histRows(m);
   $('detailYday').innerHTML = ydayText(m);
-  $('sitBtn').textContent = npcState[i].occupied && cur !== i ? '使用中です（他の台へ）' : (cur === i ? 'この台でプレイ中' : 'この台に座る');
-  $('sitBtn').disabled = npcState[i].occupied && cur !== i;
+  $('sitBtn').textContent = ARCADE ? 'この台でプレイ中' : (npcState[i].occupied && cur !== i ? '使用中です（他の台へ）' : (cur === i ? 'この台でプレイ中' : 'この台に座る'));
+  $('sitBtn').disabled = ARCADE ? true : (npcState[i].occupied && cur !== i);
   $('detailWrap').classList.remove('hidden');
   requestAnimationFrame(() => drawGraph($('graphCv'), m));
 }
@@ -1126,10 +1290,32 @@ function sit(i) {
     practice: null, pracMedals: 0, raceMedals: 0, lastWin: 0, makeReach: false
   };
   npcState[i].occupied = false;
+  if (ARCADE) {
+    /* 台ごとのセッション（ボーナス中・フラグ保持・クレジット）を復元 */
+    const sess = arcadeLoadSession();
+    if (sess) {
+      G.mode = sess.mode || 'normal';
+      G.heldBonus = sess.heldBonus || null;
+      G.bonusVia = sess.bonusVia || null;
+      G.lampOn = !!sess.lampOn;
+      G.freeNext = !!sess.freeNext;
+      G.sgLeft = sess.sgLeft || 0;
+      G.jacLeft = sess.jacLeft || 0;
+      G.jacCount = sess.jacCount || 0;
+      G.regLeft = sess.regLeft || 0;
+      G.inBonus = !!sess.inBonus;
+      G.bonusGames = sess.bonusGames || 0;
+      G.bonusPaySum = sess.bonusPaySum || 0;
+      G.bonusBetSum = sess.bonusBetSum || 0;
+      if (G.inBonus && (G.mode === 'sg' || G.mode === 'jac' || G.mode === 'reg')) {
+        /* ボーナスBGMは最初の操作で鳴るよう、着席時は鳴らさない */
+      }
+    }
+  }
   $('hallView').classList.add('hidden');
   $('machineView').classList.remove('hidden');
   $('detailWrap').classList.add('hidden');
-  DISP.machineNo = i + 1;
+  DISP.machineNo = ARCADE ? ARCADE.no : i + 1;
   updateMachineUI();
   G.trayBumpT = performance.now();
 }
@@ -1141,7 +1327,15 @@ function stand(silent) {
     if (G.betTimer) clearTimeout(G.betTimer);
   }
   // クレジットは精算して所持メダルへ
-  if (!G || !G.practice) { payoutToCurrency(SV.credit); SV.credit = 0; saveGame(); }
+  if (!G || !G.practice) { payoutToCurrency(SV.credit); SV.credit = 0; }
+  if (ARCADE) {
+    /* セッションを保存してから親（フロア）へ戻る。戻る導線はこの1つ */
+    saveGame();
+    cur = -1; G = null;
+    arcadePost('pwslot-leave');
+    return;
+  }
+  saveGame();
   cur = -1; G = null;
   $('machineView').classList.add('hidden');
   $('raceBar').classList.add('hidden');
@@ -1163,7 +1357,7 @@ function updateMachineUI() {
   DISP.diffColor = t.diff > 0 ? '#ff8291' : t.diff < 0 ? '#6db9ff' : '#ffe9a8';
   if (raceActive()) { DISP.credit = String(G.raceMedals); DISP.wallet = String(NET.race.oppMedals); DISP.walletLabel = '相手メダル'; }
   else if (G.practice) { DISP.credit = String(G.pracMedals); DISP.wallet = curBalance().toLocaleString(); DISP.walletLabel = '共通コイン'; }
-  else { DISP.credit = String(SV.credit); DISP.wallet = curBalance().toLocaleString(); DISP.walletLabel = '共通コイン'; }
+  else { DISP.credit = String(SV.credit); DISP.wallet = curBalance().toLocaleString(); DISP.walletLabel = ARCADE ? 'メダル' : '共通コイン'; }
   DISP.win = G.lastWin || 0;
   DISP.bet = G.betCount;
   DISP.replay = !!G.freeNext;
@@ -1171,7 +1365,7 @@ function updateMachineUI() {
   else if (G.mode === 'jac') { DISP.zone = 'JAC GAME 残り' + G.jacLeft + 'G'; DISP.zoneColor = '#ffd34d'; }
   else if (G.mode === 'reg') { DISP.zone = 'REG BONUS 残り' + G.regLeft + 'G'; DISP.zoneColor = '#6db9ff'; }
   else { DISP.zone = ''; }
-  DISP.machineNo = G.idx + 1;
+  DISP.machineNo = ARCADE ? ARCADE.no : G.idx + 1;
   $('practiceBtn').textContent = G.practice ? '🎓 練習中（設定' + G.practice.setting + '）' : '🎓 練習モード';
   // サイドパネル（PC・DOMデータ表示）
   $('sideStats').innerHTML = statGridHTML(m);
@@ -1269,6 +1463,7 @@ function addPay(n) {
 function announceLamp(pattern) {
   if (!G || G.lampOn) return;
   G.lampOn = true;
+  arcadePost('pwslot-lamp', { on: true });
   G.lampPattern = pattern || 'steady';
   AU.peka(G.lampPattern === 'rainbow');
   vibrate(G.lampPattern === 'rainbow' ? [50, 50, 110] : 45);
@@ -1286,6 +1481,7 @@ function maybeAnnounce(point) {
 }
 function clearLamp() {
   if (G) { G.lampOn = false; G.announce = null; G.lampPattern = 'steady'; }
+  arcadePost('pwslot-lamp', { on: false });
 }
 function winTextFx(t) { if (G) G.winFx = { text: t, t0: performance.now() }; }
 function lampLineFx(wins) {
@@ -1916,8 +2112,20 @@ function bindUI() {
     if (cv) cv.style.filter = skin ? 'hue-rotate(' + skin.hue + 'deg)' : '';
   };
   if (window.PWCurrency) { try { PWCurrency.equipSkin('slot', null); } catch (e) {} }
-  window.__applySlotSkin(null);
-  if (window.PWCurrency) PWCurrency.onChange(() => { renderHall(); if (G) updateMachineUI(); });
+  /* パチ屋モードの第2機種は筐体色で意匠を変える（描画・演出は同一品質）。
+     色は arcade_data.js の機種レジストリと一致させること。 */
+  if (ARCADE && ARCADE.model === 'midnight') {
+    (window.__slotSkinMats || []).forEach(({ mat, role }) => {
+      if (!mat.color) return;
+      mat.color.setHex({ shell: 0x081a33, crown: 0x0f3a70, strip: 0x38bdf8 }[role]);
+    });
+    const cv2d = document.getElementById('cv2dMach');
+    if (cv2d) cv2d.style.filter = 'hue-rotate(35deg)';
+    window.__arcadeModelSkin = 'midnight';
+  } else {
+    window.__applySlotSkin(null);
+  }
+  if (window.PWCurrency) PWCurrency.onChange(() => { if (!ARCADE) renderHall(); if (G) updateMachineUI(); });
   $('hallHelpBtn').onclick = () => $('helpWrap').classList.remove('hidden');
   $('helpCloseBtn').onclick = () => $('helpWrap').classList.add('hidden');
   $('sndBtn').onclick = () => {
@@ -1955,12 +2163,24 @@ function bindUI() {
 }
 function init() {
   loadGame();
-  offlineProgress();
+  if (!ARCADE) offlineProgress();
   bindUI();
   buildPracSegs();
-  renderHall();
+  if (ARCADE) {
+    /* パチ屋モード: ホールを経由せず、座った台の実機画面を直接開く */
+    $('standBtn').textContent = '🚪 立つ（フロアへ戻る）';
+    document.title = ARCADE.name + ' ' + ARCADE.no + '番台 - パチ屋ルミナスセブン';
+    sit(0);
+    if (G && G.lampOn) arcadePost('pwslot-lamp', { on: true });
+    /* リロード・タブ切替でもクレジット/フラグが消えないよう保存する */
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveGame(); });
+    window.addEventListener('beforeunload', () => saveGame());
+  } else {
+    renderHall();
+  }
   // NPC が各台を少しずつ回す（ホール表示は3Dが毎フレーム SV を読む）
   setInterval(() => {
+    if (ARCADE) return;
     if (!SV) return;
     for (let i = 0; i < MACHINES; i++) {
       if (i === cur) continue;
@@ -1974,7 +2194,7 @@ function init() {
   }, 4000);
   // 日次ベスト記録
   setInterval(() => {
-    if (!SV) return;
+    if (ARCADE || !SV) return;
     let best = 0;
     for (const m of SV.machines) best = Math.max(best, m.today.diff);
     if (best > SV.player.best) { SV.player.best = best; saveGame(); }
@@ -2225,8 +2445,8 @@ function drawMachine(now) {
   txt(g, '★', 76, 50, 26, glow > 0.02 ? '#7a3c00' : 'rgba(46,28,4,.9)');
   txt(g, 'BONUS', 76, 74, 13, glow > 0.02 ? '#7a3c00' : 'rgba(46,28,4,.9)');
   /* ロゴ・台番号 */
-  txt(g, 'LUMINOUS SEVEN', 292, 44, 30, '#ffd34d');
-  txt(g, '★ ルミナスセブン ★', 292, 76, 16, '#ff9ecb');
+  txt(g, ARCADE ? ARCADE.nameEn : 'LUMINOUS SEVEN', 292, 44, 30, '#ffd34d');
+  txt(g, '★ ' + (ARCADE ? ARCADE.name : 'ルミナスセブン') + ' ★', 292, 76, 16, '#ff9ecb');
   g.fillStyle = '#0d0918'; RR2(g, 444, 22, 62, 72, 10); g.fill();
   g.strokeStyle = 'rgba(255,211,77,.65)'; g.lineWidth = 2; g.stroke();
   txt(g, 'NO.', 475, 38, 12, 'rgba(245,239,226,.65)', 'center', 800);
@@ -2368,7 +2588,7 @@ function drawMachine(now) {
   tray.addColorStop(0, '#7d1630'); tray.addColorStop(1, '#4a0a1a');
   g.fillStyle = tray; RR2(g, 36, 724, 448, 76, 12); g.fill();
   g.strokeStyle = 'rgba(255,205,90,.7)'; g.lineWidth = 2.5; g.stroke();
-  txt(g, '★ LUMINOUS SEVEN ★', 260, 746, 21, 'rgba(255,227,150,.92)');
+  txt(g, '★ ' + (ARCADE ? ARCADE.nameEn : 'LUMINOUS SEVEN') + ' ★', 260, 746, 21, 'rgba(255,227,150,.92)');
   var total = totalMedals(), cn = total <= 0 ? 0 : Math.min(18, 3 + Math.floor(total / 120));
   for (var ci = 0; ci < cn; ci++) {
     g.fillStyle = '#e8c95a'; g.beginPath();
@@ -3095,10 +3315,10 @@ function drawLogo(g, w, h) {
   tg.addColorStop(0, '#fff3b0'); tg.addColorStop(0.5, '#ffd34d'); tg.addColorStop(1, '#ff9d2e');
   g.font = '900 30px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.shadowColor = 'rgba(255,170,40,.8)'; g.shadowBlur = 10;
-  g.fillStyle = tg; g.fillText('LUMINOUS SEVEN', w / 2, h / 2 - 8);
+  g.fillStyle = tg; g.fillText(ARCADE ? ARCADE.nameEn : 'LUMINOUS SEVEN', w / 2, h / 2 - 8);
   g.shadowBlur = 0;
   g.fillStyle = '#ff9ecb'; g.font = '900 14px ' + FONT;
-  g.fillText('★ ルミナスセブン ★', w / 2, h - 15);
+  g.fillText('★ ' + (ARCADE ? ARCADE.name : 'ルミナスセブン') + ' ★', w / 2, h - 15);
 }
 function drawNo(g, w, h) {
   g.fillStyle = '#0d0918'; RR(g, 2, 2, w - 4, h - 4, 10); g.fill();
@@ -3201,7 +3421,7 @@ function drawLowerPanel(g, w, h) {
   star(w * 0.16, h / 2, 13, 0.4); star(w * 0.84, h / 2, 13, 1.1);
   g.fillStyle = 'rgba(255,227,150,.92)'; g.font = '900 ' + Math.round(h * 0.46) + 'px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.shadowColor = 'rgba(255,170,40,.7)'; g.shadowBlur = 8;
-  g.fillText('★ LUMINOUS SEVEN ★', w / 2, h / 2);
+  g.fillText('★ ' + (typeof ARCADE !== 'undefined' && ARCADE ? ARCADE.nameEn : 'LUMINOUS SEVEN') + ' ★', w / 2, h / 2);
   g.shadowBlur = 0;
 }
 function drawLampFace(g, w, h) {
@@ -3310,7 +3530,7 @@ function buildMachine(THREE) {
   hole.lineTo(-HX, HY0 + HR); hole.absarc(-HX + HR, HY0 + HR, HR, Math.PI, Math.PI * 1.5);
   shape.holes.push(hole);
   const shellGeo = new THREE.ExtrudeGeometry(shape, { depth: 30, bevelEnabled: true, bevelThickness: 3, bevelSize: 3, bevelSegments: 3, curveSegments: 14 });
-  const shell = new THREE.Mesh(shellGeo, resinMat(0x160a33, 0.3, 0.004, 0.004, 0.85));
+  const shell = new THREE.Mesh(shellGeo, resinMat((typeof ARCADE !== 'undefined' && ARCADE && ARCADE.model === 'midnight') ? 0x081a33 : 0x160a33, 0.3, 0.004, 0.004, 0.85));
   (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: shell.material, role: 'shell' });
   shell.position.z = -33; cab.add(shell);
   // 筐体背面ボックス（側面の奥行き・放熱スリット付き）
@@ -3348,7 +3568,7 @@ function buildMachine(THREE) {
   }
   for (const [sx, sy] of [[-238, 388], [238, 388], [-238, -388], [238, -388]]) addScrew(cab, sx, sy, 3, 5.5);
   // 天面クラウン＋底面キックプレート
-  const crown = new THREE.Mesh(roundedBoxGeo(528, 18, 44, 9), resinMat(0x3a2370, 0.3, 0.005, 0.005, 0.7));
+  const crown = new THREE.Mesh(roundedBoxGeo(528, 18, 44, 9), resinMat((typeof ARCADE !== 'undefined' && ARCADE && ARCADE.model === 'midnight') ? 0x0f3a70 : 0x3a2370, 0.3, 0.005, 0.005, 0.7));
   (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: crown.material, role: 'crown' });
   crown.position.set(0, 403, -16); cab.add(crown);
   const crownTrim = new THREE.Mesh(roundedBoxGeo(528, 5, 46, 2.4), goldMat);
@@ -3357,7 +3577,7 @@ function buildMachine(THREE) {
   kick.position.set(0, -398, 2); cab.add(kick);
   // サイドの光帯（芯＋拡散カバー）
   for (const sx of [-1, 1]) {
-    const strip = new THREE.Mesh(roundedBoxGeo(7, 740, 8, 3.4), new THREE.MeshBasicMaterial({ color: 0x8a5cff }));
+    const strip = new THREE.Mesh(roundedBoxGeo(7, 740, 8, 3.4), new THREE.MeshBasicMaterial({ color: (typeof ARCADE !== 'undefined' && ARCADE && ARCADE.model === 'midnight') ? 0x38bdf8 : 0x8a5cff }));
     (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: strip.material, role: 'strip' });
     strip.position.set(sx * 266, 0, -8); cab.add(strip);
     const cover = new THREE.Mesh(roundedBoxGeo(10, 748, 5, 2.4),

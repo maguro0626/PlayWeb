@@ -214,8 +214,10 @@
        オンラインではサーバー側NPCが徘徊する。オフラインでも同じ3人が
        クライアント側シミュレーションで歩き回り、台に座って遊ぶ。
        観戦（実プレイシミュレーション）とNPC対戦申込がそのまま使える。 */
+    /* v228: タロウはパチ屋棟に常駐（スロット島で遊ぶ）、
+       ハナコ/ジロウはゲーセン側。壁を越える目標は持たせない。 */
     var LOCAL_NPCS = [
-      { id: 'npc-1', name: 'タロウ', avatar: { hair: 1, body: 5, style: 1 }, speed: 300, sitMin: 18000, sitMax: 42000 },
+      { id: 'npc-1', name: 'タロウ', avatar: { hair: 1, body: 5, style: 1 }, speed: 300, sitMin: 18000, sitMax: 42000, pachiya: true },
       { id: 'npc-2', name: 'ハナコ', avatar: { hair: 3, body: 6, style: 2 }, speed: 260, sitMin: 22000, sitMax: 52000 },
       { id: 'npc-3', name: 'ジロウ', avatar: { hair: 5, body: 7, style: 3 }, speed: 200, sitMin: 28000, sitMax: 64000 },
     ];
@@ -224,7 +226,8 @@
       stopLocal();
       LOCAL_NPCS.forEach(function (def, i) {
         var p = { id: def.id, name: def.name, avatar: def.avatar, npc: true,
-                  x: 1100 + i * 180, y: 1180, state: 'idle', machineId: null };
+                  x: def.pachiya ? 450 : 1280 + 1100 + (i - 1) * 180,
+                  y: def.pachiya ? 470 : 1180, state: 'idle', machineId: null };
         players[def.id] = p;
         npcState[def.id] = { def: def, phase: 'idle', until: Date.now() + 1500 + i * 2500, tx: p.x, ty: p.y, machineId: null };
       });
@@ -269,7 +272,7 @@
         var vl = Math.hypot(vx, vy) || 1;
         p.x += vx / vl * stepLen;
         p.y += vy / vl * stepLen;
-        p.x = Math.max(40, Math.min(2520, p.x));
+        p.x = Math.max(40, Math.min(3800, p.x));
         p.y = Math.max(64, Math.min(1410, p.y));
         if (COL) COL.resolve(p, 26);
         if (Math.hypot(tx - p.x, ty - p.y) < 6) break;
@@ -310,15 +313,19 @@
             st.until = now + 1500 + Math.random() * 3000;
             emit('pos', { id: p.id, name: p.name, avatar: p.avatar, npc: true, x: Math.round(p.x), y: Math.round(p.y), state: 'idle', machineId: null });
           } else {
-            // 次の行き先: 7割は台、3割は徘徊
-            if (Math.random() < 0.72 && machines.length) {
-              var m = machines[(Math.random() * machines.length) | 0];
+            // 次の行き先: 7割は台、3割は徘徊（タロウはパチ屋内、他はゲーセン内）
+            var pool = machines.filter(function (mm) {
+              return def.pachiya ? mm.id === 'slot' : mm.id !== 'slot';
+            });
+            if (Math.random() < 0.72 && pool.length) {
+              var m = pool[(Math.random() * pool.length) | 0];
               st.machineId = m.id; st.tx = m.x; st.ty = m.y + 98;
             } else {
               st.machineId = null;
               var COL = window.PW_ARCADE_COLLIDE, tries = 0;
               do {
-                st.tx = 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1000;
+                if (def.pachiya) { st.tx = 150 + Math.random() * 950; st.ty = 180 + Math.random() * 1100; }
+                else { st.tx = 1280 + 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1000; }
               } while (COL && COL.blocked(st.tx, st.ty, 40) && ++tries < 12);
             }
             st.phase = 'walk';
@@ -337,7 +344,7 @@
       on: on,
       connect: function (opts) {
         me = { id: 'me', name: opts.name || 'ゲスト', avatar: opts.avatar || { hair: 0, body: 1, style: 0 },
-               x: 1275, y: 1300, state: 'idle', machineId: null, npc: false };
+               x: 1280 + 1275, y: 1300, state: 'idle', machineId: null, npc: false };
         players.me = me;
         if (opts.mode) mode = (opts.mode === 'ws' && WORKER_URL) ? 'ws' : 'local';
         if (mode === 'ws') { wantConnected = true; return connectWS().then(function () { emit('snapshot', snapshot()); return api; }); }
