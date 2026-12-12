@@ -105,6 +105,11 @@
   .segRow{display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;}
   .segBtn{padding:8px 10px; min-height:44px; min-width:44px; font-size:12.5px; font-weight:800; border-radius:10px;}
   .segBtn.on{background:linear-gradient(120deg,#ffb62e,#ff7ad9); color:#2a1000; border-color:transparent;}
+  /* 台詳細モーダル: 本文だけをスクロールさせ、着席/閉じるはフッターとして
+     常時表示する（本文に重ねない）。min-height:0 で本文が縮小可能になる。 */
+  #detailWrap .modal{display:flex; flex-direction:column; overflow:hidden;}
+  #detailWrap .detailScroll{flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding-right:2px;}
+  #detailWrap #sitBtn,#detailWrap #detailCloseBtn{flex:0 0 auto;}
 
   /* ===== 3D非対応の案内 ===== */
   #noGl{width:100%; max-width:560px; margin:26px auto; background:linear-gradient(180deg,#251b42,#16102a); border:1px solid rgba(255,211,77,.4); border-radius:18px; padding:26px 22px; text-align:center;}
@@ -134,6 +139,34 @@
     /* 台ツールは1行5列（2D/3D切替込み。2段目の孤立行で筐体を圧迫しない） */
     #machTools{display:grid; grid-template-columns:1.4fr 1fr 1.1fr 1.3fr 1fr; gap:6px;}
     #machTools .hbtn{padding:8px 2px; font-size:11.5px;}
+  }
+  /* 横画面（高さの低い画面）: ホール全体を一画面に収め、スクロールなしで着席まで届くようにする。
+     100dvh のフレックス列＋3Dビューだけが残り高さを受け取る（min-height:0 で縮小可能に）方式。
+     店長のつぶやきと注記は横画面では省略し、その分ホールを大きく取る。 */
+  @media (orientation:landscape) and (max-height:500px){
+    /* account.js の共通ヘッダー（--pw-header-h）分を差し引いてちょうど一画面にする */
+    #hallView{height:calc(100vh - var(--pw-header-h,0px)); height:calc(100dvh - var(--pw-header-h,0px)); max-width:none; padding:4px 10px 6px;}
+    #hallView .topbar{flex-wrap:nowrap; padding:0; gap:6px;}
+    #hallView .logo{font-size:15px;}
+    #hallView .pill{padding:4px 9px; font-size:11.5px;}
+    #hallView .hbtn{min-height:44px; padding:6px 9px; font-size:12px;}
+    #bossWord{display:none;}
+    #glWrap{flex:1 1 auto; min-height:0; height:auto; margin-top:6px;}
+    #hallFoot{margin-top:6px; flex-wrap:nowrap;}
+    #hallFoot .hbtn{min-height:44px; padding:6px 12px;}
+    #hallView .note{display:none;}
+    /* モーダルは共通ヘッダーの下に収める（タイトルがヘッダーに隠れないように） */
+    .modalWrap{padding-top:calc(var(--pw-header-h,0px) + 6px); padding-bottom:6px;}
+    .modal{max-height:calc(100vh - var(--pw-header-h,0px) - 12px); max-height:calc(100dvh - var(--pw-header-h,0px) - 12px);}
+    /* 台詳細: 着席ボタンはスクロール領域の外（フッター）に固定し、
+       差枚グラフ等の本文へ重ならないようにする（sticky重ね表示を廃止） */
+    #detailWrap .modal{padding:12px 16px;}
+    #detailWrap #graphCv{height:56px;}
+    /* 実機画面も一画面に収める（ツールバー＋筐体） */
+    #machineView{padding:4px 6px 6px;}
+    #machTools{margin:0 0 6px; flex-wrap:nowrap;}
+    #machTools .hbtn{min-height:44px; padding:6px 10px;}
+    body.pw-view-2d #machWrap{min-height:0;}
   }
 </style>
 </head>
@@ -209,6 +242,7 @@
 <!-- ================= 台詳細モーダル ================= -->
 <div id="detailWrap" class="modalWrap hidden"><div class="modal">
   <h2 id="detailTitle">1番台 ルミナスセブン</h2>
+  <div class="detailScroll">
   <div class="statGrid" id="detailStats"></div>
   <h3>差枚グラフ（点線＝昨日）</h3>
   <canvas id="graphCv" width="480" height="92"></canvas>
@@ -216,6 +250,7 @@
   <div id="detailHist"></div>
   <h3>昨日のデータ</h3>
   <p id="detailYday" style="font-size:12.5px;"></p>
+  </div>
   <button class="bigBtn" id="sitBtn">この台に座る</button>
   <button class="subBtn" id="detailCloseBtn">閉じる</button>
 </div></div>
@@ -772,18 +807,30 @@ function todayStr() { const d = new Date(); return d.getFullYear() + '-' + (d.ge
 let SV = null;
 function defaultSave() {
   const m = []; for (let i = 0; i < MACHINES; i++) m.push(emptyMachine());
-  return { ver: 2, wallet: 1000, loans: 0, credit: 0, day: todayStr(), lastTs: Date.now(), machines: m, player: { games: 0, big: 0, reg: 0, best: 0 }, snd: 1 };
+  // 新規セーブに旧メダルは無い（初期コインは共通コイン側の初期残高のみ）。
+  // ここで wallet:1000 にすると移行処理が「旧メダル」として共通コインへ+1,000してしまうため、
+  // wallet:0＋移行済みフラグで作る（データ初期化後の再読み込みでも再加算されない）。
+  return { ver: 2, wallet: 0, loans: 0, credit: 0, currencyMigrated: 1, day: todayStr(), lastTs: Date.now(), machines: m, player: { games: 0, big: 0, reg: 0, best: 0 }, snd: 1 };
 }
 /* ---- 全ゲーム共通通貨（pw_currency.js）連携 ----
    ベットは共通コインからクレジットへ投入し、払い出し・精算で戻す。
    旧所持メダルは初回のみ共通コインへ合算移行する。 */
 function curBalance() { return window.PWCurrency ? PWCurrency.balance() : SV.wallet; }
+/* 移行済みフラグはセーブ本体とは別キーにも残す。セーブの初期化・巻き戻し（クラウド同期で
+   移行前のセーブが戻る等）で SV.currencyMigrated が消えても、二重加算を防ぐため。
+   このキーも通常の素キーなので account.js の同期対象になり、他端末でも効く。 */
+const CURRENCY_MIGRATED_KEY = 'slot_currency_migrated_v1';
 function migrateToCurrency() {
   if (!SV || SV.currencyMigrated) return;
+  if (!window.PWCurrency) return; // 共通コインが読めていない時は移行せず次回に回す（旧メダルを消さない）
+  let already = false;
+  try { already = !!localStorage.getItem(CURRENCY_MIGRATED_KEY); } catch (e) {}
   const old = Math.max(0, Math.floor(SV.wallet || 0)) + Math.max(0, Math.floor(SV.credit || 0));
-  if (window.PWCurrency && old > 0) PWCurrency.earn(old, 'スロット旧メダル移行');
+  // 加算より先にフラグ（別キー＋セーブ内）を確定させる。途中で落ちても二重加算にならない側に倒す。
+  try { localStorage.setItem(CURRENCY_MIGRATED_KEY, '1'); } catch (e) {}
   SV.wallet = 0; SV.credit = 0; SV.currencyMigrated = 1;
   saveGame();
+  if (!already && old > 0) PWCurrency.earn(old, 'スロット旧メダル移行');
 }
 function insertFromCurrency(maxIns) {
   const want = Math.min(maxIns, curBalance());
@@ -1843,7 +1890,7 @@ function bindUI() {
   };
   $('myCloseBtn').onclick = () => $('myWrap').classList.add('hidden');
   $('resetBtn').onclick = () => {
-    if (!confirm('スロットホールのデータをすべて初期化しますか？（所持メダル・台データ・記録が消えます）')) return;
+    if (!confirm('スロットホールのデータを初期化しますか？（台データ・記録が消えます。共通コインはそのままです）')) return;
     localStorage.removeItem(SAVE_KEY);
     SV = defaultSave(); saveGame(); stand(true); renderHall();
     alert('初期化しました');
@@ -2228,7 +2275,7 @@ function drawMachine(now) {
     for (var k = Math.ceil(pos - 2); k <= Math.floor(pos + 2); k++) {
       var cy = wy + wh / 2 + (k - pos) * cellH;
       if (cy < wy - cellH || cy > wy + wh + cellH) continue;
-      drawSym(g, symAt(r, k), cxr, cy, 70, blur);
+      drawSym(g, symAt(r, k), cxr, cy, 98, blur);
     }
     if (blur > 0.03) { /* 速度比例の縦ストリーク */
       g.fillStyle = 'rgba(255,255,255,' + (0.10 * blur) + ')';
@@ -2264,12 +2311,19 @@ function drawMachine(now) {
   /* 表示行 */
   g.fillStyle = '#0d0820'; RR2(g, 16, 452, 488, 56, 9); g.fill();
   g.strokeStyle = 'rgba(255,211,77,.35)'; g.lineWidth = 1.5; g.stroke();
-  var disp = [['CREDIT', DISP.credit, '#7dffb0'], ['WIN', DISP.win, '#ffd76a'],
-    ['BET', DISP.bet, '#ffd76a'], [DISP.walletLabel, DISP.wallet, '#7dffb0']];
+  var fmtNum = function (v) { var n = Number(String(v).replace(/,/g, '')); return isFinite(n) ? n.toLocaleString() : String(v); };
+  var disp = [['CREDIT', fmtNum(DISP.credit), '#7dffb0'], ['WIN', fmtNum(DISP.win), '#ffd76a'],
+    ['BET', DISP.bet, '#ffd76a'], [DISP.walletLabel, fmtNum(DISP.wallet), '#7dffb0']];
+  // 3D表示行と同じく共通コイン欄に幅を寄せる（合計488px）
+  var dispW = [128, 104, 73, 183], dispX = 16;
   disp.forEach(function (it, i) {
-    var cx = 16 + (i + 0.5) * 122;
+    var cx = dispX + dispW[i] / 2;
     txt(g, it[0], cx, 467, 13, 'rgba(245,239,226,.55)', 'center', 800);
-    txt(g, it[1], cx, 492, 26, it[2]);
+    // カンマ区切りの長い値（6桁以上）は実測幅でフォントを縮小し、セル内に収める
+    g.font = '900 26px ' + FONT2;
+    var tw = g.measureText(String(it[1])).width, maxTw = dispW[i] - 10;
+    txt(g, it[1], cx, 492, tw > maxTw ? Math.max(13, 26 * maxTw / tw) : 26, it[2]);
+    dispX += dispW[i];
   });
   /* デッキ */
   g.fillStyle = '#1d1338'; RR2(g, 12, 518, 496, 196, 16); g.fill();
@@ -2644,37 +2698,49 @@ function segPath(g, x, y, w, h, s) {
 function segTextWidth(str, h) {
   const dw = h * 0.60, gap = h * 0.20;
   let total = 0;
-  for (const ch of String(str)) total += (ch === '.' ? h * 0.22 : dw) + gap;
+  for (const ch of String(str)) total += ((ch === '.' || ch === ',') ? h * 0.22 : dw) + gap;
   return total - gap;
 }
 function drawSegText(g, str, cx, cy, h, color, align, opt) {
-  // opt: {maxW, ghost, blur} — maxW を超える場合は桁幅・間隔を縮めて必ず枠内に収める
-  // （データ帯で「-1478」のような5桁値が隣の項目へはみ出す不具合の対策）
+  // opt: {maxW, ghost, blur} — maxW を超える場合は縦横比を保ったまま全体を縮小して必ず枠内に収める
+  // （横だけ潰すと6桁＋カンマのような長い値が細長く潰れて読めなくなるため、高さも一緒に縮める）
+  // カンマは数字1桁分ではなく狭い記号セルとして描く（桁区切り表示用）。
   str = String(str);
-  let dw = h * 0.60, gap = h * 0.20;
-  let total = 0;
-  for (const ch of str) total += (ch === '.' ? h * 0.22 : dw) + gap;
-  total -= gap;
+  let total = segTextWidth(str, h);
+  let hh = h;
   if (opt && opt.maxW && total > opt.maxW) {
-    const k = opt.maxW / total;
-    dw *= k; gap *= k; total = opt.maxW;
+    hh = h * (opt.maxW / total);
+    total = opt.maxW;
   }
+  const dw = hh * 0.60, gap = hh * 0.20, pw = hh * 0.22;
   const ghostA = opt && opt.ghost !== undefined ? opt.ghost : 0.07;
-  const blur = h * (opt && opt.blur !== undefined ? opt.blur : 0.22);
+  const blur = hh * (opt && opt.blur !== undefined ? opt.blur : 0.22);
   let x = align === 'right' ? cx - total : align === 'left' ? cx : cx - total / 2;
-  const y = cy - h / 2;
+  const y = cy - hh / 2;
   for (const ch of str) {
-    if (ch === '.') {
-      g.fillStyle = 'rgba(255,255,255,' + ghostA + ')'; g.fillRect(x, y + h - h * 0.14, h * 0.14, h * 0.14);
+    if (ch === '.' || ch === ',') {
+      const drawPunct = () => {
+        if (ch === '.') { g.fillRect(x, y + hh - hh * 0.14, hh * 0.14, hh * 0.14); return; }
+        // カンマ: 下部の点＋左下への尾
+        g.beginPath();
+        g.arc(x + pw * 0.58, y + hh * 0.86, hh * 0.09, 0, 7);
+        g.fill();
+        g.beginPath();
+        g.moveTo(x + pw * 0.66, y + hh * 0.88);
+        g.lineTo(x + pw * 0.08, y + hh * 1.06);
+        g.lineTo(x + pw * 0.40, y + hh * 0.80);
+        g.closePath(); g.fill();
+      };
+      g.fillStyle = 'rgba(255,255,255,' + ghostA + ')'; drawPunct();
       g.fillStyle = color; g.shadowColor = color; g.shadowBlur = blur;
-      g.fillRect(x, y + h - h * 0.14, h * 0.14, h * 0.14);
-      g.shadowBlur = 0; x += h * 0.22 * (dw / (h * 0.60)) + gap; continue;
+      drawPunct();
+      g.shadowBlur = 0; x += pw + gap; continue;
     }
     const on = SEG_MAP[ch] || '';
     g.fillStyle = 'rgba(255,255,255,' + ghostA + ')';
-    for (const s of 'abcdefg') segPath(g, x, y, dw, h, s);
+    for (const s of 'abcdefg') segPath(g, x, y, dw, hh, s);
     g.fillStyle = color; g.shadowColor = color; g.shadowBlur = blur;
-    for (const s of on) segPath(g, x, y, dw, h, s);
+    for (const s of on) segPath(g, x, y, dw, hh, s);
     g.shadowBlur = 0;
     x += dw + gap;
   }
@@ -3020,7 +3086,8 @@ function drawStrip(reel) {
       g.translate(x + CELL / 2, h / 2);
       g.rotate(Math.PI / 2); // 筒のUV方向に合わせる（上が円周方向）
       g.shadowColor='rgba(60,40,10,.35)'; g.shadowBlur=3; g.shadowOffsetY=2;
-      if (symReady && SYM_IMG[sym]) g.drawImage(SYM_IMG[sym], -32, -32, 64, 64);
+      // 図柄はドラム幅方向に大きく（旧64→92。円周方向はコマ高64に収まる60）
+      if (symReady && SYM_IMG[sym]) g.drawImage(SYM_IMG[sym], -46, -30, 92, 60);
       else { g.fillStyle = '#4a3b28'; g.font = '900 30px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(sym, 0, 0); }
       g.shadowBlur=0; g.shadowOffsetY=0;
       if (false) { g.fillStyle = '#4a3b28'; g.font = '900 30px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(sym, 0, 0); }
@@ -3104,19 +3171,26 @@ function drawDispRow(g, w, h) {
   grad.addColorStop(0, '#120b26'); grad.addColorStop(1, '#07040f');
   g.fillStyle = grad; RR(g, 1, 1, w - 2, h - 2, 9); g.fill();
   g.strokeStyle = 'rgba(255,211,77,.35)'; g.lineWidth = 1.5; g.stroke();
+  // 数値はカンマ区切りで表示する（7セグ側がカンマを狭い記号セルで描き、長い値は等比縮小で枠に収める）
+  const fmtSeg = v => { const n = Number(String(v).replace(/,/g, '')); return isFinite(n) ? n.toLocaleString() : String(v); };
   const items = [
-    { lb: 'CREDIT', v: DISP.credit, col: '#7dffb0' },
-    { lb: 'WIN', v: String(DISP.win), col: '#ffd76a' },
+    { lb: 'CREDIT', v: fmtSeg(DISP.credit), col: '#7dffb0' },
+    { lb: 'WIN', v: fmtSeg(DISP.win), col: '#ffd76a' },
     { lb: 'BET', v: String(DISP.bet), col: '#ffd76a' },
-    { lb: DISP.walletLabel, v: String(DISP.wallet).replace(/,/g, ''), col: '#7dffb0' }
+    { lb: DISP.walletLabel, v: fmtSeg(DISP.wallet), col: '#7dffb0' }
   ];
-  const cw = w / 4;
+  // 桁数の多い共通コイン欄に幅を寄せる（BETは1桁・WINは最大3桁程度で足りる）。
+  // 6桁＋カンマでもほぼ通常サイズで読め、それ以上は等比縮小で枠内に収まる。
+  const weights = [1.05, 0.85, 0.6, 1.5];
+  const unit = w / weights.reduce((a, b) => a + b, 0);
+  let cx = 0;
   items.forEach((it, i) => {
-    const cx = i * cw;
+    const cw = unit * weights[i];
     if (i > 0) { g.fillStyle = 'rgba(255,255,255,.10)'; g.fillRect(cx, h * 0.13, 1, h * 0.74); }
     g.fillStyle = 'rgba(245,239,226,.55)'; g.font = '800 ' + Math.round(h * 0.19) + 'px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText(it.lb, cx + cw / 2, h * 0.22);
     drawSegText(g, it.v, cx + cw / 2, h * 0.66, h * 0.42, it.col, 'center', { maxW: cw - 10, ghost: 0.045, blur: 0.16 });
+    cx += cw;
   });
 }
 /* 下部パネル（デッキと受け皿の間・実機と同位置に置くオリジナル意匠） */
@@ -3249,13 +3323,29 @@ function buildMachine(THREE) {
   (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: shell.material, role: 'shell' });
   shell.position.z = -33; cab.add(shell);
   // 筐体背面ボックス（側面の奥行き・放熱スリット付き）
-  const rearBox = new THREE.Mesh(roundedBoxGeo(492, 788, 56, 20), resinMat(0x120826, 0.42, 0.004, 0.004, 0.55));
-  rearBox.position.z = -62; cab.add(rearBox);
+  // 背面は中空にする（旧: 前面 z=-34 の実体ボックスがドラム前面 z=-26 のすぐ後ろにあり、
+  // ドラムの上下がボックス前面に隠れて窓の中央帯しか見えなかった＝「3列しっかり見えない」の原因）。
+  // 背板をドラム後方へ下げ、側壁・天井・床で筐体の奥行きだけを保つ。
+  const rearMat = resinMat(0x120826, 0.42, 0.004, 0.004, 0.55);
+  const rearBox = new THREE.Mesh(roundedBoxGeo(492, 788, 24, 20), rearMat);
+  rearBox.position.z = -282; cab.add(rearBox);
+  for (const sx of [-1, 1]) {
+    const sideWall = new THREE.Mesh(roundedBoxGeo(14, 788, 252, 6), rearMat);
+    sideWall.position.set(sx * 246, 0, -158); cab.add(sideWall);
+  }
+  for (const sy of [-1, 1]) {
+    const capWall = new THREE.Mesh(roundedBoxGeo(492, 14, 252, 6), rearMat);
+    capWall.position.set(0, sy * 390, -158); cab.add(capWall);
+  }
+  // 窓の奥の暗い内壁（ドラムの隙間から背景が透けないように、ドラム後方に置く）
+  const winBack = new THREE.Mesh(new THREE.PlaneGeometry(440, 260),
+    new THREE.MeshBasicMaterial({ color: 0x0b0618 }));
+  winBack.position.set(0, HCY, -268); cab.add(winBack);
   const ventMat = new THREE.MeshBasicMaterial({ color: 0x0a0518 });
   for (const sx of [-1, 1]) {
     for (let vi = 0; vi < 7; vi++) {
       const vent = new THREE.Mesh(roundedBoxGeo(4, 9, 44, 2), ventMat);
-      vent.position.set(sx * 247, 268 - vi * 26, -62); cab.add(vent);
+      vent.position.set(sx * 254, 268 - vi * 26, -90); cab.add(vent);
     }
   }
   // 前面の金モール（外周ピインストライプ）＋四隅ビス
@@ -3371,8 +3461,8 @@ function buildMachine(THREE) {
   }
   for (const [sx, sy] of [[-228, HCY + 108], [228, HCY + 108], [-228, HCY - 108], [228, HCY - 108]]) addScrew(bezelGrp, sx, sy, 5, 4.2);
   // リール間の仕切り柱（窓の奥・図柄の隙間に収まる幅）
-  for (const dx of [-68, 68]) {
-    const divider = new THREE.Mesh(roundedBoxGeo(13, 196, 30, 5), bezelMat);
+  for (const dx of [-67, 67]) {
+    const divider = new THREE.Mesh(roundedBoxGeo(9, 196, 30, 4), bezelMat);
     divider.position.set(dx, HCY, -22); cab.add(divider);
     const divTrim = new THREE.Mesh(roundedBoxGeo(3.5, 196, 4, 1.7), goldMat);
     divTrim.position.set(dx, HCY, -5); cab.add(divTrim);
@@ -3384,14 +3474,14 @@ function buildMachine(THREE) {
     const st = makeTex(21 * CELL, 128, drawStrip(r), 3); // 3倍解像度で図柄の輪郭・光沢を鮮明に
     st.tex.wrapS = THREE.RepeatWrapping;
     st.tex.anisotropy = 8;
-    const geo = new THREE.CylinderGeometry(REEL_R, REEL_R, 118, 64, 1, true);
+    const geo = new THREE.CylinderGeometry(REEL_R, REEL_R, 126, 64, 1, true);
     geo.rotateZ(Math.PI / 2);
     // バックライト（実機のリール内照明）: テクスチャ自体を面発光させ、暗い図柄（7/BAR）も沈まないようにする。
     // 窓内の柔らかい明かりはこの面発光で担う（シーン全体の点光源は描画負荷が大きいので使わない）
     const drum = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: st.tex, emissive: 0xffe9c4, emissiveMap: st.tex, emissiveIntensity: 0.62, roughness: 0.55, metalness: 0.05, envMapIntensity: 0.25 }));
-    drum.position.set((r - 1) * 136, HCY, -26 - REEL_R);
+    drum.position.set((r - 1) * 134, HCY, -14 - REEL_R);
     // ドラム端面（リム＋ハブ＋スポーク）。回転軸まわりに対称な造形のみで表示=判定に影響しない
-    for (const ex of [-59, 59]) {
+    for (const ex of [-63, 63]) {
       const rim = new THREE.Mesh(new THREE.TorusGeometry(REEL_R - 3, 4.5, 10, 56), drumSideMat);
       rim.rotation.y = Math.PI / 2; rim.position.x = ex; drum.add(rim);
       const hub = new THREE.Mesh(new THREE.CylinderGeometry(17, 17, 7, 24), drumHubMat);
@@ -3406,8 +3496,8 @@ function buildMachine(THREE) {
   // 窓の陰影＋ガラス
   const shadeTex = makeTex(408, 192, (g, w, h) => {
     const grad = g.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, 'rgba(0,0,0,0.36)'); grad.addColorStop(0.16, 'rgba(0,0,0,0)');
-    grad.addColorStop(0.84, 'rgba(0,0,0,0)'); grad.addColorStop(1, 'rgba(0,0,0,0.36)');
+    grad.addColorStop(0, 'rgba(0,0,0,0.16)'); grad.addColorStop(0.14, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.86, 'rgba(0,0,0,0)'); grad.addColorStop(1, 'rgba(0,0,0,0.16)');
     g.fillStyle = grad; g.fillRect(0, 0, w, h);
     g.fillStyle = 'rgba(255,255,255,0.05)';
     g.beginPath(); g.moveTo(w * 0.52, 0); g.lineTo(w * 0.78, 0); g.lineTo(w * 0.38, h); g.lineTo(w * 0.16, h); g.closePath(); g.fill();
@@ -3649,7 +3739,7 @@ function fxAnchor3d(a) {
   switch (a) {
     case 'lamp': return [-181, -62];
     case 'window': return [0, 96];
-    case 'reel0': return [-136, 96]; case 'reel1': return [0, 96]; case 'reel2': return [136, 96];
+    case 'reel0': return [-134, 96]; case 'reel1': return [0, 96]; case 'reel2': return [134, 96];
     case 'tray': return [0, -322];
     case 'lever': return [-206, -179];
     case 'stop0': return [-112, -187]; case 'stop1': return [0, -187]; case 'stop2': return [112, -187];
@@ -3807,7 +3897,8 @@ function resizeIfNeeded(wrap, camera, isHall) {
     let avail = Math.round(window.innerHeight - (wrap.getBoundingClientRect().top + window.scrollY) - 10);
     const rb = document.getElementById('raceBar');
     if (rb && !rb.classList.contains('hidden')) avail -= rb.offsetHeight + 10;
-    h = clamp(avail, 340, 1600);
+    // 横画面など高さの低い画面では下限340が画面からはみ出すため、残り高さに合わせて下限も下げる
+    h = clamp(avail, Math.min(340, Math.max(220, avail)), 1600);
   }
   const kw = isHall ? 'hallW' : 'machW', kh = isHall ? 'hallH' : 'machH';
   if (sizeState[kw] === w && sizeState[kh] === h) return;
