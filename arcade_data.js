@@ -75,7 +75,7 @@ window.PW_ARCADE_NEW_SHELF = { x: 1000, y: 1264, gap: 150};
 window.PW_ARCADE_AVATAR = {
 hairColors: ['#3b2f2f', '#8b5a2b', '#d9a441', '#5b8dd9', '#d95b8a', '#555f6e'],
 bodyColors: ['#ef4444', '#3b82f6', '#22c55e', '#eab308', '#a855f7', '#ec4899', '#14b8a6', '#f97316'],
-hairStyles: ['normal', 'cap', 'twin', 'mohawk'],
+hairStyles: ['normal', 'cap', 'twin', 'mohawk', 'long', 'ponytail', 'bun', 'twintail', 'bob', 'afro', 'regent', 'braid', 'short', 'hime'],
 /* NPC用: 色味を落としたグレー系パレット＋ "NPC" 表記で区別する */
 npcBodyColors: ['#6b7280', '#78716c', '#64748b', '#71717a'],
 };

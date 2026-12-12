@@ -469,6 +469,50 @@
     return { close: close, refresh: refresh };
   }
 
+  /* ---------------- 一度きりの残高リセット（god: 100コイン） ----------------
+     2026-12-12 本人依頼。ユーザー名 god でログインした端末で一度だけ
+     残高を100にし、フラグを立てる。フラグキーもクラウド同期対象
+     （account.js syncableKey で除外されていない）なので、他端末へ
+     同期された後は再リセットされない。ゲスト・他ユーザーには無影響。 */
+  var RESET_FLAG = 'pw_balance_reset_god_20261212';
+  var resetDone = false;
+  function maybeResetGodBalance() {
+    if (resetDone) return true;
+    try {
+      var s = ls();
+      if (!s) return false;
+      if (s.getItem(RESET_FLAG)) { resetDone = true; return true; }
+      var acc = root.PWAccount;
+      if (!acc || typeof acc.user !== 'function') return false;
+      var u = acc.user();
+      if (!u || !u.username) return false; /* ログイン未確定・ゲスト */
+      /* ユーザー名は大文字小文字を区別せず一意（usernameLower） */
+      if (String(u.username).toLowerCase() !== 'god') return false;
+      var w = ensureWallet();
+      var before = w.coins;
+      w.coins = 100;
+      writeWallet(w);
+      s.setItem(RESET_FLAG, '1');
+      resetDone = true;
+      /* ゲーセン側モジュール同居時も wallet() の読み直しで追従する */
+      notify('balance-reset', 100 - before);
+      return true;
+    } catch (e) { return false; }
+  }
+  (function watchGodReset() {
+    if (maybeResetGodBalance()) return;
+    var tries = 0, gateHooked = false;
+    var timer = setInterval(function () {
+      tries++;
+      /* PWAccount が後から読み込まれるページもあるため都度確認して接続 */
+      if (!gateHooked && root.PWAccount && typeof root.PWAccount.onGateChange === 'function') {
+        gateHooked = true;
+        try { root.PWAccount.onGateChange(function () { maybeResetGodBalance(); }); } catch (e) {}
+      }
+      if (maybeResetGodBalance() || tries >= 240) clearInterval(timer); /* 最大約2分 */
+    }, 500);
+  })();
+
   hookGacha();
   lastBalance = balance();
 

@@ -1259,6 +1259,69 @@
       var mo = new T.Mesh(new T.BoxGeometry(9, 30, 44), mat(0xec4899, { emissive: 0x3d0a24 }));
       mo.position.set(0, 34, -2);
       headG.add(mo);
+    } else if (hairStyle === 'long' || hairStyle === 'hime') {
+      var back = new T.Mesh(new T.SphereGeometry(27, 16, 12), mat(hairCol));
+      back.scale.set(1.02, hairStyle === 'hime' ? 1.9 : 2.3, 0.72);
+      back.position.set(0, hairStyle === 'hime' ? -34 : -44, -13);
+      headG.add(back);
+      if (hairStyle === 'hime') [-24, 24].forEach(function (dx) {
+        var lock = new T.Mesh(new T.BoxGeometry(11, 52, 10), mat(hairCol));
+        lock.position.set(dx, -22, 12); headG.add(lock);
+        var bang = new T.Mesh(new T.BoxGeometry(46, 13, 8), mat(hairCol));
+        bang.position.set(0, 17, 22); headG.add(bang);
+      });
+    } else if (hairStyle === 'ponytail') {
+      var tie = new T.Mesh(new T.SphereGeometry(9, 10, 8), mat(0xec4899));
+      tie.position.set(0, 24, -22); headG.add(tie);
+      var pony = new T.Mesh(new T.SphereGeometry(14, 12, 10), mat(hairCol));
+      pony.scale.set(0.85, 2.5, 0.85); pony.position.set(0, -18, -30); pony.rotation.x = 0.22;
+      headG.add(pony);
+    } else if (hairStyle === 'bun') {
+      var bun = new T.Mesh(new T.SphereGeometry(15, 14, 12), mat(hairCol));
+      bun.position.set(0, 34, -6); headG.add(bun);
+      var bunTie = new T.Mesh(new T.TorusGeometry(10, 3.2, 8, 18), mat(0xf472b6));
+      bunTie.position.set(0, 25, -6); bunTie.rotation.x = Math.PI / 2.4; headG.add(bunTie);
+    } else if (hairStyle === 'twintail') {
+      [-31, 31].forEach(function (dx) {
+        for (var k = 0; k < 4; k++) {
+          var seg = new T.Mesh(new T.SphereGeometry(13 - k * 1.8, 12, 10), mat(hairCol));
+          seg.scale.set(0.82, 1.25, 0.82);
+          seg.position.set(dx + (dx < 0 ? -1 : 1) * Math.sin(k * 1.4) * 5, -2 - k * 22, -5);
+          headG.add(seg);
+        }
+        var ribbon = new T.Mesh(new T.SphereGeometry(7, 10, 8), mat(0xec4899));
+        ribbon.scale.set(1.5, 0.7, 0.7); ribbon.position.set(dx, 15, 2); headG.add(ribbon);
+      });
+    } else if (hairStyle === 'bob') {
+      var bob = new T.Mesh(new T.SphereGeometry(30, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.78),
+        mat(hairCol, { side: T.DoubleSide }));
+      bob.scale.set(1, 1.12, 1); bob.position.set(0, 2, -3); bob.rotation.x = -0.18;
+      headG.add(bob);
+    } else if (hairStyle === 'afro') {
+      var afro = new T.Mesh(new T.SphereGeometry(37, 18, 14), mat(hairCol));
+      afro.position.set(0, 16, -4); headG.add(afro);
+      for (var ai = 0; ai < 10; ai++) {
+        var curl = new T.Mesh(new T.SphereGeometry(11, 10, 8), mat(hairCol));
+        var ang = ai / 10 * Math.PI * 2;
+        curl.position.set(Math.cos(ang) * 30, 20 + Math.sin(ang * 2) * 10, -4 + Math.sin(ang) * 26);
+        headG.add(curl);
+      }
+    } else if (hairStyle === 'regent') {
+      var reg = new T.Mesh(new T.SphereGeometry(24, 16, 12), mat(hairCol));
+      reg.scale.set(0.95, 0.85, 1.55); reg.position.set(0, 24, 10); reg.rotation.x = -0.5;
+      headG.add(reg);
+    } else if (hairStyle === 'braid') {
+      for (var bi = 0; bi < 6; bi++) {
+        var bseg = new T.Mesh(new T.SphereGeometry(10.5 - bi * 0.7, 10, 8), mat(hairCol));
+        bseg.scale.set(1, 0.82, 1);
+        bseg.position.set(24 + (bi % 2 ? 5 : -3), -6 - bi * 13, 6);
+        headG.add(bseg);
+      }
+      var btie = new T.Mesh(new T.SphereGeometry(5.5, 8, 8), mat(0x38bdf8));
+      btie.position.set(24, -88, 6); headG.add(btie);
+    } else if (hairStyle === 'short') {
+      hair.scale.set(0.97, 0.72, 0.97);
+      hair.position.y = 8;
     }
     // 顔
     var eyeGeo = new T.SphereGeometry(3.4, 8, 8);
