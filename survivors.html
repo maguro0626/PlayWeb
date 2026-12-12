@@ -7483,8 +7483,15 @@ SvPixi.prototype._drawRadar = function(now){
 
 /* ═══════════════ 3D描画層（Three.js r128） ═══════════════
    描画だけを3D化する。ルール・当たり判定・セーブ・マルチ・入力は不変。
-   敵・ジェム・弾・影・HPバーは InstancedMesh で1ドローコールずつに束ね、
-   敵380体＋ジェム420個でも軽く保つ（three.js公式InstancedMesh方式）。
+   モデル方針（2026-12-12 全面作り直し）:
+   - 敵29種は種ごとに専用造形（耳・翼・尻尾・目・装備まで）をプリミティブから
+     頂点カラー付き1ジオメトリへマージし、種ごとに InstancedMesh 1ドローコール。
+     羽ばたく翼だけ別インスタンス（左右共通1ドローコール）でアニメーションする。
+     大群でもドローコールは「画面内の種数＋数本」に収まる。
+   - 地形装飾は Kenney Nature Kit（CC0 1.0, https://kenney.nl/assets/nature-kit ）
+     の GLB パック（lib/kenney_nature.b64、RPGと共用）を自前パーサで読み、
+     モデルごとに InstancedMesh 化。読込前/失敗時はプロシージャル装飾で代替。
+   - 主人公・相方は部位マージ＋関節グループで歩行/詠唱/尻尾/翼をアニメーション。
    2Dへ切り替えると従来のPixi/Canvas描画にそのまま戻る。状態は失わない。 */
 (function sv3dBoot(){
   var viewMode = '3d';
@@ -7509,12 +7516,15 @@ SvPixi.prototype._drawRadar = function(now){
     miniboss:'#8a3a5c', boss:'#4a2e6e' };
   var FLY = { bat:34, crow:40, bee:30, ghost:22, jelly:26, wraith:30, starbit:36, tenbit:38, lantern:24 };
   var HOP = { slime:1, slimeS:1, frog:1, penguin:1, ameba:1, amebaS:1, mouse:1 };
-  function enemyFamily(t){
-    if (t === 'starbit' || t === 'tenbit' || t === 'meteor' || t === 'wraith') return 'octa';
-    if (t === 'ghost' || t === 'lantern' || t === 'shroom' || t === 'jelly') return 'cone';
-    if (t === 'golem' || t === 'armor' || t === 'shell' || t === 'snowman' || t === 'boss' || t === 'miniboss') return 'box';
-    return 'sphere';
-  }
+  /* 翼インスタンスを持つ種（羽ばたき速度・翼の色・大きさ） */
+  var WINGED = { bat:{ spd:52, col:'#6a4a9e', s:1.15 }, crow:{ spd:74, col:'#2c2c4a', s:1.2 },
+    bee:{ spd:34, col:'#dff4ff', s:.72 }, imp:{ spd:58, col:'#7a2a4e', s:.8 },
+    tenbit:{ spd:66, col:'#ffffff', s:1.0 }, devil2:{ spd:60, col:'#4a2a6e', s:1 } };
+  /* モデル高さ（半径比）。HPバー・王冠の位置決め用 */
+  var EHEIGHT = { mouse:1.5, bat:1.7, slime:1.45, slimeS:1.45, shroom:2.15, ghost:2.2, crab:1.25,
+    jelly:1.9, shell:1.9, kappa:1.95, lantern:2.3, crow:1.6, magma:1.5, golem:2.5, imp:1.9,
+    snowman:2.6, icefox:1.65, penguin:2.0, wraith:2.4, meteor:2.5, starbit:1.9, tenbit:1.9,
+    bee:1.5, ameba:1.5, amebaS:1.5, frog:1.5, armor:1.8, miniboss:2.7, boss:2.9 };
   var PROJ_COL = { star:'#ffe94d', nova:'#d9b8ff', tshot:'#ffd94d', comet:'#ffb37c', hellorb:'#b06cff', feather:'#fffbe9',
     ofuda:'#fdfaff', ice:'#9fe8ff', leaf:'#4be07a', missile:'#d9f4ff', arrow:'#ffe9a8', fan:'#a8ecff', scythe:'#e6d5ff',
     bfly:'#ff9de2', fam:'#ffd9a0', mfall:'#ff9d5c', mine:'#565e80', turret:'#8a6cff', patch:'#ff7a2e', vortex:'#8a6cff',
@@ -7545,35 +7555,565 @@ SvPixi.prototype._drawRadar = function(now){
   }
   function stdMat(opts){ return new T.MeshStandardMaterial(Object.assign({ roughness:.62, metalness:.05, flatShading:true }, opts || {})); }
   function basicMat(opts){ return new T.MeshBasicMaterial(opts || {}); }
+  /* 頂点カラー用マテリアル（マージ済みモデル全般。instanceColor は乗算ティント） */
+  var vcMatCache = null, vcBasicCache = null;
+  function vcMat(){ if (!vcMatCache) vcMatCache = new T.MeshStandardMaterial({ vertexColors:true, roughness:.58, metalness:.04, flatShading:true }); return vcMatCache; }
+  function vcBasic(){ if (!vcBasicCache) vcBasicCache = new T.MeshBasicMaterial({ vertexColors:true }); return vcBasicCache; }
+
+  /* ── 造形キット ──
+     プリミティブを色付きで積み、頂点カラー付き1ジオメトリへマージする。
+     1モデル=1ドローコール（InstancedMesh でも通常 Mesh でも同じ）にするための土台。
+     座標系: 正面 +Z、上 +Y。敵モデルは「半径1・地面 y=0」に正規化して作る。 */
+  function kit(){
+    var parts = [];
+    function push(geo, color, x, y, z, sx, sy, sz, rx, ry, rz){
+      parts.push({ geo:geo, color:color, x:x || 0, y:y || 0, z:z || 0,
+        sx:sx == null ? 1 : sx, sy:sy == null ? (sx == null ? 1 : sx) : sy, sz:sz == null ? (sx == null ? 1 : sx) : sz,
+        rx:rx || 0, ry:ry || 0, rz:rz || 0 });
+    }
+    var k = {
+      sph:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.SphereGeometry(1,10,8),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
+      sphS:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.SphereGeometry(1,8,6),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
+      cone:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.ConeGeometry(1,1,9),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
+      cone6:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.ConeGeometry(1,1,6),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
+      box:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.BoxGeometry(1,1,1),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
+      cyl:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.CylinderGeometry(1,1,1,9),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
+      cylT:function(c,x,y,z,rt,rb,h,rx,ry,rz){ push(new T.CylinderGeometry(rt,rb,h,11),c,x,y,z,1,1,1,rx,ry,rz); return k; },
+      torus:function(c,x,y,z,r,tube,rx,ry,rz,arc){ push(new T.TorusGeometry(r,tube,6,14,arc || TAU),c,x,y,z,1,1,1,rx,ry,rz); return k; },
+      octa:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.OctahedronGeometry(1),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
+      dode:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.DodecahedronGeometry(1),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
+      /* 平面ポリゴン（翼・ヒレ・葉）。pts は [x,y,z] の列、扇状に張る */
+      fan:function(c,pts){
+        var pos = [];
+        for (var i = 1; i < pts.length - 1; i++) {
+          pos.push(pts[0][0],pts[0][1],pts[0][2], pts[i][0],pts[i][1],pts[i][2], pts[i+1][0],pts[i+1][1],pts[i+1][2]);
+        }
+        var g = new T.BufferGeometry();
+        g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+        g.computeVertexNormals();
+        push(g, c, 0, 0, 0, 1, 1, 1, 0, 0, 0); return k;
+      },
+      build:function(){
+        var posA = [], norA = [], colA = [], m4 = new T.Matrix4(), q = new T.Quaternion(), e = new T.Euler();
+        parts.forEach(function(p){
+          var g = p.geo.index ? p.geo.toNonIndexed() : p.geo;
+          e.set(p.rx, p.ry, p.rz); q.setFromEuler(e);
+          m4.compose(new T.Vector3(p.x, p.y, p.z), q, new T.Vector3(p.sx, p.sy, p.sz));
+          g.applyMatrix4(m4);
+          var pa = g.attributes.position, na = g.attributes.normal, cc = col(p.color);
+          for (var i = 0; i < pa.count; i++) {
+            posA.push(pa.getX(i), pa.getY(i), pa.getZ(i));
+            norA.push(na.getX(i), na.getY(i), na.getZ(i));
+            colA.push(cc.r, cc.g, cc.b);
+          }
+          if (g !== p.geo) g.dispose();
+          p.geo.dispose();
+        });
+        var out = new T.BufferGeometry();
+        out.setAttribute('position', new T.Float32BufferAttribute(posA, 3));
+        out.setAttribute('normal', new T.Float32BufferAttribute(norA, 3));
+        out.setAttribute('color', new T.Float32BufferAttribute(colA, 3));
+        return out;
+      }
+    };
+    return k;
+  }
+  /* 両目（白目＋瞳＋ハイライト）。正面 +Z 前提 */
+  function kitEyes(k, x, y, z, s, iris, angry){
+    [-1, 1].forEach(function(sd){
+      k.sphS('#ffffff', sd * x, y, z, s, s * 1.18, s * .55);
+      k.sphS(iris || '#241a33', sd * x, y - s * .08, z + s * .42, s * .58, s * .72, s * .3);
+      k.box('#ffffff', sd * x - s * .2, y + s * .34, z + s * .62, s * .34, s * .34, s * .16);
+      if (angry) k.box('#241a33', sd * x, y + s * 1.12, z + s * .3, s * 1.5, s * .34, s * .3, 0, 0, sd * -.5);
+    });
+  }
+  function kitFeet(k, c, x, z, s){
+    k.sphS(c, -x, s * .42, z, s * .95, s * .48, s * 1.35);
+    k.sphS(c,  x, s * .42, z, s * .95, s * .48, s * 1.35);
+  }
+
+  /* ── 敵モデル（種ごと専用造形・半径1正規化） ── */
+  function enemyGeo(type){
+    var k = kit(), C = ENEMY_COL[type] || '#8a6cff';
+    switch (type) {
+    case 'mouse': /* かげねずみ: 丸耳・長い尻尾・前歯 */
+      k.sph(C, 0, .62, -.08, .82, .68, .95);
+      k.sph('#8a76a8', 0, .5, .32, .55, .48, .55);
+      k.cone('#6a5688', 0, .66, .78, .34, .62, .34, 1.35);
+      k.sphS('#ff9db8', 0, .62, 1.08, .11, .1, .1);
+      k.box('#ffffff', 0, .44, .98, .14, .18, .06);
+      [-1,1].forEach(function(s){
+        k.sphS(C, s * .48, 1.22, .18, .34, .36, .14);
+        k.sphS('#e58bb1', s * .48, 1.22, .3, .2, .22, .07);
+        k.cyl('#d8cfe8', s * .62, .6, .92, .016, .55, .016, 0, 0, s * 1.35);
+      });
+      kitEyes(k, .3, .88, .72, .13, '#ff5c8a');
+      for (var i = 0; i < 5; i++) k.sphS('#e58bb1', Math.sin(i * .7) * .28, .3 + i * .16, -.92 - i * .17, .09 - i * .012, .09 - i * .012, .16);
+      kitFeet(k, '#4a3a63', .42, .5, .3);
+      break;
+    case 'bat': /* よるコウモリ: 大耳・牙（翼は別インスタンス） */
+      k.sph(C, 0, .78, 0, .72, .78, .66);
+      k.sph('#5c4480', 0, .58, .34, .46, .5, .4);
+      [-1,1].forEach(function(s){
+        k.cone(C, s * .42, 1.62, 0, .26, .78, .26, 0, 0, s * -.22);
+        k.cone('#b06cff', s * .42, 1.56, .1, .14, .5, .12, 0, 0, s * -.22);
+        k.cone('#ffffff', s * .16, .62, .66, .07, .2, .07, Math.PI);
+        k.sphS('#4a3570', s * .3, .14, .3, .16, .12, .24);
+      });
+      kitEyes(k, .27, 1.02, .56, .15, '#ffd94d');
+      k.torus('#3d2b5c', 0, .78, .6, .2, .05, .5, 0, 0, Math.PI);
+      break;
+    case 'slime': case 'slimeS': case 'magma': case 'ameba': case 'amebaS': {
+      var core = type === 'magma' ? '#ffd94d' : (type.indexOf('ameba') === 0 ? '#b8ffe0' : '#d8ffb0');
+      var dark = type === 'magma' ? '#8f2a1a' : (type.indexOf('ameba') === 0 ? '#1e8a68' : '#2e9e52');
+      k.sph(C, 0, .62, 0, .95, .78, .9);
+      k.sph(core, 0, .52, .18, .5, .42, .46);
+      k.sphS('#ffffff', -.38, 1.08, .52, .2, .13, .1, -.5, 0, .5);
+      k.sphS(C, .3, 1.32, -.1, .2, .24, .2);
+      k.sphS(C, -.14, 1.42, .16, .13, .17, .13);
+      if (type === 'magma') {
+        k.dode('#5c1a10', -.55, .95, .45, .3, .24, .24, .4, .6);
+        k.dode('#5c1a10', .58, .7, .4, .26, .3, .22, .2, 1.1);
+        k.dode('#3d1008', .1, 1.28, -.3, .34, .22, .3, .7, .3);
+        k.cone('#ffb37c', 0, 1.52, 0, .18, .42, .18);
+      }
+      if (type.indexOf('ameba') === 0) {
+        k.sphS(C, -.85, .5, .2, .34, .3, .3); k.sphS(C, .88, .42, -.15, .3, .26, .28);
+        k.sphS(core, .45, .95, .55, .14, .14, .1); k.sphS(core, -.5, .8, .6, .11, .11, .09);
+      }
+      kitEyes(k, .32, .82, .78, .14, dark);
+      k.torus(dark, 0, .52, .86, .16, .045, .35, 0, Math.PI, Math.PI);
+      break; }
+    case 'shroom': /* どくキノコ: 斑点傘・怒り顔 */
+      k.cylT('#f2e2c8', 0, .55, 0, .42, .58, 1.05);
+      k.sph('#e8d3ae', 0, .34, .3, .4, .36, .3);
+      k.sph(C, 0, 1.42, 0, 1.05, .62, 1.0);
+      k.cyl('#a83a5c', 0, 1.18, 0, .98, .16, .94);
+      [[-.5,1.78,.3,.2],[.42,1.86,-.15,.24],[.05,1.98,.42,.17],[-.72,1.5,-.3,.15],[.78,1.52,.28,.14]].forEach(function(p){
+        k.sphS('#fff3e0', p[0], p[1], p[2], p[3], p[3] * .5, p[3]);
+      });
+      kitEyes(k, .26, .78, .46, .13, '#7a1f3d', true);
+      k.torus('#7a1f3d', 0, .42, .55, .13, .04, .4, 0, 0, Math.PI);
+      [-1,1].forEach(function(s){ k.sphS('#f2e2c8', s * .62, .62, .15, .17, .3, .17, 0, 0, s * .5); });
+      kitFeet(k, '#c9a878', .34, .3, .3);
+      break;
+    case 'ghost': /* かぼちゃゴースト: 南瓜頭＋裾の波 */
+      k.cylT('#f4f0ff', 0, .72, 0, .72, .98, 1.45);
+      for (var gi = 0; gi < 7; gi++) {
+        var ga = gi / 7 * TAU;
+        k.cone('#e2dcf5', Math.cos(ga) * .82, .16, Math.sin(ga) * .82, .24, .42, .24, Math.PI);
+      }
+      k.sph('#e88a3c', 0, 1.78, 0, .62, .56, .58);
+      k.cyl('#3f7a3a', 0, 2.32, 0, .1, .26, .1, 0, 0, .25);
+      [-1,1].forEach(function(s){
+        k.cone('#3d2b1a', s * .26, 1.92, .5, .15, .24, .08, Math.PI, 0, s * .3);
+        k.sphS('#f4f0ff', s * .88, 1.05, .25, .2, .34, .2, 0, 0, s * -.7);
+      });
+      k.box('#3d2b1a', 0, 1.56, .55, .5, .16, .08);
+      k.box('#ffd94d', -.14, 1.56, .6, .1, .12, .04); k.box('#ffd94d', .16, 1.56, .6, .1, .12, .04);
+      break;
+    case 'crab': /* よこあるきガニ: 大鋏・眼柄・脚 */
+      k.sph(C, 0, .58, 0, 1.0, .55, .78);
+      k.sph('#f08a4a', 0, .72, .3, .7, .4, .5);
+      [-1,1].forEach(function(s){
+        k.cyl('#c24e1e', s * .3, 1.05, .55, .06, .42, .06, -.3, 0, s * -.25);
+        k.sphS('#ffffff', s * .38, 1.28, .62, .15, .17, .12);
+        k.sphS('#241a33', s * .38, 1.3, .73, .08, .1, .05);
+        k.sph(C, s * 1.02, .78, .62, .4, .44, .36);
+        k.cone('#f08a4a', s * 1.14, 1.22, .68, .2, .52, .2, 0, 0, s * -.35);
+        k.cone('#f08a4a', s * .9, 1.18, .72, .15, .42, .15, 0, 0, s * .3);
+        for (var li = 0; li < 3; li++)
+          k.cyl('#c24e1e', s * (1.0 + li * .06), .3, -.15 - li * .34, .07, .85, .07, .5 + li * .35, 0, s * 1.15);
+      });
+      k.torus('#8f3410', 0, .5, .74, .18, .05, .4, 0, Math.PI, Math.PI);
+      break;
+    case 'jelly': /* うみクラゲ: 傘＋触手 */
+      k.sph(C, 0, 1.15, 0, .92, .78, .88);
+      k.sph('#ffc7ec', 0, 1.32, .2, .55, .45, .5);
+      k.cyl('#e87ac2', 0, .82, 0, .88, .2, .84);
+      for (var ji = 0; ji < 8; ji++) {
+        var ja = ji / 8 * TAU, jx = Math.cos(ja) * .62, jz = Math.sin(ja) * .62;
+        k.cyl('#ff9de2', jx, .42, jz, .07, .85, .07, Math.sin(ja) * .22, 0, -Math.cos(ja) * .22);
+        k.sphS('#ffc7ec', jx * 1.12, .04, jz * 1.12, .1, .12, .1);
+      }
+      kitEyes(k, .3, 1.22, .8, .13, '#8a2a6e');
+      k.sphS('#ff7ac2', -.52, 1.02, .68, .14, .09, .07); k.sphS('#ff7ac2', .52, 1.02, .68, .14, .09, .07);
+      break;
+    case 'shell': /* おおヤドカリ: 螺旋貝＋鋏 */
+      k.sph('#8a5a3a', 0, .5, .35, .62, .5, .6);
+      k.sph(C, -.1, 1.05, -.35, .95, .9, .9);
+      k.torus('#8a6238', -.1, 1.05, -.32, .62, .17, 0, .5, 0);
+      k.torus('#d9b078', -.1, 1.05, -.3, .38, .14, 0, .5, 0);
+      k.sphS('#6e4a26', -.1, 1.05, -.28, .24, .24, .2);
+      [-1,1].forEach(function(s){
+        k.cyl('#6e4a26', s * .26, .98, .72, .05, .36, .05, -.35, 0, s * -.2);
+        k.sphS('#ffffff', s * .32, 1.18, .8, .13, .15, .1);
+        k.sphS('#241a33', s * .32, 1.2, .9, .07, .09, .05);
+        k.sph('#a06a3a', s * .72, .55, .72, .3, .34, .28);
+        k.cone('#d9b078', s * .8, .92, .76, .14, .36, .14, 0, 0, s * -.3);
+        for (var li2 = 0; li2 < 2; li2++)
+          k.cyl('#6e4a26', s * .78, .26, .1 - li2 * .45, .06, .7, .06, .4 + li2 * .5, 0, s * 1.2);
+      });
+      break;
+    case 'kappa': /* かっぱ: 皿・嘴・甲羅 */
+      k.sph(C, 0, .72, 0, .68, .72, .6);
+      k.sph('#c9e8b0', 0, .6, .38, .44, .52, .32);
+      k.sph('#2e7a4a', 0, .85, -.42, .62, .66, .34);
+      k.sph(C, 0, 1.58, .05, .52, .48, .48);
+      k.cyl('#bfe8ff', 0, 2.02, .05, .4, .12, .4);
+      k.cyl('#7fd4ff', 0, 2.06, .05, .3, .08, .3);
+      k.cone('#e8b93c', 0, 1.5, .58, .2, .42, .16, 1.45);
+      [-1,1].forEach(function(s){
+        k.sphS(C, s * .78, .95, .2, .18, .36, .18, 0, 0, s * .55);
+        k.sphS('#2e7a4a', s * .92, .62, .28, .2, .1, .24);
+      });
+      kitEyes(k, .24, 1.7, .46, .12, '#14402a');
+      kitFeet(k, '#2e7a4a', .36, .35, .32);
+      break;
+    case 'lantern': /* ちょうちんオバケ: 提灯体・舌・取っ手 */
+      k.sph(C, 0, 1.15, 0, .78, .95, .74);
+      for (var li3 = -2; li3 <= 2; li3++)
+        k.torus('#e8873c', 0, 1.15 + li3 * .34, 0, .8 - Math.abs(li3) * .13, .045, Math.PI / 2);
+      k.cyl('#5c3a1e', 0, 2.14, 0, .34, .16, .34);
+      k.cyl('#5c3a1e', 0, .16, 0, .3, .14, .3);
+      k.torus('#8a5a2b', 0, 2.42, 0, .26, .05);
+      kitEyes(k, .3, 1.42, .68, .15, '#7a2a10', true);
+      k.box('#7a2a10', 0, 1.05, .72, .44, .2, .07);
+      k.sph('#ff5c8a', 0, .72, .74, .17, .34, .09);
+      [-1,1].forEach(function(s){ k.sphS(C, s * .86, 1.2, .1, .16, .3, .16, 0, 0, s * .8); });
+      break;
+    case 'crow': /* よるガラス: 嘴・尾羽（翼は別） */
+      k.sph(C, 0, .82, 0, .66, .72, .85);
+      k.sph('#3a3a5c', 0, .66, .38, .46, .5, .48);
+      k.sph(C, 0, 1.42, .42, .44, .42, .44);
+      k.cone('#e8b93c', 0, 1.36, .98, .17, .55, .17, 1.5);
+      k.cone('#4a4a72', 0, 1.82, .3, .2, .42, .2, -.5);
+      for (var ci = -1; ci <= 1; ci++)
+        k.box('#1a1a2e', ci * .24, .52, -1.05, .3, .09, .85, .42, ci * .22);
+      kitEyes(k, .24, 1.52, .78, .12, '#ff5c5c');
+      [-1,1].forEach(function(s){ k.cyl('#e8b93c', s * .26, .16, .3, .045, .34, .045); });
+      break;
+    case 'golem': case 'meteor': {
+      var rock = type === 'meteor' ? '#6e5138' : '#7d7060', rockD = type === 'meteor' ? '#4a3524' : '#57493a';
+      var glow = type === 'meteor' ? '#ffb37c' : '#7df9ff';
+      k.dode(rock, 0, .95, 0, .95, 1.0, .82, .2, .5);
+      k.dode(rockD, 0, 2.02, .08, .56, .5, .52, .4, .9);
+      k.box(rockD, 0, 1.82, .48, .72, .2, .2);
+      [-1,1].forEach(function(s){
+        k.dode(rock, s * 1.12, 1.25, .05, .42, .85, .42, .3, s * .4);
+        k.dode(rockD, s * 1.22, .42, .18, .46, .42, .46, .6, .2);
+        k.dode(rock, s * .52, .3, .22, .42, .34, .5, .1, s * .7);
+        k.sphS(glow, s * .24, 2.05, .54, .11, .13, .07);
+        k.cone6(rockD, s * .62, 2.28, -.1, .2, .55, .2, 0, 0, s * -.35);
+      });
+      k.octa(glow, 0, 1.15, .78, .2, .3, .12);
+      if (type === 'meteor') {
+        k.cone('#ff8a3d', -.5, 2.35, -.35, .2, .6, .2, -.5, 0, .4);
+        k.cone('#ffd94d', .42, 2.3, -.4, .15, .5, .15, -.6, 0, -.3);
+        k.dode('#8a6a52', -.85, 1.85, -.3, .3, .3, .3, .8, .4);
+      } else {
+        k.sphS('#4a7a52', -.55, 1.72, .3, .3, .16, .26);
+        k.sphS('#5c9e63', .6, 1.5, -.35, .26, .14, .22);
+      }
+      break; }
+    case 'imp': /* こあくま: 角・尻尾・三叉槍（翼は別） */
+      k.sph(C, 0, .68, 0, .62, .66, .56);
+      k.sph('#e88aa0', 0, .56, .34, .4, .46, .3);
+      k.sph(C, 0, 1.42, .05, .52, .48, .48);
+      [-1,1].forEach(function(s){
+        k.cone('#f2e2c8', s * .42, 1.92, 0, .15, .52, .15, 0, 0, s * -.45);
+        k.cone(C, s * .58, 1.42, 0, .16, .42, .1, 0, 0, s * -1.25);
+        k.sphS(C, s * .7, .88, .25, .16, .32, .16, 0, 0, s * .6);
+      });
+      kitEyes(k, .24, 1.5, .48, .13, '#ffd94d', true);
+      k.cone('#ffffff', -.14, 1.22, .52, .06, .18, .06, Math.PI);
+      k.cone('#ffffff', .14, 1.22, .52, .06, .18, .06, Math.PI);
+      for (var ti = 0; ti < 4; ti++) k.sphS('#8f1f3d', Math.sin(ti * .8) * .3, .35 + ti * .15, -.55 - ti * .16, .08, .08, .13);
+      k.cone('#8f1f3d', .32, 1.05, -1.15, .16, .34, .07, -.6);
+      k.cyl('#5c3a1e', .82, 1.0, .35, .045, 1.7, .045, 0, 0, -.12);
+      [-.14, 0, .14].forEach(function(dx){ k.cone('#d7e3f2', .92 + dx, 1.98, .35, .05, .34, .05); });
+      kitFeet(k, '#8f1f3d', .34, .32, .28);
+      break;
+    case 'snowman': /* ゆきダルマ: 3段・マフラー・バケツ */
+      k.sph(C, 0, .55, 0, .95, .62, .88);
+      k.sph('#ffffff', 0, 1.32, 0, .68, .6, .62);
+      k.sph(C, 0, 2.08, 0, .5, .48, .46);
+      k.cyl('#c22f4e', 0, 1.72, 0, .52, .22, .5);
+      k.box('#c22f4e', .48, 1.32, .42, .26, .62, .1, .15, 0, -.12);
+      k.box('#ffd94d', .48, 1.02, .46, .26, .12, .1);
+      k.cylT('#5a6a7a', 0, 2.62, 0, .4, .34, .44);
+      k.cyl('#43525f', 0, 2.42, 0, .52, .09, .52);
+      k.cone('#ff8a3d', 0, 2.04, .62, .11, .48, .11, 1.5);
+      kitEyes(k, .2, 2.22, .42, .1, '#241a33');
+      [-1,1].forEach(function(s){
+        k.cyl('#6e4a26', s * .85, 1.5, .1, .05, .85, .05, 0, 0, s * 1.05);
+        k.cyl('#6e4a26', s * 1.18, 1.78, .1, .035, .34, .035, 0, 0, s * .5);
+      });
+      k.sphS('#241a33', 0, 1.42, .6, .08, .08, .05);
+      k.sphS('#241a33', 0, 1.18, .62, .08, .08, .05);
+      break;
+    case 'icefox': /* こおりキツネ: 尖耳・大尻尾・氷晶 */
+      k.sph(C, 0, .62, -.05, .78, .64, .92);
+      k.sph('#e8f6ff', 0, .5, .3, .52, .46, .55);
+      k.sph(C, 0, 1.08, .55, .5, .46, .48);
+      k.cone('#e8f6ff', 0, .96, 1.05, .24, .55, .22, 1.4);
+      k.sphS('#2b3a55', 0, .92, 1.3, .09, .08, .08);
+      [-1,1].forEach(function(s){
+        k.cone(C, s * .34, 1.62, .45, .2, .62, .16, 0, 0, s * -.18);
+        k.cone('#7fd4ff', s * .34, 1.56, .55, .1, .4, .08, 0, 0, s * -.18);
+      });
+      kitEyes(k, .24, 1.16, .96, .12, '#2b6ea8');
+      for (var fi = 0; fi < 4; fi++)
+        k.sph(C, Math.sin(fi * .55) * .22, .55 + fi * .3, -.85 - fi * .2, .34 - fi * .03, .4 - fi * .03, .34);
+      k.sph('#ffffff', .16, 1.78, -1.55, .24, .3, .26);
+      k.octa('#bfe9ff', -.5, 1.25, -.3, .14, .3, .14, .3, 0, .4);
+      k.octa('#dff4ff', .45, 1.35, -.45, .11, .24, .11, -.2, 0, -.5);
+      kitFeet(k, '#7fb6dd', .4, .5, .3);
+      break;
+    case 'penguin': /* たたかうペンギン: 白腹・鉢巻・フリッパー */
+      k.sph(C, 0, .95, 0, .78, 1.0, .7);
+      k.sph('#ffffff', 0, .82, .38, .55, .78, .42);
+      k.cyl('#c22f4e', 0, 1.72, .05, .6, .2, .56);
+      k.box('#c22f4e', -.62, 1.45, -.2, .16, .55, .07, .2, 0, .3);
+      k.octa('#ffd94d', 0, 1.72, .62, .13, .16, .07);
+      k.cone('#ff8a3d', 0, 1.38, .72, .17, .42, .15, 1.45);
+      kitEyes(k, .27, 1.52, .58, .13, '#241a33', true);
+      [-1,1].forEach(function(s){
+        k.sph(C, s * .85, .95, .12, .2, .55, .34, 0, 0, s * .35);
+        k.sph('#ff8a3d', s * .36, .1, .48, .3, .11, .42);
+      });
+      break;
+    case 'wraith': /* ほしの亡霊: フード・星屑の裾 */
+      k.cylT('#8a76c9', 0, .85, 0, .62, 1.0, 1.7);
+      for (var wi = 0; wi < 7; wi++) {
+        var wa = wi / 7 * TAU;
+        k.cone('#6a55b0', Math.cos(wa) * .85, .18, Math.sin(wa) * .85, .24, .5, .24, Math.PI);
+      }
+      k.sph(C, 0, 1.95, 0, .58, .55, .54);
+      k.sph('#241a3d', 0, 1.92, .3, .44, .44, .36);
+      k.cone('#6a55b0', 0, 2.52, -.12, .44, .8, .44, -.35);
+      [-1,1].forEach(function(s){
+        k.sphS('#7df9ff', s * .2, 2.0, .62, .1, .14, .06);
+        k.sphS('#8a76c9', s * .82, 1.25, .3, .17, .36, .17, 0, 0, s * -.65);
+        k.octa('#ffd94d', s * .95, .92, .42, .11, .16, .11);
+      });
+      k.octa('#ffe94d', 0, 1.28, .72, .16, .24, .1);
+      k.octa('#c9a6ff', -.55, .55, .55, .1, .15, .1);
+      k.octa('#c9a6ff', .6, .7, .4, .09, .13, .09);
+      break;
+    case 'starbit': case 'tenbit': {
+      var starC = type === 'tenbit' ? '#fff3c9' : '#ffd94d', starD = type === 'tenbit' ? '#e8b93c' : '#e89a1e';
+      k.octa(starC, 0, .95, 0, .85, 1.0, .8);
+      k.octa('#ffffff', 0, .95, .3, .45, .55, .4);
+      for (var si2 = 0; si2 < 5; si2++) {
+        var sa = si2 / 5 * TAU + .5;
+        k.cone6(starD, Math.cos(sa) * .78, .95 + Math.sin(sa) * .78, -.08, .2, .55, .2, 0, 0, sa - Math.PI / 2);
+      }
+      kitEyes(k, .26, 1.05, .66, .13, '#8a5a10');
+      k.torus('#8a5a10', 0, .76, .72, .14, .04, .35, 0, Math.PI, Math.PI);
+      if (type === 'tenbit') {
+        k.torus('#ffd94d', 0, 2.05, 0, .42, .07, Math.PI / 2.3);
+        k.sphS('#ff9db8', -.5, .88, .6, .13, .09, .07); k.sphS('#ff9db8', .5, .88, .6, .13, .09, .07);
+      }
+      break; }
+    case 'bee': /* かぜハチ: 縞・針（翼は別） */
+      k.sph(C, 0, .72, 0, .72, .66, .88);
+      k.torus('#3d2b1a', 0, .72, -.18, .7, .13);
+      k.torus('#3d2b1a', 0, .72, -.58, .56, .12);
+      k.sph('#ffe9a8', 0, .6, .42, .5, .46, .44);
+      k.cone('#3d2b1a', 0, .72, -1.15, .16, .5, .16, -1.5);
+      [-1,1].forEach(function(s){
+        k.cyl('#3d2b1a', s * .24, 1.32, .55, .035, .42, .035, -.5, 0, s * -.4);
+        k.sphS('#ffd94d', s * .4, 1.52, .68, .09, .09, .09);
+      });
+      kitEyes(k, .27, .88, .78, .14, '#3d2b1a');
+      k.sphS('#ff9db8', -.48, .66, .7, .12, .08, .06); k.sphS('#ff9db8', .48, .66, .7, .12, .08, .06);
+      break;
+    case 'frog': /* どくガエル: 目玉・頬袋・毒斑 */
+      k.sph(C, 0, .58, 0, .92, .66, .85);
+      k.sph('#c9e8a0', 0, .42, .35, .58, .42, .5);
+      [-1,1].forEach(function(s){
+        k.sphS(C, s * .42, 1.18, .42, .24, .24, .22);
+        k.sphS('#ffffff', s * .42, 1.24, .56, .17, .18, .12);
+        k.sphS('#241a33', s * .42, 1.26, .68, .09, .11, .06);
+        k.sph('#8ad65c', s * .68, .62, .55, .26, .24, .2);
+        k.sph(C, s * .88, .38, -.35, .34, .3, .55);
+        k.sph('#2e6e2e', s * .55, .14, .62, .3, .12, .4);
+      });
+      k.torus('#1e4a1e', 0, .62, .82, .34, .05, .3, 0, Math.PI, Math.PI);
+      k.sphS('#7a3aa8', -.5, 1.05, -.3, .18, .12, .16);
+      k.sphS('#7a3aa8', .35, 1.12, -.5, .14, .1, .13);
+      k.sphS('#a86ae0', .05, 1.2, -.15, .11, .09, .1);
+      break;
+    case 'armor': /* よろいカブト: 甲羅・大角・脚 */
+      k.sph(C, 0, .78, -.1, .95, .72, 1.0);
+      k.sph('#7a8a52', 0, .95, -.28, .8, .55, .8);
+      k.box('#3d4a26', 0, 1.08, -.28, .09, .3, 1.25);
+      [-1,1].forEach(function(s){
+        k.torus('#3d4a26', s * .45, .98, -.25, .5, .06, 0, s * .5, 0);
+        for (var ai = 0; ai < 3; ai++)
+          k.cyl('#2e3a1e', s * .95, .32, .45 - ai * .5, .07, .8, .07, .45 - ai * .4, 0, s * 1.2);
+      });
+      k.sph('#3d4a26', 0, .66, .78, .5, .44, .42);
+      k.cone('#2e3a1e', 0, 1.35, 1.05, .14, 1.05, .14, .85);
+      k.cone('#2e3a1e', 0, 1.78, 1.42, .11, .5, .11, -.5);
+      k.cone('#2e3a1e', -.3, 1.5, 1.3, .08, .4, .08, -.4, 0, .55);
+      k.cone('#2e3a1e', .3, 1.5, 1.3, .08, .4, .08, -.4, 0, -.55);
+      kitEyes(k, .26, .82, 1.12, .12, '#ffd94d', true);
+      break;
+    case 'miniboss': case 'boss': {
+      var boss = type === 'boss';
+      var robe = boss ? '#4a2e6e' : '#8a3a5c', robeD = boss ? '#2e1a4a' : '#5c2440';
+      var trim = boss ? '#ffd94d' : '#ffb3d9';
+      k.cylT(robe, 0, .88, 0, .66, 1.02, 1.76);
+      k.cyl(robeD, 0, .16, 0, 1.04, .3, .98);
+      k.torus(trim, 0, .34, 0, .98, .07, Math.PI / 2);
+      k.sph(robe, 0, 1.62, 0, .74, .62, .66);
+      k.sph('#f2d8c8', 0, 2.28, .14, .58, .56, .54);
+      k.cone(robeD, 0, 2.72, -.26, .52, .88, .52, -.38);
+      k.cyl(trim, 0, 2.56, .04, .54, .15, .52);
+      [-1,1].forEach(function(s){
+        k.cone('#f2e2c8', s * .62, 2.72, .05, .17, .72, .17, 0, 0, s * -.55);
+        k.sph(robe, s * .84, 1.56, .25, .27, .56, .27, 0, 0, s * .45);
+        k.sphS('#f2d8c8', s * 1.04, 1.04, .42, .2, .22, .2);
+        k.cone6(robeD, s * .78, 2.15, -.45, .24, .8, .24, -.4, 0, s * -.3);
+        if (boss) {
+          k.fan('#3a2160', [[s * .7, 2.1, -.4], [s * 1.85, 2.65, -.85], [s * 1.55, 1.7, -.95], [s * 1.15, 1.95, -.8], [s * .75, 1.35, -.55]]);
+        }
+      });
+      if (boss) k.cone('#e8e2f2', 0, 1.92, .48, .36, .68, .26, Math.PI);
+      kitEyes(k, .25, 2.36, .62, .14, boss ? '#ff5c8a' : '#7a1f3d', true);
+      k.box('#7a2a3d', 0, 2.08, .64, .3, .1, .06);
+      k.cone('#ffffff', -.1, 1.98, .66, .05, .16, .05, Math.PI);
+      k.cone('#ffffff', .1, 1.98, .66, .05, .16, .05, Math.PI);
+      k.octa(trim, 0, 1.62, .68, .2, .3, .12);
+      k.torus(trim, 0, 1.88, .42, .4, .06, .7);
+      if (boss) {
+        for (var bi = 0; bi < 5; bi++) {
+          var ba = (bi - 2) * .42;
+          k.cone6('#ffd94d', Math.sin(ba) * .5, 3.18 + (2 - Math.abs(bi - 2)) * .1, Math.cos(ba) * .42 - .05, .13, .42, .13, 0, 0, -ba * .5);
+        }
+        k.octa('#ff5c8a', 0, 3.32, .42, .14, .2, .1);
+      } else {
+        k.sphS('#ffb3d9', -.42, 2.22, .52, .14, .09, .07);
+        k.sphS('#ffb3d9', .42, 2.22, .52, .14, .09, .07);
+      }
+      break; }
+    default:
+      k.sph(C, 0, .9, 0, .95, .9, .9);
+      kitEyes(k, .32, 1.05, .82, .14, '#241a33');
+    }
+    return k.build();
+  }
+  /* 翼（+X方向へ伸びる。左翼は scale.x 負で鏡像） */
+  function wingGeo(){
+    var k = kit();
+    k.fan('#ffffff', [[0,0,.34],[1.35,.22,-.28],[1.02,-.04,-.62],[.62,.02,-.5],[.3,-.04,-.66],[0,0,-.34]]);
+    k.fan('#cfc8e8', [[0,-.02,.3],[.95,.1,-.2],[.7,-.06,-.5],[.3,-.05,-.58],[0,-.02,-.3]]);
+    k.cyl('#8a82b8', .62, .1, .02, .05, 1.35, .05, 0, .42, 1.32);
+    k.cone('#8a82b8', 1.32, .24, -.3, .07, .3, .07, 0, 0, -1.1);
+    return k.build();
+  }
+  /* エリート王冠 */
+  function crownGeo(){
+    var k = kit();
+    k.cyl('#ffd94d', 0, 0, 0, .52, .3, .52);
+    k.torus('#e89a1e', 0, -.14, 0, .52, .07, Math.PI / 2);
+    for (var i = 0; i < 6; i++) {
+      var a = i / 6 * TAU;
+      k.cone6('#ffe94d', Math.cos(a) * .44, .34, Math.sin(a) * .44, .13, .44, .13);
+    }
+    k.octa('#ff5c8a', 0, .02, .54, .13, .18, .08);
+    k.octa('#7df9ff', .5, .02, .16, .1, .14, .07);
+    k.octa('#7df9ff', -.5, .02, .16, .1, .14, .07);
+    return k.build();
+  }
+  /* ジェム（カット面。白基調で instanceColor が色を決める） */
+  function gemGeo(){
+    var k = kit();
+    k.cylT('#ffffff', 0, .32, 0, .52, .88, .5);
+    k.cone('#cfe8ff', 0, -.42, 0, .88, 1.0, .88, Math.PI);
+    k.cyl('#ffffff', 0, .6, 0, .52, .09, .52);
+    k.octa('#ffffff', 0, .78, 0, .2, .3, .2);
+    return k.build();
+  }
 
   function groundTexture(pal){
-    var c = document.createElement('canvas'); c.width = c.height = 256;
-    var g = c.getContext('2d');
-    g.fillStyle = pal.bot; g.fillRect(0, 0, 256, 256);
-    g.fillStyle = pal.mid; g.globalAlpha = .18;
-    g.fillRect(0, 0, 128, 128); g.fillRect(128, 128, 128, 128);
-    g.globalAlpha = 1;
-    for (var i = 0; i < 260; i++) {
-      var x = hash2(i, 7) * 256, y = hash2(i, 13) * 256;
-      g.fillStyle = i % 9 === 0 ? pal.flower1 : (i % 13 === 0 ? pal.flower2 : pal.decoCol);
-      g.globalAlpha = .35 + hash2(i, 21) * .5;
-      g.beginPath(); g.arc(x, y, i % 9 === 0 ? 2.4 : 1.6, 0, TAU); g.fill();
+    var c = document.createElement('canvas'); c.width = c.height = 512;
+    var g = c.getContext('2d'), i, x, y;
+    g.fillStyle = pal.bot; g.fillRect(0, 0, 512, 512);
+    /* 大きな色ムラ（タイル境界をまたいで描いて継ぎ目を消す） */
+    for (i = 0; i < 46; i++) {
+      x = hash2(i, 3) * 512; y = hash2(i, 5) * 512;
+      var r = 46 + hash2(i, 9) * 120;
+      g.fillStyle = i % 3 === 0 ? pal.mid : pal.decoCol;
+      g.globalAlpha = .1 + hash2(i, 11) * .14;
+      [-512, 0, 512].forEach(function(ox){ [-512, 0, 512].forEach(function(oy){
+        g.beginPath(); g.ellipse(x + ox, y + oy, r, r * .62, hash2(i, 17) * 3, 0, TAU); g.fill();
+      }); });
     }
-    g.globalAlpha = .07; g.strokeStyle = pal.flower2; g.lineWidth = 2;
-    g.strokeRect(1, 1, 254, 254);
+    /* 草の筆致・砂粒・雪のきらめき等の細部 */
+    g.lineCap = 'round';
+    for (i = 0; i < 1050; i++) {
+      x = hash2(i, 23) * 512; y = hash2(i, 29) * 512;
+      var kind = i % 17;
+      if (kind === 0) { /* 花 */
+        g.globalAlpha = .55; g.fillStyle = i % 34 === 0 ? pal.flower1 : pal.flower2;
+        for (var pi = 0; pi < 5; pi++) {
+          g.beginPath(); g.arc(x + Math.cos(pi / 5 * TAU) * 3, y + Math.sin(pi / 5 * TAU) * 3, 2.1, 0, TAU); g.fill();
+        }
+        g.fillStyle = '#fff3c9'; g.beginPath(); g.arc(x, y, 1.7, 0, TAU); g.fill();
+      } else if (kind < 4) { /* 小石・きらめき */
+        g.globalAlpha = .06 + hash2(i, 31) * .14; g.fillStyle = pal.flower2;
+        g.beginPath(); g.arc(x, y, .9 + hash2(i, 37) * 1.4, 0, TAU); g.fill();
+      } else { /* 草・地面の流れ */
+        g.globalAlpha = .2 + hash2(i, 41) * .3; g.strokeStyle = pal.decoCol;
+        g.lineWidth = 1.6 + hash2(i, 43) * 1.6;
+        var a = hash2(i, 47) * TAU, l = 5 + hash2(i, 53) * 9;
+        g.beginPath(); g.moveTo(x, y);
+        g.quadraticCurveTo(x + Math.cos(a) * l * .5, y + Math.sin(a) * l * .5 - 2.5, x + Math.cos(a) * l, y + Math.sin(a) * l);
+        g.stroke();
+      }
+    }
+    g.globalAlpha = 1;
     var tex = new T.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = T.RepeatWrapping; tex.repeat.set(24, 24);
+    tex.wrapS = tex.wrapT = T.RepeatWrapping; tex.repeat.set(14, 14);
+    tex.anisotropy = 4;
     return tex;
   }
 
+  var softShadowTex = null;
+  function shadowTexture(){
+    if (softShadowTex) return softShadowTex;
+    var c = document.createElement('canvas'); c.width = c.height = 128;
+    var g = c.getContext('2d');
+    var gr = g.createRadialGradient(64, 64, 6, 64, 64, 62);
+    gr.addColorStop(0, 'rgba(0,0,0,.8)'); gr.addColorStop(.5, 'rgba(0,0,0,.34)'); gr.addColorStop(.82, 'rgba(0,0,0,.1)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+    softShadowTex = new T.CanvasTexture(c);
+    return softShadowTex;
+  }
   function buildPlayerView(){
     var root = new T.Group(), inner = new T.Group(); root.add(inner);
-    var shadow = new T.Mesh(new T.CircleGeometry(19, 20), basicMat({ color:0x000000, transparent:true, opacity:.34, depthWrite:false }));
+    var shadow = new T.Mesh(new T.PlaneGeometry(52, 52),
+      basicMat({ map:shadowTexture(), transparent:true, opacity:.5, depthWrite:false }));
     shadow.rotation.x = -Math.PI / 2; shadow.position.y = .7; root.add(shadow);
-    var ring = new T.Mesh(new T.RingGeometry(21, 24.5, 36), basicMat({ color:0xffd94d, transparent:true, opacity:.75, depthWrite:false, side:T.DoubleSide }));
-    ring.rotation.x = -Math.PI / 2; ring.position.y = 1.1; root.add(ring);
+    /* 足元の魔法陣リング（外輪＋ルーン石） */
+    var ringG = new T.Group(); ringG.position.y = 1.1; root.add(ringG);
+    var ring = new T.Mesh(new T.RingGeometry(21, 24.5, 40), basicMat({ color:0xffd94d, transparent:true, opacity:.75, depthWrite:false, side:T.DoubleSide }));
+    ring.rotation.x = -Math.PI / 2; ringG.add(ring);
+    var ring2 = new T.Mesh(new T.RingGeometry(16.5, 17.6, 40), basicMat({ color:0xffffff, transparent:true, opacity:.4, depthWrite:false, side:T.DoubleSide }));
+    ring2.rotation.x = -Math.PI / 2; ringG.add(ring2);
+    var rk = kit();
+    for (var i = 0; i < 8; i++) {
+      var a = i / 8 * TAU;
+      rk.octa('#ffffff', Math.cos(a) * 22.7, 0, Math.sin(a) * 22.7, 1.7, .8, 1.7);
+    }
+    var runes = new T.Mesh(rk.build(), vcBasic());
+    runes.material = basicMat({ color:0xffd94d, transparent:true, opacity:.85, depthWrite:false });
+    ringG.add(runes);
     scene.add(root);
-    return { root:root, inner:inner, ring:ring, charKey:'', wandStar:null, aura:null, orbitPool:[] };
+    return { root:root, inner:inner, ring:ring, ringG:ringG, charKey:'', wandStar:null, wandGlow:null, anim:{}, orbitPool:[] };
   }
   function fillPlayerView(v, p){
     var ch = CHARS[p.char] || CHARS.nowa;
@@ -7581,47 +8121,210 @@ SvPixi.prototype._drawRadar = function(now){
     if (v.charKey === key) return;
     v.charKey = key;
     while (v.inner.children.length) { var o = v.inner.children.pop(); v.inner.remove(o); }
-    function add(geo, color, x, y, z, sx, sy, sz, rx, ry, rz){
-      var m = new T.Mesh(geo, stdMat({ color:color }));
-      m.position.set(x, y, z); if (sx) m.scale.set(sx, sy || sx, sz || sx);
-      if (rx) m.rotation.x = rx; if (ry) m.rotation.y = ry; if (rz) m.rotation.z = rz;
-      v.inner.add(m); return m;
+    var awakened = isAwakened(p.char);
+    var human = ch.human, skin = '#ffd9c2', hair = '#1c1c26';
+    var iris = ch.eye || ch.band || '#ffd94d';
+    var anim = {}; v.anim = anim;
+    function mesh(k, parent, mat){
+      var m = new T.Mesh(k.build(), mat || vcMat());
+      (parent || v.inner).add(m); return m;
     }
-    var sph = new T.SphereGeometry(1, 18, 14), cone = new T.ConeGeometry(1, 1, 12);
-    add(cone, ch.cape, 0, 20, -11, 15, 34, 9, .28);                       /* マント */
-    add(sph, ch.body, 0, 17, 0, 15.5, 16, 14);                            /* 体 */
-    add(sph, ch.belly, 0, 14, 8.5, 9.5, 11, 7);                           /* お腹 */
-    add(sph, ch.body, 0, 37, 1, 14.5, 13.5, 13.5);                        /* 頭 */
-    add(cone, ch.body, -9.5, 50, 0, 6, 13, 6, 0, 0, .18);                 /* 耳 */
-    add(cone, ch.body, 9.5, 50, 0, 6, 13, 6, 0, 0, -.18);
-    add(cone, ch.earIn, -9.5, 49, 3.4, 3.2, 8, 3.2, 0, 0, .18);
-    add(cone, ch.earIn, 9.5, 49, 3.4, 3.2, 8, 3.2, 0, 0, -.18);
-    var eyeCol = ch.eye || '#1a1a26';
-    add(sph, eyeCol, -5.2, 38.5, 12.6, 2.1, 2.9, 1.4);
-    add(sph, eyeCol, 5.2, 38.5, 12.6, 2.1, 2.9, 1.4);
-    add(sph, '#ff9db8', 0, 34.6, 14.2, 1.7, 1.2, 1);                      /* 鼻 */
-    add(sph, ch.body, -13.5, 20, 6, 5, 8, 5, .5, 0, .5);                  /* 腕 */
-    add(sph, ch.body, 14.5, 24, 8, 5, 8, 5, -.7, 0, -.6);
-    add(sph, ch.body, -8, 3.5, 6, 6.5, 4, 8.5);                           /* 足 */
-    add(sph, ch.body, 8, 3.5, 6, 6.5, 4, 8.5);
-    var tail = add(new T.TorusGeometry(11, 3.4, 8, 18, 2.1), ch.body, 0, 12, -13, 1, 1, 1, .4, 0, 2.4);
-    tail.scale.set(1, 1, 1);
-    /* 魔女帽子 */
-    var brim = add(new T.CylinderGeometry(17, 18.5, 2.6, 22), ch.hat, 0, 48.5, 0);
-    brim.rotation.z = .07;
-    add(cone, ch.hat, 1.5, 63, -1, 11.5, 30, 11.5, -.16, 0, -.12);
-    add(new T.CylinderGeometry(12.2, 13.4, 4.6, 22), ch.band, .6, 51.5, -.4);
-    if (ch.angel) {
-      var halo = add(new T.TorusGeometry(10, 1.6, 8, 26), '#ffd94d', 0, 82, 0, 1, 1, 1, Math.PI / 2.4);
-      halo.material = basicMat({ color:0xffd94d });
+    function group(x, y, z, parent){
+      var g = new T.Group(); g.position.set(x, y, z); (parent || v.inner).add(g); return g;
     }
-    if (ch.devil) { add(cone, '#4a2a6e', -12, 52, 0, 3.6, 11, 3.6, 0, 0, .5); add(cone, '#4a2a6e', 12, 52, 0, 3.6, 11, 3.6, 0, 0, -.5); }
-    /* 杖＋星 */
-    var wand = add(new T.CylinderGeometry(1.5, 1.9, 30, 8), '#8a5a2b', 19, 30, 10, 1, 1, 1, .5, 0, -.45);
-    v.wandStar = new T.Mesh(new T.OctahedronGeometry(6.4), basicMat({ color:0xffe94d }));
-    v.wandStar.position.set(25.5, 43, 16); v.inner.add(v.wandStar);
-    var glow = new T.Mesh(new T.SphereGeometry(10, 14, 10), basicMat({ color:0xffd94d, transparent:true, opacity:.18, depthWrite:false }));
-    glow.position.copy(v.wandStar.position); v.inner.add(glow); v.wandGlow = glow;
+    /* ── 静止部（マント・衣装・頭・帽子）を1メッシュへ ── */
+    var k = kit();
+    /* マント（2枚重ね＋襟） */
+    k.cone(ch.cape, 0, 21, -11, 16, 38, 9.5, .3);
+    k.cone(ch.hat, 0, 24, -13.5, 12.5, 30, 7, .38);
+    k.torus(ch.band, 0, 33, -3, 10.5, 2.6, 1.15);
+    if (human) {
+      /* 人型: 衣装＋頭（肌）＋髪 */
+      if (human === 'rua') {
+        k.cone('#23232e', 0, 17, 0, 14.5, 30, 12.5);
+        k.sph('#2e2e3a', 0, 27, 2, 11, 10, 9.5);
+        k.sph('#e58bb1', 0, 30, 10.5, 3.4, 2.6, 1.6);
+        k.octa('#ffd94d', 0, 27.5, 11.5, 1.8, 2.4, 1);
+        k.torus('#e58bb1', 0, 13.5, 0, 12.8, 1.7, Math.PI / 2);
+      } else {
+        k.cyl('#23232e', 0, 12, 0, 9.5, 16, 8.5);
+        k.sph('#2e3444', 0, 27, 1, 11.5, 11, 10);
+        k.box('#8a94a6', 0, 20, 9.8, 12, 2.2, 1.2);
+        k.octa('#bfe9ff', 0, 30, 10.8, 1.7, 2.3, 1);
+      }
+      k.sph(skin, 0, 42, 1, 12.5, 12, 11.5);
+      if (human === 'rua') { /* 黒髪ボブ */
+        k.sph(hair, 0, 46, -3.5, 13.6, 13, 12);
+        k.sph(hair, 0, 51, 5.5, 12.2, 6.5, 8);
+        k.sph(hair, -12.4, 38, 1, 4.6, 11, 6);
+        k.sph(hair, 12.4, 38, 1, 4.6, 11, 6);
+        k.octa('#ff7bac', -9, 52, 9, 2, 2.8, 1.2);
+      } else { /* 黒髪パーマ */
+        [[-9,52,2,6.5],[-3,55,3,7],[4,55,2,7],[10,52,1,6.2],[-11,47,-2,5.6],[11,47,-2,5.6],[0,53,-5,7.4],[-6,49,7,5.4],[6,49,7,5.4]].forEach(function(c){
+          k.sph(hair, c[0], c[1], c[2], c[3], c[3] * .92, c[3]);
+        });
+      }
+      /* 人型の顔 */
+      [-1, 1].forEach(function(s){
+        k.sph('#ffffff', s * 4.8, 43, 11.6, 2.3, 3.1, 1.3);
+        k.sph(human === 'rua' ? '#7a3a5c' : '#2b3a55', s * 4.8, 42.8, 12.6, 1.35, 2, .8);
+        k.sph('#ffffff', s * 4.1, 44.1, 13.2, .55, .55, .3);
+        k.box(hair, s * 4.8, 47.4, 11.8, 4.6, .8, .8, 0, 0, s * -.12);
+        k.sph('#ffb3c8', s * 8.6, 39.4, 10.4, 2.6, 1.5, 1);
+      });
+      k.torus('#c25e7e', 0, 38.6, 12.2, 1.9, .5, .3, 0, Math.PI, Math.PI);
+    } else {
+      /* 猫型: ドレス＋お腹＋頭 */
+      k.cone(ch.cape, 0, 17, 0, 15.5, 32, 13.5);
+      k.torus(ch.band, 0, 7.5, 0, 14.6, 1.8, Math.PI / 2);
+      k.sph(ch.body, 0, 24, 1, 12.5, 11.5, 11);
+      k.sph(ch.belly, 0, 19, 8.6, 8.6, 10, 6);
+      k.torus(ch.band, 0, 27.5, 6.5, 7.5, 1.9, 1.05);
+      k.octa('#ffd94d', 0, 26, 12.6, 2.1, 2.9, 1.2);
+      if (ch.fluffy) { /* すい: 長毛の裾 */
+        for (var fi = 0; fi < 9; fi++) {
+          var fa = fi / 9 * TAU;
+          k.cone(ch.body, Math.cos(fa) * 13, 8, Math.sin(fa) * 11, 5.2, 15, 5.2, Math.sin(fa) * .3, 0, -Math.cos(fa) * .3);
+        }
+      }
+      k.sph(ch.body, 0, 41, 1, 14.6, 13.4, 13.2);
+      k.sph(ch.belly, 0, 36.4, 10.6, 7.6, 5.6, 5);
+      k.sph('#ff9db8', 0, 39.2, 15.2, 1.8, 1.25, 1);
+      k.torus('#a85a72', 0, 36.6, 14.8, 2.1, .48, .35, 0, Math.PI, Math.PI);
+      [-1, 1].forEach(function(s){
+        k.sph('#ffffff', s * 5.4, 43.4, 12.4, 3.1, 4.1, 1.6);
+        k.sph(iris, s * 5.4, 43.1, 13.7, 1.85, 2.9, .95);
+        k.sph('#1a1226', s * 5.4, 43.1, 14.3, .75, 1.7, .5);
+        k.sph('#ffffff', s * 4.6, 44.8, 14.4, .65, .65, .35);
+        k.sph('#ffb3c8', s * 9.8, 38.6, 11.2, 3, 1.7, 1.1);
+        for (var wi = 0; wi < 3; wi++)
+          k.cyl('#e8e2f2', s * 13.5, 38.6 - wi * 1.7, 12.5, .22, 10.5, .22, 0, s * .35, s * (1.42 + (wi - 1) * .16));
+      });
+      if (ch.fox) k.sph('#ffd94d', 0, 31.5, 12, 2.7, 2.7, 2.2); /* 神楽鈴 */
+    }
+    /* 魔女帽子（人間キャラは小さめの三角帽子） */
+    var hatS = human ? .72 : 1, hatY = human ? 56 : 52.5;
+    k.cyl(ch.hat, 0, hatY, 0, 16.4 * hatS, 2.6, 15.6 * hatS, 0, 0, .06);
+    k.torus(ch.band, 0, hatY - .6, 0, 16 * hatS, 1.15, Math.PI / 2, 0, .06);
+    k.cone(ch.hat, 1, hatY + 11 * hatS, -.8, 10.8 * hatS, 24 * hatS, 10.8 * hatS, -.1, 0, -.08);
+    k.cyl(ch.band, .5, hatY + 3.4 * hatS, -.3, 12.6 * hatS, 4.4, 12.6 * hatS, 0, 0, -.04);
+    k.box('#ffd94d', 0, hatY + 3.4 * hatS, 11.8 * hatS, 4.4, 3.6, 1.4);
+    k.octa(ch.earIn, -13 * hatS, hatY - 3.5, 6 * hatS, 1.7, 2.5, 1.2);
+    if (ch.devil) [-1, 1].forEach(function(s){ k.cone('#4a2a6e', s * 12, 56, 0, 3.4, 12, 3.4, 0, 0, s * -.55); });
+    mesh(k);
+    /* 帽子の先（揺れる） */
+    anim.hatTip = group(2.6, hatY + 21 * hatS, -2.2);
+    var hk = kit();
+    hk.cone(ch.hat, 2.2, 6.5, 0, 6.4 * hatS, 15 * hatS, 6.4 * hatS, -.25, 0, -.62);
+    hk.octa('#ffe94d', 7.6, 12.4, .6, 2.5, 3.6, 2.5);
+    mesh(hk, anim.hatTip, vcBasic());
+    /* 耳（ぴこぴこ） */
+    anim.earL = group(-10, human ? 54 : 51, 0); anim.earR = group(10, human ? 54 : 51, 0);
+    [-1, 1].forEach(function(s){
+      var ek = kit(), earCol = ch.fluffy ? (ch.point || ch.body) : (human ? hair : ch.body);
+      ek.cone(earCol, s * 1.2, 6.4, 0, 5.6, 14.5, 5.2, 0, 0, s * -.16);
+      ek.cone(ch.earIn, s * 1.2, 5.6, 3.1, 3, 9, 2.6, 0, 0, s * -.16);
+      ek.cone(earCol, s * 2.6, 13.2, 0, 1.5, 4.6, 1.5, 0, 0, s * -.4);
+      mesh(ek, s < 0 ? anim.earL : anim.earR);
+    });
+    /* 腕（右手に杖／太刀） */
+    function buildArm(side){
+      var g = group(side * 13, 29, 2);
+      var ak = kit();
+      var sleeve = human ? (human === 'rua' ? '#23232e' : '#2e3444') : ch.cape;
+      var paw = human ? skin : ch.belly;
+      ak.cone(sleeve, side * 2.4, -6, .8, 5.4, 13, 5.4, .25, 0, side * .32);
+      ak.sph(paw, side * 4.4, -12.6, 3.4, 3.6, 3.4, 3.6);
+      if (side > 0) {
+        if (human === 'taichi') { /* 黒雷の太刀 */
+          ak.cyl('#17171f', 5.2, -11, 4.4, 1.1, 9, 1.1, .9, 0, -.5);
+          ak.box('#d7e3f2', 9.5, -3.5, 10.5, 1.1, 26, 3.4, .9, 0, -.5);
+          ak.cyl('#8a94a6', 6.6, -8.2, 6.4, 2.6, 1.1, 2.6, .9, 0, -.5);
+        } else { /* 星の杖 */
+          ak.cyl('#8a5a2b', 6.4, -4, 5.6, 1.35, 27, 1.35, .55, 0, -.42);
+          ak.torus('#ffd94d', 9.8, 5.6, 10.6, 4.6, .85, .4, .3);
+        }
+      }
+      mesh(ak, g);
+      if (side > 0 && human !== 'taichi') {
+        v.wandStar = new T.Mesh(new T.OctahedronGeometry(awakened ? 7.6 : 5.9), basicMat({ color:0xffe94d }));
+        v.wandStar.position.set(10.4, 7.6, 11.4); v.wandStar.scale.y = 1.45; g.add(v.wandStar);
+        v.wandGlow = new T.Mesh(new T.SphereGeometry(10.5, 14, 10),
+          basicMat({ color:0xffd94d, transparent:true, opacity:.16, depthWrite:false }));
+        v.wandGlow.position.copy(v.wandStar.position); g.add(v.wandGlow);
+      } else if (side > 0) { v.wandStar = null; v.wandGlow = null; }
+      return g;
+    }
+    anim.armL = buildArm(-1); anim.armR = buildArm(1);
+    /* 脚 */
+    function buildLeg(side){
+      var g = group(side * 6.8, 13, 1.5);
+      var lk = kit();
+      var legCol = human ? (human === 'rua' ? skin : '#23232e') : ch.body;
+      lk.cyl(legCol, 0, -5.5, 0, 3.9, 11, 3.9);
+      lk.sph(ch.band, 0, -11.6, 2.6, 4.4, 2.9, 6.4);
+      lk.octa('#ffffff', 0, -10.2, 7.6, 1.3, 1.8, 1);
+      mesh(lk, g);
+      return g;
+    }
+    anim.legL = buildLeg(-1); anim.legR = buildLeg(1);
+    /* 尻尾 */
+    anim.tail = group(0, 15, -11);
+    var tk = kit();
+    if (ch.fox) { /* 九尾 */
+      for (var ti = 0; ti < 9; ti++) {
+        var ta = (ti - 4) * .34;
+        tk.cone(ch.body, Math.sin(ta) * 17, 15 + Math.cos(ta) * 7, -7 - Math.abs(ti - 4) * 1.2, 5.6, 30, 5.6, -.35, 0, -ta);
+        tk.cone(ch.earIn, Math.sin(ta) * 24.5, 27 + Math.cos(ta) * 8.5, -10.5 - Math.abs(ti - 4) * 1.2, 3.4, 11, 3.4, -.35, 0, -ta);
+      }
+    } else if (ch.devil) {
+      for (var di = 0; di < 5; di++) tk.sph('#3a2a52', Math.sin(di * .7) * 4, di * 4.6, -3 - di * 2.6, 2.1, 2.1, 3);
+      tk.cone('#8a5cff', 3.4, 24, -15, 3.6, 8, 1.6, -.5);
+    } else {
+      var tailCol = ch.fluffy ? (ch.point || ch.body) : (human ? hair : ch.body);
+      var tw = ch.fluffy ? 6.4 : 3.6;
+      for (var si = 0; si < 6; si++) {
+        var tt = si / 5;
+        tk.sph(tailCol, Math.sin(tt * 1.9) * 5.5, tt * 21, -2 - Math.sin(tt * 2.4) * 7.5,
+          tw * (1 - tt * .35), tw * (1 - tt * .3), tw * 1.25);
+      }
+      tk.sph(ch.belly, 5.2, 22.5, -8.6, tw * .72, tw * .8, tw * .9);
+    }
+    mesh(tk, anim.tail);
+    /* 翼（天使・悪魔） */
+    if (ch.angel || ch.devil) {
+      anim.wingL = group(-9, 32, -8); anim.wingR = group(9, 32, -8);
+      [-1, 1].forEach(function(s){
+        var wk = kit();
+        if (ch.angel) {
+          for (var wi = 0; wi < 5; wi++)
+            wk.cone(wi % 2 ? '#f7e7bd' : '#ffffff', s * (7 + wi * 5.2), 8 - wi * 3.4, -2 - wi * 1.4,
+              4.6, 19 - wi * 1.6, 2.2, -.3, 0, s * (1.15 - wi * .17));
+        } else {
+          wk.fan('#4a2a6e', [[0, 6, 0], [s * 27, 19, -7], [s * 21, 5, -10], [s * 14, 9, -8], [s * 9, 1, -6], [0, -5, -3]]);
+          wk.cyl('#2e1a4a', s * 13, 12.5, -3.5, 1.3, 27, 1.3, 0, .25, s * 1.12);
+        }
+        var wm = mesh(wk, s < 0 ? anim.wingL : anim.wingR);
+        if (ch.devil) wm.material = new T.MeshStandardMaterial({ vertexColors:true, roughness:.6, flatShading:true, side:T.DoubleSide });
+      });
+    }
+    if (ch.angel || awakened) { /* 光輪 */
+      var haloK = kit();
+      haloK.torus('#ffd94d', 0, 0, 0, 10.5, 1.5);
+      anim.halo = mesh(haloK, v.inner, vcBasic());
+      anim.halo.position.set(0, human ? 66 : 72, 0);
+      anim.halo.rotation.x = Math.PI / 2.25;
+    }
+    if (awakened) { /* 覚醒オーラ */
+      var auraK = kit();
+      auraK.torus(ch.band || '#ffd94d', 0, 0, 0, 21, .9);
+      for (var ai = 0; ai < 6; ai++) {
+        var aa = ai / 6 * TAU;
+        auraK.octa('#ffe94d', Math.cos(aa) * 21, 0, Math.sin(aa) * 21, 2, 3.2, 2);
+      }
+      anim.aura = mesh(auraK, v.inner, vcBasic());
+      anim.aura.position.y = 30; anim.aura.rotation.x = Math.PI / 2.5;
+    }
     v.ring.material.color.set(ch.band || '#ffd94d');
   }
 
@@ -7647,8 +8350,9 @@ SvPixi.prototype._drawRadar = function(now){
     scene = new T.Scene();
     camera = new T.PerspectiveCamera(52, 1, 10, 5200);
     dummy = new T.Object3D(); tmpV = new T.Vector3(); tmpC = new T.Color(); tmpC2 = new T.Color();
-    scene.add(new T.HemisphereLight(0xcdd8ff, 0x2a3a2e, .95));
-    var sun = new T.DirectionalLight(0xfff2d8, .95); sun.position.set(420, 760, 260); scene.add(sun);
+    scene.add(new T.HemisphereLight(0xcdd8ff, 0x2a3a2e, .82));
+    var sun = new T.DirectionalLight(0xfff2d8, 1.12); sun.position.set(420, 760, 260); scene.add(sun);
+    var rim = new T.DirectionalLight(0x8ab6ff, .38); rim.position.set(-520, 380, -460); scene.add(rim);
     var magic = new T.PointLight(0xb7a6ff, .85, 620); magic.name = 'magic'; scene.add(magic);
     ground = new T.Mesh(new T.PlaneGeometry(4400, 4400), new T.MeshLambertMaterial({ color:0xffffff }));
     ground.rotation.x = -Math.PI / 2; ground.position.y = 0; scene.add(ground);
@@ -7665,24 +8369,55 @@ SvPixi.prototype._drawRadar = function(now){
     scene.add(moon);
     var moonGlow = new T.Mesh(new T.SphereGeometry(128, 20, 16), basicMat({ color:0xfdf3c4, transparent:true, opacity:.14, fog:false, depthWrite:false }));
     moon.add(moonGlow);
-    /* 装飾（木・岩/結晶・柱） */
+    /* 装飾フォールバック（Kenney 読込前/失敗時。針葉樹・結晶・石柱の造形キット） */
+    var treeK = kit();
+    treeK.cyl('#6a4028', 0, 14, 0, 4.5, 30, 5.5);
+    treeK.cone('#2e7a52', 0, 46, 0, 24, 52, 24);
+    treeK.cone('#35965f', 0, 72, 0, 18, 44, 18);
+    treeK.cone('#42b06e', 0, 94, 0, 12, 34, 12);
+    var crysK = kit();
+    crysK.octa('#b7a6ff', 0, 26, 0, 13, 30, 13, .15, .4);
+    crysK.octa('#8a7dff', 13, 15, 6, 8, 18, 8, -.3, .9, .35);
+    crysK.octa('#d9ccff', -12, 11, -4, 6, 13, 6, .4, .2, -.4);
+    crysK.dode('#5c5478', 0, 4, 0, 17, 7, 15, .3, .7);
+    var pilK = kit();
+    pilK.box('#8a8f9a', 0, 5, 0, 24, 10, 24);
+    pilK.cyl('#a8adb8', 0, 38, 0, 9, 58, 9);
+    pilK.box('#8a8f9a', 0, 70, 0, 23, 9, 23);
+    pilK.octa('#ffd94d', 0, 84, 0, 6, 10, 6);
     decoMeshes = [
-      makeInst(new T.ConeGeometry(20, 62, 8), stdMat({}), 240),
-      makeInst(new T.OctahedronGeometry(15), stdMat({}), 240),
-      makeInst(new T.CylinderGeometry(8, 11, 52, 8), stdMat({}), 240)
+      makeInst(treeK.build(), vcMat(), 240),
+      makeInst(crysK.build(), vcMat(), 240),
+      makeInst(pilK.build(), vcMat(), 240)
     ];
-    /* 敵ファミリー＋耳・目・王冠・影・HPバー */
-    inst.sphere = makeInst(new T.SphereGeometry(1, 16, 12), stdMat({}), 400);
-    inst.cone = makeInst(new T.ConeGeometry(1, 2, 14), stdMat({}), 400);
-    inst.box = makeInst(new T.BoxGeometry(1.7, 1.7, 1.7), stdMat({}), 400);
-    inst.octa = makeInst(new T.OctahedronGeometry(1.15), stdMat({}), 400);
-    inst.ears = makeInst(new T.ConeGeometry(.34, 1, 8), stdMat({}), 800);
-    inst.eyes = makeInst(new T.SphereGeometry(1, 12, 9), basicMat({ color:0x14101e }), 400);
-    inst.crowns = makeInst(new T.ConeGeometry(.55, .8, 6), basicMat({ color:0xffd94d }), 400);
-    inst.shadows = makeInst(new T.CircleGeometry(1, 18), basicMat({ color:0x000000, transparent:true, opacity:.3, depthWrite:false }), 420);
+    /* 草むら（小物レイヤー） */
+    var grassK = kit();
+    for (var gi2 = 0; gi2 < 5; gi2++) {
+      var ga2 = gi2 / 5 * TAU;
+      grassK.cone(gi2 % 2 ? '#2e7a52' : '#3f9e63', Math.cos(ga2) * 5.5, 9, Math.sin(ga2) * 5.5,
+        2.6, 19 + (gi2 % 3) * 4, 2.6, Math.sin(ga2) * .34, 0, -Math.cos(ga2) * .34);
+    }
+    inst.grass = makeInst(grassK.build(), vcMat(), 520);
+    /* 敵: 種ごとに専用モデルを InstancedMesh 化（画面内の種数だけドローコール） */
+    inst.enemy = {};
+    Object.keys(ENEMY_COL).forEach(function(t){
+      var m = makeInst(enemyGeo(t), vcMat(), 400);
+      m.visible = false;
+      inst.enemy[t] = m;
+    });
+    inst.wings = makeInst(wingGeo(), new T.MeshStandardMaterial({
+      vertexColors:true, roughness:.55, flatShading:true, side:T.DoubleSide }), 400);
+    inst.wings.visible = false;
+    inst.crowns = makeInst(crownGeo(), vcBasic(), 400);
+    inst.rings = makeInst(new T.RingGeometry(.86, 1, 36),
+      basicMat({ transparent:true, opacity:.65, depthWrite:false, side:T.DoubleSide }), 64);
+    inst.shadows = makeInst(new T.PlaneGeometry(2.3, 2.3),
+      basicMat({ map:shadowTexture(), transparent:true, opacity:.52, depthWrite:false }), 420);
     inst.hpBg = makeInst(new T.PlaneGeometry(1, 1), basicMat({ color:0x2a0f1c, transparent:true, opacity:.78, depthWrite:false, side:T.DoubleSide }), 400);
     inst.hpFg = makeInst(new T.PlaneGeometry(1, 1), basicMat({ color:0x5ce88a, depthWrite:false, side:T.DoubleSide }), 400);
-    inst.gems = makeInst(new T.OctahedronGeometry(1), basicMat({}), 460);
+    inst.gems = makeInst(gemGeo(), vcBasic(), 460);
+    inst.gemGlow = makeInst(new T.RingGeometry(.55, 1, 24),
+      basicMat({ transparent:true, opacity:.26, depthWrite:false, side:T.DoubleSide, blending:T.AdditiveBlending }), 460);
     inst.eshots = makeInst(new T.SphereGeometry(7.5, 12, 9), basicMat({ color:0x8aff5c }), 180);
     inst.clouds = makeInst(new T.SphereGeometry(1, 14, 10), basicMat({ color:0x9b59d0, transparent:true, opacity:.3, depthWrite:false }), 90);
     inst.pOcta = makeInst(new T.OctahedronGeometry(1), basicMat({}), 340);
@@ -7703,27 +8438,98 @@ SvPixi.prototype._drawRadar = function(now){
     var fg2 = new T.BufferGeometry(); fg2.setAttribute('position', new T.BufferAttribute(fp, 3));
     sparkPoints = new T.Points(fg2, new T.PointsMaterial({ color:0xffe9a8, size:4.6, transparent:true, opacity:.75, depthWrite:false, blending:T.AdditiveBlending }));
     sparkPoints.frustumCulled = false; scene.add(sparkPoints);
-    /* 宝箱・泉プール */
+    /* 宝箱・泉プール（造形キットでマージ。宝箱=本体+蓋+光柱+輪、泉=石造+水+噴水+雫） */
     for (var k = 0; k < 5; k++) {
       var chest = new T.Group();
-      var base = new T.Mesh(new T.BoxGeometry(34, 20, 26), stdMat({ color:0x8a5a2b })); base.position.y = 12; chest.add(base);
-      var lid = new T.Mesh(new T.CylinderGeometry(14, 14, 34, 12, 1, false, 0, Math.PI), stdMat({ color:0xa06a33 }));
-      lid.rotation.z = Math.PI / 2; lid.rotation.y = Math.PI / 2; lid.position.y = 22; chest.add(lid);
-      var band = new T.Mesh(new T.BoxGeometry(7, 26, 28), basicMat({ color:0xffd94d })); band.position.y = 15; chest.add(band);
-      var beacon = new T.Mesh(new T.CylinderGeometry(9, 15, 260, 14, 1, true),
-        basicMat({ color:0xffd94d, transparent:true, opacity:.2, depthWrite:false, side:T.DoubleSide, blending:T.AdditiveBlending }));
-      beacon.position.y = 140; chest.add(beacon);
-      var cring = new T.Mesh(new T.RingGeometry(26, 31, 32), basicMat({ color:0xffd94d, transparent:true, opacity:.8, depthWrite:false, side:T.DoubleSide }));
+      var ck = kit();
+      ck.box('#7a4a24', 0, 13, 0, 38, 22, 29);
+      [-7, 0, 7].forEach(function(dy){ ck.box('#8a5a2e', 0, 13 + dy, 14.8, 38.6, 5.4, 1.2); });
+      [-16.5, 16.5].forEach(function(dx){
+        ck.box('#5c3a1a', dx, 13, 0, 4.6, 23, 30);
+        ck.box('#ffd94d', dx, 13, 15.2, 5, 23, 1.4);
+        ck.sph('#5c3a1a', dx * .82, 2.2, 11, 4, 3, 4);
+        ck.sph('#5c3a1a', dx * .82, 2.2, -11, 4, 3, 4);
+      });
+      ck.box('#ffd94d', 0, 13, 15.1, 7.5, 23.5, 1.6);
+      ck.box('#e89a1e', 0, 23.5, 0, 39, 2.6, 30);
+      ck.box('#ffe9a8', 0, 16.5, 16.4, 9, 11, 2.4);
+      ck.octa('#ff5c8a', 0, 17.5, 18.2, 2.6, 3.8, 1.6);
+      ck.cyl('#5c3a1a', 0, 12.6, 17.8, 1.5, 2.6, 1.5, Math.PI / 2);
+      chest.add(new T.Mesh(ck.build(), vcMat()));
+      var lidG = new T.Group(); lidG.position.set(0, 24, -14); chest.add(lidG);
+      var lk = kit();
+      for (var li4 = 0; li4 < 5; li4++) {
+        var la = li4 / 4 * Math.PI;
+        lk.box(li4 % 2 ? '#96622f' : '#a86e36', 0, Math.sin(la) * 12.5, 14 - Math.cos(la) * 14,
+          38, 3.4, 8.6, la - Math.PI / 2);
+      }
+      [-16.5, 0, 16.5].forEach(function(dx){
+        for (var lj = 0; lj < 5; lj++) {
+          var lb = lj / 4 * Math.PI;
+          lk.box('#ffd94d', dx, Math.sin(lb) * 13.4, 14 - Math.cos(lb) * 14.6, dx === 0 ? 7.5 : 5, 2.2, 8.8, lb - Math.PI / 2);
+        }
+      });
+      lk.octa('#7df9ff', 0, 15.5, 14, 3.4, 5, 3.4);
+      lk.octa('#ff9de2', -11, 12.8, 14, 2.4, 3.6, 2.4);
+      lk.octa('#b8ff9d', 11, 12.8, 14, 2.4, 3.6, 2.4);
+      lidG.add(new T.Mesh(lk.build(), vcMat()));
+      var beacon = new T.Mesh(new T.CylinderGeometry(8, 14, 165, 14, 1, true),
+        basicMat({ color:0xffd94d, transparent:true, opacity:.13, depthWrite:false, side:T.DoubleSide, blending:T.AdditiveBlending }));
+      beacon.position.y = 92; chest.add(beacon);
+      var cring = new T.Mesh(new T.RingGeometry(27, 32, 36), basicMat({ color:0xffd94d, transparent:true, opacity:.8, depthWrite:false, side:T.DoubleSide }));
       cring.rotation.x = -Math.PI / 2; cring.position.y = 1.4; chest.add(cring);
-      chest.visible = false; scene.add(chest); chestPool.push(chest);
+      var cglow = new T.Mesh(new T.SphereGeometry(17, 14, 10),
+        basicMat({ color:0xffd94d, transparent:true, opacity:.14, depthWrite:false, blending:T.AdditiveBlending }));
+      cglow.position.y = 22; chest.add(cglow);
+      chest.visible = false; scene.add(chest);
+      chestPool.push({ g:chest, lid:lidG, ring:cring, glow:cglow, beacon:beacon });
+      /* 泉（半径74基準で造形し、実半径へスケール） */
       var fount = new T.Group();
-      var disc = new T.Mesh(new T.CircleGeometry(1, 30), basicMat({ color:0x38b6ff, transparent:true, opacity:.4, depthWrite:false }));
-      disc.rotation.x = -Math.PI / 2; disc.position.y = 1.2; fount.add(disc);
-      var fring = new T.Mesh(new T.RingGeometry(.86, 1, 36), basicMat({ color:0xbfe9ff, transparent:true, opacity:.85, depthWrite:false, side:T.DoubleSide }));
+      var fk = kit();
+      fk.cyl('#5c6e7d', 0, 7, 0, 74, 14, 74);
+      fk.torus('#8aa2b5', 0, 14.5, 0, 70, 6, Math.PI / 2);
+      fk.cyl('#43525f', 0, 2.5, 0, 80, 5, 80);
+      for (var fi2 = 0; fi2 < 8; fi2++) {
+        var fa2 = fi2 / 8 * TAU;
+        fk.box(fi2 % 2 ? '#8a9dab' : '#6e8091', Math.cos(fa2) * 72, 8, Math.sin(fa2) * 72, 15, 15, 9, 0, -fa2);
+        fk.octa('#7df9ff', Math.cos(fa2 + .39) * 74, 19, Math.sin(fa2 + .39) * 74, 3.4, 5.4, 3.4);
+      }
+      fk.cyl('#8a9dab', 0, 30, 0, 11, 34, 11);
+      fk.cylT('#a8bcc9', 0, 52, 0, 30, 12, 11);
+      fk.torus('#c9dbe8', 0, 57.5, 0, 28, 3.6, Math.PI / 2);
+      fk.cyl('#8a9dab', 0, 66, 0, 6.5, 16, 6.5);
+      fk.octa('#7df9ff', 0, 82, 0, 7.5, 13, 7.5);
+      fount.add(new T.Mesh(fk.build(), vcMat()));
+      var disc = new T.Mesh(new T.CircleGeometry(67, 36),
+        basicMat({ color:0x1e9fe8, transparent:true, opacity:.82, depthWrite:false }));
+      disc.rotation.x = -Math.PI / 2; disc.position.y = 15.4; fount.add(disc);
+      var disc2 = new T.Mesh(new T.CircleGeometry(26, 28),
+        basicMat({ color:0x38b6ff, transparent:true, opacity:.85, depthWrite:false }));
+      disc2.rotation.x = -Math.PI / 2; disc2.position.y = 58.2; fount.add(disc2);
+      var jetK = kit();
+      jetK.cone('#bfe9ff', 0, 26, 0, 7.5, 52, 7.5);
+      jetK.cone('#7df9ff', 0, 18, 0, 12, 36, 12);
+      for (var ji2 = 0; ji2 < 8; ji2++) {
+        var ja2 = ji2 / 8 * TAU;
+        jetK.cone('#bfe9ff', Math.cos(ja2) * 17, 34, Math.sin(ja2) * 17, 3.2, 42, 3.2,
+          Math.sin(ja2) * .62, 0, -Math.cos(ja2) * .62);
+      }
+      var jet = new T.Mesh(jetK.build(),
+        basicMat({ vertexColors:true, transparent:true, opacity:.62, depthWrite:false, blending:T.AdditiveBlending }));
+      jet.position.y = 58; fount.add(jet);
+      var dropK = kit();
+      for (var di2 = 0; di2 < 20; di2++) {
+        var da = di2 / 20 * TAU;
+        dropK.sphS('#dff6ff', Math.cos(da) * (34 + (di2 % 3) * 11), 26 + (di2 % 4) * 9, Math.sin(da) * (34 + (di2 % 3) * 11), 2.5, 3.6, 2.5);
+      }
+      var drops = new T.Mesh(dropK.build(),
+        basicMat({ vertexColors:true, transparent:true, opacity:.85, depthWrite:false, blending:T.AdditiveBlending }));
+      fount.add(drops);
+      var fring = new T.Mesh(new T.RingGeometry(84, 90, 44),
+        basicMat({ color:0xbfe9ff, transparent:true, opacity:.7, depthWrite:false, side:T.DoubleSide }));
       fring.rotation.x = -Math.PI / 2; fring.position.y = 1.8; fount.add(fring);
-      var jet = new T.Mesh(new T.ConeGeometry(.24, 1, 12), basicMat({ color:0x7df9ff, transparent:true, opacity:.55, depthWrite:false }));
-      jet.position.y = .5; fount.add(jet);
-      fount.visible = false; scene.add(fount); fountainPool.push({ g:fount, disc:disc, ring:fring, jet:jet });
+      fount.visible = false; scene.add(fount);
+      fountainPool.push({ g:fount, disc:disc, ring:fring, jet:jet, drops:drops });
     }
     /* fxプール */
     function pool(n, make){ var arr = []; for (var i2 = 0; i2 < n; i2++) { var m = make(); m.visible = false; m.frustumCulled = false; scene.add(m); arr.push(m); } return arr; }
@@ -7749,6 +8555,148 @@ SvPixi.prototype._drawRadar = function(now){
     playerViews = [buildPlayerView(), buildPlayerView()];
     ready = true;
     applyStage(true); onResize(); applyVisibility();
+    loadKenneyDeco();
+  }
+
+  /* ── Kenney Nature Kit（CC0）装飾 ──
+     lib/kenney_nature.b64（RPGと共用の GLB 連結パック、出典・ライセンスは
+     lib/kenney_nature_LICENSE.txt）を自前パーサで読み、モデルごとに
+     頂点カラー付きジオメトリへマージして InstancedMesh 化する。
+     葉色は脱色気味に焼き、ステージごとの instanceColor ティントで染め分ける。 */
+  var KENNEY_PACK = [
+    ['tree_default',0,6960],['tree_oak',6960,10640],['tree_pineDefaultA',17600,10932],
+    ['tree_pineRoundA',28532,10504],['tree_cone',39036,8024],['tree_fat',47060,4264],
+    ['tree_small',51324,4916],['tree_palm',56240,9884],['tree_default_fall',66124,12252],
+    ['tree_default_dark',78376,6968],['tree_pineTallA',85344,5400],['rock_largeA',90744,5572],
+    ['rock_largeC',96316,5280],['rock_smallA',101596,2496],['rock_tallA',104092,8492],
+    ['stone_largeA',112584,4944],['plant_bush',117528,3144],['plant_bushSmall',120672,2288],
+    ['plant_bushLarge',122960,4596],['flower_redA',127556,5340],['flower_yellowA',132896,5352],
+    ['flower_purpleA',138248,5344],['mushroom_red',143592,3920],['mushroom_tanGroup',147512,8536],
+    ['sign',156048,4180],['log',164528,10372],['stump_round',174900,4308],
+    ['campfire_stones',179208,12156],['cactus_tall',207780,6800],['statue_obelisk',216708,3624]
+  ];
+  var kenneyMeshes = {}, kenneyReady = false, kenneyLoading = false;
+  /* ステージ別装飾セット [モデル, 重み, 基準スケール] とティント */
+  var DECO_SETS = {
+    grass:  { fol:[.66,.92,.7], rock:[.92,.95,1.0], items:[
+      ['tree_default',.2,78],['tree_oak',.14,92],['tree_small',.12,74],['plant_bushLarge',.15,120],
+      ['rock_smallA',.1,110],['mushroom_tanGroup',.08,150],['stump_round',.07,120],['log',.07,110],['flower_purpleA',.07,120]] },
+    beach:  { fol:[.85,1.05,.75], rock:[1.12,.98,.78], items:[
+      ['tree_palm',.26,96],['plant_bush',.16,120],['rock_largeA',.14,105],['flower_yellowA',.12,120],
+      ['log',.12,110],['cactus_tall',.1,120],['stone_largeA',.1,105]] },
+    bamboo: { fol:[.6,1.12,.68], rock:[.85,.95,.9], items:[
+      ['tree_pineTallA',.3,118],['tree_cone',.2,104],['mushroom_red',.12,150],['stone_largeA',.12,100],
+      ['plant_bushLarge',.12,120],['sign',.07,120],['statue_obelisk',.07,104]] },
+    volcano:{ fol:[.5,.34,.3], rock:[.88,.6,.48], items:[
+      ['rock_tallA',.26,112],['rock_largeC',.2,108],['statue_obelisk',.14,104],['stump_round',.12,120],
+      ['campfire_stones',.14,130],['tree_default_dark',.14,92]] },
+    snow:   { fol:[.72,.95,1.18], rock:[.95,1.02,1.12], items:[
+      ['tree_pineDefaultA',.3,104],['tree_pineRoundA',.22,104],['rock_largeA',.16,105],
+      ['stone_largeA',.14,100],['plant_bush',.1,120],['log',.08,110]] },
+    void:   { fol:[.85,.62,1.35], rock:[.8,.72,1.15], items:[
+      ['statue_obelisk',.28,112],['rock_tallA',.24,112],['mushroom_red',.14,150],
+      ['flower_purpleA',.14,120],['tree_default_dark',.2,92]] },
+    sakura: { fol:[1.25,.82,1.05], rock:[1.02,.94,1.0], items:[
+      ['tree_default_fall',.34,94],['flower_redA',.16,120],['plant_bushLarge',.16,120],
+      ['stone_largeA',.12,100],['sign',.1,120],['flower_purpleA',.12,120]] },
+    tenku:  { fol:[1.12,.95,1.22], rock:[1.05,.98,1.1], items:[
+      ['statue_obelisk',.24,112],['tree_small',.2,90],['flower_yellowA',.16,120],
+      ['stone_largeA',.16,100],['plant_bush',.12,120],['flower_purpleA',.12,120]] }
+  };
+  function kenneyRemap(name, r, g, b){
+    if (name === 'tree_default_fall' && r > .8 && g > .4 && g < .75) return [.99, .66, .8]; /* 桜色へ */
+    if (g > r * 1.12 && g >= b * .92) { /* 葉・草: 落ち着いた緑に焼いてティントで染める */
+      var l = Math.min(1, g);
+      return [.34 + .26 * l, .62 + .24 * l, .38 + .24 * l];
+    }
+    if (r > g && g > b && r > .55) return [.52, .36, .24]; /* 幹・木材 */
+    if (Math.abs(r - g) < .14 && Math.abs(g - b) < .18) return [r * 1.12, g * 1.12, b * 1.14]; /* 岩・石 */
+    return [r, g, b]; /* 花・キノコ等の鮮やかな色はそのまま */
+  }
+  function parseGlb(bytes, off, len, name){
+    var dv = new DataView(bytes.buffer, bytes.byteOffset + off, len);
+    if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('not glb');
+    var jsonLen = dv.getUint32(12, true);
+    var json = JSON.parse(new TextDecoder().decode(bytes.subarray(off + 20, off + 20 + jsonLen)));
+    var binOff = off + 20 + jsonLen + 8;
+    function accessor(idx){
+      var acc = json.accessors[idx], bv = json.bufferViews[acc.bufferView];
+      var comp = { 5126:Float32Array, 5123:Uint16Array, 5125:Uint32Array, 5121:Uint8Array }[acc.componentType];
+      var ncomp = { SCALAR:1, VEC2:2, VEC3:3, VEC4:4 }[acc.type];
+      var start = binOff + (bv.byteOffset || 0) + (acc.byteOffset || 0);
+      /* Kenney GLB は位置+法線インターリーブ（byteStride=24）なので剥がして読む */
+      var compSize = comp.BYTES_PER_ELEMENT;
+      var stride = bv.byteStride || compSize * ncomp;
+      var srcLen = Math.floor((bv.byteLength - (acc.byteOffset || 0)) / compSize);
+      var src = new comp(bytes.buffer, bytes.byteOffset + start, srcLen);
+      var out = new comp(acc.count * ncomp), step = stride / compSize;
+      for (var i = 0; i < acc.count; i++)
+        for (var j = 0; j < ncomp; j++) out[i * ncomp + j] = src[i * step + j];
+      return { arr:out, ncomp:ncomp, count:acc.count };
+    }
+    var posA = [], norA = [], colA = [];
+    var m4 = new T.Matrix4(), nm = new T.Matrix3(), v = new T.Vector3();
+    function walk(nodeIdx, parentM){
+      var node = json.nodes[nodeIdx];
+      var local = new T.Matrix4();
+      if (node.matrix) local.fromArray(node.matrix);
+      else local.compose(
+        new T.Vector3().fromArray(node.translation || [0, 0, 0]),
+        new T.Quaternion().fromArray(node.rotation || [0, 0, 0, 1]),
+        new T.Vector3().fromArray(node.scale || [1, 1, 1]));
+      var world = new T.Matrix4().multiplyMatrices(parentM, local);
+      if (node.mesh != null) {
+        json.meshes[node.mesh].primitives.forEach(function(prim){
+          var pos = accessor(prim.attributes.POSITION);
+          var nor = prim.attributes.NORMAL != null ? accessor(prim.attributes.NORMAL) : null;
+          var idx = prim.indices != null ? accessor(prim.indices) : null;
+          var mat = json.materials && prim.material != null ? json.materials[prim.material] : null;
+          var bc = mat && mat.pbrMetallicRoughness && mat.pbrMetallicRoughness.baseColorFactor;
+          var rgb = bc ? kenneyRemap(name, bc[0], bc[1], bc[2]) : [.95, .9, .82];
+          nm.getNormalMatrix(world);
+          var n = idx ? idx.count : pos.count;
+          for (var i = 0; i < n; i++) {
+            var vi = idx ? idx.arr[i] : i;
+            v.set(pos.arr[vi * 3], pos.arr[vi * 3 + 1], pos.arr[vi * 3 + 2]).applyMatrix4(world);
+            posA.push(v.x, v.y, v.z);
+            if (nor) {
+              v.set(nor.arr[vi * 3], nor.arr[vi * 3 + 1], nor.arr[vi * 3 + 2]).applyMatrix3(nm).normalize();
+              norA.push(v.x, v.y, v.z);
+            } else norA.push(0, 1, 0);
+            colA.push(rgb[0], rgb[1], rgb[2]);
+          }
+        });
+      }
+      (node.children || []).forEach(function(c){ walk(c, world); });
+    }
+    var sceneDef = json.scenes[json.scene || 0];
+    sceneDef.nodes.forEach(function(n){ walk(n, new T.Matrix4()); });
+    var geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.Float32BufferAttribute(posA, 3));
+    geo.setAttribute('normal', new T.Float32BufferAttribute(norA, 3));
+    geo.setAttribute('color', new T.Float32BufferAttribute(colA, 3));
+    return geo;
+  }
+  function loadKenneyDeco(){
+    if (kenneyReady || kenneyLoading || !window.fetch) return;
+    kenneyLoading = true;
+    fetch('lib/kenney_nature.b64').then(function(r){
+      if (!r.ok) throw new Error('kenney fetch ' + r.status);
+      return r.text();
+    }).then(function(b64){
+      var bin = atob(b64.replace(/\s+/g, ''));
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      KENNEY_PACK.forEach(function(entry){
+        try {
+          var m = makeInst(parseGlb(bytes, entry[1], entry[2], entry[0]), vcMat(), 220);
+          m.visible = false;
+          kenneyMeshes[entry[0]] = m;
+        } catch (e) { /* 個別モデル失敗はそのモデルだけ欠ける */ }
+      });
+      kenneyReady = Object.keys(kenneyMeshes).length > 0;
+      decoTileX = 1e9; /* 次フレームで配置し直す */
+    }).catch(function(){ kenneyLoading = false; /* フォールバック装飾のまま継続 */ });
   }
 
   function applyStage(force){
@@ -7765,28 +8713,96 @@ SvPixi.prototype._drawRadar = function(now){
   }
 
   function rebuildDeco(fx0, fy0){
-    var tx = Math.round(fx0 / 180), ty = Math.round(fy0 / 180);
+    var tx = Math.round(fx0 / 170), ty = Math.round(fy0 / 170);
     if (tx === decoTileX && ty === decoTileY) return;
     decoTileX = tx; decoTileY = ty;
-    var pal = stageDef().pal, counts = [0, 0, 0];
-    var cols = [pal.decoCol, pal.flower1, pal.mid];
-    for (var gx = tx - 7; gx <= tx + 7; gx++) for (var gy = ty - 7; gy <= ty + 7; gy++) {
-      var h = hash2(gx * 3 + 11, gy * 5 + 7);
-      if (h < .52) continue;
-      var kind = h < .74 ? 0 : (h < .9 ? 1 : 2);
-      if (counts[kind] >= 240) continue;
-      var x = gx * 180 + hash2(gx, gy) * 150, y = gy * 180 + hash2(gy, gx + 99) * 150;
-      var s = .75 + hash2(gx + 40, gy) * 1.15;
-      dummy.position.set(x, kind === 0 ? 30 * s : (kind === 1 ? 16 * s : 25 * s), y);
-      dummy.rotation.set(0, hash2(gx, gy + 3) * TAU, kind === 1 ? .4 : 0);
-      dummy.scale.set(s, s * (kind === 2 ? 1.25 : 1), s);
-      dummy.updateMatrix();
-      decoMeshes[kind].setMatrixAt(counts[kind], dummy.matrix);
-      tmpC.set(cols[kind]); if (kind === 0) tmpC.lerp(col(pal.bot), .25);
-      decoMeshes[kind].setColorAt(counts[kind], tmpC);
-      counts[kind]++;
+    var set = DECO_SETS[S.stage] || DECO_SETS.grass;
+    var gx, gy, h, x, y, s;
+    if (kenneyReady) {
+      decoMeshes.forEach(function(m){ m.visible = false; m.count = 0; });
+      var counts = {};
+      Object.keys(kenneyMeshes).forEach(function(name){ counts[name] = 0; kenneyMeshes[name].visible = false; });
+      var totalW = 0;
+      set.items.forEach(function(it){ totalW += it[1]; });
+      for (gx = tx - 6; gx <= tx + 6; gx++) for (gy = ty - 6; gy <= ty + 6; gy++) {
+        h = hash2(gx * 3 + 11, gy * 5 + 7);
+        if (h < .47) continue;
+        var pick = hash2(gx + 61, gy - 37) * totalW, item = set.items[0];
+        for (var ii = 0; ii < set.items.length; ii++) {
+          pick -= set.items[ii][1];
+          if (pick <= 0) { item = set.items[ii]; break; }
+        }
+        var mesh = kenneyMeshes[item[0]];
+        if (!mesh || counts[item[0]] >= 220) continue;
+        x = gx * 170 + hash2(gx, gy) * 140;
+        y = gy * 170 + hash2(gy, gx + 99) * 140;
+        s = item[2] * (.78 + hash2(gx + 40, gy) * .55);
+        dummy.position.set(x, 0, y);
+        dummy.rotation.set(0, hash2(gx, gy + 3) * TAU, 0);
+        dummy.scale.set(s, s * (.9 + hash2(gx - 8, gy + 4) * .3), s);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(counts[item[0]], dummy.matrix);
+        var tint = /^(tree|plant|cactus)/.test(item[0]) ? set.fol
+          : /^(rock|stone|statue)/.test(item[0]) ? set.rock : [1, 1, 1];
+        var vary = .88 + hash2(gx + 17, gy + 23) * .24;
+        tmpC.setRGB(tint[0] * vary, tint[1] * vary, tint[2] * vary);
+        mesh.setColorAt(counts[item[0]], tmpC);
+        counts[item[0]]++;
+      }
+      Object.keys(kenneyMeshes).forEach(function(name){
+        var m = kenneyMeshes[name];
+        m.count = counts[name]; m.visible = counts[name] > 0;
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      });
+    } else {
+      /* フォールバック: プロシージャル針葉樹・結晶・石柱 */
+      var fcounts = [0, 0, 0];
+      for (gx = tx - 6; gx <= tx + 6; gx++) for (gy = ty - 6; gy <= ty + 6; gy++) {
+        h = hash2(gx * 3 + 11, gy * 5 + 7);
+        if (h < .45) continue;
+        var kind = h < .72 ? 0 : (h < .88 ? 1 : 2);
+        if (fcounts[kind] >= 240) continue;
+        x = gx * 170 + hash2(gx, gy) * 140;
+        y = gy * 170 + hash2(gy, gx + 99) * 140;
+        s = .8 + hash2(gx + 40, gy) * .65;
+        dummy.position.set(x, 0, y);
+        dummy.rotation.set(0, hash2(gx, gy + 3) * TAU, 0);
+        dummy.scale.set(s, s, s);
+        dummy.updateMatrix();
+        decoMeshes[kind].setMatrixAt(fcounts[kind], dummy.matrix);
+        var ft = kind === 0 ? set.fol : kind === 1 ? [1, 1, 1] : set.rock;
+        tmpC.setRGB(ft[0], ft[1], ft[2]);
+        decoMeshes[kind].setColorAt(fcounts[kind], tmpC);
+        fcounts[kind]++;
+      }
+      decoMeshes.forEach(function(m, i){
+        m.count = fcounts[i]; m.visible = fcounts[i] > 0;
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      });
     }
-    decoMeshes.forEach(function(m, i){ m.count = counts[i]; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; });
+    /* 小物レイヤー: 草むら（細かい密度感を1ドローコールで） */
+    var grassN = 0, gtx = Math.round(fx0 / 88), gty = Math.round(fy0 / 88);
+    for (gx = gtx - 11; gx <= gtx + 11 && grassN < 520; gx++)
+      for (gy = gty - 11; gy <= gty + 11 && grassN < 520; gy++) {
+        if (hash2(gx * 7 + 3, gy * 11 + 5) < .7) continue;
+        x = gx * 88 + hash2(gx + 31, gy) * 72;
+        y = gy * 88 + hash2(gy + 47, gx) * 72;
+        s = .75 + hash2(gx + 53, gy + 59) * .8;
+        dummy.position.set(x, 0, y);
+        dummy.rotation.set(0, hash2(gx, gy + 71) * TAU, 0);
+        dummy.scale.set(s, s * (0.85 + hash2(gx + 67, gy) * .5), s);
+        dummy.updateMatrix();
+        inst.grass.setMatrixAt(grassN, dummy.matrix);
+        var gv = .8 + hash2(gx + 73, gy + 79) * .4;
+        tmpC.setRGB(set.fol[0] * gv, set.fol[1] * gv, set.fol[2] * gv);
+        inst.grass.setColorAt(grassN, tmpC);
+        grassN++;
+      }
+    inst.grass.count = grassN; inst.grass.visible = grassN > 0;
+    inst.grass.instanceMatrix.needsUpdate = true;
+    if (inst.grass.instanceColor) inst.grass.instanceColor.needsUpdate = true;
   }
 
   function setInst(mesh, idx, x, y, z, sx, sy, sz, ry, rx, rz){
@@ -7818,44 +8834,115 @@ SvPixi.prototype._drawRadar = function(now){
     if (magic) magic.position.set(focus.x, 90, focus.y);
     rebuildDeco(camFocus.x, camFocus.y);
 
-    /* ── 敵 ── */
-    var cnt = { sphere:0, cone:0, box:0, octa:0 }, earN = 0, eyeN = 0, crownN = 0, shadowN = 0, hpN = 0;
+    /* ── 敵（種ごと専用モデル＋種別アニメーション） ── */
+    var cnt = {}, crownN = 0, shadowN = 0, hpN = 0, wingN = 0, ringN = 0;
+    Object.keys(inst.enemy).forEach(function(t){ cnt[t] = 0; });
+    var qYaw = new T.Quaternion(), qFlap = new T.Quaternion();
+    var AXIS_Y = new T.Vector3(0, 1, 0), AXIS_Z = new T.Vector3(0, 0, 1);
     for (var ei = 0; ei < enemies.length; ei++) {
       var e = enemies[ei];
       if (Math.abs(e.x - camFocus.x) > cullR || Math.abs(e.y - camFocus.y) > cullR) continue;
-      var fam = enemyFamily(e.type), idx = cnt[fam]++;
+      var mesh = inst.enemy[e.type] || inst.enemy.slime;
+      var idx = cnt[e.type] != null ? cnt[e.type]++ : cnt.slime++;
+      if (idx >= 400) continue;
       var flyH = FLY[e.type] || 0;
-      var hop = HOP[e.type] ? Math.abs(Math.sin(now / 170 + e.wob)) * e.r * .55 : 0;
-      var squash = 1 + Math.sin(now / 150 + e.wob) * .09;
-      var bodyY = flyH + hop + e.r * .92;
-      var yaw = Math.atan2(focus.x - e.x, focus.y - e.y);
-      var sy = e.r * (fam === 'cone' ? 1.15 : 1) * (2 - squash) * .96;
-      setInst(inst[fam], idx, e.x, bodyY, e.y, e.r * squash, fam === 'box' ? e.r * .95 : sy, e.r * squash, yaw, 0, Math.sin(now / 200 + e.wob) * .07);
-      tmpC.copy(col(e.gold ? '#ffd94d' : (ENEMY_COL[e.type] || '#8a6cff')));
-      if (e.freezeT > 0) tmpC.lerp(col('#bfe9ff'), .65);
-      else if (e.slowT > 0) tmpC.lerp(col('#7fd4ff'), .35);
-      if (e.flash > 0) tmpC.lerp(col('#ffffff'), Math.min(1, e.flash * 9));
-      inst[fam].setColorAt(idx, tmpC);
-      /* 耳/角（2本） */
-      if (fam !== 'octa' && earN < 796) {
-        var ex = Math.cos(yaw), ez = -Math.sin(yaw);
+      var t = e.type, ph = e.wob || 0;
+      /* 種別モーション: 跳ね・うねり・よちよち・回転・浮遊 */
+      var hop = 0, squash = 1, roll = Math.sin(now / 210 + ph) * .05, pitch = 0, yawOff = 0;
+      if (t === 'slime' || t === 'slimeS' || t === 'magma' || t === 'ameba' || t === 'amebaS') {
+        var sq = Math.sin(now / 135 + ph);
+        hop = Math.abs(Math.sin(now / 135 + ph + .6)) * e.r * .34;
+        squash = 1 + sq * .16;
+      } else if (t === 'frog') {
+        hop = Math.pow(Math.abs(Math.sin(now / 240 + ph)), 1.6) * e.r * .95;
+        pitch = Math.sin(now / 240 + ph) * .22;
+        squash = 1 + Math.sin(now / 240 + ph + 1.2) * .1;
+      } else if (t === 'penguin' || t === 'kappa' || t === 'snowman') {
+        roll = Math.sin(now / 150 + ph) * .17;
+        hop = Math.abs(Math.sin(now / 150 + ph)) * e.r * .12;
+      } else if (t === 'mouse' || t === 'icefox' || t === 'imp') {
+        hop = Math.abs(Math.sin(now / 95 + ph)) * e.r * .3;
+        pitch = .14 + Math.sin(now / 95 + ph) * .08;
+      } else if (t === 'jelly') {
+        squash = 1 + Math.sin(now / 190 + ph) * .2;
+        hop = Math.sin(now / 260 + ph) * e.r * .22;
+      } else if (t === 'ghost' || t === 'wraith' || t === 'lantern') {
+        hop = Math.sin(now / 330 + ph) * e.r * .3;
+        roll = Math.sin(now / 270 + ph) * .12;
+      } else if (t === 'starbit' || t === 'tenbit') {
+        hop = Math.sin(now / 210 + ph) * e.r * .34;
+        yawOff = Math.sin(now / 480 + ph) * .7;
+        roll = Math.sin(now / 300 + ph) * .3;
+      } else if (t === 'crab') {
+        yawOff = Math.sin(now / 380 + ph) * .85;
+        hop = Math.abs(Math.sin(now / 120 + ph)) * e.r * .14;
+      } else if (t === 'golem' || t === 'meteor' || t === 'armor' || t === 'shell') {
+        hop = Math.abs(Math.sin(now / 300 + ph)) * e.r * .07;
+        roll = Math.sin(now / 300 + ph) * .055;
+      } else if (t === 'boss' || t === 'miniboss') {
+        hop = Math.sin(now / 420 + ph) * e.r * .08;
+        roll = Math.sin(now / 520 + ph) * .045;
+      } else if (flyH) {
+        hop = Math.sin(now / 170 + ph) * e.r * .3;
+        pitch = .16;
+      } else {
+        hop = Math.abs(Math.sin(now / 160 + ph)) * e.r * .18;
+      }
+      if (e.freezeT > 0) { hop = 0; squash = 1; roll = 0; }
+      var bodyY = flyH + hop;
+      var yaw = Math.atan2(focus.x - e.x, focus.y - e.y) + yawOff;
+      setInst(mesh, idx, e.x, bodyY, e.y,
+        e.r * squash, e.r * (2 - squash), e.r * squash, yaw, pitch, roll);
+      /* ティント（頂点カラーへの乗算）: 金・凍結・鈍足・被弾フラッシュ */
+      if (e.gold) tmpC.setRGB(1.75, 1.32, .42);
+      else if (e.freezeT > 0) tmpC.setRGB(.62, .88, 1.3);
+      else if (e.slowT > 0) tmpC.setRGB(.78, .95, 1.18);
+      else tmpC.setRGB(1, 1, 1);
+      if (e.flash > 0) {
+        var fl = Math.min(1, e.flash * 9);
+        tmpC.setRGB(tmpC.r + (2.4 - tmpC.r) * fl, tmpC.g + (2.4 - tmpC.g) * fl, tmpC.b + (2.4 - tmpC.b) * fl);
+      }
+      mesh.setColorAt(idx, tmpC);
+      /* 翼（羽ばたき） */
+      var wing = WINGED[t];
+      if (wing && wingN < 398) {
+        var flap = .18 + Math.sin(now / wing.spd + ph * 3) * .78;
+        var ws = e.r * wing.s;
+        qYaw.setFromAxisAngle(AXIS_Y, yaw);
         for (var s2 = -1; s2 <= 1; s2 += 2) {
-          setInst(inst.ears, earN, e.x + ex * e.r * .58 * s2, bodyY + e.r * .95, e.y + ez * e.r * .58 * s2,
-            e.r * .8, e.r * 1.05, e.r * .8, yaw, 0, s2 * -.28);
-          inst.ears.setColorAt(earN, tmpC); earN++;
+          qFlap.setFromAxisAngle(AXIS_Z, flap);
+          dummy.quaternion.copy(qYaw).multiply(qFlap);
+          var rx = Math.cos(yaw), rz = -Math.sin(yaw), fx2 = Math.sin(yaw), fz2 = Math.cos(yaw);
+          dummy.position.set(
+            e.x + rx * e.r * .52 * s2 - fx2 * e.r * .12,
+            bodyY + e.r * (t === 'bee' ? 1.32 : 1.18),
+            e.y + rz * e.r * .52 * s2 - fz2 * e.r * .12);
+          dummy.scale.set(s2 * ws, ws, ws);
+          dummy.updateMatrix();
+          inst.wings.setMatrixAt(wingN, dummy.matrix);
+          tmpC2.copy(col(wing.col));
+          if (e.flash > 0) tmpC2.lerp(col('#ffffff'), Math.min(1, e.flash * 9));
+          inst.wings.setColorAt(wingN, tmpC2);
+          wingN++;
         }
+        dummy.rotation.set(0, 0, 0);
       }
-      /* 目（横長バイザー） */
-      var fx2 = Math.sin(yaw), fz2 = Math.cos(yaw);
-      setInst(inst.eyes, eyeN, e.x + fx2 * e.r * .82, bodyY + e.r * .22, e.y + fz2 * e.r * .82,
-        e.r * .52, e.r * .3, e.r * .3, yaw, 0, 0); eyeN++;
+      var headY = bodyY + e.r * (EHEIGHT[t] || 2);
       if (e.elite && crownN < 400) {
-        setInst(inst.crowns, crownN++, e.x, bodyY + e.r * 1.65 + Math.sin(now / 260 + e.wob) * 3, e.y,
-          e.r * .9, e.r * .9, e.r * .9, now / 500 + e.wob, 0, 0);
+        setInst(inst.crowns, crownN++, e.x, headY + 6 + Math.sin(now / 260 + ph) * 3, e.y,
+          e.r * .95, e.r * .95, e.r * .95, now / 520 + ph, 0, 0);
       }
-      setInst(inst.shadows, shadowN++, e.x, .8, e.y, e.r * (flyH ? .8 : 1.02), e.r * (flyH ? .8 : 1.02), 1, 0, -Math.PI / 2, 0);
-      if (e.hp < e.maxHp && e.type !== 'boss' && hpN < 400) {
-        var w = Math.max(30, e.r * 1.8), frac = Math.max(0, e.hp / e.maxHp), hy = bodyY + e.r * 1.55 + 12;
+      if ((e.elite || t === 'boss' || t === 'miniboss') && ringN < 64) {
+        var rr2 = e.r * (1.5 + Math.sin(now / 300 + ph) * .1);
+        setInst(inst.rings, ringN, e.x, 1.6, e.y, rr2, rr2, 1, 0, -Math.PI / 2, 0);
+        inst.rings.setColorAt(ringN, col(t === 'boss' ? '#ff5c8a' : '#ffd94d'));
+        ringN++;
+      }
+      if (shadowN < 420)
+        setInst(inst.shadows, shadowN++, e.x, .8, e.y,
+          e.r * (flyH ? .82 : 1.04), e.r * (flyH ? .82 : 1.04), 1, 0, -Math.PI / 2, 0);
+      if (e.hp < e.maxHp && t !== 'boss' && hpN < 400) {
+        var w = Math.max(30, e.r * 1.8), frac = Math.max(0, e.hp / e.maxHp), hy = headY + 13;
         dummy.position.set(e.x, hy, e.y); dummy.quaternion.copy(camera.quaternion); dummy.scale.set(w, 5.5, 1);
         dummy.updateMatrix(); inst.hpBg.setMatrixAt(hpN, dummy.matrix);
         tmpV.setFromMatrixColumn(camera.matrix, 0);
@@ -7865,9 +8952,13 @@ SvPixi.prototype._drawRadar = function(now){
         dummy.rotation.set(0, 0, 0); hpN++;
       }
     }
-    finishInst(inst.sphere, cnt.sphere); finishInst(inst.cone, cnt.cone);
-    finishInst(inst.box, cnt.box); finishInst(inst.octa, cnt.octa);
-    finishInst(inst.ears, earN); finishInst(inst.eyes, eyeN); finishInst(inst.crowns, crownN);
+    Object.keys(inst.enemy).forEach(function(t){
+      inst.enemy[t].visible = cnt[t] > 0;
+      finishInst(inst.enemy[t], Math.min(cnt[t], 400));
+    });
+    inst.wings.visible = wingN > 0;
+    finishInst(inst.wings, wingN);
+    finishInst(inst.crowns, crownN); finishInst(inst.rings, ringN);
     finishInst(inst.shadows, shadowN); finishInst(inst.hpBg, hpN); finishInst(inst.hpFg, hpN);
 
     /* ── ジェム・敵弾・毒雲 ── */
@@ -7875,11 +8966,17 @@ SvPixi.prototype._drawRadar = function(now){
     for (var gi = 0; gi < gems.length && gemN < 460; gi++) {
       var g = gems[gi];
       if (Math.abs(g.x - camFocus.x) > cullR || Math.abs(g.y - camFocus.y) > cullR) continue;
-      var gs = g.val >= 25 ? 11 : g.val >= 5 ? 8.4 : 6.2;
-      setInst(inst.gems, gemN, g.x, 13 + Math.sin(now / 280 + (g.ph || 0)) * 3.4, g.y, gs, gs * 1.45, gs, now / 420 + (g.ph || 0), 0, 0);
-      inst.gems.setColorAt(gemN, col(g.val >= 25 ? '#ff6ce5' : g.val >= 5 ? '#4dff88' : '#39d5ff'));
+      var gs = g.val >= 25 ? 12 : g.val >= 5 ? 9.2 : 7;
+      var gemCol = g.val >= 25 ? '#ff6ce5' : g.val >= 5 ? '#4dff88' : '#39d5ff';
+      setInst(inst.gems, gemN, g.x, 16 + Math.sin(now / 280 + (g.ph || 0)) * 3.6, g.y,
+        gs, gs * 1.25, gs, now / 420 + (g.ph || 0), 0, Math.sin(now / 340 + (g.ph || 0)) * .16);
+      inst.gems.setColorAt(gemN, col(gemCol));
+      var gr2 = gs * (1.3 + Math.sin(now / 300 + (g.ph || 0)) * .2);
+      setInst(inst.gemGlow, gemN, g.x, 1.5, g.y, gr2, gr2, 1, 0, -Math.PI / 2, 0);
+      inst.gemGlow.setColorAt(gemN, col(gemCol));
       gemN++;
     }
+    finishInst(inst.gemGlow, gemN);
     finishInst(inst.gems, gemN);
     var esN = 0;
     for (var si = 0; si < eshots.length && esN < 180; si++) {
@@ -7926,18 +9023,33 @@ SvPixi.prototype._drawRadar = function(now){
     finishInst(inst.pBox, pc.box); finishInst(inst.pDisc, pc.disc);
 
     /* ── 宝箱・泉 ── */
-    chestPool.forEach(function(chest, i){
+    chestPool.forEach(function(cv, i){
       var pk = pickups[i];
-      chest.visible = !!pk;
-      if (pk) { chest.position.set(pk.x, Math.sin((pk.ph || 0)) * 3, pk.y); chest.rotation.y = now / 1600; }
+      cv.g.visible = !!pk;
+      if (pk) {
+        cv.g.position.set(pk.x, 2.5 + Math.sin(now / 420 + (pk.ph || 0)) * 2.6, pk.y);
+        cv.g.rotation.y = Math.sin(now / 900 + (pk.ph || 0)) * .22;
+        cv.lid.rotation.x = -.05 - Math.max(0, Math.sin(now / 620 + (pk.ph || 0))) * .09;
+        var pulse = 1 + Math.sin(now / 300 + (pk.ph || 0)) * .12;
+        cv.ring.scale.set(pulse, pulse, 1);
+        cv.glow.scale.setScalar(1 + Math.sin(now / 380 + (pk.ph || 0)) * .16);
+        cv.beacon.material.opacity = .1 + Math.sin(now / 460 + (pk.ph || 0)) * .04;
+      }
     });
     fountainPool.forEach(function(fv, i){
       var f = S.fountains[i];
       fv.g.visible = !!f;
       if (f) {
+        var fs = f.r / 74;
         fv.g.position.set(f.x, 0, f.y);
-        fv.disc.scale.set(f.r, f.r, 1); fv.ring.scale.set(f.r * (0.9 + .08 * Math.sin(now / 300)), f.r * (0.9 + .08 * Math.sin(now / 300)), 1);
-        fv.jet.scale.set(f.r, 56 + Math.sin(now / 240) * 12, f.r); fv.jet.position.y = 28;
+        fv.g.scale.set(fs, fs, fs);
+        fv.jet.scale.set(1, 1 + Math.sin(now / 240) * .14, 1);
+        fv.jet.rotation.y = now / 1400;
+        fv.drops.rotation.y = -now / 900;
+        fv.drops.position.y = Math.sin(now / 300) * 3;
+        fv.disc.material.opacity = .76 + Math.sin(now / 360) * .1;
+        var frs = 1 + Math.sin(now / 320) * .045;
+        fv.ring.scale.set(frs, frs, 1);
       }
     });
 
@@ -7955,9 +9067,31 @@ SvPixi.prototype._drawRadar = function(now){
       var sq = pl.moving ? 1 + Math.sin(now / 130) * .045 : 1;
       v.inner.scale.set(1.28 * sq, 1.28 * (2 - sq), 1.28 * sq);
       if (pl.hurtT > 0) v.inner.scale.multiplyScalar(1.07);
-      v.ring.rotation.z = now / 700;
+      if (v.ringG) v.ringG.rotation.y = now / 700;
       v.ring.material.opacity = pl.alive ? .55 + .3 * Math.sin(now / 300) : .2;
       if (v.wandStar) { v.wandStar.rotation.y = now / 260; v.wandStar.rotation.x = now / 340; }
+      if (v.wandGlow) v.wandGlow.scale.setScalar(1 + Math.sin(now / 240) * .18);
+      /* 関節アニメーション: 歩行の腕脚・詠唱の杖・尻尾・耳・帽子・翼 */
+      var an = v.anim || {}, walk = Math.sin(now / 130), idle = Math.sin(now / 480);
+      if (an.armL) an.armL.rotation.x = pl.moving ? walk * .8 : idle * .1;
+      if (an.armR) an.armR.rotation.x = !pl.alive ? 0
+        : (S.state === 'play' ? -.72 + Math.sin(now / 270) * .34 : (pl.moving ? -walk * .8 : -idle * .1));
+      if (an.legL) an.legL.rotation.x = pl.moving ? -walk * .85 : 0;
+      if (an.legR) an.legR.rotation.x = pl.moving ? walk * .85 : 0;
+      if (an.tail) {
+        an.tail.rotation.y = Math.sin(now / (pl.moving ? 210 : 520)) * .34;
+        an.tail.rotation.x = pl.moving ? -.12 + Math.sin(now / 130) * .07 : Math.sin(now / 640) * .06;
+      }
+      if (an.hatTip) an.hatTip.rotation.z = Math.sin(now / (pl.moving ? 150 : 560)) * .13;
+      var twitch = Math.sin(now / 880 + i * 2.1) > .965 ? Math.sin(now / 26) * .3 : 0;
+      if (an.earL) an.earL.rotation.z = twitch;
+      if (an.earR) an.earR.rotation.z = -twitch * .7;
+      if (an.wingL && an.wingR) {
+        var flapP = Math.sin(now / (pl.moving ? 150 : 330)) * .3;
+        an.wingL.rotation.z = flapP; an.wingR.rotation.z = -flapP;
+      }
+      if (an.halo) { an.halo.rotation.z = now / 900; an.halo.position.y += Math.sin(now / 300) * .012; }
+      if (an.aura) { an.aura.rotation.z = now / 620; an.aura.scale.setScalar(1 + Math.sin(now / 340) * .05); }
       if (S.state === 'title' || !pl.alive) return;
       /* 周回系（orbit/saw/morb/aura）を立体で再現 */
       [['orbit','lunaorb',pl.orbitAng,'#ffe9a8'], ['saw','gigasaw',pl.sawAng,'#c7d3e4'], ['morb','planetorb',pl.morbAng,'#c9a6ff']].forEach(function(spec){

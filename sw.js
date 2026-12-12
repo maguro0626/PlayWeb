@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v222';
+const CACHE_NAME = 'game-platform-cache-v223';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -25,6 +25,7 @@ const urlsToCache = [
   'lib/pixi.min.js.b64.1',
   'lib/pixi.min.js.b64.2',
   'lib/three_loader.js',
+  'lib/tex_data.js',
   'lib/three.min.js.b64.1',
   'lib/three.min.js.b64.2',
   'lib/three.min.js.b64.3',
