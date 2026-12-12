@@ -10,6 +10,7 @@
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <style>
   /* ===== デザイントークン（深夜のアーケード筐体） =====
      Design Read: 暗いホールで発光ブロックの盤面が主役。HUDは筐体の計器盤、
@@ -279,11 +280,25 @@ html,body{overscroll-behavior:none;}
 #viewBtn{min-height:44px;min-width:58px;font-weight:900;letter-spacing:.06em}
 #viewBtn .vdim{opacity:.38;font-weight:700}
 </style>
+<style>
+/* 共通コイン＋スキンガチャ（pw_currency.js）: ヘッダー右の計器盤に溶け込ませる */
+#ttCoinPill{display:flex;align-items:center}
+#ttGachaBtn{min-height:44px;border-color:rgba(251,191,36,.55);color:#fcd34d}
+@media (max-width:680px) and (orientation:portrait){
+  header:not(#pwHeader){gap:6px}
+  .hbtns{gap:5px;align-items:center}
+  .hlab{display:none}
+  #ttCoinPill .pwc-pill{padding:4px 8px;font-size:13px;min-height:36px}
+  #ttGachaBtn{min-width:44px;padding:0 8px}
+}
+</style>
 <style>#hostBtn,#joinBtn,#joinCode,#onlineCodeWrap,#bbCodeWrap,#codeWrap,#roomCodeWrap,#copyCodeBtn{display:none!important}</style></head>
 <body>
 <header>
   <div class="logo">TETRIS</div>
   <div class="hbtns">
+    <span id="ttCoinPill"></span>
+    <button class="hbtn" id="ttGachaBtn" type="button" aria-label="スキンガチャを開く">🎁<span class="hlab"> スキンガチャ</span></button>
     <button class="hbtn" id="viewBtn" type="button" aria-label="3Dと2Dの表示を切り替え" title="3D / 2D 表示切替">3D</button>
     <button class="hbtn" id="soundBtn">♪<span class="hlab"> サウンド</span></button>
     <button class="hbtn" id="pauseBtn">❚❚<span class="hlab"> 一時停止</span></button>
@@ -821,7 +836,9 @@ function gameOver(){
   const isRecord = score > best && score > 0;
   if(score>best){ best = score; localStorage.setItem('tetris_best', best); $('best').textContent = best.toLocaleString(); }
   $('newRecord').hidden = !isRecord;
-  $('finalScore').innerHTML = 'SCORE　<b>'+score.toLocaleString()+'</b><br>LEVEL '+level+'　/　'+lines+' ライン';
+  const ttCoins = ttEarnCoins();
+  $('finalScore').innerHTML = 'SCORE　<b>'+score.toLocaleString()+'</b><br>LEVEL '+level+'　/　'+lines+' ライン' +
+    (ttCoins > 0 ? '<br><span style="color:#fcd34d;font-weight:900">🪙 +' + ttCoins + ' ゲット！</span>' : '');
   $('overOv').classList.remove('hidden');
 }
 function updateStats(){
@@ -833,6 +850,7 @@ function updateStats(){
   if(segs){ const n = lines % 10; [...segs.children].forEach((s, i) => s.classList.toggle('on', i < n)); }
 }
 function startGame(){
+  ttPlayToken = 'tetris:' + Date.now() + ':' + Math.random().toString(36).slice(2, 8);
   grid = emptyGrid(); queue = []; holdPiece = null; canHold = true;
   score = 0; lines = 0; level = 1; combo = -1; b2b = false;
   particles = []; flashRows = []; clearAnim = null;
@@ -850,6 +868,44 @@ function startGame(){
 function dropInterval(){ return Math.max(45, Math.pow(0.82, level-1) * 800); }
 
 /* ============ 描画 ============ */
+/* スキン柄（2D/Pixi 共用。ttSkinPattern が null の時は通常表示） */
+let ttSkinPattern = null;
+function ttDrawSkinPattern(ctx, x, y, size){
+  if(!ttSkinPattern) return;
+  ctx.save();
+  roundRect(ctx, x+1, y+1, size-2, size-2, size*0.14); ctx.clip();
+  if(ttSkinPattern === 'stripe'){
+    ctx.fillStyle = 'rgba(255,255,255,.30)';
+    for(let i=-1;i<3;i++){
+      ctx.save(); ctx.translate(x + i*size*0.45, y); ctx.rotate(0.6);
+      ctx.fillRect(0, -size*0.3, size*0.16, size*1.7); ctx.restore();
+    }
+  } else if(ttSkinPattern === 'dots'){
+    ctx.fillStyle = 'rgba(255,255,255,.45)';
+    [[0.28,0.3],[0.68,0.24],[0.5,0.55],[0.24,0.72],[0.74,0.7]].forEach(p=>{
+      ctx.beginPath(); ctx.arc(x + p[0]*size, y + p[1]*size, size*0.075, 0, Math.PI*2); ctx.fill();
+    });
+  } else if(ttSkinPattern === 'star'){
+    ctx.fillStyle = 'rgba(255,255,255,.75)';
+    const cx = x + size/2, cy = y + size/2, R = size*0.30, r = R*0.45;
+    ctx.beginPath();
+    for(let i=0;i<10;i++){
+      const a = -Math.PI/2 + i*Math.PI/5, rad = i%2 ? r : R;
+      const px = cx + Math.cos(a)*rad, py = cy + Math.sin(a)*rad;
+      if(i===0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+  } else if(ttSkinPattern === 'heart'){
+    ctx.fillStyle = 'rgba(255,255,255,.65)';
+    const cx = x + size/2, cy = y + size*0.54, s = size*0.30;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + s*0.85);
+    ctx.bezierCurveTo(cx - s*1.5, cy - s*0.1, cx - s*0.75, cy - s*1.15, cx, cy - s*0.35);
+    ctx.bezierCurveTo(cx + s*0.75, cy - s*1.15, cx + s*1.5, cy - s*0.1, cx, cy + s*0.85);
+    ctx.fill();
+  }
+  ctx.restore();
+}
 function drawBlock(ctx, x, y, size, color, alpha=1){
   ctx.save(); ctx.globalAlpha = alpha;
   const r = size*0.14;
@@ -862,6 +918,7 @@ function drawBlock(ctx, x, y, size, color, alpha=1){
   /* 内側ベベル（筐体の宝石っぽい面取り。Pixi側テクスチャと同定数） */
   ctx.strokeStyle = 'rgba(255,255,255,.26)'; ctx.lineWidth = Math.max(1, size*0.045);
   roundRect(ctx, x+size*0.06, y+size*0.06, size*0.88, size*0.88, r*0.8); ctx.stroke();
+  ttDrawSkinPattern(ctx, x, y, size);
   ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1;
   roundRect(ctx, x+1, y+1, size-2, size-2, r); ctx.stroke();
   ctx.restore();
@@ -1060,6 +1117,58 @@ function drawSide(){
     for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++) if(s[r][c]) drawBlock(nctx, ox+c*size, oy+r*size, size, COLORS[t]);
   }
 }
+
+/* ============ 共通コイン＋スキンガチャ（pw_currency.js） ============
+   財布は全ゲーム共通（ゲーセンコイン）。ゲーム自体は無料のまま。
+   スキンは COLORS の差し替え＋柄で反映し、2D/Pixi/3D すべてに効く。
+   技法参照（コード流用なし）: レアリティ別に演出を段階化するガチャ提示
+   https://github.com/finktheartist/capsule-club-ui ／ バナー定義をデータ化し
+   確率・天井を常時表示 https://idlekitjs.github.io/mechanics/collections */
+const TT_DEFAULT_COLORS = Object.assign({}, COLORS);
+const TT_SKINS = [
+  { id:'pastel', name:'パステルブロック', rarity:'N', emoji:'🍬', desc:'ふんわり淡い配色', pattern:null,
+    colors:{ I:'#7dd3fc', O:'#fde68a', T:'#c4b5fd', S:'#86efac', Z:'#fda4af', J:'#93c5fd', L:'#fdba74', G:'#cbd5e1' } },
+  { id:'mono', name:'モノクローム', rarity:'N', emoji:'🖤', desc:'白黒グレーの渋い盤面', pattern:null,
+    colors:{ I:'#e5e7eb', O:'#9ca3af', T:'#d1d5db', S:'#6b7280', Z:'#f3f4f6', J:'#4b5563', L:'#cbd5e1', G:'#374151' } },
+  { id:'candy', name:'キャンディポップ', rarity:'R', emoji:'🍭', desc:'水玉柄のあまいブロック', pattern:'dots',
+    colors:{ I:'#ff6ec7', O:'#ffe14d', T:'#b388ff', S:'#69f0ae', Z:'#ff5252', J:'#40c4ff', L:'#ffab40', G:'#b0bec5' } },
+  { id:'ocean', name:'深海ブルー', rarity:'R', emoji:'🌊', desc:'海のグラデーション配色', pattern:'stripe',
+    colors:{ I:'#00e5ff', O:'#18ffff', T:'#2979ff', S:'#00e676', Z:'#651fff', J:'#2962ff', L:'#00bfa5', G:'#546e7a' } },
+  { id:'sakura', name:'さくらハート', rarity:'SR', emoji:'🌸', desc:'桜色＋ハート柄', pattern:'heart',
+    colors:{ I:'#f9a8d4', O:'#fbcfe8', T:'#f472b6', S:'#fda4af', Z:'#fb7185', J:'#e879f9', L:'#fdba74', G:'#d6c2cc' } },
+  { id:'neon', name:'ネオンナイト', rarity:'SR', emoji:'🌃', desc:'発光ネオン＋ストライプ', pattern:'stripe',
+    colors:{ I:'#00f5ff', O:'#f9ff21', T:'#ff00e5', S:'#39ff14', Z:'#ff3131', J:'#2979ff', L:'#ff9100', G:'#78909c' } },
+  { id:'gold', name:'黄金ブロック', rarity:'SSR', emoji:'👑', desc:'全ピース金色＋星柄の王様仕様', pattern:'star',
+    colors:{ I:'#fbbf24', O:'#f59e0b', T:'#facc15', S:'#eab308', Z:'#d97706', J:'#fde047', L:'#b45309', G:'#a8a29e' } },
+  { id:'aurora', name:'オーロラジェム', rarity:'SSR', emoji:'💎', desc:'宝石色＋星柄のきらめき', pattern:'star',
+    colors:{ I:'#22d3ee', O:'#fde68a', T:'#e879f9', S:'#34d399', Z:'#fb7185', J:'#818cf8', L:'#fbbf24', G:'#94a3b8' } },
+];
+let ttPlayToken = null;
+function ttApplySkin(id){
+  const skin = TT_SKINS.find(s => s.id === id) || null;
+  const cols = skin ? skin.colors : TT_DEFAULT_COLORS;
+  Object.keys(TT_DEFAULT_COLORS).forEach(k => { COLORS[k] = cols[k] || TT_DEFAULT_COLORS[k]; });
+  ttSkinPattern = skin ? skin.pattern : null;
+  if(window.__ttSkinRefresh) window.__ttSkinRefresh();
+  if(queue) drawSide();
+}
+function ttEarnCoins(){
+  if(!window.PWCurrency || !ttPlayToken) return 0;
+  return PWCurrency.earnFromScore('tetris', score, ttPlayToken);
+}
+(function ttInitCurrency(){
+  if(!window.PWCurrency) return;
+  PWCurrency.mountPill($('ttCoinPill'));
+  $('ttGachaBtn').addEventListener('click', () => {
+    PWCurrency.openGacha({
+      gameId: 'tetris', title: 'テトリス スキンガチャ', price: 100,
+      pool: TT_SKINS.map(s => ({ id:s.id, name:s.name, rarity:s.rarity, emoji:s.emoji, desc:s.desc })),
+      onEquip: ttApplySkin,
+      sfx: name => { if(name === 'coin' || name === 'notify') sfx.level(); else if(name === 'error') beep(160, 0.12, 'square', 0.05); else sfx.rot(); }
+    });
+  });
+  ttApplySkin(PWCurrency.equippedSkin('tetris'));
+})();
 
 /* ============ ループ ============ */
 function loop(ts){
@@ -1349,9 +1458,11 @@ function showVsResult(win, note){
   /* フレンド戦績: オンライン対戦の結果表示タイミングで記録（vsTopOut/vsWin 経由で1試合1回だけ呼ばれる） */
   if(window.PWFriends && PWFriends.recordMatch) PWFriends.recordMatch(win ? 'win' : 'lose');
   $('vsResultTitle').textContent = win ? '🏆 WIN!' : 'LOSE…';
+  const ttCoins = ttEarnCoins();
   $('vsResultText').innerHTML = (note ? note + '<br>' : '') +
     'SCORE　<b>' + score.toLocaleString() + '</b>　/　' + lines + ' ライン<br>' +
-    '相手　SCORE ' + oppScore.toLocaleString() + '　/　' + oppLines + ' ライン';
+    '相手　SCORE ' + oppScore.toLocaleString() + '　/　' + oppLines + ' ライン' +
+    (ttCoins > 0 ? '<br><span style="color:#fcd34d;font-weight:900">🪙 +' + ttCoins + ' ゲット！</span>' : '');
   $('vsRematchBtn').textContent = isHost ? '↻ 再戦する' : '↻ 再戦を申し込む';
   $('vsOverOv').classList.remove('hidden');
 }
@@ -1736,7 +1847,8 @@ TtPixi.prototype._blockTexture = function(type){
   const PW = window.PWPixi;
   const color = COLORS[type] || '#888888';
   const S = 60; /* CELL=30 の2倍解像度で焼く */
-  return PW.canvasTex('ttblk|' + type, S, S, (g) => {
+  /* スキン切替で焼き直すため色と柄をキーに含める */
+  return PW.canvasTex('ttblk|' + type + '|' + color + '|' + (ttSkinPattern || ''), S, S, (g) => {
     const size = S, x = 0, y = 0, r = size * 0.14;
     const grad = g.createLinearGradient(x, y, x, y + size);
     grad.addColorStop(0, lighten(color, 45)); grad.addColorStop(0.45, color); grad.addColorStop(1, darken(color, 38));
@@ -1746,6 +1858,7 @@ TtPixi.prototype._blockTexture = function(type){
     roundRect(g, x + size * 0.14, y + size * 0.11, size * 0.72, size * 0.2, r * 0.7); g.fill();
     g.strokeStyle = 'rgba(255,255,255,.26)'; g.lineWidth = Math.max(1, size * 0.045);
     roundRect(g, x + size * 0.06, y + size * 0.06, size * 0.88, size * 0.88, r * 0.8); g.stroke();
+    ttDrawSkinPattern(g, x, y, size);
     g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 2;
     roundRect(g, x + 2, y + 2, size - 4, size - 4, r); g.stroke();
   });
@@ -2054,12 +2167,15 @@ requestAnimationFrame(loop);
   var PMAX = 700, pPos = null, pCol = null, pGeo = null;
 
   function colOf(type){
-    /* ACES＋質感テクスチャ乗算で落ちる彩度・明度を補うため増幅しておく */
-    if(!colorCache[type]){
+    /* ACES＋質感テクスチャ乗算で落ちる彩度・明度を補うため増幅しておく。
+       スキン切替（COLORS 差し替え）で焼き直すため色文字列も照合する */
+    if(!colorCache[type] || colorCache[type]._src !== COLORS[type]){
       var cc = new THREE.Color(COLORS[type] || '#888888').convertSRGBToLinear();
       var avg = (cc.r + cc.g + cc.b) / 3;
       cc.setRGB(avg + (cc.r - avg) * 1.35, avg + (cc.g - avg) * 1.35, avg + (cc.b - avg) * 1.35);
-      colorCache[type] = cc.multiplyScalar(1.18);
+      cc.multiplyScalar(1.18);
+      cc._src = COLORS[type];
+      colorCache[type] = cc;
     }
     return colorCache[type];
   }
@@ -2436,13 +2552,21 @@ requestAnimationFrame(loop);
     sheen.rotation.x = -Math.PI / 2;
     sheen.position.set(0, -10.36, 0.18); scene.add(sheen);
     var stripTypes = ['I', 'O', 'T', 'S', 'Z', 'J', 'L'];
+    var stripMats = [];
     stripTypes.forEach(function(t, i){
       var seg = new THREE.Mesh(
         new THREE.BoxGeometry(1.44, 0.13, 0.06),
         new THREE.MeshStandardMaterial({ color: 0x111111, emissive: new THREE.Color(COLORS[t]).convertSRGBToLinear(), emissiveIntensity: 1.1, roughness: 0.4 })
       );
+      stripMats.push(seg.material);
       seg.position.set(-4.5 + i * 1.5, -10.52, 1.36); scene.add(seg);
     });
+    /* スキン切替時にマーキー帯の色も追従させる（ブロック本体は colOf が色照合で追従） */
+    window.__ttSkinRefresh = function(){
+      stripMats.forEach(function(m, i){
+        m.emissive.copy(new THREE.Color(COLORS[stripTypes[i]]).convertSRGBToLinear());
+      });
+    };
 
     /* ブロック本体: 宝石カット形状＋ファセット質感テクスチャ＋
        クリアコート＋環境反射。flatShading でカット面ごとに明暗が割れる。

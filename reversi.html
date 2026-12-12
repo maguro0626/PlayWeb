@@ -10,6 +10,7 @@
 <script src="match.js"></script>
 <script src="lib/tex_data.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='44' fill='%2314532d'/%3E%3Ccircle cx='38' cy='38' r='15' fill='%23111'/%3E%3Ccircle cx='62' cy='62' r='15' fill='%23f5f5f5'/%3E%3C/svg%3E">
 <style>
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -128,6 +129,20 @@
   .hint .dot{position:absolute;left:50%;top:50%;width:27%;height:27%;transform:translate(-50%,-50%);border-radius:50%;background:rgba(8,30,16,.38);box-shadow:inset 0 1px 3px rgba(0,0,0,.5);transition:background .15s,transform .15s}
   .hint:hover .dot,.hint:active .dot{background:rgba(255,233,176,.5);transform:translate(-50%,-50%) scale(1.25)}
   .hint .num{position:absolute;top:3px;right:3px;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:rgba(10,25,14,.72);color:#ffd76a;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+
+  /* 2タップ着手確認（2026-12-12指示）: 1回目=仮表示（半透明ゴースト石＋
+     反転予定の金リング）、同じマス再タップ=確定。技法: 合法手と反転対象を
+     1つの手オブジェクトに束ねてプレビュー表示する方式
+     （https://usezerotools.com/en/tools/reversi-ai/ の validMoves 設計、
+       https://github.com/AnushAdk04/Chess-3D の選択ハイライト＋合法手表示。
+       コード流用なし） */
+  .cell.pending{background:linear-gradient(145deg,rgba(255,215,106,.5),rgba(255,170,40,.28));box-shadow:inset 0 0 0 3px #ffd76a,inset 0 0 18px rgba(255,200,80,.65)}
+  .cell.pending .hint .dot{display:none}
+  .disc.ghost{opacity:.6;animation:ghostpulse 1s ease-in-out infinite;filter:drop-shadow(0 0 7px rgba(255,215,106,.95))}
+  @keyframes ghostpulse{0%,100%{transform:scale(.92)}50%{transform:scale(1.02)}}
+  .cell.flip-preview{background:linear-gradient(145deg,rgba(255,215,106,.34),rgba(255,170,40,.16));box-shadow:inset 0 0 0 2px rgba(255,215,106,.9)}
+  .cell.flip-preview .disc{filter:brightness(1.35) drop-shadow(0 0 6px rgba(255,215,106,.9))}
+  .cell.flip-preview .disc::after{content:'';position:absolute;inset:-5%;border:3px solid #ffd76a;border-radius:50%;box-shadow:0 0 10px rgba(255,200,80,.85);animation:ghostpulse 1s ease-in-out infinite;pointer-events:none}
 
   /* thinking overlay */
   #thinking{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:rgba(8,20,12,.45);border-radius:20px;color:#eaf4ff;font-weight:700;letter-spacing:.08em;backdrop-filter:blur(1px)}
@@ -837,6 +852,7 @@ let difficulty = 'normal';
 let history = [];        /* {player, r, c, flips, boardBefore, prevLastMove, logLenBefore} r=-1 はパス */
 let moveLog = [];        /* {player, r, c, flips} */
 let lastMove = null;
+let pendingMove = null;  /* 2タップ確認中の仮表示 {r,c,player,flips}。確定前は盤面・保存・送信に一切反映しない */
 let gameOver = false;
 let thinking = false;
 let passing = false;
@@ -858,6 +874,19 @@ function isLocalTurn(){
   if (mode === 'local') return true;
   if (mode === 'online') return onlineActive && turn === myColor;
   return turn === human;
+}
+
+/* 仮表示が今も有効か検証する（手番交代・相手着手・盤面同期で古くなったら捨てる）。
+   3D層もこの結果を使ってゴースト石と反転リングを同期する */
+function validPending(){
+  if (!pendingMove) return null;
+  if (gameOver || thinking || passing || !isLocalTurn() || pendingMove.player !== turn){
+    pendingMove = null; return null;
+  }
+  const m = legalMoves(board, turn).find(x => x.r === pendingMove.r && x.c === pendingMove.c);
+  if (!m){ pendingMove = null; return null; }
+  pendingMove.flips = m.flips.slice();
+  return pendingMove;
 }
 
 function $(id){ return document.getElementById(id); }
@@ -976,7 +1005,9 @@ function buildBoard(){
     const num = document.createElement('div'); num.className = 'num';
     hint.appendChild(dot); hint.appendChild(num);
     cell.appendChild(hint);
-    const handler = () => onCellClick(r, c);
+    /* hint は cell の子要素。伝播を止めないと1タップで onCellClick が
+       2回走り、2タップ確認が即確定になってしまう */
+    const handler = e => { e.stopPropagation(); onCellClick(r, c); };
     hint.addEventListener('click', handler);
     cell.addEventListener('click', handler);
     boardEl.appendChild(cell);
@@ -1005,13 +1036,26 @@ function render(){
   const showHints = !gameOver && !thinking && !passing && isLocalTurn();
   const hintMap = new Map();
   if (showHints) for (const m of legalMoves(board, turn)) hintMap.set(m.r * 8 + m.c, m.flips.length);
+  const pending = validPending();
+  const flipPreview = new Set(pending ? pending.flips : []);
 
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++){
     const idx = r * 8 + c, ce = cellEls[idx];
     const v = board[r][c], prev = rendered[r][c];
+    const isPending = !!pending && pending.r === r && pending.c === c;
+    ce.cell.classList.toggle('pending', isPending);
+    ce.cell.classList.toggle('flip-preview', flipPreview.has(idx));
     if (v === EMPTY){
-      ce.disc.classList.remove('show', 'white', 'pop');
+      if (isPending){
+        /* 置く石のゴースト（半透明・脈動）。盤面データは空のまま */
+        ce.disc.classList.remove('pop');
+        ce.disc.classList.add('show', 'ghost');
+        ce.disc.classList.toggle('white', turn === WHITE);
+      } else {
+        ce.disc.classList.remove('show', 'white', 'pop', 'ghost');
+      }
     } else {
+      ce.disc.classList.remove('ghost');
       if (prev !== v){
         const wasEmpty = prev === EMPTY;
         ce.inner.style.transitionDelay = wasEmpty ? '0ms' : ((flipDelayMap.get(idx) || 0) + 'ms');
@@ -1087,6 +1131,7 @@ function render(){
   }
   else if (turn === human) msg = `あなたの番です（${colorName(human)}）`;
   else msg = 'CPUの番です';
+  if (pending) msg = `${coordName(pending.r, pending.c)}に置く？ もう1回タップで確定（${pending.flips.length}枚返ります）`;
   els.statusMsg.textContent = msg;
   els.statusMsg.className = 'turn-msg' + (thinkingCls ? ' thinking' : '');
   els.thinking.classList.toggle('hidden', !thinking);
@@ -1106,6 +1151,7 @@ function showToast(text, ms){
 }
 
 function doMove(m, fromRemote){
+  pendingMove = null; /* 自分の確定・CPU・オンライン相手の着手いずれも仮表示は消す */
   const color = turn;
   history.push({
     player: color, r: m.r, c: m.c, flips: m.flips.slice(),
@@ -1741,6 +1787,12 @@ function endGame(){
   /* 15 大逆転判定: 勝者が対局中に8枚以上リードされていた局面があれば称える */
   const isComeback = b !== w && scoreTrail.some(d => b > w ? d <= -8 : d >= 8);
   if (els.resultComeback) els.resultComeback.classList.toggle('hidden-util', !isComeback);
+  /* 共通通貨: 自分の石数・勝敗で付与（負けでも少額、token=対局世代で二重防止） */
+  if (window.__pwCurEarn){
+    var _mine = mode === 'local' ? Math.max(b, w) : mode === 'online' ? (myColor === BLACK ? b : w) : (human === BLACK ? b : w);
+    var _opp = (b + w) - _mine;
+    __pwCurEarn(_mine > _opp ? 40 + _mine : _mine === _opp ? 40 : 10 + _mine * 0.3, 'end:' + gameSeq);
+  }
   celebrateEnd(b === w);
   render();
   els.resultTitle.textContent = title;
@@ -1763,6 +1815,7 @@ function endByResign(){
     window.PW_ROOM_CODE = '';
     if (els.roomCodeText) if (els.roomCodeText) els.roomCodeText.textContent = '';
   }
+  if (window.__pwCurEarn) __pwCurEarn(70, 'end:' + gameSeq);
   render();
   els.resultTitle.textContent = '相手が投了しました — あなたの勝ち！';
   els.resultScore.textContent = `黒 ${b} — ${w} 白（あなた ${myColor === BLACK ? b : w} : 相手 ${myColor === BLACK ? w : b}）`;
@@ -1786,6 +1839,7 @@ function endByRemoteFinish(winnerUid){
   if (window.PWFriends && PWFriends.recordMatch) PWFriends.recordMatch('lose');
   window.PW_ROOM_CODE = '';
   if (els.roomCodeText) if (els.roomCodeText) els.roomCodeText.textContent = '';
+  if (window.__pwCurEarn) __pwCurEarn(15, 'end:' + gameSeq);
   render();
   els.resultTitle.textContent = '相手の勝ち…';
   els.resultScore.textContent = `黒 ${b} — ${w} 白（あなた ${myColor === BLACK ? b : w} : 相手 ${myColor === BLACK ? w : b}）`;
@@ -1804,6 +1858,7 @@ function newGame(){
   history = [];
   moveLog = [];
   lastMove = null;
+  pendingMove = null;
   gameOver = false;
   thinking = false;
   passing = false;
@@ -1833,15 +1888,32 @@ function undo(){
     if (rec.player === target && rec.r >= 0) break;
   }
   scoreTrail.length = moveLog.filter(x => x.r >= 0).length;
+  pendingMove = null;
   gameOver = false;
   els.modal.classList.add('hidden');
   playClick();
   startTurn();
 }
 
+/* 2タップ着手確認: 1回目=仮表示（ゴースト石＋反転予定強調）、
+   同じマス再タップ=確定、別の合法手=仮表示を切替、打てないマス=取消。
+   CPU・オンライン相手は doMove 直接呼び出しで従来通り即時。
+   2Dセルと3Dレイキャストの両方がここを通るため両モード共通 */
 function onCellClick(r, c){
   if (gameOver || thinking || passing || !isLocalTurn()) return;
   const m = legalMoves(board, turn).find(x => x.r === r && x.c === c);
+  if (m){
+    if (pendingMove && pendingMove.r === r && pendingMove.c === c && pendingMove.player === turn){
+      pendingMove = null;
+      doMove(m);
+    } else {
+      pendingMove = {r, c, player: turn, flips: m.flips.slice()};
+      playClick();
+      render();
+    }
+    return;
+  }
+  if (pendingMove){ pendingMove = null; render(); }
   if (!m){
     if (board[r][c] === EMPTY){
       playInvalid();
@@ -1857,7 +1929,6 @@ function onCellClick(r, c){
     }
     return;
   }
-  doMove(m);
 }
 
 function updateSoundBtn(){
@@ -2556,6 +2627,7 @@ else init();
 
   var THREE = null, renderer = null, scene = null, camera = null, raycaster = null;
   var stones = [], hints = [], lastRing = null, anims = [];
+  var previewStone = null, previewDisc = null, previewRing = null, flipRings = [];
   /* 3D内FX: Pointsプール＋衝撃波リング＋カメラtrauma（技法はPWFX側コメント参照。
      three.js粒子は加算合成ビルボードが定石: https://github.com/Alchemist0823/three.quarks ） */
   var fxGeo = null, fxPos = null, fxCol = null, fxVel = [], fxLife = [], fxMax = [], fxPending = [], fxRings = [];
@@ -2919,6 +2991,35 @@ else init();
     lastRing.visible = false;
     scene.add(lastRing);
 
+    /* 2タップ確認の仮表示: 半透明ゴースト石＋確定マスの白金リング＋
+       反転予定石ごとの金リング（2Dの .pending/.flip-preview と同義） */
+    previewStone = new THREE.Group();
+    var ghostMat = stoneMat.clone();
+    ghostMat.transparent = true; ghostMat.opacity = 0.55; ghostMat.depthWrite = false;
+    previewDisc = new THREE.Group();
+    previewDisc.add(new THREE.Mesh(bodyGeo, ghostMat));
+    previewDisc.position.y = BASE_Y + 0.16;
+    previewStone.add(previewDisc);
+    previewStone.visible = false;
+    scene.add(previewStone);
+    previewRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.545, 44),
+      new THREE.MeshBasicMaterial({color: col(0xfff3c4), transparent: true, opacity: 1,
+        depthWrite: false, side: THREE.DoubleSide, toneMapped: false}));
+    previewRing.rotation.x = -Math.PI / 2;
+    previewRing.position.y = FELT_TOP + 0.016;
+    previewRing.visible = false;
+    scene.add(previewRing);
+    for (var fi2 = 0; fi2 < 24; fi2++){
+      var fr = new THREE.Mesh(new THREE.RingGeometry(0.455, 0.53, 40),
+        new THREE.MeshBasicMaterial({color: col(0xffc93d), transparent: true, opacity: 0.95,
+          depthWrite: false, side: THREE.DoubleSide, toneMapped: false}));
+      fr.rotation.x = -Math.PI / 2;
+      fr.position.y = FELT_TOP + 0.014;
+      fr.visible = false;
+      scene.add(fr);
+      flipRings.push(fr);
+    }
+
     /* --- 3D内パーティクル（プール・上限380・加算合成） --- */
     fxPos = new Float32Array(FXN * 3); fxCol = new Float32Array(FXN * 3);
     for (var fi = 0; fi < FXN; fi++){ fxPos[fi * 3 + 1] = -50; fxVel.push([0, 0, 0]); fxLife.push(0); fxMax.push(1); }
@@ -3081,14 +3182,34 @@ else init();
     }
     prevBoard = copyBoard(board);
 
-    /* ヒント・最終手 */
+    /* ヒント・最終手・2タップ仮表示 */
     var showHints = !gameOver && !thinking && !passing && isLocalTurn();
     var hintMap = {};
     if (showHints) legalMoves(board, turn).forEach(function(m){ hintMap[m.r * 8 + m.c] = m.flips.length; });
+    var pending = (typeof validPending === 'function') ? validPending() : null;
+    var pendingIdx = pending ? pending.r * 8 + pending.c : -1;
     for (var i = 0; i < 64; i++){
       var h = hints[i], n = hintMap[i] || 0;
-      h.group.visible = n > 0;
+      h.group.visible = n > 0 && i !== pendingIdx;
       if (n > 0 && h.count !== n){ h.spr.material.map = textTexture(String(n)); h.count = n; }
+    }
+    if (previewStone){
+      previewStone.visible = !!pending;
+      previewRing.visible = !!pending;
+      if (pending){
+        previewStone.position.set(cellX(pending.c), 0, cellZ(pending.r));
+        previewDisc.rotation.x = (turn === WHITE) ? Math.PI : 0;
+        previewRing.position.x = cellX(pending.c);
+        previewRing.position.z = cellZ(pending.r);
+      }
+      flipRings.forEach(function(fr, fi){
+        var idx = pending ? pending.flips[fi] : undefined;
+        fr.visible = idx !== undefined;
+        if (idx !== undefined){
+          fr.position.x = cellX(idx & 7);
+          fr.position.z = cellZ(idx >> 3);
+        }
+      });
     }
     if (lastMove && board[lastMove.r][lastMove.c] !== 0){
       lastRing.visible = true;
@@ -3188,6 +3309,12 @@ else init();
       var ls = 1 + pulse * 0.05;
       lastRing.scale.set(ls, ls, 1);
     }
+    if (previewStone && previewStone.visible){
+      var ps = 1 + pulse * 0.07;
+      previewRing.scale.set(ps, ps, 1);
+      previewDisc.position.y = BASE_Y + 0.13 + pulse * 0.07;
+      flipRings.forEach(function(fr){ if (fr.visible) fr.scale.set(ps, ps, 1); });
+    }
     if (anims.length) renderer.shadowMap.needsUpdate = true;
     renderer.render(scene, camera);
   }
@@ -3283,10 +3410,94 @@ else init();
     ready: function(){ return built; },
     info: function(){ return renderer ? renderer.info.render : null; },
     project: function(r, c){ return built ? project(r, c) : null; },
+    pending: function(){ return (typeof validPending === 'function' && validPending())
+      ? {r: pendingMove.r, c: pendingMove.c, flips: pendingMove.flips.slice(),
+         ghost: !!(previewStone && previewStone.visible),
+         flipRings: flipRings.filter(function(f){ return f.visible; }).length} : null; },
     fxCount: function(){ return fxLife.filter(function(v){ return v > 0; }).length; }
   };
 
   setView(view);
+})();
+</script>
+<script>
+/* ===== 共通通貨＋盤面スキンガチャ（pw_currency.js） =====
+   技法参照（コード流用なし）:
+   - CSS変数/テーマクラスで盤面色を一括切替する設計:
+     https://deepwiki.com/k-gerner/kyle-personal-website/2.2-styling-and-theming-system
+   - 3D側はマテリアル色をランタイムで差し替える代わりに、2D/3D両盤へ
+     同じ色調フィルタを掛けて見た目を揃える:
+     https://paprika3d.com/docs/guides/threejs-change-material-color-configurator */
+(function(){
+  if (!window.PWCurrency) return;
+  var GAME = 'reversi';
+  var SKINS = [
+    { id:'rv_ocean',   name:'深海ブルー盤',   emoji:'🌊', rarity:'N',   desc:'青く澄んだ盤面',       f:'hue-rotate(55deg) saturate(1.15)' },
+    { id:'rv_sakura',  name:'さくら盤',       emoji:'🌸', rarity:'N',   desc:'桜色に染まる盤面',     f:'hue-rotate(-95deg) saturate(1.1) brightness(1.06)' },
+    { id:'rv_sunset',  name:'夕焼け盤',       emoji:'🌇', rarity:'R',   desc:'茜色の夕景盤',         f:'hue-rotate(-55deg) saturate(1.35) contrast(1.05)' },
+    { id:'rv_mint',    name:'ミント盤',       emoji:'🍃', rarity:'R',   desc:'爽やかなミントグリーン', f:'hue-rotate(28deg) saturate(1.3) brightness(1.1)' },
+    { id:'rv_royal',   name:'ロイヤル紫盤',   emoji:'👑', rarity:'SR',  desc:'高貴な紫の盤面',       f:'hue-rotate(105deg) saturate(1.35)', glow:'rgba(168,85,247,.75)' },
+    { id:'rv_gold',    name:'黄金盤',         emoji:'✨', rarity:'SR',  desc:'金色に輝く盤面',       f:'hue-rotate(-38deg) saturate(1.7) brightness(1.12)', glow:'rgba(245,197,66,.8)' },
+    { id:'rv_aurora',  name:'オーロラ盤',     emoji:'🌌', rarity:'SSR', desc:'極光をまとう伝説の盤', f:'hue-rotate(140deg) saturate(1.8) contrast(1.08)', glow:'rgba(45,212,191,.9)' },
+    { id:'rv_rainbow', name:'レインボー盤',   emoji:'🌈', rarity:'SSR', desc:'虹色に弾ける盤面',     f:'hue-rotate(180deg) saturate(2) brightness(1.08)', glow:'rgba(244,114,182,.9)' }
+  ];
+  function applySkin(id){
+    var s = null;
+    for (var i = 0; i < SKINS.length; i++) if (SKINS[i].id === id) s = SKINS[i];
+    var st = document.getElementById('pw-skin-style');
+    if (!st){ st = document.createElement('style'); st.id = 'pw-skin-style'; document.head.appendChild(st); }
+    st.textContent = s ? '#board,#board3d{filter:' + s.f + (s.glow ? ' drop-shadow(0 0 16px ' + s.glow + ')' : '') + ';}' : '';
+  }
+  window.__pwApplySkin = applySkin;
+  var lastSig = '', lastAt = 0;
+  window.__pwCurEarn = function(score, sig){
+    sig = String(sig || '');
+    var now = Date.now();
+    if (sig && sig === lastSig && now - lastAt < 120000) return 0;
+    lastSig = sig; lastAt = now;
+    var got = PWCurrency.earnFromScore(GAME, score, GAME + ':' + sig + ':' + now);
+    if (got > 0){
+      var t = document.createElement('div');
+      t.textContent = '🪙 +' + got + ' コイン獲得！';
+      t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:1400;' +
+        'background:rgba(10,8,28,.92);color:#fcd34d;font-weight:900;font-size:16px;padding:12px 22px;' +
+        'border:1px solid rgba(252,211,77,.7);border-radius:999px;pointer-events:none;' +
+        'box-shadow:0 10px 30px rgba(0,0,0,.5);transition:opacity .4s,transform .4s';
+      document.body.appendChild(t);
+      setTimeout(function(){ t.style.opacity = '0'; t.style.transform = 'translateX(-50%) translateY(-14px)'; }, 1900);
+      setTimeout(function(){ t.remove(); }, 2400);
+    }
+    return got;
+  };
+  function makeBar(){
+    var bar = document.createElement('span');
+    bar.className = 'pw-cur-bar';
+    bar.style.cssText = 'display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap';
+    var pill = PWCurrency.mountPill(bar);
+    if (pill) pill.style.minHeight = '44px';
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'pw-gacha-btn';
+    btn.textContent = '🎁 スキンガチャ';
+    btn.style.cssText = 'min-height:44px;padding:8px 14px;border-radius:999px;cursor:pointer;font-weight:900;' +
+      'font-size:14px;color:#1a1005;background:linear-gradient(135deg,#fcd34d,#f59e0b);border:none;box-shadow:0 3px 0 #92400e;white-space:nowrap';
+    btn.addEventListener('click', function(){
+      PWCurrency.openGacha({ gameId:GAME, title:'盤面スキンガチャ', pool:SKINS, price:100, onEquip:applySkin });
+    });
+    bar.appendChild(btn);
+    return bar;
+  }
+  function init(){
+    var header = document.querySelector('header');
+    if (header){
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:flex-end;padding:0 2px 8px';
+      row.appendChild(makeBar());
+      header.parentNode.insertBefore(row, header.nextSibling);
+    }
+    applySkin(PWCurrency.equippedSkin(GAME));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 </script>
 <script>window.PW_GAME='reversi';window.PW_JOIN_CFG={openers:[{click:'#modeOnline'}]};</script>

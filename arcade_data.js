@@ -81,3 +81,79 @@ npcBodyColors: ['#6b7280', '#78716c', '#64748b', '#71717a'],
 };
 
 window.PW_ARCADE_STAMPS = ['👍', '🎉', '👏', '🔥', '😆', '🙏', '💪', '👀', '🎰', '🏆', '😴', '✋'];
+
+/* ── 当たり判定（筐体・装飾にめり込まない） ──────────────────
+   円（キャラ）vs AABB（筐体・装飾）の押し戻し。椅子・ベンチ・
+   ダンスフロアは座る/踊る場所なので判定に入れない。
+   技法: 円と矩形の最近点＋中心が内部なら最小移動ベクトル(MTV)で
+   押し戻す定番方式（noonat "Intersection Tests in 2D" の
+   Hit.delta 方式を翻案）。 */
+(function () {
+  var boxes = [];
+  function box(cx, cy, w, h, id) {
+    boxes.push({ x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2, id: id || '' });
+  }
+  // 筐体本体（3D: 152×92）。椅子（y+98）は着席位置なので除外
+  window.PW_ARCADE_MACHINES.forEach(function (m) { box(m.x, m.y, 152, 92, m.id); });
+  // 新台棚のミニ筐体（0.72倍）
+  var shelf = window.PW_ARCADE_NEW_SHELF;
+  window.PW_ARCADE_MACHINES.filter(function (m) { return m.isNew; }).slice(0, 3)
+    .forEach(function (m, i) { box(shelf.x + i * shelf.gap, shelf.y, 110, 66, m.id + '__new'); });
+  // 装飾（arcade.html の DECOR と一致させること）
+  [[70, 90], [2490, 90], [70, 1360], [2490, 1360], [856, 90], [1704, 90], [856, 1360], [1704, 1360]]
+    .forEach(function (p) { box(p[0], p[1], 40, 40, 'plant'); });
+  [[1960, 1330], [2050, 1330], [2140, 1330]].forEach(function (p) { box(p[0], p[1], 64, 58, 'gacha'); });
+  box(145, 1300, 200, 72, 'prize');
+  box(760, 1268, 140, 34, 'rankBoard');
+  box(1740, 1268, 92, 56, 'jukebox');
+  box(1520, 1272, 132, 44, 'omikuji');
+  box(875, 1306, 86, 62, 'vending');
+  box(2280, 1318, 150, 96, 'crane');
+  box(700, 1310, 170, 32, 'bulletin');
+  box(2280, 480, 120, 84, 'purikura');
+  box(358, 976, 20, 20, 'photoPole'); box(502, 976, 20, 20, 'photoPole');
+  box(1025, 1346, 18, 18, 'archPole'); box(1525, 1346, 18, 18, 'archPole');
+
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  /* 円がどの箱とも重なっているか */
+  function blocked(x, y, r) {
+    for (var i = 0; i < boxes.length; i++) {
+      var b = boxes[i];
+      var nx = clamp(x, b.x1, b.x2), ny = clamp(y, b.y1, b.y2);
+      var dx = x - nx, dy = y - ny;
+      if (dx * dx + dy * dy < r * r) return b;
+    }
+    return null;
+  }
+  /* p {x,y} を箱の外へ押し戻す（破壊的）。押し戻したら true */
+  function resolve(p, r) {
+    var moved = false;
+    for (var iter = 0; iter < 3; iter++) {
+      var hit = false;
+      for (var i = 0; i < boxes.length; i++) {
+        var b = boxes[i];
+        var nx = clamp(p.x, b.x1, b.x2), ny = clamp(p.y, b.y1, b.y2);
+        var dx = p.x - nx, dy = p.y - ny;
+        var d2 = dx * dx + dy * dy;
+        if (d2 >= r * r) continue;
+        hit = true; moved = true;
+        if (d2 > 0.0001) {
+          var d = Math.sqrt(d2);
+          p.x = nx + dx / d * r;
+          p.y = ny + dy / d * r;
+        } else {
+          // 中心が箱の中: 最も浅い辺から出す（MTV）
+          var left = p.x - b.x1, right = b.x2 - p.x, top = p.y - b.y1, bot = b.y2 - p.y;
+          var m = Math.min(left, right, top, bot);
+          if (m === left) p.x = b.x1 - r;
+          else if (m === right) p.x = b.x2 + r;
+          else if (m === top) p.y = b.y1 - r;
+          else p.y = b.y2 + r;
+        }
+      }
+      if (!hit) break;
+    }
+    return moved;
+  }
+  window.PW_ARCADE_COLLIDE = { boxes: boxes, blocked: blocked, resolve: resolve };
+})();

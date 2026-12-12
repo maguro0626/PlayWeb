@@ -10,6 +10,7 @@
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <style>
   /* ===== 夏の果物屋: 木箱とみずみずしいフルーツ =====
      トークン: 空=背景 / 紙=パネル面 / 木=ステージ枠 / 墨茶=本文 /
@@ -291,6 +292,14 @@ html,body{overscroll-behavior:none;}
   .pwf-gamebar{position:fixed;left:8px;bottom:8px;z-index:40;margin:0;max-width:280px}
 }
 </style>
+<style>
+/* 共通コイン＋スキンガチャ（pw_currency.js） */
+.sc-coin-pill{display:flex;justify-content:center}
+.sc-gacha-btn{width:100%;margin-top:9px;min-height:44px;border-color:#e8b93e;color:#8a5a00;
+  background:linear-gradient(180deg,#fff3c4,#ffe08a)}
+.mobile-bar .sc-coin-pill .pwc-pill{padding:4px 8px;font-size:13px;min-height:34px}
+.mobile-bar .sc-gacha-btn{margin-top:6px;padding:7px 2px;font-size:11.5px;white-space:nowrap}
+</style>
 <style>#hostBtn,#joinBtn,#joinCode,#onlineCodeWrap,#bbCodeWrap,#codeWrap,#roomCodeWrap,#copyCodeBtn{display:none!important}</style></head>
 <body>
 
@@ -315,6 +324,11 @@ html,body{overscroll-behavior:none;}
       <h2>SCORE</h2>
       <div class="score-num" id="scoreNum">0</div>
       <div class="best-num">🏆 ハイスコア <span id="bestNum">0</span></div>
+    </div>
+    <div class="card">
+      <h2>COIN ＆ スキン</h2>
+      <div class="sc-coin-pill"></div>
+      <button class="btn sc-gacha-btn" type="button">🎁 スキンガチャ</button>
     </div>
     <div class="card">
       <h2>NEXT</h2>
@@ -349,6 +363,11 @@ html,body{overscroll-behavior:none;}
         <div class="best-num" style="margin-top:0">🏆 <span id="bestNumM">0</span></div>
         <div style="font-size:13px;font-weight:800;margin-top:4px">NEXT ▶ <span id="nextNameM">さくらんぼ</span></div>
       </div>
+      <div class="card">
+        <h2>COIN</h2>
+        <div class="sc-coin-pill"></div>
+        <button class="btn sc-gacha-btn" type="button">🎁 スキンガチャ</button>
+      </div>
     </div>
 
     <div class="race-bar" id="raceBar">
@@ -375,6 +394,7 @@ html,body{overscroll-behavior:none;}
         <div class="big" id="raceResultTitle">勝ち！</div>
         <div class="fin-score">あなた <span id="raceMyFinal">0</span> pt</div>
         <div style="font-size:16px; font-weight:800; color:#5c4630">相手 <span id="raceOppFinal">0</span> pt</div>
+        <div id="scRaceCoin" style="font-size:16px; font-weight:900; color:#b97a08"></div>
         <div id="raceResultNote" style="font-size:12.5px; color:var(--sub); min-height:1.2em"></div>
         <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center">
           <button class="btn primary" id="rematchBtn" type="button" style="font-size:15px;padding:12px 22px">↻ 再戦する</button>
@@ -386,6 +406,7 @@ html,body{overscroll-behavior:none;}
         <div class="big">ゲームオーバー</div>
         <div class="new-rec" id="newRec">★ NEW RECORD ★</div>
         <div class="fin-score">スコア <span id="finScore">0</span></div>
+        <div id="scCoinGet" style="font-size:17px; font-weight:900; color:#b97a08"></div>
         <button class="btn primary" id="againBtn" type="button" style="font-size:15px;padding:12px 26px">もう一度あそぶ</button>
       </div>
       <div class="overlay show" id="startOverlay">
@@ -613,6 +634,81 @@ function flashEvo(tier){
   setTimeout(()=>row.classList.remove("flash"), 420);
 }
 
+// =========================================================
+//  共通コイン＋スキンガチャ（pw_currency.js）
+//  財布は全ゲーム共通（ゲーセンコイン）。ゲーム自体は無料のまま。
+//  スキンは FRUITS の色（c1/c2/dark）差し替え＋顔テーマで反映し、
+//  2D/Pixi/3D すべてに効く（3Dテクスチャは __sc3dRefreshSkin で焼き直し）。
+//  技法参照（コード流用なし）: レアリティ別に演出を段階化するガチャ提示
+//  https://github.com/finktheartist/capsule-club-ui ／ バナー定義をデータ化し
+//  確率・天井を常時表示 https://idlekitjs.github.io/mechanics/collections
+// =========================================================
+const SC_DEFAULT_COLORS = FRUITS.map(f => ({ c1:f.c1, c2:f.c2, dark:f.dark }));
+/* shift:[色相差, 彩度差, 明度差] / hue:[基準色相, tierごとの加算, 彩度, [c1,c2,dark の明度]] */
+const SC_SKINS = [
+  { id:"pastel", name:"パステルフルーツ", rarity:"N", emoji:"🍬", desc:"ふんわり淡い色のフルーツ", face:null, shift:[0,-0.30,0.14] },
+  { id:"sepia",  name:"セピア果物屋",     rarity:"N", emoji:"🍂", desc:"レトロな茶色＋ねむい顔", face:"sleepy", hue:[32,3,0.35,[0.78,0.58,0.40]] },
+  { id:"candy",  name:"キャンディポップ", rarity:"R", emoji:"🍭", desc:"鮮やかキャンディ色＋ウインク", face:"wink", shift:[18,0.30,0.04] },
+  { id:"ocean",  name:"深海フルーツ",     rarity:"R", emoji:"🌊", desc:"海色に染まったフルーツ", face:"sleepy", shift:[150,0.10,0.02] },
+  { id:"sakura", name:"さくらフルーツ",   rarity:"SR", emoji:"🌸", desc:"全部さくら色＋ハート目", face:"heart", hue:[322,5,0.80,[0.85,0.68,0.50]] },
+  { id:"neon",   name:"ネオンフルーツ",   rarity:"SR", emoji:"🌃", desc:"発光ネオン色＋星目", face:"star", shift:[0,0.45,0.05] },
+  { id:"gold",   name:"黄金フルーツ",     rarity:"SSR", emoji:"👑", desc:"全部金色＋星目の王様仕様", face:"star", hue:[42,4,0.90,[0.82,0.60,0.42]] },
+  { id:"aurora", name:"オーロラフルーツ", rarity:"SSR", emoji:"💎", desc:"幻想色＋ハート目", face:"heart", shift:[210,0.25,0.05] },
+];
+let scSkinId = null, scSkinFace = null, scPlayToken = null;
+function scHexToHsl(hex){
+  const r = parseInt(hex.slice(1,3),16)/255, g = parseInt(hex.slice(3,5),16)/255, b = parseInt(hex.slice(5,7),16)/255;
+  const mx = Math.max(r,g,b), mn = Math.min(r,g,b), d = mx-mn;
+  let h = 0;
+  if (d){ if (mx===r) h = ((g-b)/d) % 6; else if (mx===g) h = (b-r)/d + 2; else h = (r-g)/d + 4; h *= 60; if (h<0) h += 360; }
+  const l = (mx+mn)/2, s = d ? d/(1-Math.abs(2*l-1)) : 0;
+  return [h, s, l];
+}
+function scHslToHex(h, s, l){
+  h = ((h % 360) + 360) % 360; s = Math.max(0, Math.min(1, s)); l = Math.max(0, Math.min(1, l));
+  const c = (1-Math.abs(2*l-1))*s, x = c*(1-Math.abs((h/60)%2-1)), m = l-c/2;
+  const rgb = h<60?[c,x,0]:h<120?[x,c,0]:h<180?[0,c,x]:h<240?[0,x,c]:h<300?[x,0,c]:[c,0,x];
+  return "#" + rgb.map(v => Math.round((v+m)*255).toString(16).padStart(2,"0")).join("");
+}
+function scApplySkin(id){
+  const skin = SC_SKINS.find(s => s.id === id) || null;
+  scSkinId = skin ? skin.id : null;
+  scSkinFace = skin ? skin.face : null;
+  FRUITS.forEach((f, i) => {
+    const base = SC_DEFAULT_COLORS[i];
+    ["c1","c2","dark"].forEach((k, ki) => {
+      if (!skin){ f[k] = base[k]; return; }
+      if (skin.hue){ f[k] = scHslToHex(skin.hue[0] + i*skin.hue[1], skin.hue[2], skin.hue[3][ki]); return; }
+      const hsl = scHexToHsl(base[k]);
+      f[k] = scHslToHex(hsl[0] + skin.shift[0], hsl[1] + skin.shift[1], hsl[2] + skin.shift[2]);
+    });
+    const dot = evoRows[i] && evoRows[i].querySelector(".dot");
+    if (dot) dot.style.background = `radial-gradient(circle at 32% 28%, ${f.c1}, ${f.c2} 70%, ${f.dark})`;
+  });
+  if (window.__sc3dRefreshSkin) window.__sc3dRefreshSkin();
+  refreshHUD();
+}
+function scEarnCoins(){
+  if (!window.PWCurrency || !scPlayToken) return 0;
+  return PWCurrency.earnFromScore("suica", score, scPlayToken);
+}
+(function scInitCurrency(){
+  if (!window.PWCurrency) return;
+  document.querySelectorAll(".sc-coin-pill").forEach(el => PWCurrency.mountPill(el));
+  document.querySelectorAll(".sc-gacha-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      sfxClick();
+      PWCurrency.openGacha({
+        gameId: "suica", title: "スイカ スキンガチャ", price: 100,
+        pool: SC_SKINS.map(s => ({ id:s.id, name:s.name, rarity:s.rarity, emoji:s.emoji, desc:s.desc })),
+        onEquip: scApplySkin,
+        sfx: name => { if (name === "coin" || name === "notify") sfxMerge(6); else if (name === "error") tone(160,.12,"square",.06); else sfxClick(); }
+      });
+    });
+  });
+  scApplySkin(PWCurrency.equippedSkin("suica"));
+})();
+
 // ---------- WebAudio 効果音（簡易合成） ----------
 let AC = null;
 function audio(){
@@ -728,12 +824,35 @@ function drawFruitShape(c, x, y, r, tier, angle, scale, seed){
     for (const sgn of [-1,1]){
       c.beginPath(); c.ellipse(sgn*R*0.52, R*0.14, R*0.15, R*0.09, 0, 0, Math.PI*2); c.fill();
     }
-    c.fillStyle = "#40260f";
+    /* スキンの顔テーマ（scSkinFace。null は通常の丸目） */
     for (const sgn of [-1,1]){
-      c.beginPath(); c.arc(sgn*ex, ey, er, 0, Math.PI*2); c.fill();
-      c.fillStyle = "rgba(255,255,255,.9)";
-      c.beginPath(); c.arc(sgn*ex - er*0.3, ey - er*0.35, er*0.38, 0, Math.PI*2); c.fill();
-      c.fillStyle = "#40260f";
+      const exx = sgn*ex;
+      if (scSkinFace === "sleepy" || (scSkinFace === "wink" && sgn > 0)){
+        c.strokeStyle = "#40260f"; c.lineWidth = Math.max(1.4, R*0.04); c.lineCap = "round";
+        c.beginPath(); c.arc(exx, ey - er*0.4, er*1.15, Math.PI*0.15, Math.PI*0.85); c.stroke();
+      } else if (scSkinFace === "star" || scSkinFace === "heart"){
+        c.fillStyle = scSkinFace === "star" ? "#f59e0b" : "#e63b4e";
+        const s = er*1.9;
+        c.beginPath();
+        if (scSkinFace === "star"){
+          for (let i=0;i<10;i++){
+            const a = -Math.PI/2 + i*Math.PI/5, rad = i%2 ? s*0.45 : s;
+            const px = exx + Math.cos(a)*rad, py = ey + Math.sin(a)*rad;
+            if (i===0) c.moveTo(px, py); else c.lineTo(px, py);
+          }
+          c.closePath();
+        } else {
+          c.moveTo(exx, ey + s*0.8);
+          c.bezierCurveTo(exx - s*1.4, ey - s*0.1, exx - s*0.7, ey - s*1.1, exx, ey - s*0.3);
+          c.bezierCurveTo(exx + s*0.7, ey - s*1.1, exx + s*1.4, ey - s*0.1, exx, ey + s*0.8);
+        }
+        c.fill();
+      } else {
+        c.fillStyle = "#40260f";
+        c.beginPath(); c.arc(exx, ey, er, 0, Math.PI*2); c.fill();
+        c.fillStyle = "rgba(255,255,255,.9)";
+        c.beginPath(); c.arc(exx - er*0.3, ey - er*0.35, er*0.38, 0, Math.PI*2); c.fill();
+      }
     }
     c.strokeStyle = "#40260f"; c.lineWidth = Math.max(1.4, R*0.045); c.lineCap = "round";
     c.beginPath();
@@ -1165,6 +1284,8 @@ function gameOver(){
     return;
   }
   const isRec = score >= best && score > 0;
+  const scCoins = scEarnCoins();
+  $("scCoinGet").textContent = scCoins > 0 ? "🪙 +" + scCoins + " ゲット！" : "";
   $("finScore").textContent = score.toLocaleString();
   $("newRec").style.display = isRec ? "block" : "none";
   $("overOverlay").classList.add("show");
@@ -1173,6 +1294,7 @@ function gameOver(){
 
 // ---------- リセット ----------
 function resetGame(){
+  scPlayToken = 'suica:' + Date.now() + ':' + Math.random().toString(36).slice(2, 8);
   fruits = []; particles = []; popups = [];
   flyers = []; rings = []; hitstopT = 0; slowmoT = 0; timeScale = 1;
   fxFlash = null; fxTrauma = 0; fxShakeX = fxShakeY = 0; dangerFxT = 0;
@@ -1452,8 +1574,9 @@ function roundRect(c, x, y, w, h, r){
 //  位置・角度・つぶれ（sq）・ポップ（scale）を毎フレーム同期する。
 // =========================================================
 function fruitTexture(tier){
-  /* 焼き条件は next 表示の 2D 版（seed 7）と同一。テクスチャ内半径 88px */
-  return window.PWPixi.canvasTex('scfruit|' + tier, 256, 256, (g)=>{
+  /* 焼き条件は next 表示の 2D 版（seed 7）と同一。テクスチャ内半径 88px。
+     スキン切替で焼き直すためスキンIDをキーに含める */
+  return window.PWPixi.canvasTex('scfruit|' + tier + '|' + (scSkinId || ''), 256, 256, (g)=>{
     drawFruitShape(g, 128, 128, 88, tier, 0, 1, 7);
   });
 }
@@ -2036,6 +2159,8 @@ function showRaceResult(){
     (v === "win" ? "勝ち！" : (v === "lose" ? "負け…" : "引き分け"));
   $("raceMyFinal").textContent = score.toLocaleString();
   $("raceOppFinal").textContent = oppScore.toLocaleString();
+  const scCoins = scEarnCoins();
+  $("scRaceCoin").textContent = scCoins > 0 ? "🪙 +" + scCoins + " ゲット！" : "";
   $("raceResultNote").textContent = (oppWatermelon && v === "lose") ? "相手がすいかを作った！" : "";
   $("raceResultOverlay").classList.add("show");
   $("raceBanner").classList.remove("show");
@@ -2532,7 +2657,8 @@ function fruitTexCanvas(tier){
     for (j = -1; j < 7; j++) for (i = -1; i < 9; i++){
       x = i * cw + (j % 2 ? cw / 2 : 0); y = j * ch + ch / 2;
       var tone = ((i + j) % 3 + 3) % 3;
-      var cols = [['#ffd94d', '#e89a10'], ['#ffc93c', '#d98a08'], ['#ffe066', '#eda51a']][tone];
+      /* スキン色に追従させるため固定色でなく FRUITS の色を使う */
+      var cols = [[f.c1, f.dark], [f.c2, f.dark], [f.c1, f.c2]][tone];
       wrapX(x, function(xx){
         rg = g.createRadialGradient(xx - 16, y - 18, 6, xx, y, 76);
         rg.addColorStop(0, cols[0]); rg.addColorStop(1, cols[1]);
@@ -2556,8 +2682,9 @@ function fruitTexCanvas(tier){
       var br = 57 + ((i * 13 + j * 7) % 5) * 3;
       wrapX(x, function(xx){
         rg = g.createRadialGradient(xx - br * 0.36, y - br * 0.42, 6, xx, y, br * 1.08);
-        rg.addColorStop(0, '#d9b8ff'); rg.addColorStop(0.35, '#9a5fe0');
-        rg.addColorStop(0.78, '#6d34b8'); rg.addColorStop(1, '#471c80');
+        /* スキン色に追従させるため固定色でなく FRUITS の色を使う */
+        rg.addColorStop(0, f.c1); rg.addColorStop(0.35, f.c2);
+        rg.addColorStop(0.78, f.dark); rg.addColorStop(1, f.dark);
         g.fillStyle = rg; g.beginPath(); g.arc(xx, y, br, 0, 7); g.fill();
         g.strokeStyle = 'rgba(46,16,92,.55)'; g.lineWidth = 4; g.stroke();
         g.fillStyle = 'rgba(255,255,255,.85)';
@@ -3027,6 +3154,10 @@ function buildScene(THREE){
     tex.encoding = THREE.sRGBEncoding;
     tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     return tex; });
+  /* スキン切替時に球体テクスチャを現在の FRUITS 色で焼き直す */
+  window.__sc3dRefreshSkin = function(){
+    tierTex.forEach(function(tex, t){ tex.image = fruitTexCanvas(t); tex.needsUpdate = true; });
+  };
   /* 品種ごとのシルエット: 球を変形（半径1前後に収め物理の円とズレさせない） */
   function smooth(a, b, v){
     var t = Math.max(0, Math.min(1, (v - a) / (b - a)));

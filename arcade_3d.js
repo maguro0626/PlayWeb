@@ -86,8 +86,8 @@
 
   /* ── 床テクスチャ（市松＋カーペット＋レーンを1枚に焼く） ── */
   function buildFloor(corners) {
-    var tex = canvasTex(1280, 720, function (g) {
-      var sx = 1280 / W, sy = 720 / H;
+    var tex = canvasTex(2048, 1152, function (g) {
+      var sx = 2048 / W, sy = 1152 / H;
       g.fillStyle = '#141b42'; g.fillRect(0, 0, 1280, 720);
       g.fillStyle = 'rgba(255,255,255,.05)';
       for (var gx = 0; gx < W; gx += 128)
@@ -105,16 +105,27 @@
         g.fillText(c.icon, (c.x + c.w / 2) * sx, (c.y + c.h / 2 + 40) * sy);
         g.globalAlpha = 1;
       });
+      // カーペットの幾何学柄（80年代ゲーセン風の小模様）
+      var patCols = ['rgba(34,211,238,.16)', 'rgba(244,114,182,.14)', 'rgba(251,191,36,.12)', 'rgba(167,139,250,.15)'];
+      for (var px = 64; px < W; px += 128) for (var py = 64; py < H; py += 128) {
+        g.strokeStyle = patCols[((px + py) / 128 | 0) % 4]; g.lineWidth = 2.4;
+        g.beginPath();
+        g.moveTo(px * sx, (py - 26) * sy); g.lineTo((px + 26) * sx, py * sy);
+        g.lineTo(px * sx, (py + 26) * sy); g.lineTo((px - 26) * sx, py * sy);
+        g.closePath(); g.stroke();
+        g.fillStyle = patCols[((px / 128 | 0) + 1) % 4];
+        g.beginPath(); g.arc(px * sx, py * sy, 4.5 * sx, 0, 7); g.fill();
+      }
       g.fillStyle = 'rgba(56,189,248,.1)';
-      g.fillRect(0, 630 * sy, 1280, 30 * sy);
-      g.fillRect(840 * sx, 0, 32 * sx, 720);
-      g.fillRect(1648 * sx, 0, 32 * sx, 720);
+      g.fillRect(0, 630 * sy, 2048, 30 * sy);
+      g.fillRect(840 * sx, 0, 32 * sx, 1152);
+      g.fillRect(1648 * sx, 0, 32 * sx, 1152);
       g.fillStyle = 'rgba(185,28,28,.5)';
       g.fillRect(1150 * sx, 1180 * sy, 250 * sx, (H - 1180) * sy);
       g.strokeStyle = 'rgba(251,191,36,.6)'; g.lineWidth = 2;
       g.beginPath();
-      g.moveTo(1150 * sx, 1180 * sy); g.lineTo(1150 * sx, 720);
-      g.moveTo(1400 * sx, 1180 * sy); g.lineTo(1400 * sx, 720);
+      g.moveTo(1150 * sx, 1180 * sy); g.lineTo(1150 * sx, 1152);
+      g.moveTo(1400 * sx, 1180 * sy); g.lineTo(1400 * sx, 1152);
       g.stroke();
     });
     var floor = new T.Mesh(
@@ -136,11 +147,17 @@
   /* ── 壁（北壁＋東西壁＋南の低い壁）。コーナー看板は発光プレーン ── */
   function buildWalls(corners) {
     var wallTex = canvasTex(1024, 128, function (g) {
-      g.fillStyle = '#232c5e'; g.fillRect(0, 0, 1024, 128);
-      g.fillStyle = 'rgba(255,255,255,.06)';
-      for (var x = 0; x < 1024; x += 44) g.fillRect(x, 0, 16, 92);
-      g.fillStyle = '#161e47'; g.fillRect(0, 92, 1024, 36);
-      g.fillStyle = '#22d3ee'; g.fillRect(0, 90, 1024, 3);
+      var wg = g.createLinearGradient(0, 0, 0, 128);
+      wg.addColorStop(0, '#2b3670'); wg.addColorStop(0.7, '#232c5e'); wg.addColorStop(1, '#161e47');
+      g.fillStyle = wg; g.fillRect(0, 0, 1024, 128);
+      for (var x = 0; x < 1024; x += 44) {
+        g.fillStyle = 'rgba(255,255,255,.07)'; g.fillRect(x, 0, 16, 92);
+        g.fillStyle = 'rgba(0,0,0,.28)'; g.fillRect(x + 40, 0, 3, 92);
+        g.fillStyle = 'rgba(148,197,255,.16)'; g.fillRect(x + 2, 6, 12, 3);
+      }
+      g.fillStyle = '#10173c'; g.fillRect(0, 92, 1024, 36);
+      g.fillStyle = 'rgba(34,211,238,.9)'; g.fillRect(0, 90, 1024, 3);
+      g.fillStyle = 'rgba(244,114,182,.75)'; g.fillRect(0, 85, 1024, 2);
     });
     wallTex.wrapS = T.RepeatWrapping; wallTex.repeat.x = 4;
     var wallMat = new T.MeshLambertMaterial({ map: wallTex });
@@ -221,7 +238,7 @@
   /* ── 筐体（立体） ── */
   function cabinetTexture(m) {
     var cols = gradColors(m.grad);
-    return canvasTex(256, 330, function (g) {
+    return canvasTex(384, 495, function (g) { g.scale(1.5, 1.5);
       var gr = g.createLinearGradient(0, 0, 256, 330);
       gr.addColorStop(0, cols[0]); gr.addColorStop(1, cols[1]);
       g.fillStyle = gr; g.fillRect(0, 0, 256, 330);
@@ -251,6 +268,14 @@
       g.beginPath(); g.roundRect(24, 104, 208, 138, 14); g.fill();
       g.font = '86px sans-serif';
       g.fillText(m.emoji, 128, 176);
+      // CRT走査線＋ガラス反射
+      g.fillStyle = 'rgba(0,0,0,.16)';
+      for (var sy2 = 108; sy2 < 240; sy2 += 4) g.fillRect(26, sy2, 204, 1.6);
+      var rg = g.createLinearGradient(24, 104, 232, 242);
+      rg.addColorStop(0, 'rgba(255,255,255,.34)'); rg.addColorStop(0.35, 'rgba(255,255,255,.05)');
+      rg.addColorStop(0.6, 'rgba(255,255,255,0)'); rg.addColorStop(1, 'rgba(255,255,255,.12)');
+      g.fillStyle = rg;
+      g.beginPath(); g.roundRect(24, 104, 208, 138, 14); g.fill();
       g.strokeStyle = cols[0]; g.lineWidth = 3;
       g.beginPath(); g.roundRect(24, 104, 208, 138, 14); g.stroke();
       // コントロールパネル
@@ -282,6 +307,53 @@
     );
     body.position.y = bodyH / 2;
     g.add(body);
+    // マーキー（発光する立体看板）
+    var marquee = new T.Mesh(new T.BoxGeometry(bodyW * 0.94, 30 * s, 12 * s),
+      mat(shade(cols[0], 1.25), { emissive: shade(cols[0], 0.55) }));
+    marquee.position.set(0, bodyH - 17 * s, bodyD / 2 + 3 * s);
+    g.add(marquee);
+    // 天板トリム＋蹴込み
+    var trimTop = new T.Mesh(new T.BoxGeometry(bodyW + 6 * s, 7 * s, bodyD + 6 * s), mat(0x1e293b));
+    trimTop.position.y = bodyH + 2 * s; g.add(trimTop);
+    var kick = new T.Mesh(new T.BoxGeometry(bodyW * 0.96, 20 * s, 5 * s), mat(0x111827));
+    kick.position.set(0, 10 * s, bodyD / 2 + 1 * s); g.add(kick);
+    // 側面ストライプ
+    [-1, 1].forEach(function (sd) {
+      var stripe = new T.Mesh(new T.BoxGeometry(3 * s, bodyH * 0.72, 14 * s),
+        mat(hexInt(cols[0]), { emissive: shade(cols[0], 0.4) }));
+      stripe.position.set(sd * (bodyW / 2 + 1 * s), bodyH * 0.52, bodyD * 0.18);
+      g.add(stripe);
+    });
+    // 傾斜コントロールデッキ＋スティック＋ボタン（立体）
+    var deck = new T.Mesh(new T.BoxGeometry(bodyW * 0.92, 9 * s, 40 * s), mat(0x1f2937));
+    deck.position.set(0, bodyH * 0.34, bodyD / 2 + 13 * s);
+    deck.rotation.x = -0.32;
+    g.add(deck);
+    var stickBase = new T.Group();
+    stickBase.position.set(-bodyW * 0.26, bodyH * 0.34 + 7 * s, bodyD / 2 + 16 * s);
+    var shaft = new T.Mesh(new T.CylinderGeometry(2.6 * s, 2.6 * s, 26 * s, 8), mat(0xcbd5e1));
+    shaft.position.y = 12 * s; shaft.rotation.x = -0.18;
+    var ballTop = new T.Mesh(new T.SphereGeometry(9 * s, 14, 12),
+      mat(0xef4444, { emissive: 0x450a0a }));
+    ballTop.position.set(0, 26 * s, 4 * s);
+    stickBase.add(shaft, ballTop);
+    g.add(stickBase);
+    [0xf87171, 0xfacc15, 0x4ade80].forEach(function (bc, bi) {
+      var btn = new T.Mesh(new T.CylinderGeometry(9.5 * s, 10.5 * s, 6 * s, 16),
+        mat(bc, { emissive: shade('#' + bc.toString(16).padStart(6, '0'), 0.35) }));
+      btn.position.set(bodyW * (0.02 + bi * 0.17), bodyH * 0.34 + 8 * s, bodyD / 2 + 15 * s);
+      btn.rotation.x = -0.32;
+      g.add(btn);
+    });
+    // コイン扉
+    var coinDoor = new T.Mesh(new T.BoxGeometry(44 * s, 52 * s, 4 * s), mat(0x374151));
+    coinDoor.position.set(bodyW * 0.24, 44 * s, bodyD / 2 + 2 * s);
+    g.add(coinDoor);
+    [-10, 10].forEach(function (dx) {
+      var slotM = new T.Mesh(new T.BoxGeometry(4 * s, 16 * s, 3 * s), mat(0xfbbf24, { emissive: 0x6b4a05 }));
+      slotM.position.set(bodyW * 0.24 + dx * s, 54 * s, bodyD / 2 + 4.5 * s);
+      g.add(slotM);
+    });
     // 画面グロー
     var sglow = glowSprite(hexInt(cols[0]), 210 * s, 0.34);
     sglow.position.set(0, bodyH * 0.52, bodyD / 2 + 14);
@@ -413,9 +485,9 @@
     // 景品交換所
     (function () {
       var g = grp(d.prize.x, d.prize.y);
-      var counter = new T.Mesh(new T.BoxGeometry(230, 92, 76), mat(0x4c1d95, { emissive: 0x1e0845 }));
+      var counter = new T.Mesh(new T.BoxGeometry(200, 92, 76), mat(0x4c1d95, { emissive: 0x1e0845 }));
       counter.position.y = 46; g.add(counter);
-      var glass = new T.Mesh(new T.BoxGeometry(214, 44, 62),
+      var glass = new T.Mesh(new T.BoxGeometry(186, 44, 62),
         mat(0xc4b5fd, { transparent: true, opacity: 0.3, depthWrite: false }));
       glass.position.y = 112; g.add(glass);
       ['🧸', '🎁', '🏆', '🎮'].forEach(function (em, i) {
@@ -765,6 +837,17 @@
     body.scale.set(1, 1.08, 0.88);
     body.position.y = 58;
     inner.add(body);
+    var collar = new T.Mesh(new T.TorusGeometry(15, 4.6, 8, 20), mat(0xffffff));
+    collar.rotation.x = Math.PI / 2 - 0.24;
+    collar.position.set(0, 80, 3);
+    inner.add(collar);
+    var belt = new T.Mesh(new T.CylinderGeometry(26.5, 27.5, 9, 18), mat(0x1f2937));
+    belt.scale.z = 0.88;
+    belt.position.y = 42;
+    inner.add(belt);
+    var buckle = new T.Mesh(new T.BoxGeometry(11, 8, 4), mat(0xfbbf24, { emissive: 0x6b4a05 }));
+    buckle.position.set(0, 42, 24);
+    inner.add(buckle);
     var belly = new T.Mesh(new T.SphereGeometry(20, 14, 12), mat(0xffffff, { transparent: true, opacity: 0.85 }));
     belly.scale.set(0.92, 1, 0.6);
     belly.position.set(0, 54, 14);
@@ -1228,6 +1311,11 @@
     renderer = new T.WebGLRenderer({ canvas: canvas, antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.setClearColor(0x070b1a);
+    // sRGB出力はLambert色を白飛びさせるため使わず、ACESのみ弱めに
+    if (T.ACESFilmicToneMapping !== undefined) {
+      renderer.toneMapping = T.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.92;
+    }
     scene = new T.Scene();
     scene.fog = new T.FogExp2(0x0a0f28, 0.0003);
     camera = new T.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 10, 6000);

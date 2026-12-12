@@ -47,7 +47,7 @@
 
   /* ---------------- 初期化 ---------------- */
   function init() {
-    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+    if (ctx) { if (ctx.state !== 'running') { try { ctx.resume(); } catch (e) {} } return; }
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     ctx = new AC();
@@ -597,6 +597,12 @@
     sfx: sfx,
     setAmbience: setAmbience,
     startAmbience: startAmbience,
-    stopAmbience: stopAmbience
+    stopAmbience: stopAmbience,
+    ctxState: function () { return ctx ? ctx.state : 'none'; },
+    bgmState: function () {
+      return { wanted: bgmWanted, enabled: bgmEnabled, muted: muted,
+               playing: !!current, loading: loading,
+               track: current ? current.track.title : null };
+    }
   };
 })();

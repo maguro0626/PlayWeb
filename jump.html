@@ -10,6 +10,7 @@
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <style>
   :root{
     --ink:#14213d; --sub:#5d6b82; --line:rgba(20,33,61,.14);
@@ -105,6 +106,14 @@
     font-family:inherit;font-size:13px;font-weight:900;letter-spacing:.04em;cursor:pointer;
     box-shadow:0 3px 0 rgba(0,0,0,.35);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
   #view-btn:active{transform:translateY(2px) scale(.97)}
+  /* 共通コイン＋スキンガチャ: 左上の空エリア（view-btnと対）。プレイ領域・地面を覆わない */
+  #pw-currency-bar{position:absolute;top:10px;left:10px;z-index:9;display:flex;gap:8px;align-items:center}
+  #pw-coin-slot .pwc-pill{min-height:44px}
+  #pw-gacha-btn{min-height:44px;padding:8px 13px;border:2px solid rgba(252,211,77,.85);border-radius:13px;
+    background:rgba(20,33,61,.85);color:#fcd34d;font-family:inherit;font-size:13px;font-weight:900;cursor:pointer;
+    box-shadow:0 3px 0 rgba(0,0,0,.35);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);white-space:nowrap}
+  #pw-gacha-btn:active{transform:translateY(2px) scale(.97)}
+  @media(max-width:560px){ #pw-gacha-btn{padding:8px 10px;font-size:12px} #pw-currency-bar{gap:6px;top:8px;left:8px} }
   #toast{
     position:absolute; top:13%; left:50%; transform:translate(-50%,-50%) scale(.6); opacity:0; pointer-events:none;
     background:var(--paper); color:var(--ink); border:3px solid var(--ink); font-weight:900; padding:9px 20px; border-radius:14px; font-size:17px;
@@ -404,6 +413,7 @@ html,body{overscroll-behavior:none;}
       <div class="btn-row" id="ov-btns"></div>
     </div>
     <button id="view-btn" type="button" aria-label="3Dと2D表示を切り替える">3D ⇄ 2D</button>
+    <div id="pw-currency-bar"><span id="pw-coin-slot"></span><button id="pw-gacha-btn" type="button">🎁 スキンガチャ</button></div>
   </div>
 
   <button id="jump-btn"><span>ジャンプ！<small>長押しで高く跳ぶ</small></span><span aria-hidden="true">↑</span></button>
@@ -462,6 +472,50 @@ const THEMES = {
   volcano:{ far:'rgba(127,29,29,.55)',  mid:'rgba(69,10,10,.75)',  cloud:'rgba(255,120,80,.16)', deco:'volcano'},
   castle: { far:'rgba(134,25,143,.32)', mid:'rgba(162,28,175,.45)',cloud:'rgba(255,255,255,.55)', deco:'castle' },
 };
+
+/* ---------------- 共通通貨＋スキンガチャ（pw_currency.js） ----------------
+   財布はゲーセンコイン共通。スキンはキャラ色＋背景/地面テーマ＋頭上アクセサリを
+   Canvas2D / Pixi / Three.js の全描画層へ反映する（ルール・物理・セーブは不変）。
+   技法参考（コード流用なし）: レアリティ別に演出を段階化するガチャ提示
+   https://github.com/finktheartist/capsule-club-ui ／ バナー定義をデータ化し
+   確率・天井を常時表示 https://idlekitjs.github.io/mechanics/collections */
+const JP_SKINS = [
+  { id:'sakura',  name:'さくらランナー', rarity:'N',   emoji:'🌸', desc:'桜色の体と春色のコース',       body:'#f472b6', accent:'#ec4899', bg:['#ffe4f1','#f9a8d4'], ground:'#fbcfe8', groundLine:'#ec4899', far:'rgba(236,72,153,.30)', mid:'rgba(219,39,119,.45)', cloud:'rgba(255,255,255,.8)' },
+  { id:'skyblue', name:'そらいろダッシュ', rarity:'N', emoji:'☁️', desc:'青空カラーで爽快に駆ける',     body:'#0ea5e9', accent:'#0369a1', bg:['#e0f2fe','#7dd3fc'], ground:'#38bdf8', groundLine:'#0369a1', far:'rgba(56,189,248,.35)', mid:'rgba(2,132,199,.45)', cloud:'rgba(255,255,255,.85)' },
+  { id:'sunset',  name:'ゆうやけヒーロー', rarity:'R', emoji:'🌇', desc:'夕焼け色のコースを疾走',       body:'#f97316', accent:'#fbbf24', bg:['#ffedd5','#fb923c'], ground:'#c2410c', groundLine:'#fbbf24', far:'rgba(194,65,12,.35)', mid:'rgba(154,52,18,.5)', cloud:'rgba(255,237,213,.6)' },
+  { id:'violet',  name:'むらさき忍者',     rarity:'R', emoji:'🍇', desc:'紫煙の衣装と宵闇のコース',     body:'#7c3aed', accent:'#c4b5fd', bg:['#ede9fe','#a78bfa'], ground:'#6d28d9', groundLine:'#c4b5fd', far:'rgba(109,40,217,.35)', mid:'rgba(76,29,149,.5)', cloud:'rgba(255,255,255,.55)' },
+  { id:'ice',     name:'こおりの騎士',     rarity:'SR', emoji:'🧊', desc:'氷の鎧と雪原のコース',        body:'#0284c7', accent:'#bae6fd', bg:['#f0f9ff','#bae6fd'], ground:'#e0f2fe', groundLine:'#0284c7', far:'rgba(125,211,252,.4)', mid:'rgba(56,189,248,.5)', cloud:'rgba(255,255,255,.9)' },
+  { id:'flame',   name:'ほのおの勇者',     rarity:'SR', emoji:'🔥', desc:'炎をまとって溶岩地帯を突破',   body:'#ef4444', accent:'#f97316', bg:['#450a0a','#991b1b'], ground:'#7f1d1d', groundLine:'#f97316', far:'rgba(127,29,29,.55)', mid:'rgba(69,10,10,.7)', cloud:'rgba(255,120,80,.2)' },
+  { id:'rainbow', name:'にじいろスター',   rarity:'SSR', emoji:'🌈', desc:'虹色に輝く夢のコース',        body:'#f59e0b', accent:'#e879f9', bg:['#fdf4ff','#f0abfc'], ground:'#a21caf', groundLine:'#fde047', far:'rgba(217,70,239,.32)', mid:'rgba(162,28,175,.45)', cloud:'rgba(255,255,255,.7)' },
+  { id:'galaxy',  name:'ぎんがの王者',     rarity:'SSR', emoji:'👑', desc:'金冠と銀河のコース',          body:'#facc15', accent:'#fde047', bg:['#020617','#1e1b4b'], ground:'#312e81', groundLine:'#facc15', far:'rgba(99,102,241,.4)', mid:'rgba(49,46,129,.65)', cloud:'rgba(255,255,255,.25)' },
+];
+let jpSkin = null;           /* 装備中スキン定義（null=デフォルト） */
+let jpRunToken = '';         /* スコア報酬の二重付与防止トークン（プレイ開始ごとに一意） */
+let jpEarned = null;         /* 今回プレイの共通コイン獲得数（未確定=null） */
+function jpApplySkin(id){
+  jpSkin = JP_SKINS.find(s => s.id === id) || null;
+  if (typeof player !== 'undefined' && player){
+    const base = CHARACTERS.find(c => c.id === player.id);
+    player.color = jpSkin ? jpSkin.body : (base ? base.color : player.color);
+  }
+  if (typeof jp3d !== 'undefined' && jp3d) jp3d.themeKey = ''; /* 3Dテーマ再適用 */
+}
+function jpCharColor(c){ return jpSkin ? jpSkin.body : c.color; }
+function jpSkinStage(st){
+  if (!jpSkin || !st) return st;
+  return { ...st, bg: jpSkin.bg, ground: jpSkin.ground, groundLine: jpSkin.groundLine };
+}
+function jpSkinTheme(th){
+  if (!jpSkin || !th) return th;
+  return { ...th, far: jpSkin.far, mid: jpSkin.mid, cloud: jpSkin.cloud };
+}
+/* スコア確定時に共通コインを付与（1プレイ1回・tokenで二重防止） */
+function jpAwardScore(cleared){
+  if (jpEarned !== null) return jpEarned;
+  const score = Math.floor(scrollX / 10) + coinCount * 20 + (cleared ? 500 : 0);
+  jpEarned = window.PWCurrency ? PWCurrency.earnFromScore('jump', score, jpRunToken) : 0;
+  return jpEarned;
+}
 
 /* ---------------- セーブ ---------------- */
 const SAVE_KEY = 'jumpDashProSaveV1';
@@ -715,6 +769,8 @@ function genCheckpoints(st){
 /* ---------- ゲーム開始 ---------- */
 function startGame(){
   audioInit();
+  jpRunToken = 'jump:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9);
+  jpEarned = null;
   resetTransientUi(); // リトライ直後のカウントダウンに前回の「落っこちた…！」等が残らないよう消去
   const charData = CHARACTERS.find(c => c.id === selectedCharId);
   const stageData = STAGES.find(s => s.id === selectedStageId);
@@ -741,6 +797,7 @@ function startGame(){
   ambient = [];
   player = {
     ...charData,
+    color: jpCharColor(charData), skinFx: true,
     x: PLAYER_X, y: GROUND_Y - charData.size, vy: 0,
     jumpsLeft: charData.maxJumps, grounded: true,
     coyoteUntil: -1, bufferUntil: -1, canCut: false,
@@ -898,6 +955,7 @@ function showEnd(clear, isNew, deathCause){
   if (level.isEndless) stats.push(['走行距離', Math.floor(scrollX / 10) + ' m'], ['ベスト', save.endlessBest + ' m']);
   else stats.push(['タイム', fmtTime(runTime) + ' 秒'], ['進捗', Math.min(100, Math.floor(scrollX / level.length * 100)) + ' %']);
   stats.push(['コイン', coinCount + (level.isEndless ? '' : ' / ' + coinTotal)]);
+  stats.push(['共通コイン獲得', '🪙 +' + jpAwardScore(clear)]);
   document.getElementById('ov-stats').innerHTML = stats.map(s =>
     `<div class="stat"><div class="v">${s[1]}</div><div class="k">${s[0]}</div></div>`).join('');
   let btns = '';
@@ -1459,8 +1517,8 @@ function drawAmbient(theme){
 function draw(){
   if (pwView === '3d' && jp3d){ jp3d.draw(); return; }
   if (jpPixi){ jpPixi.draw(); return; }
-  const st = level || STAGES.find(s => s.id === selectedStageId);
-  const th = THEMES[st.theme];
+  const st = jpSkinStage(level || STAGES.find(s => s.id === selectedStageId));
+  const th = jpSkinTheme(THEMES[st.theme]);
   const g = ctx.createLinearGradient(0, 0, 0, CH);
   g.addColorStop(0, st.bg[0]); g.addColorStop(1, st.bg[1]);
   ctx.fillStyle = g; ctx.fillRect(0, 0, CW, CH);
@@ -1691,7 +1749,7 @@ function draw(){
     ctx.fillStyle = st.groundLine;
     ctx.fillRect(-20, GROUND_Y, CW + 40, 7);
     const bob = Math.sin(frame * 0.06) * 5;
-    const ghost = { ...c, x: CW / 2 - c.size, y: GROUND_Y - c.size * 2 + bob, size: c.size * 2, rotation: 0, squashX: 1, squashY: 1, blinkT: frame % 210, grounded: true, runPhase: 0, invincibleUntil: -1, trail: [] };
+    const ghost = { ...c, color: jpCharColor(c), skinFx: true, x: CW / 2 - c.size, y: GROUND_Y - c.size * 2 + bob, size: c.size * 2, rotation: 0, squashX: 1, squashY: 1, blinkT: frame % 210, grounded: true, runPhase: 0, invincibleUntil: -1, trail: [] };
     const realPlayer = player;
     player = ghost; drawPlayer(); player = realPlayer;
     ctx.fillStyle = 'rgba(255,255,255,.92)';
@@ -1789,6 +1847,20 @@ function drawPlayer(){
     ctx.scale(p.squashX, p.squashY);
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#ffffff';
     ctx.beginPath(); ctx.roundRect(-s / 2, -s / 2, s, s, 8); ctx.fill();
+    ctx.restore();
+  }
+  /* スキン: アクセント枠＋頭上アクセサリ（自分・プレビューのみ） */
+  if (p.skinFx && jpSkin){
+    ctx.save();
+    ctx.translate(p.x + p.size / 2, p.y + p.size / 2);
+    ctx.rotate(p.id === 'slime' ? 0 : p.rotation);
+    ctx.strokeStyle = jpSkin.accent; ctx.lineWidth = Math.max(2.5, s * 0.06);
+    ctx.beginPath(); ctx.roundRect(-s / 2 - 4, -s / 2 - 4, s + 8, s + 8, 12); ctx.stroke();
+    ctx.restore();
+    ctx.save();
+    ctx.font = Math.round(s * 0.62) + 'px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.fillText(jpSkin.emoji, p.x + p.size / 2, p.y - 4 + Math.sin(frame * 0.12) * 2);
     ctx.restore();
   }
   /* シールドリング */
@@ -1914,10 +1986,13 @@ JpPixi.prototype._makePlayerSet = function(parent){
   set.body = gfx(parent);
   set.flash = gfx(parent);
   set.ring = gfx(parent);
+  set.acc = window.PWPixi.text('', { size: 28 }); /* スキンの頭上アクセサリ */
+  set.acc.visible = false; parent.addChild(set.acc);
   return set;
 };
 JpPixi.prototype._setVisible = function(set, v){
   set.shadow.visible = v; set.body.visible = v; set.flash.visible = v; set.ring.visible = v;
+  if (set.acc) set.acc.visible = v && set.acc.visible;
   for (const t of set.trail) t.visible = v;
 };
 JpPixi.prototype._coinTexture = function(){
@@ -2029,8 +2104,23 @@ JpPixi.prototype.drawPlayerSet = function(set, p){
     fg.scale.set(p.squashX, p.squashY);
     fg.beginFill(0xffffff, 0.78); fg.drawRoundedRect(-s / 2, -s / 2, s, s, 8); fg.endFill();
   } else fg.visible = false;
+  /* スキン: アクセント枠＋頭上アクセサリ（自分・プレビューのみ） */
+  if (set.acc){
+    const showAcc = !!(p.skinFx && jpSkin);
+    set.acc.visible = showAcc;
+    if (showAcc){
+      set.acc.text = jpSkin.emoji;
+      if (set.acc._jpSize !== s){ set.acc.style.fontSize = Math.round(s * 0.62); set.acc._jpSize = s; }
+      set.acc.position.set(cx, p.y - s * 0.34 + Math.sin(frame * 0.12) * 2);
+    }
+  }
   /* シールドリング＋無敵オーラ */
   const rg = set.ring; rg.clear();
+  if (p.skinFx && jpSkin){
+    rg.lineStyle(Math.max(2.5, s * 0.06), PW.int(jpSkin.accent), 0.95);
+    rg.drawRoundedRect(cx - s / 2 - 4, cy - s / 2 - 4, s + 8, s + 8, 12);
+    rg.lineStyle(0);
+  }
   if (p.shield > 0){
     const r = s * 0.72, dash = 10 / r, gap = 7 / r, off = (-frame * 0.7) / r;
     rg.lineStyle(3, 0xbae6fd, 0.9);
@@ -2334,7 +2424,7 @@ JpPixi.prototype.drawMenuPreview = function(st){
   for (const tx of this.floatPool) tx.visible = false;
   const c = CHARACTERS.find(x => x.id === selectedCharId);
   const bob = Math.sin(frame * 0.06) * 5;
-  const ghost = { ...c, x: CW / 2 - c.size, y: GROUND_Y - c.size * 2 + bob, size: c.size * 2, rotation: 0, squashX: 1, squashY: 1, blinkT: frame % 210, grounded: true, runPhase: 0, invincibleUntil: -1, trail: [] };
+  const ghost = { ...c, color: jpCharColor(c), skinFx: true, x: CW / 2 - c.size, y: GROUND_Y - c.size * 2 + bob, size: c.size * 2, rotation: 0, squashX: 1, squashY: 1, blinkT: frame % 210, grounded: true, runPhase: 0, invincibleUntil: -1, trail: [] };
   this.drawPlayerSet(this.previewSet, ghost);
   this.nameText.visible = true;
   this.nameText.text = c.name;
@@ -2361,8 +2451,8 @@ JpPixi.prototype.drawAmbient = function(theme){
 };
 JpPixi.prototype.draw = function(){
   const PW = window.PWPixi;
-  const st = level || STAGES.find(s => s.id === selectedStageId);
-  const th = THEMES[st.theme];
+  const st = jpSkinStage(level || STAGES.find(s => s.id === selectedStageId));
+  const th = jpSkinTheme(THEMES[st.theme]);
   this.bgSprite.texture = PW.vGradTexture(2, 256, [[0, st.bg[0]], [1, st.bg[1]]]);
   this.drawDeco(st.theme, th);
   const cg = this.cloudsG; cg.clear();
@@ -3407,6 +3497,7 @@ function Jp3d(view){
   };
   this.floatSprites = []; for (let i = 0; i < 8; i++) this.floatSprites.push(makeTextSprite());
   this.nameSprite = makeTextSprite(); this.nameSprite.scale.set(2.2, 0.55, 1);
+  this.skinSprite = makeTextSprite(); this.skinSprite.scale.set(2.4, 0.6, 1); /* スキンの頭上アクセサリ */
   this.themeKey = '';
   jpUpgradeModels(this);
   this.onResize();
@@ -3712,7 +3803,7 @@ Jp3d.prototype.onResize = function(){
 };
 Jp3d.prototype.applyTheme = function(st){
   const T = window.THREE;
-  const key = st.id + ':' + st.theme;
+  const key = st.id + ':' + st.theme + ':' + (jpSkin ? jpSkin.id : '');
   if (key === this.themeKey) return;
   this.themeKey = key;
   const x2 = this.bgCanvas.getContext('2d');
@@ -3755,7 +3846,7 @@ Jp3d.prototype.applyTheme = function(st){
     volcano: { leaf: 0x7f1d1d, parts: ['rock', 'crystal'] },
     castle:  { leaf: 0xa21caf, parts: ['pillar', 'cap', 'cone'] },
   }[st.theme] || { leaf: 0x1f9d55, parts: ['trunk', 'cone'] };
-  P.leaf.color.set(conf.leaf).convertSRGBToLinear();
+  P.leaf.color.set(jpSkin ? jpSkin.accent : conf.leaf).convertSRGBToLinear();
   P.crystal.color.set(st.theme === 'volcano' ? 0xfb923c : st.theme === 'castle' ? 0xe879f9 : 0x7dd3fc).convertSRGBToLinear();
   P.crystal.emissive.set(st.theme === 'volcano' ? 0x7c2d12 : 0x155e75).convertSRGBToLinear();
   this.propParts = conf.parts;
@@ -3778,7 +3869,7 @@ Jp3d.prototype.applyTheme = function(st){
   if (this.grassTufts){
     const c = new T.Color();
     for (let i = 0; i < 220; i++){
-      c.set(conf.leaf).offsetHSL((hash(i * 3.1) - 0.5) * 0.05, 0, (hash(i * 5.7) - 0.5) * 0.16).convertSRGBToLinear();
+      c.set(jpSkin ? jpSkin.accent : conf.leaf).offsetHSL((hash(i * 3.1) - 0.5) * 0.05, 0, (hash(i * 5.7) - 0.5) * 0.16).convertSRGBToLinear();
       this.grassTufts.setColorAt(i, c);
     }
     if (this.grassTufts.instanceColor) this.grassTufts.instanceColor.needsUpdate = true;
@@ -3798,7 +3889,7 @@ Jp3d.prototype.setTextSprite = function(sp, text, color){
 };
 Jp3d.prototype.draw = function(){
   const T = window.THREE;
-  const st = level || STAGES.find(s => s.id === selectedStageId);
+  const st = jpSkinStage(level || STAGES.find(s => s.id === selectedStageId));
   this.applyTheme(st);
   const menu = gameState === 'MENU';
   const effScroll = menu ? frame * 1.4 : scrollX;
@@ -3965,10 +4056,11 @@ Jp3d.prototype.draw = function(){
   /* キャラ */
   const charData = menu ? CHARACTERS.find(c => c.id === selectedCharId)
     : (player ? CHARACTERS.find(c => c.id === player.id) : CHARACTERS[0]);
-  if (!this.char || this.charId !== charData.id){
+  const charKey = charData.id + ':' + (jpSkin ? jpSkin.id : '');
+  if (!this.char || this.charId !== charKey){
     if (this.char) this.scene.remove(this.char.g);
-    this.char = this.makeChar(charData.id, charData.color);
-    this.charId = charData.id;
+    this.char = this.makeChar(charData.id, jpCharColor(charData));
+    this.charId = charKey;
     this.scene.add(this.char.g);
   }
   const ch = this.char;
@@ -4044,6 +4136,15 @@ Jp3d.prototype.draw = function(){
         this.shieldBubble.position.copy(ch.g.position);
         this.shieldBubble.scale.setScalar(p.size / 40 * (1 + Math.sin(frame * 0.12) * 0.04));
       }
+    }
+  }
+  /* スキンの頭上アクセサリ */
+  if (this.skinSprite){
+    this.skinSprite.visible = !!jpSkin && ch.g.visible;
+    if (this.skinSprite.visible){
+      this.setTextSprite(this.skinSprite, jpSkin.emoji, '#ffffff');
+      this.skinSprite.position.set(menu ? 2.15 : 0,
+        (menu ? charData.size * 2 / 100 + 0.72 : ch.g.position.y + 0.52) + Math.sin(frame * 0.12) * 0.03, 0.3);
     }
   }
   /* 残像 */
@@ -4469,12 +4570,15 @@ function raceStatsHTML(){
     : myDnf ? ['あなた', 'リタイア'] : ['あなたの進捗', Math.floor(myPct() * 100) + ' %'];
   const opp = oppGoalTime !== null ? ['相手のタイム', fmtTime(oppGoalTime) + ' 秒']
     : oppProg.dnf ? ['相手', 'リタイア'] : ['相手の進捗', Math.floor(oppProg.pct * 100) + ' %'];
-  return [mine, opp, ['あなたのコイン', '🪙 ' + coinCount], ['相手のコイン', '🪙 ' + oppProg.coins]]
+  const rows = [mine, opp, ['あなたのコイン', '🪙 ' + coinCount], ['相手のコイン', '🪙 ' + oppProg.coins]];
+  if (jpEarned !== null) rows.push(['共通コイン獲得', '🪙 +' + jpEarned]);
+  return rows
     .map(s => `<div class="stat"><div class="v">${s[1]}</div><div class="k">${s[0]}</div></div>`).join('');
 }
 function finishRace(result, reason){
   if (raceFinished) return;
   raceFinished = true;
+  jpAwardScore(result === 'win');
   /* レースの勝敗確定地点: フレンド戦績へ記録（result は 'win'|'lose'|'draw'） */
   if (window.PWFriends && PWFriends.recordMatch) PWFriends.recordMatch(result);
   stopRaceTimers();
@@ -4855,6 +4959,27 @@ window.PW_AUTO_JOIN = function(code){
   netMode = 'online';
   joinRoom(c);
 };
+
+/* ---------- 共通通貨UI初期化（ピル＋ガチャボタン＋装備中スキン適用） ---------- */
+(function jpInitCurrency(){
+  if (!window.PWCurrency) return;
+  PWCurrency.mountPill(document.getElementById('pw-coin-slot'));
+  jpApplySkin(PWCurrency.equippedSkin('jump'));
+  const btn = document.getElementById('pw-gacha-btn');
+  ['pointerdown', 'touchstart'].forEach(ev =>
+    btn.addEventListener(ev, e => e.stopPropagation(), { passive: true }));
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    audioInit(); sfx.click();
+    PWCurrency.openGacha({
+      gameId: 'jump', title: 'ジャンプ＆ダッシュ スキンガチャ',
+      pool: JP_SKINS, price: 100,
+      onEquip: id => { jpApplySkin(id); },
+    });
+  });
+  window.__jpCurrency = { skins: JP_SKINS, current: () => jpSkin && jpSkin.id,
+    earned: () => jpEarned, apply: jpApplySkin };
+})();
 
 /* ---------- 初期化 ---------- */
 buildMenu();

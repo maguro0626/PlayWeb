@@ -240,6 +240,41 @@
         delete npcState[def.id];
       });
     }
+    /* 筐体・装飾を避けて歩く: 目的地への方向＋近傍コライダからの
+       反発（ステアリング）で進み、最後に円vsAABBで押し戻す。
+       700ms tick の大きな移動は小刻みに分割してすり抜けを防ぐ。 */
+    function npcStep(p, tx, ty, dist) {
+      var COL = window.PW_ARCADE_COLLIDE;
+      var remain = dist;
+      while (remain > 0) {
+        var stepLen = Math.min(18, remain);
+        remain -= stepLen;
+        var dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy) || 1;
+        var vx = dx / d, vy = dy / d;
+        if (COL) {
+          for (var i = 0; i < COL.boxes.length; i++) {
+            var b = COL.boxes[i];
+            var nx = Math.max(b.x1, Math.min(p.x, b.x2));
+            var ny = Math.max(b.y1, Math.min(p.y, b.y2));
+            var ox = p.x - nx, oy = p.y - ny;
+            var od = Math.hypot(ox, oy);
+            var range = 86;
+            if (od < range) {
+              var w = (1 - od / range) * 2.2;
+              if (od < 0.01) { ox = vx; oy = vy; od = 1; }
+              vx += ox / od * w; vy += oy / od * w;
+            }
+          }
+        }
+        var vl = Math.hypot(vx, vy) || 1;
+        p.x += vx / vl * stepLen;
+        p.y += vy / vl * stepLen;
+        p.x = Math.max(40, Math.min(2520, p.x));
+        p.y = Math.max(64, Math.min(1410, p.y));
+        if (COL) COL.resolve(p, 26);
+        if (Math.hypot(tx - p.x, ty - p.y) < 6) break;
+      }
+    }
     function tickLocalNpcs() {
       var now = Date.now();
       LOCAL_NPCS.forEach(function (def) {
@@ -256,7 +291,16 @@
               st.until = now + def.sitMin + Math.random() * (def.sitMax - def.sitMin);
             } else { st.phase = 'idle'; p.state = 'idle'; st.until = now + 2000 + Math.random() * 4000; }
           } else {
-            p.x += dx / d * step; p.y += dy / d * step; p.state = 'walk';
+            npcStep(p, st.tx, st.ty, step);
+            p.state = 'walk';
+            if (Math.hypot(st.tx - p.x, st.ty - p.y) <= 26) {
+              // 押し戻しで届かない場合も到着扱い（引っかかり防止）
+              if (st.machineId) {
+                st.phase = 'sit'; p.state = 'sit'; p.machineId = st.machineId;
+                updateSeat(st.machineId, def.id, true);
+                st.until = now + def.sitMin + Math.random() * (def.sitMax - def.sitMin);
+              } else { st.phase = 'idle'; p.state = 'idle'; st.until = now + 2000 + Math.random() * 4000; }
+            }
           }
           emit('pos', { id: p.id, name: p.name, avatar: p.avatar, npc: true, x: Math.round(p.x), y: Math.round(p.y), state: p.state, machineId: p.machineId });
         } else if (now >= st.until) {
@@ -272,7 +316,10 @@
               st.machineId = m.id; st.tx = m.x; st.ty = m.y + 98;
             } else {
               st.machineId = null;
-              st.tx = 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1000;
+              var COL = window.PW_ARCADE_COLLIDE, tries = 0;
+              do {
+                st.tx = 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1000;
+              } while (COL && COL.blocked(st.tx, st.ty, 40) && ++tries < 12);
             }
             st.phase = 'walk';
           }

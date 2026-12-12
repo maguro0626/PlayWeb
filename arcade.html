@@ -11,6 +11,7 @@
 <script src="arcade_data.js"></script>
 <script src="arcade_net.js"></script>
 <script src="arcade_sound.js"></script>
+<script src="pw_currency.js"></script>
 <script src="arcade_gacha.js"></script>
 <script src="arcade_specview.js"></script>
 <script src="lib/pixi_loader.js"></script>
@@ -617,7 +618,8 @@ const fxScale = () => settings.fx === 'low' ? 0.35 : 1;
 const SND = window.PWArcadeSound || null;
 let soundStarted = false;
 function startSound() {
-  if (!SND || soundStarted) return;
+  if (!SND) return;
+  if (soundStarted) { SND.init(); return; } // suspended なら resume
   soundStarted = true;
   SND.init();
   SND.startBgm(); // 草沢聖愛 店内BGM（シャッフル）
@@ -628,6 +630,15 @@ function startSound() {
   refreshSoundBtn();
 }
 function sfx(name) { if (SND && soundStarted) SND.sfx(name); }
+/* BGMは入場の最初のタップ/クリック/キーで即開始する。
+   ブラウザの自動再生制限は「最初のジェスチャ内で resume を
+   同期的に呼ぶ」ことで解けるため、全入力をここに一本化する。
+   （モード選択タップで鳴らない問題の根治） */
+['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach(ev =>
+  window.addEventListener(ev, () => startSound(), { capture: true, passive: true }));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && soundStarted && SND) SND.init();
+});
 function cornerAt(x, y) {
   return CORNERS.find(c => x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h) || null;
 }
@@ -691,6 +702,10 @@ if (settings.rememberPos) {
   } catch (e) {}
 }
 let myRecruitMachine = null;
+const COLLIDE = window.PW_ARCADE_COLLIDE || null;
+const BODY_R = 26; // キャラの当たり半径
+function resolveBody(p, r) { if (COLLIDE) COLLIDE.resolve(p, r || BODY_R); }
+resolveBody(me); // 保存位置が筐体内なら押し出す
 let cam = { x: me.x, y: me.y };
 let focus = null;
 let camShake = 0; // trauma方式の微小キック
@@ -820,7 +835,7 @@ function setArcadeMode(m, announce) {
   if (announce) showMatchToast(m === 'ws' ? '🌐 オンラインのフロアに切り替えたよ' : '🏠 オフラインのフロアに切り替えたよ', false);
 }
 document.getElementById('modePill').onclick = () => {
-  sfx('tap');
+  startSound(); sfx('tap');
   setArcadeMode(arcadeMode === 'ws' ? 'local' : 'ws', true);
 };
 /* 更新ボタン: 新しいSWを取りに行って再読み込み（自動更新が効かない時用） */
@@ -859,7 +874,7 @@ document.getElementById('updateBtn').onclick = async () => {
   location.reload();
 };
 document.getElementById('modeSwitchBtn').onclick = () => {
-  sfx('tap');
+  startSound(); sfx('tap');
   setArcadeMode(arcadeMode === 'ws' ? 'local' : 'ws', true);
 };
 updateModePill();
@@ -886,6 +901,7 @@ updateModePill();
   document.getElementById(arcadeMode === 'ws' ? 'gateOnlineLast' : 'gateOfflineLast').style.display = '';
   gate.style.display = 'flex';
   const choose = m => {
+    startSound(); // 入場タップの時点でBGM開始
     gate.style.display = 'none';
     arcadeMode = m;
     localStorage.setItem('pw_arcade_mode', m === 'ws' ? 'online' : 'offline');
@@ -1025,13 +1041,13 @@ function poke() { me.lastAct = Date.now(); me.afk = false; focus = null; }
 /* ── 装飾オブジェクトの配置 ── */
 const DECOR = {
   jukebox: { x: 1740, y: 1268 },
-  rankBoard: { x: 820, y: 1268 },
-  prize: { x: 220, y: 1300 },
+  rankBoard: { x: 760, y: 1268 },
+  prize: { x: 145, y: 1300 },
   plants: [[70, 90], [2490, 90], [70, 1360], [2490, 1360], [856, 90], [1704, 90], [856, 1360], [1704, 1360]],
   benches: [[430, 645], [2130, 645], [1275, 645]],
   gacha: [[1960, 1330], [2050, 1330], [2140, 1330]],
   omikuji: { x: 1520, y: 1272 },
-  vending: { x: 905, y: 1306 },
+  vending: { x: 875, y: 1306 },
   crane: { x: 2280, y: 1318 },
   photo: { x: 430, y: 1006 },
   dance: { x: 1275, y: 1030 },
@@ -1043,9 +1059,10 @@ const DECOR = {
 function GACHA() { return window.PWArcadeGacha || null; }
 let speedBoostUntil = 0;
 function refreshCoinPill() {
-  const g = GACHA();
-  document.getElementById('coinNum').textContent = g ? g.wallet().coins.toLocaleString() : '0';
+  const b = window.PWCurrency ? PWCurrency.balance() : (GACHA() ? GACHA().wallet().coins : 0);
+  document.getElementById('coinNum').textContent = b.toLocaleString();
 }
+if (window.PWCurrency) PWCurrency.onChange(() => refreshCoinPill());
 function earnCoins(n, reason, silent) {
   const g = GACHA(); if (!g) return;
   g.addCoins(n, reason);
@@ -1332,6 +1349,7 @@ function stepCat(dt) {
     else {
       const sp = following ? 300 : 128;
       cat.x += dx / d * sp * dt; cat.y += dy / d * sp * dt;
+      resolveBody(cat, 18);
       cat.walkPh += sp * dt / 15 * Math.PI;
       if (Math.abs(dx) > 6) cat.face = dx >= 0 ? 1 : -1;
     }
@@ -1495,6 +1513,7 @@ function warpTo(x, y, after) {
   sfx('warp');
   setTimeout(() => {
     me.x = clamp(x, 40, WORLD.w - 40); me.y = clamp(y, 60, WORLD.h - 30);
+    resolveBody(me);
     me.vx = me.vy = 0; cam.x = me.x; cam.y = me.y;
     net.sendMove(me.x, me.y, 'idle');
     fade.style.opacity = 0; poke();
@@ -2274,8 +2293,13 @@ function step(dt) {
   me.vx += (tvx - me.vx) * k; me.vy += (tvy - me.vy) * k;
   if (Math.hypot(me.vx, me.vy) < 4 && iv.mag === 0) { me.vx = me.vy = 0; }
   const dx = me.vx * dt, dy = me.vy * dt;
+  const prevX = me.x, prevY = me.y;
   me.x = clamp(me.x + dx, 40, WORLD.w - 40);
+  resolveBody(me);
+  if (Math.abs(me.x - (prevX + dx)) > 0.01) me.vx *= 0.15;
   me.y = clamp(me.y + dy, 64, WORLD.h - 30);
+  resolveBody(me);
+  if (Math.abs(me.y - (prevY + dy)) > 0.01) me.vy *= 0.15;
   const spd = Math.hypot(me.vx, me.vy);
   me.moving = spd > 24;
   // スクワッシュ: 歩き出しで伸び、急停止で潰れる
@@ -2305,6 +2329,7 @@ function step(dt) {
     const mx = s.x - o.x, my = s.y - o.y;
     const dist = Math.hypot(mx, my);
     o.x = s.x; o.y = s.y;
+    if (o.state !== 'sit' && !o.machineId) resolveBody(o);
     o.vx = s.vx; o.vy = s.vy;
     if (dist > 0.4) {
       o.walkPh = (o.walkPh || 0) + dist / 26 * Math.PI;
@@ -4142,7 +4167,7 @@ if ('serviceWorker' in navigator) {
 }
 
 window.PW_ARCADE_DEBUG = {
-  me, net, openPanel, byId, others, joy, keys,
+  me, net, openPanel, byId, others, joy, keys, collide: COLLIDE, startSound, soundState: () => ({ started: soundStarted, ctx: SND && SND.ctxState ? SND.ctxState() : null, bgm: SND && SND.bgmState ? SND.bgmState() : null }),
   setStick(x, y, mag) { const m = (mag === undefined ? 1 : mag); joy.active = true; joy.ox = VW / 2; joy.oy = VH / 2; joy.dx = x * m; joy.dy = y * m; joyShow(joy.ox, joy.oy); knobEl.style.left = (joy.ox + joy.dx * JOY_MAX) + 'px'; knobEl.style.top = (joy.oy + joy.dy * JOY_MAX) + 'px'; },
   releaseStick() { joy.active = false; joy.dx = joy.dy = 0; joyHide(); },
   rendererMode() { return (window.PWArcade3D && window.PWArcade3D.active) ? 'three' : pixiApp ? 'pixi' : 'canvas2d'; },

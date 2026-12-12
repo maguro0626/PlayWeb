@@ -85,6 +85,20 @@
   } catch (e) { /* localStorage 不可でもメモリ上で継続 */ }
 
   var listeners = [];
+  /* 共通通貨（pw_currency.js）が他ゲームで残高を変えた場合に追従する。
+     自分のメモリ状態が古いまま上書きしないよう、操作前に読み直す。 */
+  function reloadExternal() {
+    try {
+      var raw = root.localStorage && root.localStorage.getItem(STORE_KEY);
+      if (!raw) return;
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.coins === 'number' && parsed.coins !== W.coins) {
+        var keep = { pity: W.pity, ssrPity: W.ssrPity, owned: W.owned,
+                     daily: W.daily, streak: W.streak, lastDate: W.lastDate, totalPulls: W.totalPulls };
+        W = Object.assign(freshWallet(), parsed, keep, { coins: parsed.coins });
+      }
+    } catch (e) {}
+  }
   function save() {
     try { if (root.localStorage) root.localStorage.setItem(STORE_KEY, JSON.stringify(W)); } catch (e) {}
   }
@@ -107,6 +121,7 @@
   rollover();
 
   function wallet() {
+    reloadExternal();
     rollover();
     return {
       coins: W.coins, pity: W.pity, ssrPity: W.ssrPity,
@@ -116,6 +131,7 @@
     };
   }
   function addCoins(n, reason) {
+    reloadExternal();
     rollover();
     n = Math.floor(Number(n) || 0);
     if (n === 0) return W.coins;
@@ -124,6 +140,7 @@
     return W.coins;
   }
   function spendCoins(n) {
+    reloadExternal();
     rollover();
     n = Math.floor(Number(n) || 0);
     if (n < 0 || W.coins < n) return false;
@@ -161,6 +178,7 @@
     return 'N';
   }
   function pull() {
+    reloadExternal();
     rollover();
     if (W.coins < PULL_COST) return null;
     W.coins -= PULL_COST;

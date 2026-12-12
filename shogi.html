@@ -14,6 +14,7 @@
 <script src="match.js"></script>
 <script src="lib/tex_data.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
   <style>
     :root{
       --ink:#2b1c07;
@@ -592,8 +593,8 @@ html,body{
 .komadai:empty::after{ content:'持ち駒なし'; font-size:10.5px; color:rgba(255,244,214,.75); }
 .hand-count{ background:var(--shu); min-width:17px; height:17px; font-size:10px; top:-4px; right:-6px; }
 .hand-piece.clickable:hover{ filter:drop-shadow(0 0 0 transparent) drop-shadow(0 4px 5px rgba(0,0,0,.5)); transform:translateY(-3px); }
-.hand-piece.selected-drop{ filter:drop-shadow(0 0 7px rgba(255,120,60,.95)) drop-shadow(0 4px 5px rgba(0,0,0,.5)); transform:translateY(-4px) scale(1.08); }
-body.view-flipped .hand-piece.npc.selected-drop{ transform:translateY(-4px) scale(1.08); }
+.hand-piece.selected-drop{ filter:drop-shadow(0 0 11px rgba(255,110,30,1)) drop-shadow(0 5px 6px rgba(0,0,0,.5)); transform:translateY(-5px) scale(1.12); }
+body.view-flipped .hand-piece.npc.selected-drop{ transform:translateY(-5px) scale(1.12); }
 body.view-flipped .hand-piece.npc.clickable:hover{ transform:translateY(-3px); }
 
 /* 形勢: 細い墨の帯に朱 */
@@ -649,17 +650,26 @@ body.view-flipped .hand-piece.npc.clickable:hover{ transform:translateY(-3px); }
 .piece-wrap.npc{ filter:drop-shadow(0 2px 3px rgba(50,28,2,.55)); }
 .piece-kanji{ color:#201304; text-shadow:none; letter-spacing:-.04em; }
 .piece-kanji.promoted{ color:var(--shu); }
+/* 選択マス自体も朱の枠で強調する（駒の浮き上がりだけでは黄楊色の盤に
+   溶けて分かりにくかったため。2026-12-12 2タップ確認の検証で改善。
+   技法: 選択マスの色替え＋合法手ドット https://github.com/AnushAdk04/Chess-3D 、
+   駒→移動先の2段階＋ドット表示 https://pkg.go.dev/github.com/xingkaixin/mygo-native-ui@v0.4.0/ui/shogi 。
+   コード流用なし） */
+.cell.selected-cell{
+  background:linear-gradient(148deg,#ffd9a0,#f7b96a 55%,#ee9a44);
+  box-shadow:inset 0 0 0 3px var(--shu), inset 0 0 16px rgba(255,120,40,.6);
+}
 .piece-wrap.selected{
-  transform:translateY(-4px) scale(1.07);
-  filter:drop-shadow(0 0 6px rgba(255,140,50,.95)) drop-shadow(0 7px 7px rgba(40,20,0,.55));
+  transform:translateY(-5px) scale(1.1);
+  filter:drop-shadow(0 0 10px rgba(255,110,30,1)) drop-shadow(0 8px 8px rgba(40,20,0,.55));
   z-index:5;
 }
 .piece-wrap.npc.selected{
-  transform:rotate(180deg) translateY(-4px) scale(1.07);
-  filter:drop-shadow(0 0 6px rgba(255,140,50,.95)) drop-shadow(0 7px 7px rgba(40,20,0,.55));
+  transform:rotate(180deg) translateY(-5px) scale(1.1);
+  filter:drop-shadow(0 0 10px rgba(255,110,30,1)) drop-shadow(0 8px 8px rgba(40,20,0,.55));
 }
-#shogi-board.flipped .piece-wrap.npc.selected{ transform:translateY(-4px) scale(1.07); }
-#shogi-board.flipped .piece-wrap.player.selected{ transform:rotate(180deg) translateY(-4px) scale(1.07); }
+#shogi-board.flipped .piece-wrap.npc.selected{ transform:translateY(-5px) scale(1.1); }
+#shogi-board.flipped .piece-wrap.player.selected{ transform:rotate(180deg) translateY(-5px) scale(1.1); }
 .last-move-marker{ width:11%; height:11%; background:var(--shu); box-shadow:0 0 0 2px rgba(255,250,235,.8); top:auto; bottom:5%; left:auto; right:5%; transform:none; animation:none; }
 
 /* 操作札 */
@@ -2823,6 +2833,12 @@ function endGame(winner,reason='checkmate'){
   if(mode==='cpu')clearCpuSave(); /* 終局した対局は再開対象にしない */
   hideCpuThinking();
   gameResult={winner:(winner===undefined?null:winner),reason};
+  /* 共通通貨: 自分の勝敗・手数で付与（負けでも少額、同一結果の再呼び出しは二重防止） */
+  if(window.__pwCurEarn){
+    var _win = mode==='local' ? !!winner : mode==='online' ? winner===mySide : winner===humanSide;
+    __pwCurEarn(!winner ? 20 : _win ? 40 + Math.min(20, kifuList.length/10) : 12 + Math.min(8, kifuList.length/20),
+      'end:' + winner + ':' + reason + ':' + kifuList.length);
+  }
   let win,title,sub,statusTxt;
   if(reason==='sennichite'){
     /* 千日手: winner=null は引き分け。winner がある場合は相手の連続王手による反則勝ち */
@@ -3087,6 +3103,7 @@ function render(){
     const isLT=lastMove&&lastMove.tr===r&&lastMove.tc===c;
     if(isCapture)cell.classList.add('valid-capture');
     else if(isValid)cell.classList.add('valid-move');
+    if(selected&&!selected.drop&&selected.r===r&&selected.c===c)cell.classList.add('selected-cell');
     if(isLF)cell.classList.add('last-from');
     if(isLT)cell.classList.add('last-to');
     if(checkP&&kpP&&kpP[0]===r&&kpP[1]===c)cell.classList.add('king-check');
@@ -3712,7 +3729,9 @@ function sync(){
     var isLT=lastMove&&lastMove.tr===r&&lastMove.tc===c;
     var isCheck=(checkP&&kpP&&kpP[0]===r&&kpP[1]===c)||(checkN&&kpN&&kpN[0]===r&&kpN[1]===c);
     var hl=highlights[idx];
+    var isSelCell=selected&&!selected.drop&&selected.r===r&&selected.c===c;
     if(isCheck){hl.material.color.set(0xe0341f);hl.material.opacity=.5;hl.visible=true;checkCell=hl;}
+    else if(isSelCell){hl.material.color.set(0xff7a30);hl.material.opacity=.55;hl.visible=true;}
     else if(isLT){hl.material.color.set(0xf0c040);hl.material.opacity=.55;hl.visible=true;}
     else if(isLF){hl.material.color.set(0xf0c040);hl.material.opacity=.32;hl.visible=true;}
     else if(isValid){hl.material.color.set(isCap?0xd84f38:0x7fbf5a);hl.material.opacity=.3;hl.visible=true;}
@@ -4090,6 +4109,87 @@ if(window.PWLoadThree){
 }else{
   failed=true;applyView();
 }
+})();
+</script>
+<script>
+/* ===== 共通通貨＋盤・駒スキンガチャ（pw_currency.js） =====
+   技法参照（コード流用なし）:
+   - テーマをCSS変数/属性で切り替え盤面・駒色を一括変更する設計:
+     https://deepwiki.com/bluicezhen/TapMe/4.1-theme-system
+   - 3D側も同じ色調フィルタを盤ラッパーへ掛け、2D/3Dで見た目を揃える:
+     https://paprika3d.com/docs/guides/threejs-change-material-color-configurator */
+(function(){
+  if (!window.PWCurrency) return;
+  var GAME = 'shogi';
+  var SKINS = [
+    { id:'sg_ao',      name:'藍染め盤',     emoji:'🔵', rarity:'N',   desc:'藍色に染めた盤と駒',   f:'hue-rotate(150deg) saturate(1.2)' },
+    { id:'sg_sakura',  name:'桜木盤',       emoji:'🌸', rarity:'N',   desc:'ほんのり桜色の盤',     f:'hue-rotate(-28deg) saturate(1.25) brightness(1.07)' },
+    { id:'sg_midori',  name:'若竹盤',       emoji:'🎋', rarity:'R',   desc:'若竹のような青緑',     f:'hue-rotate(62deg) saturate(1.3)' },
+    { id:'sg_shu',     name:'朱漆盤',       emoji:'🔴', rarity:'R',   desc:'朱漆塗りの艶やかな盤', f:'hue-rotate(-42deg) saturate(1.55) contrast(1.05)' },
+    { id:'sg_murasaki',name:'紫檀盤',       emoji:'🟣', rarity:'SR',  desc:'高級紫檀の深い紫',     f:'hue-rotate(108deg) saturate(1.35) brightness(.96)', glow:'rgba(168,85,247,.7)' },
+    { id:'sg_kin',     name:'金箔盤',       emoji:'✨', rarity:'SR',  desc:'金箔を貼った豪華な盤', f:'hue-rotate(-12deg) saturate(1.9) brightness(1.14)', glow:'rgba(245,197,66,.85)' },
+    { id:'sg_yozora',  name:'星空盤',       emoji:'🌌', rarity:'SSR', desc:'星空を映す伝説の盤',   f:'hue-rotate(185deg) saturate(1.5) contrast(1.1) brightness(.94)', glow:'rgba(96,165,250,.9)' },
+    { id:'sg_niji',    name:'虹彩盤',       emoji:'🌈', rarity:'SSR', desc:'虹色に輝く盤と駒',     f:'hue-rotate(235deg) saturate(2) brightness(1.06)', glow:'rgba(244,114,182,.9)' }
+  ];
+  function applySkin(id){
+    var s = null;
+    for (var i = 0; i < SKINS.length; i++) if (SKINS[i].id === id) s = SKINS[i];
+    var st = document.getElementById('pw-skin-style');
+    if (!st){ st = document.createElement('style'); st.id = 'pw-skin-style'; document.head.appendChild(st); }
+    st.textContent = s ? '#board-frame,#board-3d-wrap,.komadai{filter:' + s.f +
+      (s.glow ? ' drop-shadow(0 0 14px ' + s.glow + ')' : '') + ';}' : '';
+  }
+  window.__pwApplySkin = applySkin;
+  var lastSig = '', lastAt = 0;
+  window.__pwCurEarn = function(score, sig){
+    sig = String(sig || '');
+    var now = Date.now();
+    if (sig && sig === lastSig && now - lastAt < 120000) return 0;
+    lastSig = sig; lastAt = now;
+    var got = PWCurrency.earnFromScore(GAME, score, GAME + ':' + sig + ':' + now);
+    if (got > 0){
+      var t = document.createElement('div');
+      t.textContent = '🪙 +' + got + ' コイン獲得！';
+      t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:1400;' +
+        'background:rgba(10,8,28,.92);color:#fcd34d;font-weight:900;font-size:16px;padding:12px 22px;' +
+        'border:1px solid rgba(252,211,77,.7);border-radius:999px;pointer-events:none;' +
+        'box-shadow:0 10px 30px rgba(0,0,0,.5);transition:opacity .4s,transform .4s';
+      document.body.appendChild(t);
+      setTimeout(function(){ t.style.opacity = '0'; t.style.transform = 'translateX(-50%) translateY(-14px)'; }, 1900);
+      setTimeout(function(){ t.remove(); }, 2400);
+    }
+    return got;
+  };
+  function makeBar(){
+    var bar = document.createElement('span');
+    bar.className = 'pw-cur-bar';
+    bar.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex:none';
+    var pill = PWCurrency.mountPill(bar);
+    if (pill){ pill.style.minHeight = '44px'; pill.style.padding = '5px 9px'; pill.style.fontSize = '13px'; }
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'pw-gacha-btn';
+    btn.textContent = '🎁ガチャ';
+    btn.setAttribute('aria-label', '盤・駒スキンガチャを開く');
+    btn.style.cssText = 'min-height:44px;padding:8px 10px;border-radius:999px;cursor:pointer;font-weight:900;' +
+      'font-size:13px;color:#1a1005;background:linear-gradient(135deg,#fcd34d,#f59e0b);border:none;box-shadow:0 3px 0 #92400e;flex:none;white-space:nowrap';
+    btn.addEventListener('click', function(){
+      PWCurrency.openGacha({ gameId:GAME, title:'盤・駒スキンガチャ', pool:SKINS, price:100, onEquip:applySkin });
+    });
+    bar.appendChild(btn);
+    return bar;
+  }
+  function init(){
+    var header = document.querySelector('header.glass-header');
+    if (header){
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:flex-end;padding:4px 12px 0;flex:none';
+      row.appendChild(makeBar());
+      header.parentNode.insertBefore(row, header.nextSibling);
+    }
+    applySkin(PWCurrency.equippedSkin(GAME));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 </script>
 <script>window.PW_GAME='shogi';window.PW_JOIN_CFG={openers:[{click:'#mode-online'}]};</script>

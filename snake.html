@@ -10,6 +10,7 @@
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   :root {
@@ -165,6 +166,7 @@
 <div id="hud">
   <div id="myStats">
     <span class="chip">🐍 長さ <b id="stLen">10</b>　💀 <b id="stKill">0</b>　🏆 <b id="stRank">-</b>位</span>
+    <span id="pwPillHud"></span>
     <div id="killFeed"></div>
   </div>
   <div id="rankPanel"><div class="rt">🏆 ランキング</div><div id="rankList"></div></div>
@@ -198,6 +200,8 @@
     <button class="bigBtn" id="soloBtn">▶ ソロプレイ</button>
     <button class="subBtn" id="mpBtn">🤝 フレンドと対戦</button>
     <button class="subBtn" id="helpBtn">📖 あそびかた</button>
+    <div style="display:flex;justify-content:center;margin-top:12px"><span id="pwPillSlot"></span></div>
+    <button class="subBtn" id="pwGachaBtn" type="button">🎁 スキンガチャ（1回 🪙100）</button>
     <div class="note center" id="bestBox"></div>
     <div class="note">🌟 大きなオーブは倒れたヘビの残骸。囲い込むように追い込むと大物も仕留められる。<br>🚀 ブースト中は長さを少しずつ落として加速するよ。</div>
   </div>
@@ -257,6 +261,7 @@
     <div class="scrTitle" style="font-size:26px;margin-top:2px">やられた…！</div>
     <div class="gameSub" id="overSub"></div>
     <div id="newBest">🎉 ベスト更新！</div>
+    <div id="pwCoinGain" style="display:none;font-size:17px;font-weight:900;color:#fcd34d;text-shadow:0 0 14px rgba(252,211,77,.55);margin-top:10px"></div>
     <div class="statGrid">
       <div class="statBox"><div class="v" id="ovLen">0</div><div class="k">最大の長さ</div></div>
       <div class="statBox"><div class="v" id="ovRank">-</div><div class="k">最終順位</div></div>
@@ -265,6 +270,7 @@
     </div>
     <button class="bigBtn" id="retryBtn">🔄 もう一度</button>
     <button class="bigBtn" id="rematchBtn" style="display:none">🔁 最初から再戦</button>
+    <button class="subBtn" id="pwGachaBtn2" type="button">🎁 スキンガチャ（1回 🪙100）</button>
     <button class="subBtn" id="overTitleBtn">タイトルへ</button>
   </div>
 </div>
@@ -1072,20 +1078,48 @@ function resize() {
 }
 window.addEventListener('resize', resize); resize();
 
-/* オーブのグロー用スプライト */
+/* オーブ用スプライト（2026-12-12 視認性修正）：
+   「拾える物」は背景装飾と一目で分かるよう、色だけでなく複合の手がかりで区別する
+   （桜井原則: 判定のある物を強調し、判定のない背景は控える）。
+   オーブだけが持つ特徴 = 白い芯＋高彩度の本体＋暗い輪郭＋外側ハロー＋十字のきらめき。
+   背景装飾（苔・落ち葉・キノコ・蛍）は逆に暗く・低彩度・地面に張り付き・静止に寄せる。
+   技法参考（コード流用なし）: pickup glow の additive halo＋ground ring、
+   小サイズ視認性の silhouette/value contrast/outline。出典は報告参照。 */
+function paintOrbSprite(g, hue, big) {
+  const bucket = ((hue / 30) | 0) * 30;
+  const col = 'hsl(' + bucket + ',100%,';
+  /* 外側ハロー（発光） */
+  const grad = g.createRadialGradient(32, 32, 8, 32, 32, 32);
+  grad.addColorStop(0, col + '70%,0.55)');
+  grad.addColorStop(0.55, col + '60%,0.28)');
+  grad.addColorStop(1, col + '55%,0)');
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  /* 暗い輪郭：どんな背景色の上でもシルエットが切れる */
+  g.fillStyle = 'rgba(3,14,8,0.92)';
+  g.beginPath(); g.arc(32, 32, big ? 16.5 : 15.5, 0, TAU); g.fill();
+  /* 高彩度の本体（装飾には無い明度・彩度） */
+  const body = g.createRadialGradient(26, 25, 2, 32, 32, 14);
+  body.addColorStop(0, 'rgba(255,255,255,1)');
+  body.addColorStop(0.32, col + '78%,1)');
+  body.addColorStop(0.78, col + '58%,1)');
+  body.addColorStop(1, col + '46%,1)');
+  g.fillStyle = body;
+  g.beginPath(); g.arc(32, 32, big ? 14 : 13, 0, TAU); g.fill();
+  /* 白い芯＋十字のきらめき（拾える物の署名。装飾には付けない） */
+  g.fillStyle = 'rgba(255,255,255,0.98)';
+  g.beginPath(); g.arc(28.5, 28, big ? 4.6 : 4.1, 0, TAU); g.fill();
+  g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 1.7; g.lineCap = 'round';
+  g.beginPath();
+  g.moveTo(28.5, 19); g.lineTo(28.5, 37);
+  g.moveTo(19.5, 28); g.lineTo(37.5, 28);
+  g.stroke();
+}
 const orbSprites = {};
 function orbSprite(hue, big) {
   const key = ((hue / 30) | 0) + ':' + (big ? 1 : 0);
   if (orbSprites[key]) return orbSprites[key];
   const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d');
-  const grad = g.createRadialGradient(32, 32, 2, 32, 32, 32);
-  const col = 'hsl(' + (((hue / 30) | 0) * 30) + ',100%,';
-  grad.addColorStop(0, 'rgba(255,255,255,0.95)');
-  grad.addColorStop(0.25, col + '72%,0.95)');
-  grad.addColorStop(0.6, col + '55%,0.5)');
-  grad.addColorStop(1, col + '55%,0)');
-  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  paintOrbSprite(c.getContext('2d'), hue, big);
   orbSprites[key] = c; return c;
 }
 /* 地面の苔むら・斑点の決定的ハッシュ（2D/Pixiで同じ配置にする） */
@@ -1256,9 +1290,10 @@ function render(dt) {
       if (h1 < 0.22) continue;
       const px = cx * CELL + h1 * 240, py = cy * CELL + cellHash(cy, cx) * 240;
       const pr = 160 + cellHash(cx + 9, cy - 4) * 200;
-      const tone = h1 > 0.72 ? 'rgba(64,170,112,' : 'rgba(26,110,74,';
+      /* 装飾は暗く控えめに（オーブの明度・彩度と競わせない） */
+      const tone = h1 > 0.72 ? 'rgba(38,96,64,' : 'rgba(18,70,46,';
       const g = ctx.createRadialGradient(px, py, 8, px, py, pr);
-      g.addColorStop(0, tone + '0.27)'); g.addColorStop(0.55, tone + '0.13)'); g.addColorStop(1, tone + '0)');
+      g.addColorStop(0, tone + '0.15)'); g.addColorStop(0.55, tone + '0.07)'); g.addColorStop(1, tone + '0)');
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(px, py, pr, 0, TAU); ctx.fill();
     }
   }
@@ -1268,9 +1303,10 @@ function render(dt) {
     for (let cy = Math.floor(vy0 / SCELL); cy <= Math.floor(vy1 / SCELL); cy++) {
       for (let k = 0; k < 2; k++) {
         const h1 = cellHash(cx * 3 + k, cy * 5 - k);
-        ctx.fillStyle = h1 > 0.82 ? 'rgba(255,233,122,0.18)' : 'rgba(160,255,200,0.13)';
+        /* 落ち葉は金・明緑を使わない（明るい点はオーブ専用の言語）。暗い苔色の小斑のみ */
+        ctx.fillStyle = 'rgba(70,130,92,0.10)';
         ctx.beginPath();
-        ctx.arc(cx * SCELL + h1 * SCELL, cy * SCELL + cellHash(cy + k, cx - k) * SCELL, 2.8, 0, TAU);
+        ctx.arc(cx * SCELL + h1 * SCELL, cy * SCELL + cellHash(cy + k, cx - k) * SCELL, 1.9, 0, TAU);
         ctx.fill();
       }
     }
@@ -1299,19 +1335,24 @@ function render(dt) {
   ctx.stroke();
   ctx.beginPath(); ctx.arc(0, 0, WORLD_R, 0, TAU);
   ctx.strokeStyle = 'rgba(255,120,140,0.98)'; ctx.lineWidth = 4.5; ctx.stroke();
-  /* オーブ */
+  /* オーブ：浮遊（上下動）＋地面の影＋脈動リング＋白芯スプライト。
+     地面に張り付いて静止する装飾とは動きでも区別できる */
   const now = performance.now() / 1000;
   for (const o of w.orbs) {
     if (o.x < vx0 || o.x > vx1 || o.y < vy0 || o.y > vy1) continue;
     const big = o.v >= 3;
-    const pulse = 1 + Math.sin(now * 3 + o.ph) * 0.13;
-    const rr = o.r * (big ? 3.1 : 2.6) * pulse;
-    ctx.drawImage(orbSprite(o.hue, big), o.x - rr, o.y - rr, rr * 2, rr * 2);
-    if (big) {   /* 大きなオーブ（残骸）は輪で価値が分かるように */
-      ctx.strokeStyle = shade(o.hue, 95, 74); ctx.globalAlpha = 0.85; ctx.lineWidth = 2.6;
-      ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 1.85 * pulse, 0, TAU); ctx.stroke();
-      ctx.globalAlpha = 1;
-    }
+    const pulse = 1 + Math.sin(now * 3.4 + o.ph) * 0.14;
+    const bobY = Math.sin(now * 2.6 + o.ph) * (big ? 4.5 : 3.2);
+    /* 地面の影（浮いている証拠） */
+    ctx.fillStyle = 'rgba(0,0,0,0.42)';
+    ctx.beginPath(); ctx.ellipse(o.x, o.y + o.r * 1.5, o.r * 1.05, o.r * 0.42, 0, 0, TAU); ctx.fill();
+    /* 脈動する地面リング（全オーブ共通の「拾える」合図。大オーブは太く明るく） */
+    ctx.strokeStyle = shade(o.hue, 100, big ? 82 : 72);
+    ctx.globalAlpha = big ? 0.95 : 0.62; ctx.lineWidth = big ? 3.2 : 2.1;
+    ctx.beginPath(); ctx.ellipse(o.x, o.y + o.r * 1.5, o.r * (big ? 2.5 : 2.05) * pulse, o.r * (big ? 1.0 : 0.82) * pulse, 0, 0, TAU); ctx.stroke();
+    ctx.globalAlpha = 1;
+    const rr = o.r * (big ? 3.3 : 2.95) * pulse;
+    ctx.drawImage(orbSprite(o.hue, big), o.x - rr, o.y + bobY - rr, rr * 2, rr * 2);
   }
   drawJuiceGhosts();   /* 10 残像は本体の下に敷く */
   /* ヘビ（小さい順に描いて大物を上へ） */
@@ -1431,15 +1472,7 @@ function SnPixi(stage, view) {
 SnPixi.prototype._orbTexture = function (hue, big) {
   const PW = window.PWPixi;
   const bucket = ((hue / 30) | 0) * 30;
-  return PW.canvasTex('snorb|' + bucket + '|' + (big ? 1 : 0), 64, 64, g => {
-    const grad = g.createRadialGradient(32, 32, 2, 32, 32, 32);
-    const col = 'hsl(' + bucket + ',100%,';
-    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
-    grad.addColorStop(0.25, col + '72%,0.95)');
-    grad.addColorStop(0.6, col + '55%,0.5)');
-    grad.addColorStop(1, col + '55%,0)');
-    g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
-  });
+  return PW.canvasTex('snorb2|' + bucket + '|' + (big ? 1 : 0), 64, 64, g => paintOrbSprite(g, hue, big));
 };
 SnPixi.prototype.onResize = function () {
   this.stage.resize(viewW, viewH);
@@ -1602,10 +1635,10 @@ SnPixi.prototype.draw = function (dt) {
       if (h1 < 0.22) continue;
       const px = cx * CELL + h1 * 240, py = cy * CELL + cellHash(cy, cx) * 240;
       const pr = 160 + cellHash(cx + 9, cy - 4) * 200;
-      const col = h1 > 0.72 ? 0x40aa70 : 0x1a6e4a;
-      bg.beginFill(col, 0.1); bg.drawCircle(px, py, pr); bg.endFill();
-      bg.beginFill(col, 0.12); bg.drawCircle(px, py, pr * 0.55); bg.endFill();
-      bg.beginFill(col, 0.1); bg.drawCircle(px, py, pr * 0.28); bg.endFill();
+      const col = h1 > 0.72 ? 0x266040 : 0x12462e;
+      bg.beginFill(col, 0.06); bg.drawCircle(px, py, pr); bg.endFill();
+      bg.beginFill(col, 0.07); bg.drawCircle(px, py, pr * 0.55); bg.endFill();
+      bg.beginFill(col, 0.06); bg.drawCircle(px, py, pr * 0.28); bg.endFill();
     }
   }
   const SCELL = 150;
@@ -1613,8 +1646,8 @@ SnPixi.prototype.draw = function (dt) {
     for (let cy = Math.floor(vy0 / SCELL); cy <= Math.floor(vy1 / SCELL); cy++) {
       for (let k = 0; k < 2; k++) {
         const h1 = cellHash(cx * 3 + k, cy * 5 - k);
-        bg.beginFill(h1 > 0.82 ? 0xffe97a : 0xa0ffc8, h1 > 0.82 ? 0.18 : 0.13);
-        bg.drawCircle(cx * SCELL + h1 * SCELL, cy * SCELL + cellHash(cy + k, cx - k) * SCELL, 2.8);
+        bg.beginFill(0x46825c, 0.10);
+        bg.drawCircle(cx * SCELL + h1 * SCELL, cy * SCELL + cellHash(cy + k, cx - k) * SCELL, 1.9);
         bg.endFill();
       }
     }
@@ -1642,17 +1675,20 @@ SnPixi.prototype.draw = function (dt) {
   for (const o of w.orbs) {
     if (o.x < vx0 || o.x > vx1 || o.y < vy0 || o.y > vy1) continue;
     const big = o.v >= 3;
-    const pulse = 1 + Math.sin(now * 3 + o.ph) * 0.13;
-    const rr = o.r * (big ? 3.1 : 2.6) * pulse;
+    const pulse = 1 + Math.sin(now * 3.4 + o.ph) * 0.14;
+    const bobY = Math.sin(now * 2.6 + o.ph) * (big ? 4.5 : 3.2);
+    /* 地面の影＋脈動リング（2D版と同一の「拾える」合図） */
+    org.lineStyle(0);
+    org.beginFill(0x000000, 0.42);
+    org.drawEllipse(o.x, o.y + o.r * 1.5, o.r * 1.05, o.r * 0.42); org.endFill();
+    org.lineStyle(big ? 3.2 : 2.1, shadeInt(o.hue, 100, big ? 82 : 72), big ? 0.95 : 0.62);
+    org.drawEllipse(o.x, o.y + o.r * 1.5, o.r * (big ? 2.5 : 2.05) * pulse, o.r * (big ? 1.0 : 0.82) * pulse);
+    const rr = o.r * (big ? 3.3 : 2.95) * pulse;
     let sp = this.orbPool[oi];
     if (!sp) { sp = new P.Sprite(); sp.anchor.set(0.5, 0.5); this.orbLayer.addChild(sp); this.orbPool[oi] = sp; }
     sp.visible = true;
     sp.texture = this._orbTexture(o.hue, big);
-    sp.position.set(o.x, o.y); sp.width = rr * 2; sp.height = rr * 2;
-    if (big) {
-      org.lineStyle(2.6, shadeInt(o.hue, 95, 74), 0.85);
-      org.drawCircle(o.x, o.y, o.r * 1.85 * pulse);
-    }
+    sp.position.set(o.x, o.y + bobY); sp.width = rr * 2; sp.height = rr * 2;
     oi++;
   }
   org.lineStyle(0);
@@ -1894,7 +1930,7 @@ function Sn3D(canvas) {
   ground.rotation.x = -Math.PI / 2; sc.add(ground);
   const grid = new T.GridHelper(WORLD_R * 2, 50, 0x3ed97e, 0x1d6b44);
   grid.position.y = 1.2;
-  grid.material.transparent = true; grid.material.opacity = 0.13;
+  grid.material.transparent = true; grid.material.opacity = 0.07;
   sc.add(grid);
   /* 境界：赤い茨の輪（トーラス）＋棘コーン */
   const ring = new T.Mesh(new T.TorusGeometry(WORLD_R, 17, 10, 110),
@@ -1921,7 +1957,7 @@ function Sn3D(canvas) {
   thorn.instanceMatrix.needsUpdate = true;
   /* 苔むらパッチ（決定的配置） */
   const patch = this._inst(new T.CircleGeometry(1, 18),
-    new T.MeshBasicMaterial({ transparent: true, opacity: 0.26, depthWrite: false }), 160);
+    new T.MeshBasicMaterial({ transparent: true, opacity: 0.14, depthWrite: false }), 160);
   for (let i = 0; i < 160; i++) {
     const a = cellHash(i, 11) * TAU, d = Math.sqrt(cellHash(i, 23)) * (WORLD_R - 120);
     this.dummy.position.set(Math.cos(a) * d, 1.8, Math.sin(a) * d);
@@ -1929,12 +1965,12 @@ function Sn3D(canvas) {
     const r = 70 + cellHash(i, 41) * 140;
     this.dummy.scale.set(r, r * (0.55 + cellHash(i, 53) * 0.5), 1);
     this.dummy.updateMatrix(); patch.setMatrixAt(i, this.dummy.matrix);
-    patch.setColorAt(i, this.col.setHSL(0.36 + cellHash(i, 61) * 0.05, 0.62, 0.16 + cellHash(i, 71) * 0.13));
+    patch.setColorAt(i, this.col.setHSL(0.36 + cellHash(i, 61) * 0.05, 0.38, 0.09 + cellHash(i, 71) * 0.07));
   }
   patch.instanceMatrix.needsUpdate = true; if (patch.instanceColor) patch.instanceColor.needsUpdate = true;
   /* 外周の針葉樹シルエット（奥行き）＋キノコ */
   const tree = this._inst(new T.ConeGeometry(95, 380, 7),
-    new T.MeshStandardMaterial({ color: 0x07281a, roughness: 1, flatShading: true }), 150);
+    new T.MeshStandardMaterial({ color: 0x041a10, roughness: 1, flatShading: true }), 150);
   for (let i = 0; i < 150; i++) {
     const a = i / 150 * TAU + cellHash(i, 3) * 0.04, d = WORLD_R + 190 + cellHash(i, 5) * 620;
     const h = 0.75 + cellHash(i, 9) * 0.9;
@@ -1947,11 +1983,13 @@ function Sn3D(canvas) {
   const capM = this._inst(new T.SphereGeometry(1, 10, 6),
     new T.MeshStandardMaterial({ roughness: 0.5 }), 90);
   const stemM = this._inst(new T.CylinderGeometry(0.32, 0.45, 1, 7),
-    new T.MeshStandardMaterial({ color: 0xe8e2cc, roughness: 0.9 }), 90);
+    new T.MeshStandardMaterial({ color: 0x4a4a3c, roughness: 0.95 }), 90);
   this.mush = [];
   for (let i = 0; i < 90; i++) {
     const a = cellHash(i, 101) * TAU, d = Math.sqrt(cellHash(i, 103)) * (WORLD_R - 160);
-    this.mush.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, s: 9 + cellHash(i, 107) * 17, hue: [0.0, 0.08, 0.52, 0.78][i % 4] });
+    /* キノコは「石みたいな装飾」の主犯だった：オーブより大きく鮮やかだったため、
+       小さく（最大でも小オーブ級）・暗く・低彩度に落として地面の添え物にする */
+    this.mush.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, s: 5 + cellHash(i, 107) * 7, hue: [0.0, 0.08, 0.52, 0.78][i % 4] });
   }
   this.capM = capM; this.stemM = stemM;
   /* 蛍（Points） */
@@ -1963,7 +2001,7 @@ function Sn3D(canvas) {
   const fgeo = new T.BufferGeometry();
   fgeo.setAttribute('position', new T.BufferAttribute(fpos, 3));
   this.fireflies = new T.Points(fgeo, new T.PointsMaterial({
-    color: 0xffe97a, size: 7, transparent: true, opacity: 0.75,
+    color: 0xcfc06a, size: 3.2, transparent: true, opacity: 0.32,
     blending: T.AdditiveBlending, depthWrite: false, sizeAttenuation: true }));
   this.fireflies.frustumCulled = false; sc.add(this.fireflies);
   /* 動的インスタンス群 */
@@ -1973,8 +2011,14 @@ function Sn3D(canvas) {
     new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false }), 2800);
   this.orb = this._inst(new T.SphereGeometry(1, 11, 8),
     new T.MeshBasicMaterial({}), 1500);
+  /* オーブ専用の発光ハロー（裏面描画＋加算合成の拡大球。bloom無し発光の定石）と
+     白い芯ハイライト。装飾には一切付けないので、光って浮く物＝拾える物になる */
+  this.orbHalo = this._inst(new T.SphereGeometry(1, 10, 7),
+    new T.MeshBasicMaterial({ transparent: true, opacity: 0.20, blending: T.AdditiveBlending, depthWrite: false, side: T.BackSide }), 1500);
+  this.orbCore = this._inst(new T.SphereGeometry(1, 8, 6),
+    new T.MeshBasicMaterial({ color: 0xffffff }), 1500);
   this.orbRing = this._inst(new T.TorusGeometry(1, 0.09, 6, 22),
-    new T.MeshBasicMaterial({ transparent: true, opacity: 0.85 }), 300);
+    new T.MeshBasicMaterial({ transparent: true, opacity: 0.9 }), 1500);
   this.eyeW = this._inst(new T.SphereGeometry(1, 10, 8), std(0.25), 90);
   this.pupil = this._inst(new T.SphereGeometry(1, 8, 6),
     new T.MeshStandardMaterial({ color: 0x101418, roughness: 0.2 }), 90);
@@ -1996,7 +2040,7 @@ function Sn3D(canvas) {
     new T.MeshStandardMaterial({ color: 0xffe97a, emissive: 0x7a5c00, roughness: 0.35, flatShading: true }));
   this.markerCone.rotation.x = Math.PI; sc.add(this.markerCone);
   /* instanceColor バッファを容量分確保しておく */
-  for (const m of [this.body, this.orb, this.orbRing, this.eyeW, this.particle, this.flash, this.ghost])
+  for (const m of [this.body, this.orb, this.orbHalo, this.orbRing, this.eyeW, this.particle, this.flash, this.ghost])
     m.setColorAt(0, this.col.setRGB(1, 1, 1));
 }
 Sn3D.prototype.onResize = function () {
@@ -2040,7 +2084,7 @@ Sn3D.prototype.draw = function (dt) {
   this.sun.target.position.set(cam.x, 0, cam.y);
   const now = performance.now() / 1000;
   this.fireflies.position.y = Math.sin(now * 0.7) * 9;
-  this.fireflies.material.opacity = 0.55 + Math.sin(now * 2.1) * 0.22;
+  this.fireflies.material.opacity = 0.26 + Math.sin(now * 2.1) * 0.09;
   const viewR = Math.hypot(viewW, viewH) / 2 / cam.zoom + 340;
   const inView = (x, y, m) => Math.abs(x - cam.x) < viewR + (m || 0) && Math.abs(y - cam.y) < viewR + (m || 0);
   let nb = 0, ns = 0, no = 0, nr = 0, ne = 0, nt = 0, nst = 0;
@@ -2050,27 +2094,33 @@ Sn3D.prototype.draw = function (dt) {
     for (const mu of this.mush) {
       if (nm >= 90 || !inView(mu.x, mu.y)) continue;
       this._set(this.stemM, nm, mu.x, mu.s * 0.5, mu.y, mu.s, mu.s, mu.s, 0);
-      this._set(this.capM, nm, mu.x, mu.s * 1.02, mu.y, mu.s * 1.25, mu.s * 0.62, mu.s * 1.25, 0);
-      this.capM.setColorAt(nm, this.col.setHSL(mu.hue, 0.72, 0.5));
+      this._set(this.capM, nm, mu.x, mu.s * 0.95, mu.y, mu.s * 1.15, mu.s * 0.42, mu.s * 1.15, 0);
+      this.capM.setColorAt(nm, this.col.setHSL(mu.hue, 0.26, 0.20));
       nm++;
     }
     this.capM.count = nm; this.stemM.count = nm;
     this.capM.instanceMatrix.needsUpdate = true; this.stemM.instanceMatrix.needsUpdate = true;
     if (this.capM.instanceColor) this.capM.instanceColor.needsUpdate = true;
-    /* オーブ：浮遊＋脈動する発光球、大オーブは輪付き */
+    /* オーブ：高く浮遊＋脈動＋発光ハロー＋白芯＋全オーブ共通の地面リング。
+       地面に張り付く暗い装飾（キノコ・苔）とは明度・彩度・動き・輪郭の全部で違う */
     for (const o of w.orbs) {
       if (no >= 1500 || !inView(o.x, o.y)) continue;
       const big = o.v >= 3;
       const pulse = 1 + Math.sin(now * 3.4 + o.ph) * 0.16;
-      const r = o.r * (big ? 1.5 : 1.25) * pulse;
-      const y = r + 7 + Math.sin(now * 2.2 + o.ph) * 4;
+      const r = o.r * (big ? 1.55 : 1.35) * pulse;
+      const y = r + 9 + Math.sin(now * 2.6 + o.ph) * 4.5;
+      const hue01 = (((o.hue % 360) + 360) % 360) / 360;
+      this._set(this.orbHalo, no, o.x, y, o.y, r * 1.72, r * 1.72, r * 1.72, 0);
+      this.orbHalo.setColorAt(no, this.col.setHSL(hue01, 1, 0.55));
       this._set(this.orb, no, o.x, y, o.y, r, r, r, 0);
-      this.orb.setColorAt(no, this.col.setHSL(((o.hue % 360) + 360) % 360 / 360, 0.95, big ? 0.62 : 0.58));
+      this.orb.setColorAt(no, this.col.setHSL(hue01, 1, big ? 0.68 : 0.64));
+      /* 白芯はカメラ側（南・上）に置いて必ず見えるハイライトにする */
+      this._set(this.orbCore, no, o.x - r * 0.3, y + r * 0.45, o.y + r * 0.38, r * 0.42, r * 0.42, r * 0.42, 0);
       no++;
       if (ns < 2800) { this._flat(this.shadow, ns++, o.x + r * 0.4, 2.4, o.y + r * 0.5, r * 1.05); }
-      if (big && nr < 300) {
-        this._flat(this.orbRing, nr, o.x, 4, o.y, o.r * 2.1 * pulse);
-        this.orbRing.setColorAt(nr, this.col.setHSL(((o.hue % 360) + 360) % 360 / 360, 0.95, 0.72));
+      if (nr < 1500) {
+        this._flat(this.orbRing, nr, o.x, 4, o.y, o.r * (big ? 2.4 : 1.85) * pulse);
+        this.orbRing.setColorAt(nr, this.col.setHSL(hue01, 1, big ? 0.82 : 0.72));
         nr++;
       }
     }
@@ -2146,8 +2196,9 @@ Sn3D.prototype.draw = function (dt) {
     if (!playerSnake || !playerSnake.alive) { this.markerRing.visible = false; this.markerCone.visible = false; }
   }
   this.body.count = nb; this.shadow.count = ns; this.orb.count = no; this.orbRing.count = nr;
+  this.orbHalo.count = no; this.orbCore.count = no;
   this.eyeW.count = ne; this.pupil.count = ne; this.tongue.count = nt; this.streak.count = nst;
-  for (const m of [this.body, this.shadow, this.orb, this.orbRing, this.eyeW, this.pupil, this.tongue, this.streak]) {
+  for (const m of [this.body, this.shadow, this.orb, this.orbHalo, this.orbCore, this.orbRing, this.eyeW, this.pupil, this.tongue, this.streak]) {
     m.instanceMatrix.needsUpdate = true;
     if (m.instanceColor) m.instanceColor.needsUpdate = true;
   }
@@ -2362,6 +2413,7 @@ function showGameOver(s) {
     rb.textContent = mode === 'host' ? '🔁 最初から再戦' : '🔁 再戦を申し込む';
     netHook('onOverShown');
   } else rb.style.display = 'none';
+  if (window.__pwSnakeAward) __pwSnakeAward(s); /* 共通コイン付与 */
   showScr('overScr');
   $('boostBtn').style.display = 'none';
 }
@@ -2846,6 +2898,7 @@ function applySnapshot(msg) {
   guestView.myId = NET.myId;
   const me = next.find(s => s.id === NET.myId);
   if (me) playerSnake = me;
+  if (window.__pwSnakeSkinTick) __pwSnakeSkinTick(); /* スナップショットで上書きされた自機色へスキンを即再適用 */
 }
 function guestSmooth(dt) {
   if (!guestView) return;
@@ -2938,5 +2991,124 @@ window.__snakeNet = { NET, hostCreateRoom, guestJoin, startMatch, startRematch, 
 </script>
 <script>window.PW_GAME='snake';window.PW_JOIN_CFG={openers:[{click:'#mpBtn'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>
 <script src="friends.js"></script>
+<script>
+/* ============================================================
+   共通通貨＋スキンガチャ（pw_currency.js）
+   財布はゲーセンコイン共通。ゲーム自体は無料のまま。
+   スキンは自機ヘビの色相(hue)と模様(pattern)。2D Canvas /
+   Pixi / 3D の全描画が s.hue・s.pattern を参照するため、
+   自機へ適用するだけで全表示に反映される。オーブは発光＋
+   リング＋ハローで描かれるため、体色が変わっても区別は保たれる。
+   ルール・セーブ・マルチ・2D/3D切替には触れない（ゲスト時は
+   スナップショット受信直後に自機色へ再適用するだけ）。
+   技法参照（コード流用なし）: レアリティ別に演出を段階化する
+   ガチャ提示 https://github.com/finktheartist/capsule-club-ui ／
+   バナー定義をデータ化し確率・天井を常時表示
+   https://idlekitjs.github.io/mechanics/collections
+   ============================================================ */
+(function(){
+'use strict';
+if(!window.PWCurrency) return;
+var GAME='snake';
+var DEFAULT_HUE=145, DEFAULT_PATTERN=0;
+var SKINS=[
+ {id:'sn_sky',name:'あおぞらへび',rarity:'N',emoji:'🔵',desc:'青空みたいな水色の体色',hue:205,pattern:0},
+ {id:'sn_sakura',name:'さくらへび',rarity:'N',emoji:'🌸',desc:'桜色の体に白い斑点模様',hue:335,pattern:2},
+ {id:'sn_fire',name:'ほのおへび',rarity:'R',emoji:'🔥',desc:'燃えるような橙色に大きな斑模様',hue:18,pattern:1},
+ {id:'sn_grape',name:'むらさきへび',rarity:'R',emoji:'🍇',desc:'深い紫色に大きな斑模様',hue:275,pattern:1},
+ {id:'sn_gold',name:'きんへび',rarity:'SR',emoji:'👑',desc:'金色に輝く体に斑点模様',hue:46,pattern:2},
+ {id:'sn_ice',name:'ゆきへび',rarity:'SR',emoji:'❄️',desc:'氷みたいな水色に斑点模様',hue:188,pattern:2},
+ {id:'sn_rainbow',name:'にじへび',rarity:'SSR',emoji:'🌈',desc:'体の色が虹色に移り変わる',hue:0,pattern:2,cycle:'rainbow'},
+ {id:'sn_aurora',name:'オーロラへび',rarity:'SSR',emoji:'✨',desc:'オーロラみたいに色がゆらめく',hue:220,pattern:1,cycle:'aurora'}
+];
+var byId={}; SKINS.forEach(function(s){byId[s.id]=s;});
+var current=null; /* 装備中スキン定義 or null */
+
+var st=document.createElement('style');
+st.textContent='#pwPillSlot .pwc-pill,#pwPillHud .pwc-pill{min-height:36px}'+
+ '#pwGachaBtn{color:#241300;background:linear-gradient(180deg,#fcd34d,#f59e0b);border-color:rgba(0,0,0,.4);'+
+ ' box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 0 #92400e}';
+document.head.appendChild(st);
+
+function hueNow(){
+  if(!current) return DEFAULT_HUE;
+  var t=Date.now()/1000;
+  if(current.cycle==='rainbow') return Math.floor((t*90)%360);
+  if(current.cycle==='aurora') return Math.floor(215+85*Math.sin(t*0.9));
+  return current.hue;
+}
+/* 自機へスキンを適用（スポーン/リスポーン/ゲスト受信のたびに呼ばれる） */
+function tick(){
+  try{
+    if(typeof playerSnake!=='undefined'&&playerSnake&&playerSnake.isPlayer){
+      playerSnake.hue=hueNow();
+      playerSnake.pattern=current?current.pattern:DEFAULT_PATTERN;
+    }
+  }catch(e){}
+}
+window.__pwSnakeSkinTick=tick;
+
+function applySkin(id){
+  current=id?(byId[id]||null):null;
+  tick();
+  /* タイトルのエンブレムとアクセント色も追従させる */
+  var h=current?current.hue:DEFAULT_HUE;
+  document.documentElement.style.setProperty('--scale','hsl('+h+',72%,55%)');
+  var stops=document.querySelectorAll('#embG stop');
+  if(stops.length>=3){
+    stops[0].setAttribute('stop-color','hsl('+h+',75%,28%)');
+    stops[1].setAttribute('stop-color','hsl('+h+',72%,55%)');
+    stops[2].setAttribute('stop-color','hsl('+h+',85%,80%)');
+  }
+  var head=document.querySelector('.emblem circle');
+  if(head) head.setAttribute('fill','hsl('+h+',72%,55%)');
+}
+applySkin(PWCurrency.equippedSkin(GAME));
+/* 色循環スキンと、スポーン直後の自機への適用を追従させる */
+setInterval(tick,90);
+
+PWCurrency.mountPill(document.getElementById('pwPillSlot'));
+PWCurrency.mountPill(document.getElementById('pwPillHud'));
+function openGacha(){
+  PWCurrency.openGacha({gameId:GAME,title:'スネーク スキンガチャ',pool:SKINS,price:100,
+    onEquip:function(id){applySkin(id);},
+    sfx:function(n){ try{ if(typeof sfx!=='undefined'&&sfx.click) sfx.click(); }catch(e){} }});
+}
+['pwGachaBtn','pwGachaBtn2'].forEach(function(id){
+  var b=document.getElementById(id);
+  if(b) b.addEventListener('click',openGacha);
+});
+
+/* ゲームオーバー時に共通コイン付与。
+   スコア実績値 = 最大の長さ + キル数×25。換算係数は
+   pw_currency 側 (snake k=0.2)。tokenは自機オブジェクトが
+   変わるたび（スポーン/リスポーン/再戦）に更新して二重防止。 */
+var playToken='snake:'+Date.now()+':'+Math.random().toString(36).slice(2,9);
+var lastSnakeObj=null, awarded={};
+setInterval(function(){
+  try{
+    if(typeof playerSnake!=='undefined'&&playerSnake&&playerSnake!==lastSnakeObj){
+      lastSnakeObj=playerSnake;
+      playToken='snake:'+Date.now()+':'+Math.random().toString(36).slice(2,9);
+    }
+  }catch(e){}
+},250);
+window.__pwSnakeAward=function(s){
+  try{
+    var token=playToken, coins;
+    if(awarded[token]!=null) coins=awarded[token];
+    else{
+      var score=Math.floor((s&&s.maxMass)||0)+((s&&s.kills)||0)*25;
+      coins=PWCurrency.earnFromScore(GAME,score,token);
+      awarded[token]=coins;
+    }
+    var el=document.getElementById('pwCoinGain');
+    if(el){ el.textContent=coins>0?('🪙 +'+coins+' コイン獲得！'):''; el.style.display=coins>0?'block':'none'; }
+    return coins;
+  }catch(e){ return 0; }
+};
+window.__pwSnakeSkins={pool:SKINS,applySkin:applySkin,tick:tick};
+})();
+</script>
 </body>
 </html>

@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_currency.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
@@ -214,6 +215,21 @@ html,body{overscroll-behavior:none;}
   .pwf-gamebar{position:fixed;right:8px;bottom:8px;z-index:40;margin:0;max-width:280px}
 }
 </style>
+<style>
+/* 共通コイン＋スキンガチャ（pw_currency.js）: ヘッダーとHUDの間の1行バー */
+#pwCurBar{width:calc(100% - 28px);max-width:532px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:6px 14px 0}
+#pwGachaBtn{min-height:44px;background:linear-gradient(180deg,#ffc44d,#f59e0b);border:none;color:#2a1c02;border-radius:12px;padding:9px 16px;font-size:14px;font-weight:900;cursor:pointer;font-family:inherit;white-space:nowrap;box-shadow:0 4px 0 var(--amberD),0 10px 22px rgba(245,158,11,.25)}
+#pwGachaBtn:active{transform:translateY(2px);box-shadow:0 1px 0 var(--amberD)}
+.coinGain{font-weight:900;color:#fcd34d;font-size:18px;min-height:1.25em;text-shadow:0 0 14px rgba(252,211,77,.45)}
+@media (orientation: landscape) and (min-width: 700px){
+  body{grid-template-rows:auto auto auto auto auto minmax(0,1fr) auto}
+  main{grid-row:1/8}
+  #pwCurBar{grid-column:1;grid-row:6;width:auto;max-width:none;margin:6px 10px 0;align-self:start}
+  #controls{grid-row:7}
+  /* 左カラムは元々満杯のため、横画面ではアイテム一覧の注記を畳んでバーの場所を作る */
+  #controls .hint{display:none}
+}
+</style>
 <style>#hostBtn,#joinBtn,#joinCode,#onlineCodeWrap,#bbCodeWrap,#codeWrap,#roomCodeWrap,#copyCodeBtn{display:none!important}</style></head>
 <body>
 <header>
@@ -224,6 +240,8 @@ html,body{overscroll-behavior:none;}
     <button class="hbtn" id="pauseBtn">⏸ 一時停止</button>
   </div>
 </header>
+
+<div id="pwCurBar"><span id="pwPillSlot"></span><button type="button" id="pwGachaBtn">🎁 スキンガチャ</button></div>
 
 <div id="hud">
   <div class="hudBox"><div class="lb">STAGE</div><div class="vl" id="uiStage">1</div></div>
@@ -303,6 +321,7 @@ html,body{overscroll-behavior:none;}
       <div class="big" id="finalScore">0</div>
       <div class="best" id="newBest" style="display:none">🎉 ハイスコア更新！</div>
       <p id="overStats"></p>
+      <div class="coinGain" id="coinGain"></div>
       <div class="btnRow">
         <button class="bigbtn" id="againBtn">もう一度あそぶ</button>
       </div>
@@ -313,6 +332,7 @@ html,body{overscroll-behavior:none;}
       <h2 id="raceResultTitle">勝ち！</h2>
       <div class="big" id="raceMyFinal">0</div>
       <p id="raceFinalSub"></p>
+      <div class="coinGain" id="coinGainRace"></div>
       <div id="raceResultNote" style="color:var(--sub);font-size:12px;min-height:1.2em"></div>
       <div class="btnRow">
         <button class="bigbtn" id="rematchBtn">↻ 再戦する</button>
@@ -389,6 +409,15 @@ const BCOL = [
   ['#93c5fd','#3b82f6','#1e3a8a'], ['#c4b5fd','#a855f7','#581c87'],
   ['#f9a8d4','#ec4899','#9d174d'], ['#67e8f9','#06b6d4','#164e63'],
 ];
+/* スキン（pw_currency ガチャ）のテーマ。装備時に末尾の統合スクリプトが
+   BCOL の中身とこの値を書き換える（BCOL は参照共有なので 2D/Pixi/3D の
+   ブロック全部に効く）。初期値は従来配色そのまま */
+window.__bzSkin = {
+  accent:'#38e1ff', accentShadow:'rgba(56,225,255,0.55)', accentInt:0x06b6d4,
+  ballMid:'#eef4ff', ballEdge:'#9db8e8', ballGlow:'rgba(210,228,255,0.95)',
+  trailRgb:'190,220,255', trailHex:0xbedcff, ballInt:0xa9c8f5,
+  bg:['#06060e','#0a0a16','#0d0d1c']
+};
 
 /* ══════════════ WebAudio 効果音 ══════════════ */
 let AC = null, soundOn = true; try { soundOn = localStorage.getItem('blockzushi_sound') !== 'off'; } catch(e) {}
@@ -609,6 +638,7 @@ function hideOv(){ ['titleOv','pauseOv','clearOv','overOv'].forEach(o => $(o).cl
 function startGame(){
   if(mode === 'online' && racePhase === 'racing' && !raceAutoStart) return; /* 対戦中の誤操作リスタート防止 */
   raceAutoStart = false;
+  if(window.__pwCur) __pwCur.newRun();   /* 共通コイン報酬の二重付与防止トークンを更新（対戦開始もここを通る） */
   hideOv();
   stage = 1; score = 0; dispScore = 0; blocksDestroyed = 0; stagesCleared = 0;
   combo = 0; maxCombo = 0;
@@ -709,6 +739,7 @@ function gameOver(){
     return;
   }
   sfx.over();
+  const coinGain = window.__pwCur ? __pwCur.earn(finalScore) : 0;   /* 共通コイン付与（1プレイ1回） */
   refreshBest();   /* 判定前に後着マージを取り込む（小さいスコアで大きなベストを上書きしない） */
   const isBest = finalScore > best.score;
   if(isBest){
@@ -721,6 +752,7 @@ function gameOver(){
     $('finalScore').textContent = finalScore.toLocaleString();
     $('newBest').style.display = isBest ? '' : 'none';
     $('overStats').textContent = `到達ステージ ${stage} ／ クリア ${stagesCleared} 面\n破壊ブロック ${blocksDestroyed} 個 ／ 最大コンボ ${maxCombo}`;
+    if(window.__pwCur) __pwCur.showGain('coinGain', coinGain);
     showOv('overOv');
   }, 800);
 }
@@ -1214,7 +1246,7 @@ function draw(now){
 function drawBg(now){
   /* 筐体の内部: 奥まった黒い壁。判定のある壁（左右・天井）だけ鋼のレールで示す */
   const g = ctx.createLinearGradient(0, 0, 0, VH);
-  g.addColorStop(0, '#06060e'); g.addColorStop(0.55, '#0a0a16'); g.addColorStop(1, '#0d0d1c');
+  g.addColorStop(0, window.__bzSkin.bg[0]); g.addColorStop(0.55, window.__bzSkin.bg[1]); g.addColorStop(1, window.__bzSkin.bg[2]);
   ctx.fillStyle = g; ctx.fillRect(-14, -14, VW + 28, VH + 28);
   /* 背壁の継ぎ目（控えめな水平ライン） */
   ctx.strokeStyle = 'rgba(255,255,255,0.032)'; ctx.lineWidth = 1;
@@ -1317,7 +1349,7 @@ function drawBall(b){
     ctx.beginPath(); ctx.arc(pt.x, pt.y, b.r * f * 0.95, 0, 6.29);
     if(b.fire) ctx.fillStyle = `rgba(249,115,22,${f * 0.78})`;
     else if(b.ghost) ctx.fillStyle = `rgba(167,139,250,${f * 0.72})`;
-    else ctx.fillStyle = `rgba(190,220,255,${f * 0.72})`;
+    else ctx.fillStyle = `rgba(${window.__bzSkin.trailRgb},${f * 0.72})`;
     ctx.fill();
   }
   ctx.save();
@@ -1331,12 +1363,12 @@ function drawBall(b){
   }
   /* 白熱した光球: 白い芯＋暗い縁取りで、明るいブロックの上でも輪郭が消えない */
   ctx.shadowBlur = 26;
-  ctx.shadowColor = b.fire ? '#f97316' : b.ghost ? '#a78bfa' : 'rgba(210,228,255,0.95)';
+  ctx.shadowColor = b.fire ? '#f97316' : b.ghost ? '#a78bfa' : window.__bzSkin.ballGlow;
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.29);
   const g = ctx.createRadialGradient(b.x - b.r*0.32, b.y - b.r*0.32, 0, b.x, b.y, b.r);
   if(b.fire){ g.addColorStop(0, '#ffffff'); g.addColorStop(0.45, '#fbbf24'); g.addColorStop(1, '#c2410c'); }
   else if(b.ghost){ g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#c4b5fd'); g.addColorStop(1, 'rgba(124,58,237,0.75)'); }
-  else { g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#eef4ff'); g.addColorStop(1, '#9db8e8'); }
+  else { g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, window.__bzSkin.ballMid); g.addColorStop(1, window.__bzSkin.ballEdge); }
   ctx.fillStyle = g; ctx.fill();
   ctx.shadowBlur = 0;
   ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(8,8,20,0.85)';
@@ -1372,7 +1404,7 @@ function drawPaddle(now){
   const pw = paddle.w * (1 + 0.13 * sq), ph = paddle.h * (1 - 0.3 * sq);
   const px = paddle.x - pw/2, py = paddle.y - ph/2;
   /* 鋼の操作バー: 暗い金属の胴＋上面のシアン光条（当たる面が一目で分かる） */
-  ctx.shadowColor = 'rgba(56,225,255,0.55)'; ctx.shadowBlur = 14;
+  ctx.shadowColor = window.__bzSkin.accentShadow; ctx.shadowBlur = 14;
   const g = ctx.createLinearGradient(px, py, px, py + ph);
   g.addColorStop(0, '#4a5068'); g.addColorStop(0.45, '#232636'); g.addColorStop(1, '#10121e');
   ctx.fillStyle = g;
@@ -1380,7 +1412,7 @@ function drawPaddle(now){
   ctx.shadowBlur = 0;
   ctx.strokeStyle = 'rgba(190,205,240,0.35)'; ctx.lineWidth = 1;
   rr(px + 0.5, py + 0.5, pw - 1, ph - 1, ph/2); ctx.stroke();
-  ctx.fillStyle = '#38e1ff';
+  ctx.fillStyle = window.__bzSkin.accent;
   rr(px + 5, py + 1.5, pw - 10, 3, 1.5); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
   rr(px + 5, py + 1.5, pw - 10, 1.2, 0.6); ctx.fill();
@@ -1602,11 +1634,12 @@ BzPixi.prototype._blockTexture = function(base, dark){
 };
 BzPixi.prototype._ballTexture = function(kind){
   const PW = window.PWPixi;
-  return PW.canvasTex('bzball2|' + kind, 64, 64, (g) => {
+  const sk = window.__bzSkin;
+  return PW.canvasTex('bzball2|' + kind + '|' + sk.ballMid + sk.ballEdge, 64, 64, (g) => {
     const gr = g.createRadialGradient(32 - 10, 32 - 10, 0, 32, 32, 32);
     if(kind === 'fire'){ gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.45, '#fbbf24'); gr.addColorStop(1, '#c2410c'); }
     else if(kind === 'ghost'){ gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.55, '#c4b5fd'); gr.addColorStop(1, 'rgba(124,58,237,0.75)'); }
-    else { gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.55, '#eef4ff'); gr.addColorStop(1, '#9db8e8'); }
+    else { gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.55, sk.ballMid); gr.addColorStop(1, sk.ballEdge); }
     g.fillStyle = gr; g.beginPath(); g.arc(32, 32, 32, 0, 6.29); g.fill();
     g.lineWidth = 4; g.strokeStyle = 'rgba(8,8,20,0.85)';
     g.beginPath(); g.arc(32, 32, 30, 0, 6.29); g.stroke();
@@ -1616,7 +1649,8 @@ BzPixi.prototype._ballTexture = function(kind){
 };
 BzPixi.prototype._paddleTexture = function(){
   const PW = window.PWPixi;
-  return PW.canvasTex('bzpaddle2', 256, 32, (g) => {
+  const sk = window.__bzSkin;
+  return PW.canvasTex('bzpaddle2|' + sk.accent, 256, 32, (g) => {
     const w = 256, h = 32, r = 16;
     g.beginPath();
     g.moveTo(r, 0); g.arcTo(w, 0, w, h, r); g.arcTo(w, h, 0, h, r); g.arcTo(0, h, 0, 0, r); g.arcTo(0, 0, w, 0, r); g.closePath();
@@ -1625,7 +1659,7 @@ BzPixi.prototype._paddleTexture = function(){
     const gr = g.createLinearGradient(0, 0, 0, h);
     gr.addColorStop(0, '#4a5068'); gr.addColorStop(0.45, '#232636'); gr.addColorStop(1, '#10121e');
     g.fillStyle = gr; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#38e1ff'; g.fillRect(10, 3, w - 20, 6);
+    g.fillStyle = sk.accent; g.fillRect(10, 3, w - 20, 6);
     g.fillStyle = 'rgba(255,255,255,0.85)'; g.fillRect(10, 3, w - 20, 2.4);
     g.fillStyle = '#39405a';
     g.beginPath(); g.arc(16, 16, 9.6, 0, 6.29); g.fill();
@@ -1647,7 +1681,9 @@ BzPixi.prototype.onResize = function(){
 };
 BzPixi.prototype.render = function(){ this.stage.render(); };
 BzPixi.prototype.drawBg = function(now){
-  /* 筐体の内部（2D版 drawBg と一致させる） */
+  /* 筐体の内部（2D版 drawBg と一致させる）。スキン背景はテクスチャ差し替えで追従 */
+  const sk = window.__bzSkin;
+  this.bgSprite.texture = window.PWPixi.vGradTexture(2, 256, [[0, sk.bg[0]], [0.55, sk.bg[1]], [1, sk.bg[2]]]);
   const g = this.gridG;
   g.clear();
   g.lineStyle(1, 0xffffff, 0.032);
@@ -1796,7 +1832,7 @@ BzPixi.prototype.drawBalls = function(now){
       const pt = b.trail[i], f = (i + 1) / b.trail.length;
       if(b.fire) g.beginFill(0xf97316, f * 0.78);
       else if(b.ghost) g.beginFill(0xa78bfa, f * 0.72);
-      else g.beginFill(0xbedcff, f * 0.72);
+      else g.beginFill(window.__bzSkin.trailHex, f * 0.72);
       g.drawCircle(pt.x, pt.y, b.r * f * 0.95); g.endFill();
     }
   }
@@ -1839,6 +1875,7 @@ BzPixi.prototype.drawPaddle = function(now){
   const pw = paddle.w * (1 + 0.13 * sq), ph = paddle.h * (1 - 0.3 * sq);
   const px = paddle.x - pw / 2, py = paddle.y - ph / 2;
   const sp = this.paddleSprite;
+  sp.texture = this._paddleTexture();   /* スキン変更に追従（キー別キャッシュ） */
   sp.position.set(paddle.x, paddle.y); sp.width = pw; sp.height = ph;
   sp.alpha = blink ? 0.3 : 1;
   if(activePU['laser']){
@@ -2271,6 +2308,7 @@ function showRaceResult(){
   $('raceResultEmoji').textContent = v === 'win' ? '🏆' : (v === 'lose' ? '😢' : '🤝');
   $('raceResultTitle').textContent = v === 'win' ? '勝ち！' : (v === 'lose' ? '負け…' : '引き分け');
   $('raceMyFinal').textContent = myFinalScore.toLocaleString();
+  if(window.__pwCur) __pwCur.showGain('coinGainRace', __pwCur.earn(myFinalScore));   /* 対戦も自分のスコアで付与 */
   $('raceFinalSub').textContent = `相手 ${oppFinalScore.toLocaleString()} pt\n破壊ブロック あなた ${blocksDestroyed} 個 ／ 相手 ${oppBroken} 個`;
   $('raceResultNote').textContent = '';
   $('raceOv').classList.remove('hidden');
@@ -3444,7 +3482,7 @@ function frame3d(ts){
     var pw = paddle.w * (1 + 0.13 * sq), ph = paddle.h * (1 - 0.3 * sq);
     paddleG.visible = true;
     paddleG.position.set(wx(paddle.x), wy(paddle.y), 8);
-    var accent = activePU['magnet'] ? 0x0891b2 : 0x06b6d4;   /* 白飛びしない深いシアン */
+    var accent = activePU['magnet'] ? 0x0891b2 : window.__bzSkin.accentInt;   /* スキンのパドル色（既定は深いシアン） */
     setBevel(paddleMain, pw, ph, 20, 5, 5);
     setBevel(paddleDeck, pw * 0.9, ph * 0.54, 3.4, 1.7, 3);
     paddleDeck.position.set(0, -ph * 0.08, 10.4);
@@ -3500,11 +3538,11 @@ function frame3d(ts){
       bp.mesh.material.emissive.set(0xf97316); bp.mesh.material.emissiveIntensity = 0.8; }
     else if(b.ghost){ ballCol = 0xc4b5fd; ringCol = 0xa78bfa;
       bp.mesh.material.emissive.set(0xa78bfa); bp.mesh.material.emissiveIntensity = 0.62; }
-    else { ballCol = 0xa9c8f5; ringCol = 0x06b6d4;
-      bp.mesh.material.emissive.set(0x3b6ea5); bp.mesh.material.emissiveIntensity = 0.18; }
+    else { ballCol = window.__bzSkin.ballInt; ringCol = window.__bzSkin.accentInt;
+      bp.mesh.material.emissive.set(window.__bzSkin.accentInt); bp.mesh.material.emissiveIntensity = 0.18; }
     bp.mesh.material.emissive.convertSRGBToLinear();
     bp.mesh.material.color.set(ballCol).convertSRGBToLinear();
-    bp.glow.material.color.set(b.fire ? 0xf97316 : b.ghost ? 0xa78bfa : 0x9fc4f5).convertSRGBToLinear();
+    bp.glow.material.color.set(b.fire ? 0xf97316 : b.ghost ? 0xa78bfa : window.__bzSkin.ballInt).convertSRGBToLinear();
     bp.mesh.material.opacity = bBlink ? 0.3 : (b.ghost ? 0.78 : 1);
     /* 赤道リングは速度に応じて回し、残像と同じ色系で調和させる */
     if(playing && !b.stuck) bp.spin += Math.hypot(b.vx, b.vy) * dt / Math.max(1, b.r) * 0.55;
@@ -3697,5 +3735,142 @@ applyView();
 </script>
 <script>window.PW_GAME='blockzushi';window.PW_JOIN_CFG={openers:[{click:'button[data-m="online"]'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>
 <script src="friends.js"></script>
+<script>
+/* ================================================================
+   共通コイン＋スキンガチャ統合（pw_currency.js）
+   財布は全ゲーム共通（pw_arcade_wallet_v1）、1回🪙100。
+   スキンはブロック8色＋パドル光条＋ボール＋背景のテーマ。
+   BCOL の中身を書き換えるため 2D/Pixi/3D のブロック全部に効き、
+   パドル/ボール/背景は __bzSkin 経由で各描画が参照する。
+   解除で従来のネオン配色に戻る。
+   技法参考（コード流用なし）: レアリティ別に演出を段階化する
+   ガチャ提示 https://github.com/finktheartist/capsule-club-ui ／
+   バナー定義をデータ化し確率・天井を常時表示
+   https://idlekitjs.github.io/mechanics/collections
+================================================================ */
+(function(){
+'use strict';
+var GAME_ID = 'blockzushi';
+/* pal: [light, mid, dark] ×8（BCOL に対応） */
+var SKINS = [
+  { id:'sakura', name:'さくらネオン', rarity:'N', emoji:'🌸', desc:'桜色のブロックとピンクのパドル',
+    accent:'#ff8fb8', ballMid:'#ffe9f2', ballEdge:'#f28ab0', bg:['#160a12','#1e0e18','#26121e'],
+    page:'radial-gradient(720px 300px at 50% -120px, rgba(255,143,184,.16) 0%, transparent 60%),#140a10',
+    pal:[['#ffd9e4','#f78fb0','#b04a6e'],['#fff0d6','#f2c48a','#b8863e'],['#d9f2dc','#8fd49c','#4e8a5c'],['#e2dcff','#a894e8','#6850b0'],
+         ['#ffd9c9','#f29372','#b85434'],['#d6f0f7','#8ac8e8','#4a84ac'],['#ffe9f4','#f5a3c9','#b85c8a'],['#f7f3d9','#e0d07c','#a8943e']] },
+  { id:'soda', name:'ソーダポップ', rarity:'N', emoji:'🥤', desc:'ソーダ水みたいな青とミント',
+    accent:'#38e1ff', ballMid:'#e6f9ff', ballEdge:'#6ccce8', bg:['#06121a','#0a1a24','#0d222e'],
+    page:'radial-gradient(720px 300px at 50% -120px, rgba(56,225,255,.15) 0%, transparent 60%),#07141c',
+    pal:[['#c9ecff','#6cbcec','#2e74ac'],['#d6f7f2','#72dcc9','#359c8a'],['#c9d9ff','#7c9cf0','#3e5cb0'],['#e0f4ff','#94cff5','#4e88b8'],
+         ['#c9ffe9','#64e0b0','#2e9670'],['#d9e8ff','#86a8e8','#4668a8'],['#b8f0ff','#54c4e8','#247c9c'],['#e6f7ff','#a3d8f7','#6298c4']] },
+  { id:'matcha', name:'抹茶ラテ', rarity:'R', emoji:'🍵', desc:'抹茶とミルクのやさしい緑',
+    accent:'#a8e063', ballMid:'#f2f9e6', ballEdge:'#a8cc7c', bg:['#0e1408','#141e0c','#1a2810'],
+    page:'radial-gradient(720px 300px at 50% -120px, rgba(168,224,99,.14) 0%, transparent 60%),#0d1408',
+    pal:[['#d9ecc0','#9cc46e','#5c8434'],['#f2e8c9','#d9c48a','#a8904e'],['#c0e0b0','#6cae5c','#3a6e2c'],['#e8d9b8','#c4a878','#8a6e3e'],
+         ['#b8d9a0','#74ac54','#446e30'],['#f7f0dc','#e3d3a8','#b09a62'],['#a8cc98','#5f9450','#335c28'],['#d9c9a8','#b89a6e','#7c6238']] },
+  { id:'yuyake', name:'ゆうやけアーケード', rarity:'R', emoji:'🌇', desc:'夕焼け色の筐体で遊ぶブロック崩し',
+    accent:'#ff9a3e', ballMid:'#fff0dc', ballEdge:'#f09854', bg:['#180c14','#22101c','#2c1424'],
+    page:'radial-gradient(720px 300px at 50% -120px, rgba(255,154,62,.16) 0%, transparent 60%),#170b13',
+    pal:[['#ffd9a8','#f79c4e','#b85c1c'],['#ffc9c9','#f27c7c','#ac4242'],['#e8c9ff','#ac7ce0','#6e3ea8'],['#ffe9b8','#f2bc54','#ac7c24'],
+         ['#ffb8d9','#ec6ca4','#a83868'],['#c9c9ff','#7c7ce0','#4242a8'],['#ffd0b8','#f08a64','#ac4e2c'],['#f2d9ff','#bc8ce8','#7c4eac']] },
+  { id:'jewel', name:'宝石ネオン', rarity:'SR', emoji:'💎', desc:'宝石みたいに光るブロック壁',
+    accent:'#c084fc', ballMid:'#f4e9ff', ballEdge:'#b07ce8', bg:['#100a24','#160e30','#1c123c'],
+    page:'radial-gradient(720px 300px at 50% -120px, rgba(192,132,252,.18) 0%, transparent 60%),#0f0a22',
+    pal:[['#ffb8c9','#ec4e74','#9c1e42'],['#b8d9ff','#4e8aec','#1e4a9c'],['#b8ffd9','#3ec97c','#177a44'],['#e0b8ff','#9c4eec','#5c1e9c'],
+         ['#ffe9a8','#ecb83e','#9c7414'],['#a8f4ff','#3ec4ec','#147a9c'],['#ffc9ec','#ec6ac4','#9c2e7c'],['#d9ffb8','#8aec4e','#4a9c1e']] },
+  { id:'hoshi', name:'星空パドル', rarity:'SR', emoji:'🌌', desc:'星空の下でボールを跳ね返す',
+    accent:'#7cc4ff', ballMid:'#e9f2ff', ballEdge:'#7ca8e8', bg:['#070b20','#0a102c','#0d1438'],
+    page:'radial-gradient(720px 300px at 50% -120px, rgba(124,196,255,.16) 0%, transparent 60%),#060a1e',
+    pal:[['#a8c4ff','#5c84e8','#2e4a9c'],['#c9b8ff','#8a6ae8','#4e329c'],['#a8f0ff','#54c4e8','#247a9c'],['#ffd9f2','#e88ac4','#9c4480'],
+         ['#b8ffe0','#5ce8ae','#249c68'],['#8aa8e8','#4e68c4','#283c7c'],['#e8d9ff','#b08ae8','#68429c'],['#fff2b8','#e8cc54','#9c8214']] },
+  { id:'rainbow', name:'虹色レインボー', rarity:'SSR', emoji:'🌈', desc:'ブロック壁がまるごと虹になる',
+    accent:'#ff5cc4', ballMid:'#fff0f9', ballEdge:'#f78ad4', bg:['#140a20','#1a0e2a','#201234'],
+    page:'radial-gradient(720px 300px at 50% -120px, rgba(255,92,196,.18) 0%, transparent 60%),#130920',
+    pal:[['#ffc9c9','#f74e4e','#b01e1e'],['#ffd9b8','#f78a3e','#b85414'],['#fff7b8','#f2d93e','#b89a14'],['#c9ffc9','#4ee86a','#1e9c38'],
+         ['#b8f4ff','#3ec4f7','#1484b0'],['#c9d9ff','#5c7cf7','#2e44b0'],['#e8c9ff','#b05cf7','#6e24b0'],['#ffc9ec','#f75cc4','#b02484']] },
+  { id:'gold', name:'黄金ホール', rarity:'SSR', emoji:'👑', desc:'黒いホールに黄金のブロックが輝く',
+    accent:'#fcd34d', ballMid:'#fff7dc', ballEdge:'#e8b83e', bg:['#141004','#1a1406','#201808'],
+    page:'radial-gradient(720px 300px at 50% -120px, rgba(252,211,77,.18) 0%, transparent 60%),#130f04',
+    pal:[['#fff2c9','#f2cc54','#b08a14'],['#ffe9a8','#e8b83e','#9c7414'],['#fff7dc','#f7dc8a','#c49a2e'],['#f2dcb8','#d9ae54','#96702a'],
+         ['#ffe0b8','#ecaa3e','#a86e14'],['#fff0d9','#f2c98a','#b8862e'],['#e8dcc9','#c4ae7c','#84703e'],['#ffd98a','#e09a24','#96600c']] }
+];
+var DEFAULT_PAL = BCOL.map(function(r){ return r.slice(); });
+var DEFAULT_SKIN = {};
+for(var dk in window.__bzSkin) DEFAULT_SKIN[dk] = Array.isArray(window.__bzSkin[dk]) ? window.__bzSkin[dk].slice() : window.__bzSkin[dk];
+
+function hexRgb(hex){
+  var n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function applySkin(id){
+  var skin = null;
+  for(var j = 0; j < SKINS.length; j++) if(SKINS[j].id === id) skin = SKINS[j];
+  for(var k = 0; k < BCOL.length; k++){
+    var src = skin ? skin.pal[k] : DEFAULT_PAL[k];
+    BCOL[k][0] = src[0]; BCOL[k][1] = src[1]; BCOL[k][2] = src[2];   /* 参照共有のまま中身だけ差し替え */
+  }
+  var t = window.__bzSkin;
+  if(skin){
+    var a = hexRgb(skin.accent), b = hexRgb(skin.ballEdge);
+    t.accent = skin.accent;
+    t.accentShadow = 'rgba(' + a[0] + ',' + a[1] + ',' + a[2] + ',0.55)';
+    t.accentInt = parseInt(skin.accent.slice(1), 16);
+    t.ballMid = skin.ballMid; t.ballEdge = skin.ballEdge;
+    t.ballGlow = 'rgba(' + b[0] + ',' + b[1] + ',' + b[2] + ',0.95)';
+    t.trailRgb = b[0] + ',' + b[1] + ',' + b[2];
+    t.trailHex = parseInt(skin.ballEdge.slice(1), 16);
+    t.ballInt = parseInt(skin.ballEdge.slice(1), 16);
+    t.bg = skin.bg.slice();
+    document.body.style.background = skin.page;
+  } else {
+    for(var key in DEFAULT_SKIN) t[key] = Array.isArray(DEFAULT_SKIN[key]) ? DEFAULT_SKIN[key].slice() : DEFAULT_SKIN[key];
+    document.body.style.background = '';
+  }
+}
+
+/* スコア報酬: プレイ開始ごとに一意トークン、二重付与は基盤＋ここで二重に防ぐ */
+var runToken = null, cachedGain = null;
+function newRun(){
+  runToken = GAME_ID + ':' + Date.now() + ':' + Math.random().toString(36).slice(2, 8);
+  cachedGain = null;
+}
+newRun();
+window.__pwCur = {
+  newRun: newRun,
+  earn: function(sc){
+    if(cachedGain !== null) return cachedGain;
+    if(!window.PWCurrency) return 0;
+    cachedGain = PWCurrency.earnFromScore(GAME_ID, sc, runToken);
+    return cachedGain;
+  },
+  showGain: function(elId, n){
+    var el = document.getElementById(elId);
+    if(el) el.textContent = n > 0 ? '🪙 +' + n + ' ゲット！' : '';
+  }
+};
+
+var bar = document.getElementById('pwCurBar');
+if(window.PWCurrency){
+  PWCurrency.mountPill(document.getElementById('pwPillSlot'));
+  applySkin(PWCurrency.equippedSkin(GAME_ID));   /* 起動時に装備中スキンを適用 */
+  document.getElementById('pwGachaBtn').addEventListener('click', function(){
+    try{ if(typeof sfx !== 'undefined' && sfx.pickup) sfx.pickup(); }catch(e){}
+    PWCurrency.openGacha({
+      gameId: GAME_ID, title: 'ブロック崩し スキンガチャ', price: 100,
+      pool: SKINS.map(function(s){ return { id:s.id, name:s.name, rarity:s.rarity, emoji:s.emoji, desc:s.desc }; }),
+      onEquip: applySkin,
+      sfx: function(name){
+        try{
+          if(typeof sfx === 'undefined') return;
+          if(name === 'error' && sfx.lose) sfx.lose();
+          else if(name === 'notify' && sfx.clear) sfx.clear();
+          else if(sfx.pickup) sfx.pickup();
+        }catch(e){}
+      }
+    });
+  });
+} else if(bar) bar.style.display = 'none';
+})();
+</script>
 </body>
 </html>

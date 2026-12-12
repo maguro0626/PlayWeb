@@ -8,6 +8,7 @@
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
 <script src="lib/three_loader.js"></script>
+<script src="pw_currency.js"></script>
 <link rel="manifest" href="manifest.json">
 <style>
 :root{
@@ -469,9 +470,10 @@ header{height:48px;background:linear-gradient(180deg,#1d1005,#120a02);
 #hand-south .tile.playable:hover{transform:translateY(-12px);
   box-shadow:inset 0 2px 2px rgba(255,255,255,.98),inset 0 -4px 5px rgba(170,125,55,.28),
   0 14px 0 #b95f16,0 22px 28px rgba(0,0,0,.55),0 0 18px rgba(255,215,120,.55);}
-#hand-south .tile.selected{transform:translateY(-16px);
+#hand-south .tile.selected{transform:translateY(-18px) scale(1.05);z-index:31;
   box-shadow:inset 0 2px 2px rgba(255,255,255,.98),inset 0 -4px 5px rgba(170,125,55,.28),
-  0 0 0 2px var(--gold),0 18px 0 #a8861a,0 26px 34px rgba(0,0,0,.6),0 0 30px rgba(255,215,120,.9);}
+  0 0 0 2.5px var(--gold),0 18px 0 #a8861a,0 26px 34px rgba(0,0,0,.6),0 0 34px rgba(255,215,120,.95);}
+#hand-south .tile.selected:hover{transform:translateY(-18px) scale(1.05);}
 .dtile,.mtile{box-shadow:inset 0 1px 1px rgba(255,255,255,.95),inset 0 -2px 3px rgba(170,125,55,.24),
   0 2px 0 #b95f16,0 3px 0 #8a430d,0 5px 7px rgba(0,0,0,.42);}
 .dtile.last-discard{box-shadow:inset 0 1px 1px rgba(255,255,255,.95),0 2px 0 #b95f16,
@@ -1569,6 +1571,7 @@ function getKanOptions(p){
   return opts;
 }
 function doKan(p, opt, dp = -1){
+  if (p === HUMAN) _selTile = null;
   if (opt.type === 'ankan'){
     G.hands[p] = G.hands[p].filter(t => !opt.tiles.some(x => x.id === t.id));
     G.melds[p].push({ type: 'ankan', tiles: opt.tiles, from: p, calledTile: null });
@@ -1625,23 +1628,59 @@ function exhaustiveDraw(){
   showDrawOverlay(tenpai, changes);
   if (NET.mode === 'host') netBroadcastResultDraw(tenpai, changes);
 }
-/* ── PLAYER INPUT ── */
+/* ── PLAYER INPUT ──
+   誤タップ防止の2タップ打牌（2026-12-12 ユーザー指示）:
+   1回目タップ＝選択（浮き上がり＋金枠グロー）、同じ牌をもう1回
+   タップ＝確定（打牌／リーチ宣言）。別の牌タップで選択切替、
+   牌以外（卓・河など）タップで選択解除。2D DOM / 3D レイキャスト /
+   ゲスト送信の全入力経路がこの選択状態（_selTile = 牌id）を共有する。
+   技法: ClemL/mahjong の「1回目で arm、2回目で throw」
+   https://github.com/cleml/mahjong/commit/3729fe9641821b335ed0864df8d28dca8d03d512
+   選択牌の浮き上がり＋拡大＋最前面は balaborde/pili-pili の
+   PlayerHand（two-tap selection / lifted state）に倣う
+   https://deepwiki.com/balaborde/pili-pili/4.3.4-player-display */
+function selectTile(tile){
+  _selTile = tile.id;
+  snd.select();
+  renderHandSouth(); renderWaits();
+}
+function clearTileSelection(){
+  if (_selTile === null) return;
+  _selTile = null;
+  renderHandSouth(); renderWaits();
+}
 function onTileClick(tile){
   if (NET.mode === 'guest'){ netGuestTileClick(tile); return; }
   if (G.phase !== 'discard' || G.current !== HUMAN || G.animating) return;
   if (G.riichi[HUMAN] && !(G.drawnTile && tile.id === G.drawnTile.id)) return;
+  if (_riichiMode && !_riichiCandidates.includes(tile.id)){
+    showToast('その牌ではテンパイしません'); return;
+  }
+  if (_selTile !== tile.id){ selectTile(tile); return; }
+  /* 同じ牌の2回目タップで確定 */
   snd.select();
+  _selTile = null;
   if (_riichiMode){
-    if (!_riichiCandidates.includes(tile.id)){ showToast('その牌ではテンパイしません'); return; }
     _riichiMode = false; _riichiCandidates = [];
     hideSelfActions();
     doRiichi(HUMAN, tile);
     return;
   }
-  /* 1回タップで即捨てる（選択状態は経由しない） */
-  _selTile = null;
   doDiscard(HUMAN, tile);
 }
+/* 牌・ボタン以外（卓・河など）をタップしたら選択解除。
+   3Dキャンバスは bindInput 側で「牌に当たらなかったタップ」として
+   処理するため、ここでは除外する（3Dで牌を選んだ直後の click が
+   バブリングして即解除されるのを防ぐ） */
+document.addEventListener('click', (e) => {
+  if (_selTile === null) return;
+  const t = e.target;
+  if (!t || typeof t.closest !== 'function') return;
+  /* 選択時は手札DOMを作り直すため、クリック対象の牌は切り離されて
+     '#hand-south .tile' に一致しなくなる。牌自身のクラスで判定する */
+  if (t.closest('.tile.playable, .tile.selected, button, .act-btn, #action-area, #self-action, .overlay, header, #pw3d-wrap, #chi-selector')) return;
+  clearTileSelection();
+});
 
 function canRiichi(p){
   if (G.riichi[p] || G.scores[p] < 1000 || G.wall.length < 4) return false;
@@ -1693,8 +1732,9 @@ function startRiichi(){
   if (!cands.length){ showToast('テンパイしていません'); return; }
   _riichiMode = true;
   _riichiCandidates = cands.map(t => t.id);
-  showToast('リーチ！\n捨て牌を選んでください');
-  renderHandSouth();
+  _selTile = null;
+  showToast('リーチ！\n捨て牌を選んで、もう1回タップで宣言');
+  renderHandSouth(); renderWaits();
   showRiichiCancelBar();
 }
 
@@ -1713,7 +1753,7 @@ function showRiichiCancelBar(){
   bar.classList.add('show');
 }
 function cancelRiichi(){
-  _riichiMode = false; _riichiCandidates = [];
+  _riichiMode = false; _riichiCandidates = []; _selTile = null;
   if (typeof NET !== 'undefined' && NET.mode === 'guest'){
     NET.riichiPending = false;
     if (NET.turnOptions) netShowSelfActions(NET.turnOptions);
@@ -2532,6 +2572,13 @@ function finalGameOver(){
   document.getElementById('win-pts').textContent = '最終順位';
   const scEl = document.getElementById('win-scores'); scEl.innerHTML = '';
   const sorted = [0, 1, 2, 3].sort((a, b) => G.scores[b] - G.scores[a]);
+  /* 共通通貨: 自分の最終点＋順位ボーナスで付与（最下位・飛びでも少額、同一結果は二重防止）。
+     オンラインでも HUMAN 席＝自分の分のみ。 */
+  if (window.__pwCurEarn){
+    const _rank = sorted.indexOf(HUMAN);
+    __pwCurEarn(Math.max(0, G.scores[HUMAN]) + (_rank === 0 ? 10000 : _rank === 1 ? 3000 : 0),
+      'final:' + G.scores.join(','));
+  }
   /* フレンド戦績（friends.js）へ記録: 対局（東風/半荘）終了時の最終順位で1回だけ。
      1位='win'、2〜4位='lose'。ホストは本関数、ゲストは netGuestOnFinal 経由で本関数を通る。
      CPU戦・ソロ（NET.mode==='off'）では記録しない。局ごとの結果では記録しない。 */
@@ -2823,6 +2870,7 @@ function renderHandSouth(){
     const isCand = _riichiMode && _riichiCandidates.includes(t.id);
     let classes = 'tile';
     if (isPlayable && !riichiLocked) classes += ' playable';
+    if (_selTile === t.id) classes += ' selected';
     if (isDrawn) classes += ' just-drawn';
     if (isCand) classes += ' riichi-cand';
     if ((_riichiMode && !isCand) || riichiLocked) classes += ' dim';
@@ -2830,6 +2878,7 @@ function renderHandSouth(){
     const div = document.createElement('div');
     div.innerHTML = tileHTML(t, classes, w, h);
     const tileEl = div.firstChild;
+    tileEl.dataset.tileId = t.id;
     if (justDealt){ tileEl.classList.add('tile-deal'); tileEl.style.animationDelay = (idx * 0.03) + 's'; }
     if (isDrawn) tileEl.classList.add('tile-draw');
     if (isPlayable && !riichiLocked) tileEl.onclick = () => onTileClick(t);
@@ -2847,7 +2896,12 @@ function renderHandSouth(){
 function renderWaits(){
   const bar = document.getElementById('waits-bar');
   if (!G || G.gameOver){ bar.classList.remove('show'); return; }
-  if (_riichiMode){ bar.innerHTML = '🀫 リーチ宣言中 — テンパイする牌を選んでください（やめる時は「リーチをやめる」ボタン）'; bar.classList.add('show'); return; }
+  if (_riichiMode){
+    bar.innerHTML = _selTile !== null
+      ? '🀫 リーチ宣言中 — 選択中の牌をもう1回タップで宣言（別の牌で選び直し）'
+      : '🀫 リーチ宣言中 — テンパイする牌を選んで、もう1回タップで宣言（やめる時は「リーチをやめる」ボタン）';
+    bar.classList.add('show'); return;
+  }
   const hand = G.hands[HUMAN];
   if (hand.length === 13){
     const waits = getTenpaiCached(hand, G.melds[HUMAN]);
@@ -2862,17 +2916,23 @@ function renderWaits(){
   }
   bar.classList.remove('show');
 }
-/* 捨て牌は「1回タップで即捨てる」仕様（誤タップ防止の2段階から
-   ユーザー承認で1回化）。操作を誤解しないよう、自分の打牌中は
-   常時ヒントを表示する */
+/* 捨て牌は誤タップ防止の2タップ仕様（2026-12-12 ユーザー指示）:
+   1回目で選択（浮き上がり）、同じ牌をもう1回で打牌。
+   操作を誤解しないよう、自分の打牌中は常時ヒントを表示する */
 function updateDiscardHint(){
   const bar = document.getElementById('discard-hint');
   if (!bar || !G){ if (bar) bar.classList.remove('show'); return; }
   const guestTurn = (typeof NET !== 'undefined' && NET.mode === 'guest') ? !!NET.myTurn : false;
   const myTurn = guestTurn || (NET.mode !== 'guest' && G.phase === 'discard' && G.current === HUMAN && !G.animating && !G.gameOver);
-  if (!myTurn || _riichiMode){ bar.classList.remove('show'); bar.classList.remove('sel'); return; }
-  bar.textContent = '捨てる牌をタップすると、そのまま捨てます（1回タップ）';
-  bar.classList.remove('sel');
+  if (!myTurn || _riichiMode){ bar.classList.remove('show'); bar.classList.remove('sel'); bar.textContent = ''; return; }
+  if (_selTile !== null){
+    const t = G.hands[HUMAN].find(x => x.id === _selTile);
+    bar.textContent = (t ? tileName(t) + ' を選択中 ― ' : '') + 'もう1回タップで捨てる／別の牌で選び直し';
+    bar.classList.add('sel');
+  } else {
+    bar.textContent = '牌をタップで選択、もう1回タップで捨てます';
+    bar.classList.remove('sel');
+  }
   bar.classList.add('show');
 }
 function updateStatus(txt){ document.getElementById('status-text').textContent = txt; }
@@ -3830,7 +3890,7 @@ function netGuestApplyState(st){
 }
 function netGuestEndTurnUI(){
   NET.myTurn = false; NET.turnOptions = null; NET.riichiPending = false;
-  _riichiMode = false; _riichiCandidates = [];
+  _riichiMode = false; _riichiCandidates = []; _selTile = null;
   hideSelfActions(); netStopTimer();
   if (typeof updateDiscardHint === 'function') updateDiscardHint();
 }
@@ -3856,8 +3916,8 @@ function netShowSelfActions(opts){
     const cands = netRiichiCandidates();
     if (!cands.length){ showToast('テンパイしていません'); return; }
     NET.riichiPending = true; _riichiMode = true;
-    _riichiCandidates = cands;
-    showToast('リーチ！\n捨て牌を選んでください');
+    _riichiCandidates = cands; _selTile = null;
+    showToast('リーチ！\n捨て牌を選んで、もう1回タップで宣言');
     renderHandSouth(); renderWaits();
     showRiichiCancelBar();
   } });
@@ -3883,17 +3943,21 @@ function netRiichiCandidates(){
 function netGuestTileClick(tile){
   if (!NET.myTurn || !G) return;
   if (G.riichi[HUMAN] && !(G.drawnTile && tile.id === G.drawnTile.id)) return;
+  if (NET.riichiPending && !_riichiCandidates.includes(tile.id)){
+    showToast('その牌ではテンパイしません'); return;
+  }
+  /* ソロと同じ2タップ: 1回目＝選択、同じ牌の2回目＝確定送信
+     （送信メッセージ自体は従来どおり） */
+  if (_selTile !== tile.id){ selectTile(tile); return; }
   snd.select();
+  _selTile = null;
   if (NET.riichiPending){
-    if (!_riichiCandidates.includes(tile.id)){ showToast('その牌ではテンパイしません'); return; }
     NET.riichiPending = false; _riichiMode = false; _riichiCandidates = [];
     netSendToHost({ t: 'act', kind: 'discard', id: tile.id, riichi: true });
     netGuestEndTurnUI();
     renderHandSouth(); renderWaits();
     return;
   }
-  /* 1回タップで即捨てる（送信メッセージ自体は従来どおり） */
-  _selTile = null;
   netSendToHost({ t: 'act', kind: 'discard', id: tile.id });
   netGuestEndTurnUI();
 }
@@ -4056,7 +4120,8 @@ function pwArcadeAutoConnect(){
 /* ════════════════════════════════════════════════════════════════
    3D卓（Three.js r128）— 表示層のみ。ルール/セーブ/マルチ/入力の
    本体は既存エンジンのまま、renderHandSouth 経由で状態を同期し、
-   打牌は既存 onTileClick へそのまま渡す（1タップ即捨て仕様維持）。
+   打牌は既存 onTileClick へそのまま渡す（2タップ打牌: 1回目選択で
+   浮き上がり＋金発光、同じ牌の2回目で確定。選択状態は2Dと共有）。
    技法メモ（出典は報告参照）:
    - 立体牌 = 角丸矩形 Shape + ExtrudeGeometry（ベベル）で象牙面と
      竹背の2層構造。牌面は Canvas テクスチャ（既存 SVG 牌面の
@@ -4738,19 +4803,21 @@ window.PW3D = (function(){
     sorted.forEach(function(t, i){
       var cand = _riichiMode && _riichiCandidates.includes(t.id);
       var locked = (G.riichi[HUMAN]) || (_riichiMode && !cand);
-      add('t' + t.id, t, false, posUW(0, u0 + i * 0.74, 6.05, 0.5), quatStanding(0, 0.38), 1.0, 'hand', {
+      var sel = _selTile === t.id;
+      add('t' + t.id, t, false, posUW(0, u0 + i * 0.74, 6.05, sel ? 0.82 : 0.5), quatStanding(0, 0.38), sel ? 1.07 : 1.0, 'hand', {
         delay: G.phase === 'init' ? i * 0.03 : 0,
-        emissive: cand ? 0x8a6400 : (isDoraT(t, G.doraIndicators) ? 0x2e2100 : 0x000000),
-        dim: playable && locked, pick: playable && !locked ? t : (playable ? t : null)
+        emissive: sel ? 0xa87800 : (cand ? 0x8a6400 : (isDoraT(t, G.doraIndicators) ? 0x2e2100 : 0x000000)),
+        dim: playable && locked && !sel, pick: playable && !locked ? t : (playable ? t : null)
       });
     });
     if (drawn){
       var candD = _riichiMode && _riichiCandidates.includes(drawn.id);
+      var selD = _selTile === drawn.id;
       add('t' + drawn.id, drawn, false,
-        posUW(0, u0 + sorted.length * 0.74 + 0.32, 6.05, 0.54), quatStanding(0, 0.3), 1.0, 'hand', {
+        posUW(0, u0 + sorted.length * 0.74 + 0.32, 6.05, selD ? 0.86 : 0.54), quatStanding(0, 0.3), selD ? 1.07 : 1.0, 'hand', {
           spawn: posUW(0, 0, 2.2, 2.4),
-          emissive: candD ? 0x8a6400 : 0x1c2a10,
-          dim: _riichiMode && !candD, pick: playable ? drawn : null
+          emissive: selD ? 0xa87800 : (candD ? 0x8a6400 : 0x1c2a10),
+          dim: _riichiMode && !candD && !selD, pick: playable ? drawn : null
         });
     }
     /* 他家手牌（裏向き・枚数のみ） */
@@ -5049,7 +5116,8 @@ window.PW3D = (function(){
           scene.remove(e.grp); scene.remove(e.blob); tiles.delete(key); return;
         }
       }
-      var liftT = (key === hoverKey) ? 0.24 : 0;
+      var liftT = (_selTile !== null && key === 't' + _selTile) ? 0.36
+        : (key === hoverKey) ? 0.24 : 0;
       e.lift += (liftT - e.lift) * Math.min(1, dt * 14);
       e.grp.position.copy(e.pos);
       e.grp.position.y += e.lift;
@@ -5145,6 +5213,7 @@ window.PW3D = (function(){
     el.addEventListener('pointerdown', function(ev){
       var hit = pickHand(ev.clientX, ev.clientY);
       if (hit){ hoverKey = null; onTileClick(hit.tile); }
+      else if (typeof clearTileSelection === 'function') clearTileSelection();
     });
   }
 
@@ -5231,6 +5300,101 @@ window.PW3D = (function(){
   ];
   document.getElementById('start-tiles').innerHTML = demo.map(t => tileHTML(t, 'tile', 34, 48)).join('');
   pwArcadeAutoConnect();
+})();
+</script>
+<script>
+/* ===== 共通通貨＋卓・牌スキンガチャ（pw_currency.js） =====
+   技法参照（コード流用なし）:
+   - テーマ色を一元管理し盤面全体へ一括適用する設計:
+     https://deepwiki.com/k-gerner/kyle-personal-website/2.2-styling-and-theming-system
+   - 3D卓（#pw3d-wrap は #game-area 内）にも同じ色調フィルタが効くため
+     2D/3Dで見た目が揃う:
+     https://paprika3d.com/docs/guides/threejs-change-material-color-configurator */
+(function(){
+  if (!window.PWCurrency) return;
+  var GAME = 'majan';
+  var SKINS = [
+    { id:'mj_ao',      name:'青卓',       emoji:'🔵', rarity:'N',   desc:'深い青の卓と牌',       f:'hue-rotate(58deg) saturate(1.15)' },
+    { id:'mj_sakura',  name:'桜卓',       emoji:'🌸', rarity:'N',   desc:'桜色に染まる卓',       f:'hue-rotate(-98deg) saturate(1.1) brightness(1.05)' },
+    { id:'mj_yuyake',  name:'夕焼け卓',   emoji:'🌇', rarity:'R',   desc:'茜色の夕景卓',         f:'hue-rotate(-58deg) saturate(1.35) contrast(1.05)' },
+    { id:'mj_mint',    name:'ミント卓',   emoji:'🍃', rarity:'R',   desc:'爽やかなミントの卓',   f:'hue-rotate(30deg) saturate(1.3) brightness(1.1)' },
+    { id:'mj_murasaki',name:'紫苑卓',     emoji:'🟣', rarity:'SR',  desc:'高貴な紫の卓',         f:'hue-rotate(108deg) saturate(1.35)', glow:'rgba(168,85,247,.7)' },
+    { id:'mj_kin',     name:'黄金卓',     emoji:'✨', rarity:'SR',  desc:'金色に輝く卓と牌',     f:'hue-rotate(-40deg) saturate(1.7) brightness(1.12)', glow:'rgba(245,197,66,.8)' },
+    { id:'mj_aurora',  name:'オーロラ卓', emoji:'🌌', rarity:'SSR', desc:'極光をまとう伝説の卓', f:'hue-rotate(142deg) saturate(1.8) contrast(1.08)', glow:'rgba(45,212,191,.9)' },
+    { id:'mj_niji',    name:'虹卓',       emoji:'🌈', rarity:'SSR', desc:'虹色に弾ける卓',       f:'hue-rotate(182deg) saturate(2) brightness(1.08)', glow:'rgba(244,114,182,.9)' }
+  ];
+  function applySkin(id){
+    var s = null;
+    for (var i = 0; i < SKINS.length; i++) if (SKINS[i].id === id) s = SKINS[i];
+    var st = document.getElementById('pw-skin-style');
+    if (!st){ st = document.createElement('style'); st.id = 'pw-skin-style'; document.head.appendChild(st); }
+    st.textContent = s ? '#game-area{filter:' + s.f +
+      (s.glow ? ' drop-shadow(0 0 16px ' + s.glow + ')' : '') + ';}' : '';
+  }
+  window.__pwApplySkin = applySkin;
+  var lastSig = '', lastAt = 0;
+  window.__pwCurEarn = function(score, sig){
+    sig = String(sig || '');
+    var now = Date.now();
+    if (sig && sig === lastSig && now - lastAt < 120000) return 0;
+    lastSig = sig; lastAt = now;
+    var got = PWCurrency.earnFromScore(GAME, score, GAME + ':' + sig + ':' + now);
+    if (got > 0){
+      var t = document.createElement('div');
+      t.textContent = '🪙 +' + got + ' コイン獲得！';
+      t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:1400;' +
+        'background:rgba(10,8,28,.92);color:#fcd34d;font-weight:900;font-size:16px;padding:12px 22px;' +
+        'border:1px solid rgba(252,211,77,.7);border-radius:999px;pointer-events:none;' +
+        'box-shadow:0 10px 30px rgba(0,0,0,.5);transition:opacity .4s,transform .4s';
+      document.body.appendChild(t);
+      setTimeout(function(){ t.style.opacity = '0'; t.style.transform = 'translateX(-50%) translateY(-14px)'; }, 1900);
+      setTimeout(function(){ t.remove(); }, 2400);
+    }
+    return got;
+  };
+  function makeBar(){
+    var bar = document.createElement('span');
+    bar.className = 'pw-cur-bar';
+    bar.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex:none';
+    var pill = PWCurrency.mountPill(bar);
+    if (pill){ pill.style.minHeight = '44px'; pill.style.padding = '5px 9px'; pill.style.fontSize = '13px'; }
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'pw-gacha-btn';
+    btn.textContent = '🎁ガチャ';
+    btn.setAttribute('aria-label', '卓・牌スキンガチャを開く');
+    btn.style.cssText = 'min-height:44px;padding:8px 10px;border-radius:999px;cursor:pointer;font-weight:900;' +
+      'font-size:13px;color:#1a1005;background:linear-gradient(135deg,#fcd34d,#f59e0b);border:none;box-shadow:0 3px 0 #92400e;flex:none;white-space:nowrap';
+    btn.addEventListener('click', function(){
+      PWCurrency.openGacha({ gameId:GAME, title:'卓・牌スキンガチャ', pool:SKINS, price:100, onEquip:applySkin });
+    });
+    bar.appendChild(btn);
+    return bar;
+  }
+  function init(){
+    var header = document.querySelector('#app > header');
+    var headerBar = null;
+    if (header){ headerBar = makeBar(); header.appendChild(headerBar); }
+    /* 開始オーバーレイ表示中はカード側の1組だけ見せ、ヘッダー側は隠す（二重表示防止） */
+    var overlay = document.getElementById('start-overlay');
+    function syncBar(){
+      if (headerBar) headerBar.style.display =
+        (overlay && overlay.classList.contains('show')) ? 'none' : '';
+    }
+    if (overlay && window.MutationObserver)
+      new MutationObserver(syncBar).observe(overlay, { attributes:true, attributeFilter:['class'] });
+    syncBar();
+    /* タイトル画面（開始オーバーレイ）にも入口を置く */
+    var startCard = document.querySelector('#start-overlay .start-card');
+    if (startCard){
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:center;margin-top:12px';
+      row.appendChild(makeBar());
+      startCard.appendChild(row);
+    }
+    applySkin(PWCurrency.equippedSkin(GAME));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 </script>
 <script>window.PW_GAME='majan';window.PW_JOIN_CFG={openers:[]};</script>

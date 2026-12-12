@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_currency.js"></script>
 <style>
   :root{ --bg:#0b0e1a; --panel:rgba(255,255,255,.05); --line:rgba(255,255,255,.1); --txt:#eef0ff; --sub:#98a0c3; }
   *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -296,6 +297,22 @@ body{background:
   background:rgba(10,12,16,.85);border:1px solid var(--steel-edge);border-radius:999px;color:var(--txt);
   font-size:11px;font-weight:700;padding:4px 10px;white-space:nowrap;display:none}
 #boardWrap.view3d.zoomable #hint3d{display:block}
+</style>
+<style>
+/* 本格爆発(2026-12-12): 2D/3D共通のCanvasオーバーレイ（火球・煙・破片・衝撃波）。
+   3D表示でも隠さない（fxLayerと違いview3dでdisplay:noneにしない）。操作は素通し。 */
+#boomFx{position:absolute;inset:0;z-index:9;pointer-events:none;width:100%;height:100%}
+/* 焦げ跡: 爆心と周囲に残る煤。数字・地雷絵文字は下に透けて読める濃さ */
+.cell.scorched::after{content:"";position:absolute;inset:-38%;border-radius:50%;pointer-events:none;z-index:2;
+  background:radial-gradient(circle,rgba(8,5,3,.88) 0%,rgba(20,10,5,.62) 42%,rgba(40,22,10,.28) 68%,transparent 78%)}
+.cell.scorched-lite::after{content:"";position:absolute;inset:-22%;border-radius:50%;pointer-events:none;z-index:2;
+  background:radial-gradient(circle,rgba(10,6,4,.55) 0%,rgba(30,18,9,.3) 55%,transparent 75%)}
+/* 爆発シェイク: 減衰する大きな揺れ（盤面ラッパー側。パンtransformと競合しない） */
+#boardWrap.boomShake{animation:boomShake .72s cubic-bezier(.22,.9,.3,1)}
+@keyframes boomShake{0%,100%{transform:translate(0)}7%{transform:translate(-13px,7px) rotate(-.55deg)}
+  16%{transform:translate(11px,-9px) rotate(.5deg)}27%{transform:translate(-9px,-6px) rotate(-.35deg)}
+  40%{transform:translate(7px,5px) rotate(.28deg)}55%{transform:translate(-5px,3px)}70%{transform:translate(3px,-2px)}85%{transform:translate(-1.5px,1px)}}
+@media (prefers-reduced-motion:reduce){ #boardWrap.boomShake{animation:none} }
 </style></head>
 <body>
 <header>
@@ -323,10 +340,10 @@ body{background:
     <button id="face" title="リスタート">😊</button>
     <div class="lcdWrap"><span class="lcdLabel">タイム</span><div class="lcd blue" id="timer">000</div></div>
   </div>
-  <div id="boardWrap"><div id="board"></div><div id="board3d"></div><div id="fxLayer"></div><div id="panHint">↔ ドラッグで盤面を移動</div><div id="hint3d">🤏 ピンチで拡大・ドラッグで移動</div></div>
+  <div id="boardWrap"><div id="board"></div><div id="board3d"></div><div id="fxLayer"></div><canvas id="boomFx"></canvas><div id="panHint">↔ ドラッグで盤面を移動</div><div id="hint3d">🤏 ピンチで拡大・ドラッグで移動</div></div>
   <div class="msg" id="msg"></div>
   <div class="best" id="best"></div>
-  <div class="modeRow"><button class="hbtn" id="flagMode">🚩 フラグモード: OFF</button></div>
+  <div class="modeRow"><button class="hbtn" id="flagMode">🚩 フラグモード: OFF</button><span id="pwPillSlot"></span><button class="hbtn" id="pwGachaBtn" type="button">🎁 スキンガチャ</button></div>
 
   <div class="onlinePanel" id="onlinePanel">
     <div class="orow">
@@ -440,44 +457,382 @@ function juiceRing(x,y,radius,color,life,delay,width){
   JUICE.rings=(JUICE.rings||0)+1;
   return el;
 }
-/* 爆発: 閃光→二重衝撃波→火花→破片(重力)→残煙→遅延二次爆発 */
-function juiceBoom(c){
-  const p=juiceCellPos(c); if(!p) return;
-  const layer=$('fxLayer');
-  if(layer && !juiceReduced){
-    const f=document.createElement('span'); f.className='jflash';
-    const fs=p.size*5.2; f.style.left=(p.x-fs/2)+'px'; f.style.top=(p.y-fs/2)+'px'; f.style.width=fs+'px'; f.style.height=fs+'px';
-    layer.appendChild(f);
-    f.animate([{transform:'scale(.3)',opacity:1},{transform:'scale(1.25)',opacity:0}],{duration:300,easing:'ease-out'}).onfinish=()=>f.remove();
-    setTimeout(()=>{ try{f.remove();}catch(e){} },450);
-  }
-  juiceRing(p.x,p.y,p.size*2.6,'rgba(251,191,36,.95)',460,0,4);
-  juiceRing(p.x,p.y,p.size*4.6,'rgba(239,68,68,.8)',640,80,3);
-  const colors=['#fbbf24','#ef4444','#f97316','#fff7d6','#e7e5e4'];
-  for(let i=0;i<20;i++){ /* 火花: 速度方向へ伸びる線 */
-    const a=(i/20)*Math.PI*2+Math.random()*0.4, d=p.size*(1.6+Math.random()*2.6);
-    if(juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-10,3.5+Math.random()*3,colors[i%colors.length],
-      380+Math.random()*220,'spark',{rot:a*180/Math.PI,glow:true})) JUICE.boomParticles++;
-  }
-  for(let i=0;i<16;i++){ /* 破片: 回りながら重力で落ちる（暗色混ぜで明背景でも見える） */
-    const a=Math.random()*Math.PI*2, d=p.size*(1+Math.random()*2.4);
-    const col=i%4===3?'#292524':colors[i%colors.length];
-    if(juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-p.size*0.8,5+Math.random()*6,col,
-      650+Math.random()*420,'shard',{grav:p.size*1.7})) JUICE.boomParticles++;
-  }
-  for(let i=0;i<5;i++){ /* 残煙 */
-    const a=Math.random()*Math.PI*2, d=p.size*(0.5+Math.random());
-    if(juiceSpawn(p.x,p.y-p.size*0.2,Math.cos(a)*d,-p.size*(0.9+Math.random()),7+Math.random()*7,
-      'rgba(41,37,36,.34)',800+Math.random()*500,null,{midScale:1.5,endScale:2.1})) JUICE.boomParticles++;
-  }
-  setTimeout(()=>{ /* 二次爆発で余韻 */
-    juiceRing(p.x,p.y,p.size*3.4,'rgba(249,115,22,.7)',520,0,3);
-    for(let i=0;i<10;i++){
-      const a=Math.random()*Math.PI*2, d=p.size*(1.2+Math.random()*1.8);
-      if(juiceSpawn(p.x,p.y,Math.cos(a)*d,Math.sin(a)*d-8,3+Math.random()*3,colors[i%colors.length],
-        420+Math.random()*240,'spark',{rot:a*180/Math.PI,glow:true})) JUICE.boomParticles++;
+/* ============================================================
+   本格爆発(2026-12-12「もっと本格的なリアル爆発。音もリアルに」)
+   技法参考（コード流用なし・技法のみ）:
+   - 熱ランプ(白熱→黄→橙→赤→煤)で色が冷める火球パフ＋加算合成の閃光/火花、
+     通常合成の煙、衝撃波リング、焦げ跡、閃光ライト
+     https://www.shanebrumback.com/tutorials/particle-system-3d-blast-effect.html
+     https://terryl.in/en/blog/three-js-particle-effects
+   - 粒子プール＋上限管理で60fps維持（生成/破棄を繰り返さない）
+     https://intotheverticalblank.com/2012/07/04/html5-on-the-4th-of-july-atari-2600-inspired-fireworks-demo-and-tutorial/
+   - 音: 破裂(crack)＋本体の低域崩壊＋胸に来る低音＋転がる残響尾＋破片音の多層合成、
+     合成インパルス応答のリバーブ、tanh的ソフトクリップの代わりにコンプレッサで頭打ち防止
+     https://github.com/wildelmo/quest-desert-fireworks-vr/blob/HEAD/docs/explosion-sound-design.md
+     https://melonjs.github.io/melonJS/functions/audio.noise.html
+   描画は2D/3D共通のCanvasオーバーレイ(#boomFx)。3D時はタイル中心を投影して
+   同じ位置に重ね、加えて3D側でも閃光ライト・火球・焦げ跡・粒子を出す。
+   ============================================================ */
+const BOOM={ parts:[], pool:[], raf:0, last:0, sprites:null, CAP:460 };
+JUICE.explosions=0; JUICE.chainBooms=0; JUICE.audioPlays=0;
+JUICE.activeBoomParticles=()=>BOOM.parts.length;
+function boomSprites(){
+  if(BOOM.sprites) return BOOM.sprites;
+  const mk=(stops,blobs)=>{
+    const cv=document.createElement('canvas'); cv.width=cv.height=128;
+    const g=cv.getContext('2d');
+    const blob=(x,y,r)=>{
+      const gr=g.createRadialGradient(x,y,0,x,y,r);
+      stops.forEach(s=>gr.addColorStop(s[0],s[1]));
+      g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill();
+    };
+    if(blobs){ /* 煙: 不揃いな塊の重なりで輪郭を崩す */
+      let seed=7; const rnd=()=>{ seed=(seed*16807)%2147483647; return seed/2147483647; };
+      for(let i=0;i<14;i++){ const a=rnd()*6.28, d=rnd()*26;
+        blob(64+Math.cos(a)*d,64+Math.sin(a)*d,20+rnd()*26); }
+    }else blob(64,64,64);
+    return cv;
+  };
+  BOOM.sprites={
+    /* 熱ランプ: 白熱→黄→橙→赤→暗赤（火球が冷める色遷移） */
+    heat:[
+      mk([[0,'rgba(255,246,214,.5)'],[.35,'rgba(255,210,120,.3)'],[.7,'rgba(255,160,55,.1)'],[1,'rgba(255,120,30,0)']],true),
+      mk([[0,'rgba(255,200,88,.48)'],[.4,'rgba(255,150,38,.28)'],[.75,'rgba(249,115,22,.09)'],[1,'rgba(234,88,12,0)']],true),
+      mk([[0,'rgba(255,165,55,.46)'],[.45,'rgba(249,115,22,.26)'],[.8,'rgba(194,65,12,.08)'],[1,'rgba(154,52,18,0)']],true),
+      mk([[0,'rgba(234,88,12,.44)'],[.5,'rgba(185,28,28,.22)'],[1,'rgba(69,10,10,0)']],true),
+      mk([[0,'rgba(120,40,20,.4)'],[.6,'rgba(60,25,18,.18)'],[1,'rgba(30,15,12,0)']],true)
+    ],
+    smoke:[
+      mk([[0,'rgba(26,23,21,.4)'],[.55,'rgba(38,34,31,.24)'],[1,'rgba(48,44,41,0)']],true),
+      mk([[0,'rgba(52,48,45,.36)'],[.55,'rgba(66,61,57,.2)'],[1,'rgba(78,73,69,0)']],true),
+      mk([[0,'rgba(84,78,73,.3)'],[.6,'rgba(98,92,86,.16)'],[1,'rgba(110,104,98,0)']],true)
+    ],
+    dust:mk([[0,'rgba(165,140,108,.34)'],[.6,'rgba(150,128,98,.18)'],[1,'rgba(140,120,92,0)']],true)
+  };
+  return BOOM.sprites;
+}
+function boomPos(c){
+  const wrap=$('boardWrap');
+  if(wrap && wrap.classList.contains('view3d') && window.__ms3d && window.__ms3d.ready){
+    const tp=window.__ms3d.tilePos(c.x,c.y);
+    if(tp){
+      const wr=wrap.getBoundingClientRect();
+      let size=34;
+      const nb=window.__ms3d.tilePos(c.x+1<W?c.x+1:c.x-1,c.y);
+      if(nb) size=Math.max(16,Math.abs(nb.x-tp.x));
+      return { x:tp.x-wr.left, y:tp.y-wr.top, size };
     }
-  },110);
+  }
+  return juiceCellPos(c);
+}
+function boomSpawn(type,x,y,vx,vy,life,size,extra){
+  if(BOOM.parts.length>=BOOM.CAP) return null;
+  const p=BOOM.pool.pop()||{};
+  p.type=type; p.x=x; p.y=y; p.vx=vx; p.vy=vy; p.age=0; p.life=life; p.size=size;
+  p.delay=0; p.grow=0; p.rot=Math.random()*6.28; p.vr=(Math.random()-.5)*14;
+  p.seed=Math.random()*10; p.floorY=1e9; p.unit=size;
+  if(extra) Object.assign(p,extra);
+  BOOM.parts.push(p); JUICE.boomParticles++;
+  return p;
+}
+function spawnExplosion(x,y,unit,scale){
+  const u=unit*scale, R=Math.random;
+  const thin=(juiceReduced?0.25:1)*(0.3+0.7*scale); /* 連鎖(小規模)は粒子数も減らす */ /* 動き軽減設定では量を絞る（閃光・音は残す） */
+  /* 閃光（白熱コア＋画面全体の暖色フラッシュ） */
+  boomSpawn('flash',x,y,0,0,.12,u*2.7,{unit:u});
+  /* 火球パフ: 中心から膨張し、熱ランプで冷めながら浮力で上がる */
+  const nFire=Math.round(16*thin);
+  for(let i=0;i<nFire;i++){
+    const a=R()*6.28, sp=(0.5+R()*3)*u, delay=(i>12?0.07+R()*0.08:0); /* 後半は二次火球 */
+    boomSpawn('fire',x+Math.cos(a)*u*.5,y+Math.sin(a)*u*.4,
+      Math.cos(a)*sp,Math.sin(a)*sp-u*1.1,.5+R()*.55,(1.05+R()*1.5)*u,
+      {delay,grow:(1.9+R()*1.8)*u,unit:u});
+  }
+  /* 煙柱: 遅れて湧き、膨らみながら上昇して薄れる（長寿命） */
+  const nSmoke=Math.round(14*thin);
+  for(let i=0;i<nSmoke;i++){
+    const a=R()*6.28, d=R()*u*.9;
+    boomSpawn('smoke',x+Math.cos(a)*d,y+Math.sin(a)*d*.6-u*.3,
+      Math.cos(a)*u*(0.25+R()*.7),-u*(0.9+R()*1.5),1.7+R()*1.6,(1.3+R()*1.7)*u,
+      {delay:0.1+R()*0.85,grow:(1.5+R()*1.6)*u,unit:u,shade:i%3});
+  }
+  /* 地面を這う土煙リング */
+  const nDust=Math.round(10*thin);
+  for(let i=0;i<nDust;i++){
+    const a=(i/nDust)*6.28+R()*.4;
+    boomSpawn('dust',x+Math.cos(a)*u*.5,y+Math.sin(a)*u*.32,
+      Math.cos(a)*u*(2.6+R()*2),Math.sin(a)*u*1.1-u*.25,.8+R()*.7,(0.9+R()*1.1)*u,
+      {grow:2.2*u,unit:u});
+  }
+  /* 火花: 高速・重力・尾を引く線 */
+  const nSpark=Math.round(36*thin);
+  for(let i=0;i<nSpark;i++){
+    const a=R()*6.28, sp=(4.5+R()*9.5)*u;
+    boomSpawn('spark',x,y,Math.cos(a)*sp,Math.sin(a)*sp-u*2.2,.35+R()*.65,u*(0.05+R()*.05),{unit:u});
+  }
+  /* 破片: 回転しながら放物線、盤面で一度跳ねる */
+  const nDeb=Math.round(22*thin);
+  for(let i=0;i<nDeb;i++){
+    const a=R()*6.28, sp=(1.6+R()*4.6)*u;
+    boomSpawn('debris',x,y,Math.cos(a)*sp,Math.sin(a)*sp-u*(2.6+R()*3.4),
+      .95+R()*.85,u*(0.055+R()*.13),{unit:u,floorY:y+u*(0.6+R()*2.6),ember:R()<.45});
+  }
+  /* 残り火: ゆっくり落ちて明滅 */
+  const nEmb=Math.round(12*thin);
+  for(let i=0;i<nEmb;i++){
+    const a=R()*6.28, sp=(0.8+R()*2.6)*u;
+    boomSpawn('ember',x,y,Math.cos(a)*sp,Math.sin(a)*sp-u*2.4,1.1+R()*1.1,u*0.07,{unit:u});
+  }
+  /* 衝撃波リング×2（速い細リング＋遅い太リング） */
+  boomSpawn('ring',x,y,0,0,.42,u*4.3,{unit:u,width:2.6});
+  boomSpawn('ring',x,y,0,0,.68,u*6.4,{unit:u,width:4,delay:.06});
+  JUICE.explosions++;
+  boomLoopStart();
+}
+function boomCanvasFit(cv){
+  const wrap=$('boardWrap'); if(!wrap) return null;
+  const w=wrap.clientWidth, h=wrap.clientHeight; if(!w||!h) return null;
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){
+    cv.width=Math.round(w*dpr); cv.height=Math.round(h*dpr);
+  }
+  const g=cv.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0);
+  return { g,w,h };
+}
+function boomLoopStart(){
+  if(BOOM.raf) return;
+  BOOM.last=performance.now();
+  const step=now=>{
+    BOOM.raf=0;
+    const cv=$('boomFx'); if(!cv){ BOOM.parts.length=0; return; }
+    const fit=boomCanvasFit(cv); if(!fit){ BOOM.parts.length=0; return; }
+    const {g,w,h}=fit;
+    const dt=Math.min(.033,Math.max(.001,(now-BOOM.last)/1000)); BOOM.last=now;
+    g.clearRect(0,0,w,h);
+    const spr=boomSprites();
+    /* 更新 */
+    for(let i=BOOM.parts.length-1;i>=0;i--){
+      const p=BOOM.parts[i];
+      if(p.delay>0){ p.delay-=dt; continue; }
+      p.age+=dt;
+      if(p.age>=p.life){ BOOM.parts.splice(i,1); if(BOOM.pool.length<BOOM.CAP) BOOM.pool.push(p); continue; }
+      const u=p.unit;
+      if(p.type==='fire'){ p.vx*=Math.exp(-3.2*dt); p.vy=p.vy*Math.exp(-3.2*dt)-u*1.5*dt; p.size+=p.grow*dt; }
+      else if(p.type==='smoke'||p.type==='dust'){
+        p.vx*=Math.exp(-1.6*dt); p.vy*=Math.exp(-0.9*dt);
+        if(p.type==='smoke'){ p.vy-=u*0.55*dt; p.vx+=Math.sin(now/420+p.seed)*u*0.35*dt; } /* 揺らぎ */
+        p.size+=p.grow*dt; p.rot+=p.vr*0.06*dt;
+      }
+      else if(p.type==='spark'||p.type==='ember'){ p.vy+=u*21*dt; p.vx*=Math.exp(-0.7*dt); }
+      else if(p.type==='debris'){
+        p.vy+=u*24*dt; p.rot+=p.vr*dt;
+        if(p.y>p.floorY && p.vy>0){ p.y=p.floorY; p.vy*=-0.38; p.vx*=0.66; p.vr*=0.55; } /* 跳ね返り */
+      }
+      p.x+=p.vx*dt; p.y+=p.vy*dt;
+    }
+    const drawPuff=(img,p,alpha)=>{
+      if(alpha<=0.003) return;
+      g.globalAlpha=Math.min(1,alpha);
+      const s=p.size;
+      if(p.type==='smoke'){ g.save(); g.translate(p.x,p.y); g.rotate(p.rot);
+        g.drawImage(img,-s/2,-s/2,s,s); g.restore(); }
+      else g.drawImage(img,p.x-s/2,p.y-s/2,s,s);
+    };
+    /* 描画順: 土煙→煙(奥)→閃光/火球(加算)→リング→火花/残り火(加算)→破片→煙(手前の一部) */
+    g.globalCompositeOperation='source-over';
+    for(const p of BOOM.parts){ if(p.delay>0) continue; const k=p.age/p.life;
+      if(p.type==='dust') drawPuff(spr.dust,p,0.75*Math.sin(Math.PI*Math.min(1,k*1.15)));
+      else if(p.type==='smoke'&&p.seed<5) drawPuff(spr.smoke[p.shade||0],p,
+        0.85*Math.min(1,k*5)*(1-k)*(1-k)+0.12*(1-k));
+      else if(p.type==='fire'){ /* 火球は通常合成（加算だと重なりで白飛びして雲になる） */
+        const idx=Math.min(4,Math.floor(k*4.2+(p.seed%2.6)));
+        drawPuff(spr.heat[idx],p,Math.min(1,k*7)*(1-k*0.55)*0.78);
+      }
+    }
+    g.globalCompositeOperation='lighter';
+    for(const p of BOOM.parts){ if(p.delay>0) continue; const k=p.age/p.life;
+      if(p.type==='flash'){
+        const r=p.size*(0.35+0.85*k), a=(1-k)*(1-k);
+        const gr=g.createRadialGradient(p.x,p.y,0,p.x,p.y,r);
+        gr.addColorStop(0,'rgba(255,252,230,'+(0.62*a)+')');
+        gr.addColorStop(.25,'rgba(255,230,170,'+(0.55*a)+')');
+        gr.addColorStop(.55,'rgba(255,155,55,'+(0.28*a)+')');
+        gr.addColorStop(1,'rgba(255,90,30,0)');
+        g.globalAlpha=1; g.fillStyle=gr;
+        g.beginPath(); g.arc(p.x,p.y,r,0,7); g.fill();
+        g.fillStyle='rgba(255,214,150,'+(0.16*a)+')'; g.fillRect(0,0,w,h); /* 全画面の閃光 */
+      }
+      else if(p.type==='ring'){
+        const e=1-Math.pow(1-k,3), r=6+e*p.size;
+        g.globalAlpha=0.55*(1-k); g.strokeStyle=k<0.4?'#ffe9b0':'#ffb37a';
+        g.lineWidth=Math.max(0.6,p.width*(1-k)+0.6);
+        g.beginPath(); g.ellipse(p.x,p.y,r,r*0.82,0,0,7); g.stroke();
+      }
+      else if(p.type==='spark'){
+        const tail=0.028, a=(1-k);
+        g.globalAlpha=a; g.strokeStyle=k<0.35?'#fff3c4':k<0.7?'#ffb020':'#f97316';
+        g.lineWidth=Math.max(1,p.size*22); g.lineCap='round';
+        g.beginPath(); g.moveTo(p.x-p.vx*tail,p.y-p.vy*tail); g.lineTo(p.x,p.y); g.stroke();
+      }
+      else if(p.type==='ember'){
+        const tw=0.55+0.45*Math.sin(now/46+p.seed*9);
+        g.globalAlpha=(1-k)*tw; g.fillStyle='#ffcf7a';
+        g.beginPath(); g.arc(p.x,p.y,Math.max(1.1,p.size*16),0,7); g.fill();
+      }
+    }
+    g.globalCompositeOperation='source-over';
+    for(const p of BOOM.parts){ if(p.delay>0) continue; const k=p.age/p.life;
+      if(p.type==='debris'){
+        g.save(); g.translate(p.x,p.y); g.rotate(p.rot);
+        g.globalAlpha=1-k*k;
+        g.fillStyle=p.ember&&k<0.5?'#7c2d12':'#292524';
+        const s=p.size; g.fillRect(-s,-s*0.42,s*2,s*0.84);
+        if(p.ember&&k<0.55){ g.fillStyle='rgba(255,150,60,'+(0.9*(1-k/0.55))+')';
+          g.fillRect(-s,-s*0.42,s*2,s*0.3); } /* 焼けた縁 */
+        g.restore();
+      }
+      else if(p.type==='smoke'&&p.seed>=5) drawPuff(spr.smoke[p.shade||0],p,
+        0.7*Math.min(1,k*5)*(1-k)*(1-k)+0.1*(1-k));
+    }
+    g.globalAlpha=1;
+    if(BOOM.parts.length) BOOM.raf=requestAnimationFrame(step);
+    else g.clearRect(0,0,w,h);
+  };
+  BOOM.raf=requestAnimationFrame(step);
+}
+function clearBoomFx(){
+  BOOM.parts.length=0;
+  const cv=$('boomFx');
+  if(cv){ const g=cv.getContext('2d'); g.setTransform(1,0,0,1,0,0); g.clearRect(0,0,cv.width,cv.height); }
+}
+/* ---- 爆発音: WebAudio多層合成（外部音源なし）。ミュート設定(soundOn)に従う ---- */
+let boomAudioCache=null;
+window.__msBoomAudio={ plays:0, last:null };
+function boomNoiseBuffer(ctx,brown){
+  const key=brown?'brown':'white';
+  if(boomAudioCache && boomAudioCache[key]) return boomAudioCache[key];
+  const len=ctx.sampleRate*2.4, buf=ctx.createBuffer(1,len,ctx.sampleRate), d=buf.getChannelData(0);
+  let last=0;
+  for(let i=0;i<len;i++){
+    const white=Math.random()*2-1;
+    if(brown){ last=(last+0.02*white)/1.02; d[i]=Math.max(-1,Math.min(1,last*3.6)); } /* 積分で低域寄りに */
+    else d[i]=white;
+  }
+  if(!boomAudioCache) boomAudioCache={};
+  boomAudioCache[key]=buf;
+  return buf;
+}
+function boomImpulse(ctx){
+  if(boomAudioCache && boomAudioCache.ir) return boomAudioCache.ir;
+  const dur=1.9, len=Math.floor(ctx.sampleRate*dur);
+  const buf=ctx.createBuffer(2,len,ctx.sampleRate);
+  for(let ch=0;ch<2;ch++){ const d=buf.getChannelData(ch); let lp=0;
+    for(let i=0;i<len;i++){ const t=i/len;
+      lp=lp*0.82+(Math.random()*2-1)*0.18; /* 高域を落とした残響 */
+      d[i]=lp*Math.pow(1-t,2.6)*1.6;
+    }
+  }
+  if(!boomAudioCache) boomAudioCache={};
+  boomAudioCache.ir=buf;
+  return buf;
+}
+function playExplosionSound(scale){
+  scale=scale||1;
+  if(!soundOn) return null;
+  try{
+    if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    const ctx=audioCtx;
+    if(ctx.state==='suspended') ctx.resume();
+    const t0=ctx.currentTime+0.001, rnd=Math.random;
+    /* マスター: コンプレッサで頭打ちを防ぎ、控えめな音量に */
+    if(!boomAudioCache||!boomAudioCache.master||boomAudioCache.ctx!==ctx){
+      const comp=ctx.createDynamicsCompressor();
+      comp.threshold.value=-16; comp.knee.value=18; comp.ratio.value=9;
+      comp.attack.value=0.002; comp.release.value=0.24;
+      const master=ctx.createGain(); master.gain.value=0.55;
+      comp.connect(master); master.connect(ctx.destination);
+      const verb=ctx.createConvolver(); verb.buffer=boomImpulse(ctx);
+      const verbGain=ctx.createGain(); verbGain.gain.value=0.34;
+      verb.connect(verbGain); verbGain.connect(comp);
+      boomAudioCache=Object.assign(boomAudioCache||{},{ctx,master:comp,verb});
+    }
+    const bus=boomAudioCache.master, verb=boomAudioCache.verb;
+    const env=(peak,attack,decayEnd)=>{
+      const g=ctx.createGain();
+      g.gain.setValueAtTime(0.0001,t0);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0002,peak),t0+attack);
+      g.gain.exponentialRampToValueAtTime(0.0001,t0+decayEnd);
+      g.connect(bus); return g;
+    };
+    const noiseSrc=brown=>{ const s=ctx.createBufferSource();
+      s.buffer=boomNoiseBuffer(ctx,brown); s.loop=true; return s; };
+    /* 1) 破裂: 高域の鋭い立ち上がり（数十ms） */
+    const crack=noiseSrc(false), crackF=ctx.createBiquadFilter();
+    crackF.type='bandpass'; crackF.Q.value=0.65;
+    crackF.frequency.setValueAtTime(2900+rnd()*900,t0);
+    crackF.frequency.exponentialRampToValueAtTime(520,t0+0.13);
+    crack.connect(crackF); crackF.connect(env(0.42*scale,0.002,0.15));
+    crack.start(t0,rnd()*1.5); crack.stop(t0+0.2);
+    /* 2) 本体: ブラウンノイズ＋ローパス崩壊（明るい→暗い轟き）＋残響送り */
+    const body=noiseSrc(true), bodyF=ctx.createBiquadFilter();
+    bodyF.type='lowpass'; bodyF.Q.value=0.4;
+    bodyF.frequency.setValueAtTime((1050+rnd()*350)*(0.7+0.3*scale),t0);
+    bodyF.frequency.exponentialRampToValueAtTime(68,t0+1.45);
+    const bodyG=env(0.95*scale,0.004,1.75);
+    body.connect(bodyF); bodyF.connect(bodyG); bodyF.connect(verb);
+    body.start(t0,rnd()*0.8); body.stop(t0+1.85);
+    /* 3) 胸に来る低音: サインのピッチ降下 */
+    const sub=ctx.createOscillator(); sub.type='sine';
+    sub.frequency.setValueAtTime(116+rnd()*16,t0);
+    sub.frequency.exponentialRampToValueAtTime(29,t0+0.95);
+    sub.connect(env(0.78*scale,0.005,1.2)); sub.start(t0); sub.stop(t0+1.3);
+    const sub2=ctx.createOscillator(); sub2.type='triangle';
+    sub2.frequency.setValueAtTime(58,t0);
+    sub2.frequency.exponentialRampToValueAtTime(27,t0+0.8);
+    sub2.connect(env(0.22*scale,0.006,0.95)); sub2.start(t0); sub2.stop(t0+1.05);
+    /* 4) 転がる残響尾: 低域ノイズをゆっくりうねらせる */
+    const rumble=noiseSrc(true), rumF=ctx.createBiquadFilter();
+    rumF.type='lowpass'; rumF.frequency.value=135;
+    const rumG=ctx.createGain();
+    rumG.gain.setValueAtTime(0.0001,t0);
+    rumG.gain.exponentialRampToValueAtTime(0.4*scale,t0+0.09);
+    rumG.gain.exponentialRampToValueAtTime(0.0001,t0+2.3);
+    const lfo=ctx.createOscillator(); lfo.frequency.value=1.6+rnd()*0.7;
+    const lfoG=ctx.createGain(); lfoG.gain.value=0.11*scale;
+    lfo.connect(lfoG); lfoG.connect(rumG.gain);
+    rumble.connect(rumF); rumF.connect(rumG); rumG.connect(bus); rumF.connect(verb);
+    rumble.start(t0,rnd()*0.5); rumble.stop(t0+2.4);
+    lfo.start(t0); lfo.stop(t0+2.4);
+    /* 5) 破片のパラパラ: 遅れて散らばる短い打撃音（左右に散らす） */
+    const nTicks=scale>0.8?16:7;
+    for(let i=0;i<nTicks;i++){
+      const tt=t0+0.13+Math.pow(rnd(),1.5)*1.15;
+      const src=noiseSrc(false), f=ctx.createBiquadFilter();
+      f.type='bandpass'; f.frequency.value=750+rnd()*3200; f.Q.value=5.5;
+      const g=ctx.createGain(), peak=(0.028+rnd()*0.085)*scale*(1-(tt-t0)/1.6);
+      g.gain.setValueAtTime(Math.max(0.001,peak),tt);
+      g.gain.exponentialRampToValueAtTime(0.0001,tt+0.035+rnd()*0.045);
+      src.connect(f); f.connect(g);
+      if(ctx.createStereoPanner){ const pan=ctx.createStereoPanner();
+        pan.pan.value=rnd()*1.6-0.8; g.connect(pan); pan.connect(bus); }
+      else g.connect(bus);
+      src.start(tt,rnd()*1.8); src.stop(tt+0.12);
+    }
+    JUICE.audioPlays++; window.__msBoomAudio.plays++;
+    window.__msBoomAudio.last={ scale, ctxState:ctx.state, sampleRate:ctx.sampleRate,
+      layers:['crack bandpass 2900→520Hz/0.15s','body brown-noise lowpass ~1200→68Hz/1.75s',
+        'sub sine 116→29Hz/1.2s','rumble lowpass135Hz LFO/2.3s','debris ticks x'+nTicks,'convolver IR 1.9s'],
+      master:0.55, compressor:'thr-16 ratio9' };
+    return window.__msBoomAudio.last;
+  }catch(e){ return null; }
+}
+/* 爆発: 閃光→火球→衝撃波→火花/破片/残り火→土煙→煙柱。焦げ跡を残す */
+function juiceBoom(c,scale){
+  scale=scale||1;
+  const p=boomPos(c); if(!p) return;
+  spawnExplosion(p.x,p.y,p.size,scale);
+  if(c.el) c.el.classList.add(scale>=0.9?'scorched':'scorched-lite');
+  if(scale<0.9) JUICE.chainBooms++;
 }
 /* 連鎖オープン: 開いた起点から波状リング＋マスごとのきらめき */
 function juiceOpenWave(c,count){
@@ -551,6 +906,7 @@ function juiceHitstop(ms){
 }
 
 function init(){
+  window.__pwMsPlayToken='minesweeper:'+Date.now()+':'+Math.random().toString(36).slice(2,9); /* 共通コイン二重付与防止 */
   const d=DIFFS[diff]; W=d.w; H=d.h; M=d.mines;
   cells=[]; started=false; over=false; won=false; flags=0; opened=0; seconds=0; timerT0=0; firstClickDone=false;
   if(!raceActive) rngFn=Math.random;
@@ -569,6 +925,7 @@ function init(){
     bd.appendChild(c.el); cells.push(c);
   }
   panX=0; panY=0;
+  clearBoomFx(); /* 前盤面の煙・破片を持ち越さない */
   applyBoardSize();
   showBest();
 }
@@ -843,6 +1200,7 @@ function checkWin(){
       if(seconds>=1&&(!prev||seconds<prev)) localStorage.setItem(key,seconds); // 1秒未満クリアで「0秒ベスト」を記録しない
     }
     showBest();
+    if(window.__pwMsAward) __pwMsAward(true); /* 共通コイン付与 */
   }
 }
 function lose(hit){
@@ -852,19 +1210,37 @@ function lose(hit){
     else if(c.flag){ c.el.textContent='❌'; }
   });
   hit.el.classList.add('boom'); hit.el.textContent='💥';
-  /* 01 ヒットストップ＋02 小シェイク＋04 爆発パーティクル/閃光で決着の重みを出す */
+  /* 本格爆発: 閃光・火球・煙柱・破片・衝撃波＋減衰シェイク＋多層合成の爆発音。
+     周囲には焦げ跡、露出する他の地雷は近い順に時間差で連鎖爆発する（演出のみ・
+     勝敗/盤面/セーブ/マルチ送信は従来どおり即確定） */
   juiceHitstop(95);
-  juiceShake();
-  juiceBoom(hit);
+  const wrap=$('boardWrap');
+  if(wrap && !juiceReduced){ wrap.classList.remove('boomShake'); void wrap.offsetWidth;
+    wrap.classList.add('boomShake'); JUICE.shakes++;
+    setTimeout(()=>wrap.classList.remove('boomShake'),760); }
+  juiceBoom(hit,1);
+  playExplosionSound(1);
+  neighbors(hit).forEach(n=>n.el.classList.add('scorched-lite'));
+  const chain=cells.filter(c=>c.mine&&c!==hit&&!c.flag)
+    .sort((a,b)=>Math.hypot(a.x-hit.x,a.y-hit.y)-Math.hypot(b.x-hit.x,b.y-hit.y))
+    .slice(0,10); /* 上級99個でも上限10連鎖でfps/音量を守る */
+  chain.forEach((m,i)=>{
+    const d=Math.hypot(m.x-hit.x,m.y-hit.y);
+    setTimeout(()=>{
+      if(!over) return; /* リスタート済みなら出さない */
+      juiceBoom(m,0.42);
+      if(i<6) playExplosionSound(0.3);
+    },170+i*125+d*48);
+  });
   $('face').textContent='😵';
   $('msg').textContent='💥 ゲームオーバー… もう一度挑戦！';
-  beep(120,0.4,'sawtooth',0.08);
   if(raceActive){
     myResult='boom';
     sendProg(true);
     sendOnline({t:'boom'});
     resolveRace();
   }
+  if(window.__pwMsAward) __pwMsAward(false); /* 共通コイン付与 */
 }
 function showBest(){
   const v=localStorage.getItem('ms_best_'+diff);
@@ -996,6 +1372,7 @@ function resolveRace(){
     if(outcome) PWFriends.recordMatch(outcome);
   }
   showResult(title, detail);
+  if(window.__pwMsAward) __pwMsAward(myResult==='clear'); /* 相手決着時も進捗分を付与（tokenで二重防止） */
 }
 
 function showResult(title, detail){
@@ -1368,6 +1745,7 @@ var THREE=null, renderer=null, scene=null, camera=null, raycaster=null;
 var tiles=[], pickGroup=null, frameGroup=null, hoverFrame=null, dust=null;
 var lastCells=null, lastW=0, lastH=0, rafId=0, ready=false, failed=false;
 var zoom=1, panTX=0, panTZ=0, fitDist=14, shakeT=0, wonFxDone=false, boomFxDone=false, userZoom=false;
+var boomLight=null, boomBalls=[], scorchDisc=null; /* 本格爆発: 閃光ライト/火球/焦げ跡 */
 var lastTap={x:0,y:0}, hoverIdx=-1, pressIdx=-1;
 var NUM_COLORS=['','#5ea8ff','#35d07f','#ff6b5e','#b18cff','#ffb020','#2dd4d4','#ff7ac0','#cfd6e2'];
 var texCache={}, matCache={};
@@ -1930,6 +2308,9 @@ function buildScene(){
   scene.add(sun); scene.add(sun.target); sunLight=sun;
   var rim=new THREE.DirectionalLight(0x6fb7ff, .45); rim.position.set(-8,6,-7); scene.add(rim);
   var lamp=new THREE.PointLight(0xffb020, .5, 40); lamp.position.set(0,7,4); scene.add(lamp);
+  /* 爆発閃光ライトは強度0で常駐させる（爆発時に追加するとライト数が変わり
+     全マテリアルのシェーダ再コンパイルで固まるため） */
+  boomLight=new THREE.PointLight(0xffa040,0,20,2); boomLight.position.set(0,2.4,0); scene.add(boomLight);
   hoverFrame=new THREE.Mesh(new THREE.BoxGeometry(1.02,.42,1.02),
     new THREE.MeshBasicMaterial({ color:0xffb020, wireframe:true, transparent:true, opacity:.9 }));
   hoverFrame.visible=false; scene.add(hoverFrame);
@@ -1963,6 +2344,8 @@ function geo(key, make){ if(!sharedGeo[key]){ sharedGeo[key]=make(); sharedGeo[k
 
 function rebuild(){
   lastCells=cells; lastW=W; lastH=H; tiles=[]; wonFxDone=false; boomFxDone=false;
+  if(scorchDisc){ scorchDisc.visible=false; scorchDisc.material.opacity=0; }
+  if(boomLight) boomLight.intensity=0;
   zoom=1; panTX=0; panTZ=0; userZoom=false;
   disposeGroup(pickGroup); disposeGroup(frameGroup);
   pickGroup=new THREE.Group(); frameGroup=new THREE.Group();
@@ -2181,6 +2564,39 @@ function syncTiles(instant){
       spawnBurst(bx,.5,bz,0xfbbf24,50,2.8);
       spawnBurst(bx,.7,bz,0x292524,26,1.5,1.9); /* 残煙（暗色） */
       setTimeout(function(){ spawnBurst(bx,.5,bz,0xff8a3d,34,2.6); spawnRing(bx,.45,bz,0xfbbf24,4,.55,0); },130);
+      /* 本格爆発(3D): 閃光ライトで盤面全体を一瞬照らし、加算合成の火球が膨張、
+         焦げ跡ディスクが残る。露出地雷は近い順に時間差で連鎖（上限8） */
+      if(boomLight){ boomLight.position.set(bx,2.4,bz); boomLight.intensity=3.4; }
+      var ball=new THREE.Mesh(new THREE.SphereGeometry(.58,24,18),
+        new THREE.MeshBasicMaterial({ color:0xffd9a0, transparent:true, opacity:.85,
+          blending:THREE.AdditiveBlending, depthWrite:false }));
+      ball.position.set(bx,.6,bz); ball.renderOrder=9; scene.add(ball);
+      boomBalls.push({ m:ball, t0:now });
+      if(!scorchDisc){
+        scorchDisc=new THREE.Mesh(new THREE.CircleGeometry(1.6,36),
+          new THREE.MeshBasicMaterial({ color:0x0a0503, transparent:true, opacity:0, depthWrite:false }));
+        scorchDisc.rotation.x=-Math.PI/2; scorchDisc.renderOrder=2; scene.add(scorchDisc);
+      }
+      scorchDisc.position.set(bx,.14,bz); scorchDisc.visible=true;
+      var hitC=c, chain3d=[];
+      for(var ci=0;ci<cells.length;ci++){
+        var cc=cells[ci];
+        if(cc.mine && cc!==hitC && !cc.flag)
+          chain3d.push({ c:cc, d:Math.hypot(cc.x-hitC.x,cc.y-hitC.y) });
+      }
+      chain3d.sort(function(a,b){ return a.d-b.d; });
+      chain3d.slice(0,8).forEach(function(it,i){
+        setTimeout(function(){
+          if(!over || !boomFxDone || !scene) return;
+          var t2=tiles[it.c.y*W+it.c.x]; if(!t2) return;
+          var mx=t2.grp.position.x, mz=t2.grp.position.z;
+          spawnRing(mx,.45,mz,0xf97316,2.2,.5,0);
+          spawnBurst(mx,.5,mz,0xff6a3c,34,2.6);
+          spawnBurst(mx,.6,mz,0x292524,14,1.2,1.8);
+          if(boomLight){ boomLight.position.set(mx,2,mz);
+            boomLight.intensity=Math.max(boomLight.intensity,1.3); }
+        },170+i*125+it.d*48);
+      });
     }
   }
   if(over && won && !wonFxDone){
@@ -2316,7 +2732,7 @@ function placeCamera(now){
   var dir=camDir(), dist=fitDist/zoom;
   var tx=Math.max(-W/2,Math.min(W/2,panTX)), tz=Math.max(-H/2,Math.min(H/2,panTZ));
   var shx=0, shy=0;
-  if(shakeT && now-shakeT<420){ var s=(1-(now-shakeT)/420)*.16; shx=(Math.random()-.5)*s; shy=(Math.random()-.5)*s; }
+  if(shakeT && now-shakeT<720){ var sk=1-(now-shakeT)/720, s=sk*sk*.24; shx=(Math.random()-.5)*s; shy=(Math.random()-.5)*s; }
   camera.position.set(tx+dir.x*dist+shx, dir.y*dist+shy, tz+dir.z*dist);
   camera.lookAt(tx,0,tz);
 }
@@ -2378,6 +2794,22 @@ function frame(now){
   }
   if(dust) dust.rotation.y=now/90000;
   stepParticles(dt); stepRings(dt);
+  /* 爆発ライトの減衰・火球の膨張/消滅・焦げ跡の定着 */
+  if(boomLight && boomLight.intensity>0)
+    boomLight.intensity*=Math.exp(-7.5*dt);
+  for(var bi=boomBalls.length-1;bi>=0;bi--){
+    var bb=boomBalls[bi], bk=(now-bb.t0)/560;
+    if(bk>=1){ scene.remove(bb.m); bb.m.geometry.dispose(); bb.m.material.dispose();
+      boomBalls.splice(bi,1); continue; }
+    var bs=1+bk*2.6; bb.m.scale.set(bs,bs*0.82,bs);
+    bb.m.position.y=.6+bk*.85;
+    bb.m.material.opacity=.85*(1-bk)*(1-bk);
+    bb.m.material.color.setHSL(0.09-0.055*bk,1,0.72-0.3*bk); /* 白熱→橙→赤 */
+  }
+  if(scorchDisc){
+    if(over) scorchDisc.material.opacity+= (0.52-scorchDisc.material.opacity)*Math.min(1,dt*3.5);
+    else { scorchDisc.visible=false; scorchDisc.material.opacity=0; }
+  }
   placeCamera(now);
   renderer.render(scene,camera);
 }
@@ -2488,5 +2920,120 @@ applyView();
 })();
 </script>
 <script src="friends.js"></script>
+<script>
+/* ============================================================
+   共通通貨＋スキンガチャ（pw_currency.js）
+   財布はゲーセンコイン共通。ゲーム自体は無料のまま。
+   スキンは盤面テーマ: CSS変数（2Dタイル/土/ピット/旗/計器）と
+   3D盤面レイヤーへの色フィルタで反映する。ルール・セーブ・
+   マルチ・2D/3D切替には触れない。
+   技法参照（コード流用なし）: レアリティ別に演出を段階化する
+   ガチャ提示 https://github.com/finktheartist/capsule-club-ui ／
+   バナー定義をデータ化し確率・天井を常時表示
+   https://idlekitjs.github.io/mechanics/collections
+   ============================================================ */
+(function(){
+'use strict';
+if(!window.PWCurrency) return;
+var GAME='minesweeper';
+var SKINS=[
+ {id:'ms_grass',name:'草原タイル',rarity:'N',emoji:'🌿',desc:'緑の草原を掘り進める盤面テーマ',
+  vars:{'--tile-hi':'#7fb069','--tile':'#4c7a3f','--tile-lo':'#33512a','--soil':'#1c2a16','--soil-hi':'#24351c','--pit':'#0d170a','--accent':'#84cc16','--amber':'#a3e635','--flag-hi':'#b45309','--flag-lo':'#713f12'},
+  filter:'hue-rotate(52deg) saturate(1.25)'},
+ {id:'ms_sand',name:'砂漠タイル',rarity:'N',emoji:'🏜️',desc:'乾いた砂と岩の盤面テーマ',
+  vars:{'--tile-hi':'#d9b380','--tile':'#b08954','--tile-lo':'#7d5f36','--soil':'#2e2113','--soil-hi':'#3d2c19','--pit':'#1a1208','--accent':'#f59e0b','--amber':'#fbbf24','--flag-hi':'#dc2626','--flag-lo':'#7f1d1d'},
+  filter:'sepia(.55) hue-rotate(-12deg) saturate(1.3)'},
+ {id:'ms_ocean',name:'深海タイル',rarity:'R',emoji:'🌊',desc:'深い海の底みたいな青い盤面テーマ',
+  vars:{'--tile-hi':'#38b6c9','--tile':'#1d7a94','--tile-lo':'#124e63','--soil':'#07202e','--soil-hi':'#0b2c3f','--pit':'#04141d','--accent':'#22d3ee','--amber':'#67e8f9','--flag-hi':'#f97316','--flag-lo':'#9a3412'},
+  filter:'hue-rotate(28deg) saturate(1.45) brightness(1.05)'},
+ {id:'ms_sakura',name:'桜タイル',rarity:'R',emoji:'🌸',desc:'桜色に染まる春の盤面テーマ',
+  vars:{'--tile-hi':'#f2a7c3','--tile':'#d97ba6','--tile-lo':'#a34e78','--soil':'#2c1622','--soil-hi':'#3a1e2e','--pit':'#1c0e16','--accent':'#f472b6','--amber':'#f9a8d4','--flag-hi':'#16a34a','--flag-lo':'#14532d'},
+  filter:'hue-rotate(96deg) saturate(1.35) brightness(1.08)'},
+ {id:'ms_magma',name:'マグマタイル',rarity:'SR',emoji:'🌋',desc:'溶岩が脈打つ灼熱の盤面テーマ',
+  vars:{'--tile-hi':'#8a3324','--tile':'#5c1f16','--tile-lo':'#38120c','--soil':'#1f0a06','--soil-hi':'#2e1008','--pit':'#140503','--accent':'#ff5a1f','--amber':'#ffb020','--flag-hi':'#facc15','--flag-lo':'#a16207'},
+  filter:'hue-rotate(-38deg) saturate(1.7) contrast(1.08)',glow:'rgba(255,90,31,.5)'},
+ {id:'ms_ice',name:'氷結タイル',rarity:'SR',emoji:'❄️',desc:'凍てついた氷の盤面テーマ',
+  vars:{'--tile-hi':'#d6f2fb','--tile':'#9fd4e8','--tile-lo':'#5f97b3','--soil':'#0d2436','--soil-hi':'#14334a','--pit':'#071826','--accent':'#7dd3fc','--amber':'#bae6fd','--flag-hi':'#e11d48','--flag-lo':'#881337'},
+  filter:'hue-rotate(18deg) saturate(.75) brightness(1.28)',glow:'rgba(125,211,252,.45)'},
+ {id:'ms_gold',name:'黄金タイル',rarity:'SSR',emoji:'👑',desc:'全面が金色に輝く豪華な盤面テーマ',
+  vars:{'--tile-hi':'#ffe27a','--tile':'#e8b34d','--tile-lo':'#a8741a','--soil':'#2b1d05','--soil-hi':'#3a2808','--pit':'#1c1203','--accent':'#f59e0b','--amber':'#fcd34d','--flag-hi':'#dc2626','--flag-lo':'#7f1d1d'},
+  filter:'sepia(.7) hue-rotate(2deg) saturate(2) brightness(1.12)',glow:'rgba(252,211,77,.6)'},
+ {id:'ms_galaxy',name:'銀河タイル',rarity:'SSR',emoji:'🌌',desc:'星空を掘り進める銀河の盤面テーマ',
+  vars:{'--tile-hi':'#7c6bd9','--tile':'#4c3a9e','--tile-lo':'#2c2166','--soil':'#120e2e','--soil-hi':'#1a1440','--pit':'#08061c','--accent':'#a78bfa','--amber':'#c4b5fd','--flag-hi':'#f472b6','--flag-lo':'#9d174d'},
+  filter:'hue-rotate(72deg) saturate(1.6) brightness(1.02)',glow:'rgba(167,139,250,.55)'}
+];
+var byId={}; SKINS.forEach(function(s){byId[s.id]=s;});
+var ALL_VARS=['--tile-hi','--tile','--tile-lo','--soil','--soil-hi','--pit','--accent','--amber','--flag-hi','--flag-lo'];
+
+/* UIまわりの最小CSS（既存レイアウト寸法は変えない） */
+var st=document.createElement('style');
+st.textContent=[
+ '.modeRow{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}',
+ '.modeRow #flagMode{width:auto;flex:1 1 auto;max-width:340px}',
+ '#pwGachaBtn{min-height:48px;font-weight:900;color:#241300;border-color:rgba(0,0,0,.4);',
+ ' background:linear-gradient(180deg,#fcd34d,#f59e0b);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 16px rgba(245,158,11,.4)}',
+ '#pwPillSlot .pwc-pill{min-height:44px}',
+ 'body[data-pwskin] .cell.flag{background:linear-gradient(145deg,var(--flag-hi),var(--flag-lo))}',
+ 'body[data-pwskin] .cell.open{background:linear-gradient(180deg,var(--soil-hi),var(--soil))}',
+ 'body[data-pwskin] #boardWrap{background:radial-gradient(120% 90% at 50% 0%,var(--pit) 0%,transparent 130%),var(--pit)}',
+ 'body[data-pwskin="ms_galaxy"] .cell:not(.open){background-image:',
+ ' radial-gradient(circle 1.6px at 22% 30%,rgba(255,255,255,.95),transparent 60%),',
+ ' radial-gradient(circle 1.2px at 72% 62%,rgba(255,255,255,.8),transparent 60%),',
+ ' radial-gradient(circle 1px at 48% 82%,rgba(196,181,253,.9),transparent 60%),',
+ ' linear-gradient(145deg,var(--tile-hi) 0%,var(--tile) 46%,var(--tile-lo) 100%)}'
+].join('');
+document.head.appendChild(st);
+
+function applySkin(id){
+  var skin=id?byId[id]:null;
+  var root=document.documentElement;
+  ALL_VARS.forEach(function(k){
+    if(skin&&skin.vars[k]) root.style.setProperty(k,skin.vars[k]);
+    else root.style.removeProperty(k);
+  });
+  if(skin) document.body.dataset.pwskin=skin.id; else delete document.body.dataset.pwskin;
+  var holder=document.getElementById('board3d');
+  if(holder) holder.style.filter=skin?skin.filter:'';
+  var wrap=document.getElementById('boardWrap');
+  if(wrap) wrap.style.boxShadow=(skin&&skin.glow)?('inset 0 4px 18px rgba(0,0,0,.85),0 0 26px '+skin.glow):'';
+}
+applySkin(PWCurrency.equippedSkin(GAME));
+
+PWCurrency.mountPill(document.getElementById('pwPillSlot'));
+var gbtn=document.getElementById('pwGachaBtn');
+if(gbtn) gbtn.addEventListener('click',function(){
+  PWCurrency.openGacha({gameId:GAME,title:'マインスイーパ スキンガチャ',pool:SKINS,price:100,
+    onEquip:function(id){applySkin(id);},
+    sfx:function(n){ if(typeof beep==='function') beep(n==='error'?220:n==='coin'?1320:880,.07,'triangle',.05); }});
+});
+
+/* クリア/爆発/レース決着時に共通コイン付与。
+   スコア実績値 = 開いたマス数 + クリア時(地雷数×5 + タイムボーナス最大120)。
+   換算係数は pw_currency 側 (minesweeper k=0.05)。tokenはプレイ開始ごとに一意。 */
+var awarded={};
+window.__pwMsAward=function(cleared){
+  try{
+    var token=window.__pwMsPlayToken||('minesweeper:'+Date.now());
+    window.__pwMsPlayToken=token;
+    var coins;
+    if(awarded[token]!=null) coins=awarded[token];
+    else{
+      var score=(typeof opened==='number'?opened:0)
+        +(cleared?((typeof M==='number'?M:0)*5+Math.max(0,120-(typeof seconds==='number'?seconds:0))):0);
+      coins=PWCurrency.earnFromScore(GAME,score,token);
+      awarded[token]=coins;
+      var msg=document.getElementById('msg');
+      if(msg&&coins>0&&msg.textContent.indexOf('🪙')<0) msg.textContent+='　🪙+'+coins;
+    }
+    var modal=document.getElementById('resultModal');
+    var stats=document.getElementById('resultStats');
+    if(coins>0&&modal&&stats&&modal.classList.contains('show')&&stats.innerHTML.indexOf('🪙')<0)
+      stats.innerHTML+='<br>🪙 <b>+'+coins+'</b> コイン獲得！';
+    return coins;
+  }catch(e){ return 0; }
+};
+window.__pwMsSkins={pool:SKINS,applySkin:applySkin};
+})();
+</script>
 </body>
 </html>
