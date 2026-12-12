@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_currency.js"></script>
 <script type="importmap">{"imports":{"three":"./lib/three185/three.module.min.js"}}</script>
 <style>
   :root{
@@ -279,6 +280,10 @@
   <div class="hudBox"><div class="lb">ここちPT</div><div class="vl" id="kpVal">0</div></div>
   <div class="hudBox"><div class="lb">れんぞく</div><div class="vl" id="comboVal">0</div></div>
   <div id="meterBox"><div class="lb">ととのいメーター</div><div id="meterBarWrap"><div id="meterGhost"></div><div id="meterBar"></div></div></div>
+  <div class="hudBox" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:5px 6px">
+    <span id="pwCoinPill"></span>
+    <button id="skinGachaBtn" style="min-width:44px;min-height:44px;border:1px solid var(--line);border-radius:11px;background:linear-gradient(180deg,var(--walnut-2),var(--walnut));color:var(--ink);font-size:12.5px;font-weight:800;cursor:pointer;font-family:inherit;white-space:nowrap;padding:0 10px">🎁 スキンガチャ</button>
+  </div>
 </div>
 
 <main>
@@ -4348,6 +4353,96 @@ function initThree(THREE){
 }
 </script>
 <script>window.PW_GAME='asmr';</script>
+<script>
+/* ============================================================
+   全ゲーム共通通貨＋素材/背景テーマスキンガチャ（pw_currency.js）
+   財布はゲーセンコイン共通。ゲーム自体は無料で、音・素材状態・
+   セーブ・2D/3D切替には触れない（表示層＋穏やかな報酬のみ）。
+   報酬: 開始後、60秒以上かつ15回以上触れたら共通コインを
+   少しだけ付与（1セッション上限30枚で無限稼ぎ防止）。
+   技法参照（コード流用なし）:
+   - バナー別天井・確率の常時表示:
+     https://git.bachmannj.ch/Fretux/linuxdistro-roguelite/src/commit/fdde7f9d80734c42382bc19ae93cc4735780dfcf/gacha.md
+   - スキン所持/装備をショップ側で一元管理する考え方:
+     https://www.construct.net/en/game-assets/addons/character-shop-system-5595
+   ============================================================ */
+(function () {
+  'use strict';
+  if (!window.PWCurrency) return;
+  var SKINS = [
+    { id:'as_sakura', name:'さくら工房テーマ',   emoji:'🌸', rarity:'N',   desc:'桜色の素材と背景',     hue:-40, sat:1.3,  bri:1.07 },
+    { id:'as_mint',   name:'ミント工房テーマ',   emoji:'🌿', rarity:'N',   desc:'爽やかなミント色',     hue:65,  sat:1.15, bri:1.03 },
+    { id:'as_ocean',  name:'うみ工房テーマ',     emoji:'🌊', rarity:'R',   desc:'深い海のブルー',       hue:155, sat:1.25, bri:1 },
+    { id:'as_grape',  name:'ぶどう工房テーマ',   emoji:'🍇', rarity:'R',   desc:'濃い紫の工房',         hue:-100,sat:1.35, bri:1 },
+    { id:'as_gold',   name:'おうごん工房テーマ', emoji:'👑', rarity:'SR',  desc:'金ピカの工房',         hue:40,  sat:1.8,  bri:1.12 },
+    { id:'as_night',  name:'よぞら工房テーマ',   emoji:'🌌', rarity:'SR',  desc:'星空の工房',           hue:210, sat:1.4,  bri:1.02 },
+    { id:'as_rainbow',name:'にじ工房テーマ',     emoji:'🌈', rarity:'SSR', desc:'虹色に輝く伝説の工房', hue:140, sat:2,    bri:1.1 },
+    { id:'as_crystal',name:'クリスタル工房テーマ',emoji:'💎',rarity:'SSR', desc:'透き通る結晶の工房',   hue:295, sat:1.55, bri:1.18 }
+  ];
+  /* スキン適用: 2D/3Dメインcanvasと素材棚アイコンへ色相回転 */
+  var styleEl = document.createElement('style');
+  styleEl.id = 'pwAsmrSkinStyle';
+  document.head.appendChild(styleEl);
+  function applySkin(id) {
+    var skin = null;
+    SKINS.forEach(function (s) { if (s.id === id) skin = s; });
+    if (!skin) { styleEl.textContent = ''; return null; }
+    var f = 'hue-rotate(' + skin.hue + 'deg) saturate(' + skin.sat + ') brightness(' + skin.bri + ')';
+    styleEl.textContent =
+      '#cv,#threeCanvas{filter:' + f + ' !important}' +
+      '#matTabs .matTab .ic{filter:' + f + ' drop-shadow(0 2px 3px rgba(0,0,0,.35)) !important}';
+    return skin;
+  }
+  window.__applyAsmrSkin = applySkin;
+  applySkin(PWCurrency.equippedSkin('asmr'));
+
+  var pillHost = document.getElementById('pwCoinPill');
+  if (pillHost) {
+    var pill = PWCurrency.mountPill(pillHost);
+    if (pill) { pill.style.padding = '2px 10px'; pill.style.fontSize = '13px'; pill.style.minHeight = '30px'; }
+  }
+  var gachaBtn = document.getElementById('skinGachaBtn');
+  if (gachaBtn) gachaBtn.addEventListener('click', function () {
+    PWCurrency.openGacha({
+      gameId: 'asmr', title: '工房テーマスキンガチャ', pool: SKINS, price: 100,
+      onEquip: function (id) { applySkin(id); }
+    });
+  });
+
+  /* 穏やかな滞在報酬: registerAct（気持ちいい行為の共通処理）を数える */
+  var SESSION_CAP = 30, INTERVAL_MS = 60000, MIN_ACTS = 15;
+  var actsSinceGrant = 0, sessionGranted = 0, lastGrantAt = Date.now();
+  function grantCheck(force) {
+    if (sessionGranted >= SESSION_CAP) return 0;
+    var now = Date.now();
+    if (!force && (now - lastGrantAt < INTERVAL_MS || actsSinceGrant < MIN_ACTS)) return 0;
+    if (typeof started !== 'undefined' && !started && !force) return 0;
+    var score = 100 + Math.min(60, actsSinceGrant); /* k=0.05 で約5〜8枚 */
+    var coins = PWCurrency.earnFromScore('asmr', score,
+      'asmr:' + now + ':' + Math.random().toString(36).slice(2, 9));
+    if (coins > 0) {
+      sessionGranted += coins;
+      actsSinceGrant = 0;
+      lastGrantAt = now;
+      try { if (typeof showToast === 'function') showToast('🪙 共通コイン +' + coins + '（ゆっくり楽しんでね）'); } catch (e) {}
+    }
+    return coins;
+  }
+  window.__pwAsmrGrantCheck = grantCheck;
+  window.__pwAsmrCurrencyState = function () {
+    return { actsSinceGrant: actsSinceGrant, sessionGranted: sessionGranted, cap: SESSION_CAP };
+  };
+  if (typeof registerAct === 'function') {
+    var origRegisterAct = registerAct;
+    registerAct = function () {
+      var r = origRegisterAct.apply(this, arguments);
+      actsSinceGrant++;
+      try { grantCheck(false); } catch (e) {}
+      return r;
+    };
+  }
+})();
+</script>
 <script src="friends.js"></script>
 </body>
 </html>

@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_currency.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
@@ -459,6 +460,8 @@ body{color:var(--ink)}
     <button class="subBtn" id="mpBtn">🤝 オンライン対戦</button>
     <button class="subBtn" id="btnGacha">🎰 ガチャ</button>
     <button class="subBtn" id="btnUp">⬆️ ユニット強化</button>
+    <div id="mfCoinRow" style="display:flex;justify-content:center;margin-top:10px"></div>
+    <button class="subBtn" id="mfSkinGachaBtn" style="min-height:48px">🎁 部隊スキンガチャ（🪙100）</button>
     <div class="gameSub" style="font-size:11.5px;opacity:.85">ステージをクリアして「にぼし」を集めると<br>ユニットを永続強化できます。</div>
   </div>
 </div>
@@ -539,6 +542,8 @@ body{color:var(--ink)}
   <div class="card">
     <div id="resultTitle">勝利！</div>
     <div id="resultDetail"></div>
+    <div id="mfCoinGain" style="font-size:17px;font-weight:900;color:#fcd34d;margin-top:8px;min-height:22px"></div>
+    <div id="mfCoinRow2" style="display:flex;justify-content:center;margin-top:4px"></div>
     <button class="bigBtn" id="resNext">次のステージへ ▶</button>
     <button class="subBtn" id="resRetry">🔁 もう一度</button>
     <button class="subBtn" id="resMap">🗺️ マップへもどる</button>
@@ -4772,6 +4777,80 @@ window.PWFX2={burst:burst,ring:ring,flash:flash,vignette:vignette,pillar:pillar,
   celebrate:celebrate,hearts:hearts,rain:rain,
   stats:function(){return{alive:alive(),cap:CAP,rings:rings.filter(function(g){return g.on;}).length,dpr:DPR};},
   demo:function(tier){celebrate(W/2,H*.55,tier||3);rain(2);hearts(W/2,H*.62,18);}};
+})();
+</script>
+<script>
+/* ---- 全ゲーム共通通貨＋部隊スキンガチャ（pw_currency.js） ----
+   財布はゲーセンコイン共通（にぼし🐟とは別）。スキンはローカル表示のみ。
+   技法のみ参照（コード流用なし）:
+   - バナー別天井・確率表示: https://git.bachmannj.ch/Fretux/linuxdistro-roguelite/src/commit/fdde7f9d80734c42382bc19ae93cc4735780dfcf/gacha.md
+   - スキン/ショップ管理（所持・装備の分離）: https://www.construct.net/en/game-assets/addons/character-shop-system-5595 */
+(function () {
+  'use strict';
+  if (!window.PWCurrency) return;
+  var MF_SKINS = [
+    { id:'mf_crimson', name:'あかねこ部隊',   emoji:'🔴', rarity:'N',   desc:'真紅のにゃんこ部隊カラー', hue:-55, sat:1.25, accent:'#ff5d5d' },
+    { id:'mf_ocean',   name:'うみねこ部隊',   emoji:'🔵', rarity:'N',   desc:'深海ブルーの部隊カラー',   hue:35,  sat:1.2,  accent:'#4da6ff' },
+    { id:'mf_forest',  name:'もりねこ部隊',   emoji:'🟢', rarity:'R',   desc:'森の緑の部隊カラー',       hue:95,  sat:1.2,  accent:'#3ddc84' },
+    { id:'mf_sakura',  name:'さくら城テーマ', emoji:'🌸', rarity:'R',   desc:'桜色のお城と部隊',         hue:-25, sat:1.3,  accent:'#ff7ad9' },
+    { id:'mf_gold',    name:'きんぴか城テーマ', emoji:'👑', rarity:'SR', desc:'金ピカのお城と部隊',       hue:-95, sat:1.45, accent:'#ffd34d' },
+    { id:'mf_aurora',  name:'オーロラ部隊',   emoji:'🌌', rarity:'SR',  desc:'オーロラ色に輝く部隊',     hue:70,  sat:1.4,  accent:'#2ee6c8' },
+    { id:'mf_royal',   name:'ロイヤルにゃんこ城', emoji:'💎', rarity:'SSR', desc:'伝説の紫のお城テーマ', hue:130, sat:1.5,  accent:'#c44dff' },
+    { id:'mf_rainbow', name:'レインボー部隊', emoji:'🌈', rarity:'SSR', desc:'虹色のにゃんこ部隊',       hue:180, sat:1.6,  accent:'#ff8ab0' }
+  ];
+  window.__applyMofusenSkin = function (id) {
+    var skin = null;
+    for (var i = 0; i < MF_SKINS.length; i++) if (MF_SKINS[i].id === id) skin = MF_SKINS[i];
+    var f = skin ? 'hue-rotate(' + skin.hue + 'deg) saturate(' + skin.sat + ')' : '';
+    ['cv', 'pixiCanvas', 'threeCanvas'].forEach(function (cid) {
+      var el = document.getElementById(cid);
+      if (el) el.style.filter = f;
+    });
+    var card = document.querySelector('#titleScr .card');
+    if (card) {
+      card.style.borderColor = skin ? skin.accent : '';
+      card.style.boxShadow = skin ? '0 18px 50px rgba(0,0,0,.55), 0 0 24px ' + skin.accent : '';
+    }
+    document.body.dataset.mfSkin = skin ? skin.id : '';
+  };
+  window.__mfSkins = MF_SKINS;
+  PWCurrency.mountPill(document.getElementById('mfCoinRow'));
+  PWCurrency.mountPill(document.getElementById('mfCoinRow2'));
+  window.__applyMofusenSkin(PWCurrency.equippedSkin('mofusen'));
+  var btn = document.getElementById('mfSkinGachaBtn');
+  if (btn) btn.addEventListener('click', function () {
+    PWCurrency.openGacha({
+      gameId: 'mofusen', title: '部隊スキンガチャ', pool: MF_SKINS, price: 100,
+      onEquip: function (id) { window.__applyMofusenSkin(id); }
+    });
+  });
+  /* 戦闘終了（結果表示）時に共通コイン付与。
+     二重付与防止: 戦闘オブジェクト単位＋一意token。 */
+  var awardedBattle = null;
+  function awardCoins() {
+    try {
+      var api = window.__mofu;
+      if (!api || !api.isDone()) return;
+      var battle = api.getBattle();
+      if (!battle || awardedBattle === battle) return;
+      awardedBattle = battle;
+      var title = document.getElementById('resultTitle');
+      var won = !!(title && title.className.indexOf('win') >= 0);
+      var side = api.getUiMode() === 'vs-guest' ? 1 : 0;
+      var kills = (battle.kills && battle.kills[side]) || 0;
+      var score = (won ? 2000 : 600) + kills * 70;
+      var token = 'mofusen:' + Date.now() + ':' + Math.random().toString(36).slice(2, 8);
+      var coins = PWCurrency.earnFromScore('mofusen', score, token);
+      var el = document.getElementById('mfCoinGain');
+      if (el) el.textContent = coins > 0 ? '🪙 共通コイン +' + coins : '';
+    } catch (e) {}
+  }
+  var rov = document.getElementById('resultOv');
+  if (rov && window.MutationObserver) {
+    new MutationObserver(function () {
+      if (rov.classList.contains('show')) awardCoins();
+    }).observe(rov, { attributes: true, attributeFilter: ['class'] });
+  }
 })();
 </script>
 </body>
