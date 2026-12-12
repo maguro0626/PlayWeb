@@ -680,6 +680,20 @@ body[data-pw-skin] .card-back .card-oval{border-color:var(--pw-accent)}
 body[data-pw-skin] .card-back-inner{color:var(--pw-accent)}
 body[data-pw-skin] .glass-bar{border-bottom-color:var(--pw-accent)}
 </style>
+<style>
+/* ===== auditfix 2026-12-12: 縦画面で手札下部/「あなた」ラベルが卓縁に切れない =====
+   技法: ラベルは不透明ピルで最前面、手札行に下パディングを確保。
+   参照(コード流用なし): https://deepwiki.com/richardschneider/cardsJS/3.2-styling-and-css-classes */
+@media (orientation:portrait){
+  #player-area{position:relative;z-index:6}
+  #player-area>div:first-child>div:first-child{
+    background:rgba(3,26,19,.92);border:1.5px solid rgba(255,246,227,.35);
+    border-radius:999px;padding:4px 14px 4px 5px;box-shadow:0 6px 16px rgba(0,0,0,.45)}
+  #player-hand{min-height:142px;padding:26px 14px 16px}
+  #draw-count{background:rgba(3,26,19,.88);border:1px solid rgba(255,246,227,.3);
+    border-radius:999px;padding:2px 10px;display:inline-block}
+}
+</style>
 </head>
 <body>
 
@@ -4088,7 +4102,9 @@ function setBlob(mesh,x,y,z,rx,rz,op){
 function textSprite(text){
   var c=document.createElement('canvas');c.width=320;c.height=80;var x=c.getContext('2d');
   var tex=new T.CanvasTexture(c);tex.encoding=T.sRGBEncoding;
-  var sp=new T.Sprite(new T.SpriteMaterial({map:tex,transparent:true,depthWrite:false}));
+  /* auditfix: 山札/捨て札ラベルは手札より手前に描き、浮いた選択札に覆われない */
+  var sp=new T.Sprite(new T.SpriteMaterial({map:tex,transparent:true,depthWrite:false,depthTest:false}));
+  sp.renderOrder=20;
   sp.scale.set(2.1,0.52,1);sp.userData={canvas:c,tex:tex};
   drawSprite(sp,text);return sp;
 }
@@ -4297,8 +4313,8 @@ function initScene(){
   discardGroup=new T.Group();scene.add(discardGroup);
   drawGroup=new T.Group();scene.add(drawGroup);
   oppGroup=new T.Group();scene.add(oppGroup);
-  labelDraw=textSprite('山札');labelDraw.position.set(-1.45,0.22,1.05);scene.add(labelDraw);
-  labelDiscard=textSprite('捨て札');labelDiscard.position.set(1.45,0.22,1.05);scene.add(labelDiscard);
+  labelDraw=textSprite('山札');labelDraw.position.set(-1.45,0.32,0.9);scene.add(labelDraw);
+  labelDiscard=textSprite('捨て札');labelDiscard.position.set(1.45,0.32,0.9);scene.add(labelDiscard);
 
   /* パーティクル（FX2: 頂点カラー＋加算グロー＋個別寿命のプール340） */
   var N=340,pos=new Float32Array(N*3),colArr=new Float32Array(N*3);
@@ -4431,7 +4447,7 @@ function syncHand(){
   /* 目標位置（毎フレーム更新: 出せる札は浮き、ホバーでさらに浮く） */
   var n=hand.length,mid=(n-1)/2;
   var aspect=camera?camera.aspect:0.6;
-  var span=aspect<0.75?4.0:(aspect<1.2?6.0:8.0);
+  var span=aspect<0.75?3.4:(aspect<1.2?6.0:8.0);
   var step=n<=1?0:Math.min(0.74,span/Math.max(n-1,1));
   var top=(typeof topCard==='function')?topCard():null;
   var myTurn=G.currentIdx===0&&G.phase==='playing'&&!G.busy;
@@ -4447,12 +4463,14 @@ function syncHand(){
       (selectedHandCard===card||(selectedHandCard.id&&card.id&&selectedHandCard.id===card.id));
     var lift=(playable||isDrawn)?0.42:0;
     if(ci===hoverCi&&playable&&!isSel)lift+=0.34;
-    if(isSel)lift=playable?1.05:0.72;
+    /* auditfix: 縦画面は手札を卓縁より手前・下へ出し全体を見せ、選択の浮きを
+       抑えて山札枚数ラベルを覆わない。 */
+    if(isSel)lift=aspect<0.75?(playable?0.62:0.45):(playable?1.05:0.72);
     m.userData.tx=off*step;
-    m.userData.ty=(aspect<0.75?0.34:(aspect<1.2?0.3:0.42))-Math.abs(off)*0.055+lift;
-    m.userData.tz=(aspect>1.2?3.55:4.15)+Math.abs(off)*0.1-(playable?0.22:0)-(isSel?0.3:0);
+    m.userData.ty=(aspect<0.75?-0.85:(aspect<1.2?0.3:0.42))-Math.abs(off)*0.055+lift;
+    m.userData.tz=(aspect>1.2?3.55:(aspect<0.75?5.95:4.15))+Math.abs(off)*0.1-(playable?0.22:0)-(isSel?0.3:0);
     m.userData.trx=-0.52;m.userData.try=off*-0.045;m.userData.trz=off*-0.085;
-    m.userData.ts=isSel?1.18:((ci===hoverCi&&playable)?1.14:1.0);
+    m.userData.ts=isSel?(aspect<0.75?1.02:1.18):((ci===hoverCi&&playable)?1.14:(aspect<0.75?0.92:1.0));
     var glow=m.getObjectByName('glow');
     glow.visible=!!(playable||isDrawn||isSel);
     glow.material.color.setHex(isSel?(playable?0xffd83d:0xec1c24):(isDrawn?0x60a5fa:0xffd83d));

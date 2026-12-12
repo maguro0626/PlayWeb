@@ -825,6 +825,52 @@ body[data-pw-skin] #felt::before{color:var(--pw-accent);opacity:.20}
 body[data-pw-skin] .pcard{border-color:var(--pw-accent)}
 body[data-pw-skin] header{border-bottom-color:var(--pw-accent)}
 </style>
+<style>
+/* ===== auditfix 2026-12-12: 縦画面で操作バー/名札が手札を覆わない・下余白を手札へ =====
+   技法: flex列で操作行と手札行を分離し下部余白(margin)を手札寸法へ回す。
+   参照(コード流用なし): https://deepwiki.com/richardschneider/cardsJS/3.2-styling-and-css-classes */
+@media (orientation:portrait){
+  :root{--cw:clamp(56px,16.5vw,74px)}
+  #hand-wrap{margin-bottom:0;height:calc(var(--ch) + 58px)}
+  #my-hand{padding:40px 6px 6px}
+  #controls{position:relative;z-index:4}
+  body.pw3d-on #controls .btn-col,body.pw3d-on #my-info{
+    background:rgba(5,32,22,.94);border-color:rgba(246,239,220,.35)}
+  #my-info{background:rgba(5,32,22,.88);border:1px solid rgba(246,239,220,.25);
+    border-radius:12px;padding:4px 8px}
+}
+</style>
+<style>
+/* ===== retest修正（2026-12-12）操作バーが手札・名札に被る =====
+   実測（3D・18枚）: 縦390×844 操作バーy615-685 が手札上段（上端約605）を
+   覆い、「あなた 残り18枚」は名札幅56pxに収まらず右端がボタン列パネルの
+   下に隠れていた。横844×390 操作バーy249-312・ボタン列x527-834 が
+   右側手札（上端約275）を覆っていた。
+   3D手札の投影位置はDOM手札ゾーンと一致しないため、3D時のみ手札ゾーン
+   （スペーサー）を高くして操作バーを手札の上へ逃がし、名札は文字が
+   収まる幅を確保する。2Dレイアウトは不変（横のクローム圧縮のみ共通）。
+   技法参照（コード流用なし）: 固定/浮遊バーとコンテンツの重なりは
+   バー高ぶんの余白をコンテンツ側に予約して解消する
+   https://developer.chrome.com/docs/modern-web-guidance/guides/user-experience/form-factor-adaptation
+   手札レイアウト: https://deepwiki.com/richardschneider/cardsJS/3.2-styling-and-css-classes */
+#my-info{min-width:74px}
+#my-info .who,#my-info .left{white-space:nowrap}
+@media (orientation:portrait){
+  body.pw3d-on #hand-wrap{height:calc(var(--ch) + 146px)}
+  .btn-col{gap:5px}
+  .abtn.sub{padding:0 6px;font-size:11.5px}
+  .abtn.pass{min-width:50px;padding:0 9px}
+  .abtn.play{min-width:70px;padding:0 12px}
+}
+@media (orientation:landscape) and (min-width:700px){
+  header{height:46px}
+  #status-bar{padding:0;min-height:0;position:relative}
+  #status-bar .badge{position:absolute;top:2px;left:50%;transform:translateX(-50%);z-index:56}
+  .cpu{padding-bottom:8px}
+  .cpu .avatar{width:30px;height:30px;font-size:16px}
+  body.pw3d-on #hand-wrap{height:calc(var(--ch) + 62px)}
+}
+</style>
 </head>
 <body>
 
@@ -4617,15 +4663,19 @@ pwArcadeAutoConnect();
         var mid = ri - (rowCount - 1) / 2;
         var spacing = Math.min(0.86, (portrait ? 5.95 : 10.4) / Math.max(1, rowCount - 1));
         var sel = !!card.selected;
-        var baseY = rows === 2 ? (row === 0 ? -2.55 : -3.3)
-          : (portrait ? -2.95 : -1.5);
+        /* retest修正: 操作バーを上へ逃がした（CSS側スペーサー）うえで、
+           手札自体も少し下げ、選択の浮きを抑えてバーと重ならない高さに留める。
+           実測の手札上端: 縦約605→約622（バー下端約597）、
+           横約275→約293（バー下端約258） */
+        var baseY = rows === 2 ? (row === 0 ? -3.55 : -4.45)
+          : (portrait ? -3.95 : -1.85);
         list.push({ card: card, zone: 'hand',
           pos: new THREE.Vector3(
             mid * spacing,
-            baseY - mid * mid * (portrait ? 0.014 : 0.006) + (sel ? 0.5 : 0),
-            (rows === 2 ? (row === 0 ? 4.55 : 5.05) : (portrait ? 4.8 : 3.6)) + (sel ? -0.3 : 0)),
+            baseY - mid * mid * (portrait ? 0.014 : 0.006) + (sel ? (portrait ? 0.22 : 0.28) : 0),
+            (rows === 2 ? (row === 0 ? 4.9 : 5.45) : (portrait ? 5.1 : 3.6)) + (sel ? -0.3 : 0)),
           euler: new THREE.Euler(-0.3, mid * 0.035, -mid * (portrait ? 0.05 : 0.028)),
-          scale: (sel ? 1.0 : 0.92) * (portrait ? 0.8 : 0.9) });
+          scale: (sel ? 1.08 : 1.0) * (portrait ? 0.94 : 0.9) });
       });
     }
     return list;
@@ -4884,7 +4934,7 @@ pwArcadeAutoConnect();
     if (mode !== '3d' || failed || !renderer) return;
     if (document.getElementById('screen-game').classList.contains('hidden')) return;
     if (ev.target && ev.target.closest &&
-        ev.target.closest('button,input,label,header,#modal-overlay,#screen-setup,#cpu-row,#net-bar,#toast')) return;
+        ev.target.closest('button,input,label,header,#modal-overlay,#screen-setup,#cpu-row,#controls,#net-bar,#toast')) return;
     var rect = renderer.domElement.getBoundingClientRect();
     var ndc = new THREE.Vector2(
       ((ev.clientX - rect.left) / rect.width) * 2 - 1,

@@ -542,6 +542,53 @@ body.pw3d #player-hand, body.pw3d .zone-head{display:none !important}
   body.pw3d main{grid-template-columns:minmax(0,1.75fr) minmax(0,1fr)}
 }
 </style>
+<style>
+/* ===== 監査修正（2026-12-12）取得札パネル・2D場札の見切れ =====
+   技法参照（コード流用なし）: 低い画面では固定セクションを圧縮して
+   主コンテンツ（場）を fold 内に収める方針
+   https://github.com/MaciejOstrowskiIT/3d-printing-game/issues/456
+   実測(390×844・共通ヘッダー＋コイン行あり): 2D場パネル高185pxに対し
+   場札2段で約229px必要で2段目の下部が切れていた。取得札のミニ札も
+   パネル高より大きく上下にはみ出していた。 */
+.caps{min-height:46px;align-items:center}
+.cap-group .minis .hana-card{width:19px}
+@keyframes newcap-kf{0%{box-shadow:0 0 0 2px var(--gold-hi), 0 0 18px rgba(240,201,79,.9); transform:translateY(-2px) scale(1.12)}100%{box-shadow:0 1px 4px rgba(0,0,0,.6); transform:none}}
+@media (orientation: portrait) and (max-height: 920px){
+  main{gap:4px}
+  .score-panel{padding:5px 10px}
+  #cpu-hand{min-height:0 !important}
+  #player-hand{min-height:0 !important}
+  .caps{min-height:40px;padding:4px 8px}
+  #field-cards{padding:8px;gap:4px}
+  .field-slot{aspect-ratio:auto}
+  .field-slot .hana-card{width:70%}
+}
+@media (orientation: landscape) and (min-width: 700px){
+  .caps{min-height:32px;padding:3px 8px}
+  .cap-group .minis .hana-card{width:14px}
+}
+@media (orientation: landscape) and (min-width: 700px) and (max-height: 500px){
+  /* 横画面2Dも場札2段が場パネル内に収まる大きさに（実測: 74%では下端420>パネル384） */
+  #field-cards{padding:6px;gap:4px}
+  .field-slot{aspect-ratio:auto}
+  .field-slot .hana-card{width:52%}
+}
+</style>
+<style>
+/* ===== retest修正（2026-12-12）メニューでガチャがoverlayの下に隠れる =====
+   実測: 対局中用ガチャ行（matchbar直下、縦y136/横y124）がメニュー
+   overlay（z-index:300・全画面）の下にあり押せず、overlay内のガチャは
+   メニュー最下部（縦y1130・画面外）でスクロールしないと届かなかった。
+   overlay表示中は対局中用ガチャ行を隠し（二重表示・押せないボタンの
+   残存を防ぐ）、overlay内のガチャは題字直下へ移して最前面で押せる
+   ようにする（JS側initで配置変更）。
+   技法参照（コード流用なし）: z-indexは同一スタッキング文脈内の
+   兄弟順でしか効かないため、overlay外の要素を無理に最前面化せず
+   overlay内へ置く／表示中は隠す
+   https://allahabadi.dev/blogs/css/css-stacking-context-and-z-index/ */
+body:has(.overlay:not(.hidden)) .pw-gacha-outside-row{display:none !important}
+.pw-gacha-menu-row{position:relative;z-index:1}
+</style>
 </head>
 <body>
 
@@ -3988,14 +4035,21 @@ function desiredList(){
         spawn:{x:0,y:1.4,z:-3.5*zs,rx:Math.PI,ry:0,rz:0}});
     });
   }
-  addCaps(pc,'player',-4.92,1);
-  addCaps(cc,'cpu',4.92,-1);
+  /* 縦画面(aspect<1.05)では手前(z=3.5zs)の手札が透視で約1.2倍に拡大され、
+     従来の間隔1.16・倍率1.22だと両端がCanvas端で欠けた（実測NDC x≒1.0）。
+     アスペクトに応じて手札を詰め、取得札も卓の内側へ寄せる。
+     技法参照（コード流用なし）: 幅基準でカメラ距離/FOVを決める contain 方式
+     https://discourse.threejs.org/t/keeping-an-object-scaled-based-on-the-bounds-of-the-canvas-really-battling-to-explain-this-one/17574/5 */
+  var narrow=aspect<1.05;
+  addCaps(pc,'player',narrow?-4.45:-4.92,1);
+  addCaps(cc,'cpu',narrow?4.45:4.92,-1);
   ph.forEach(function(c,i){
     var n=ph.length;
     var sel=!!(selCard && selCard.id===c.id);
     list.push({key:'c'+c.id, card:c, zone:'hand',
-      x:(i-(n-1)/2)*1.16, y:sel?0.78:0.32, z:3.5*zs,
-      rx:0.32, ry:(i-(n-1)/2)*0.035, rz:0, s:sel?1.32:1.22,
+      x:(i-(n-1)/2)*(narrow?1.02:1.16), y:sel?0.78:0.32, z:3.5*zs,
+      rx:0.32, ry:(i-(n-1)/2)*0.035, rz:0,
+      s:sel?(narrow?1.18:1.32):(narrow?1.08:1.22),
       ring:sel?0xffd75e:null, hit:'hand', spawn:deckSpawn});
   });
   if(drawnCardId!=null && DECK_DATA[drawnCardId]){
@@ -4073,12 +4127,14 @@ function updateDeckAndLabels(list){
   deckGroup.visible=count>0;
   deckStack.scale.y=h;
   deckTop.position.y=h+0.003;
-  deckLabel.position.set(-4.65,h+0.6,-3.55*zs);
+  deckLabel.position.set(aspect<1.05?-4.3:-4.65,h+0.6,-3.55*zs);
   deckLabel.visible=count>0;
   if(count!==deckLabelCount){ deckLabelCount=count; setLabel(deckLabel,'山札 '+count+'枚'); }
   var pc=(playerCap||[]).length, cc=(cpuCap||[]).length;
-  capLabelP.position.set(-4.68,0.5,3.3*zs); capLabelP.visible=pc>0;
-  capLabelC.position.set(4.68,0.5,-3.3*zs); capLabelC.visible=cc>0;
+  capLabelP.position.set(aspect<1.05?-4.35:-4.68,0.5,3.3*zs); capLabelP.visible=pc>0;
+  capLabelC.position.set(aspect<1.05?4.35:4.68,0.5,-3.3*zs); capLabelC.visible=cc>0;
+  if(aspect<1.05){ capLabelP.scale.set(0.95,0.28,1); capLabelC.scale.set(0.95,0.28,1); }
+  else{ capLabelP.scale.set(1.3,0.38,1); capLabelC.scale.set(1.3,0.38,1); }
   setLabel(capLabelP,'取札 '+pc);
   setLabel(capLabelC,'取札 '+cc);
   var drawn=list.filter(function(d){return d.zone==='drawn';})[0];
@@ -4097,7 +4153,8 @@ function resize(){
   zs=Math.max(1, Math.min(1.52, (11.4/aspect*0.94)/(8.8*0.79)));
   camera.aspect=aspect;
   var tanH=Math.tan(camera.fov*Math.PI/360);
-  var needW=11.15, needH=8.8*zs*0.79+0.75;
+  /* 縦画面は手前の手札・取得札の透視拡大ぶん、必要幅に余白を足す */
+  var needW=aspect<1.05?11.7:11.15, needH=8.8*zs*0.79+0.75;
   var dist=Math.max(needH/(2*tanH), needW/(2*tanH*aspect));
   var elev=0.92; /* 約53°の斜め上透視投影 */
   camBase={x:0,y:Math.sin(elev)*dist,z:Math.cos(elev)*dist+0.4,lookZ:0.5*zs}; /* FX2: シェイク基準 */
@@ -4375,17 +4432,22 @@ applyMode(false);
     var matchbar = document.getElementById('matchbar');
     if (matchbar){
       var row = document.createElement('div');
+      row.className = 'pw-gacha-outside-row';
       row.style.cssText = 'display:flex;justify-content:flex-end;padding:4px 10px 0;flex:none';
       row.appendChild(makeBar());
       matchbar.parentNode.insertBefore(row, matchbar.nextSibling);
     }
-    /* タイトル画面（開始オーバーレイ）にも入口を置く */
+    /* タイトル画面（開始オーバーレイ）にも入口を置く。最下部だと画面外に
+       なるため題字直下に置き、メニュー表示直後から最前面で押せるようにする */
     var startInner = document.querySelector('#start-overlay .ov-inner');
     if (startInner){
       var row = document.createElement('div');
-      row.style.cssText = 'display:flex;justify-content:center;margin-top:12px';
+      row.className = 'pw-gacha-menu-row';
+      row.style.cssText = 'display:flex;justify-content:center;margin:0 0 14px';
       row.appendChild(makeBar());
-      startInner.appendChild(row);
+      var sub = startInner.querySelector('.ov-sub');
+      if (sub && sub.nextSibling) startInner.insertBefore(row, sub.nextSibling);
+      else startInner.insertBefore(row, startInner.firstChild);
     }
     applySkin(PWCurrency.equippedSkin(GAME));
   }
