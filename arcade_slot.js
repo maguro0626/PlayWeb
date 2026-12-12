@@ -539,6 +539,8 @@
     view = 'play';
     playingUnit = info;
     lampOn = false;
+    /* 遊戯中はホール音（パチ屋ガヤガヤ）を約半分 -6dB に */
+    if (root.PWArcadeSound && root.PWArcadeSound.setPachiDuck) root.PWArcadeSound.setPachiDuck(true);
     hooks.sfx('sit');
     hooks.onSeatUnit(info);
     var q = new URLSearchParams({
@@ -562,6 +564,7 @@
     view = null;
     playingUnit = null;
     lampOn = false;
+    if (root.PWArcadeSound && root.PWArcadeSound.setPachiDuck) root.PWArcadeSound.setPachiDuck(false);
     if (frameWrap) frameWrap.classList.remove('show');
     if (frameEl) frameEl.src = 'about:blank';
     hooks.sfx('close');

@@ -299,12 +299,6 @@
         tfs -= 2; g.font = '800 ' + tfs + 'px sans-serif';
       }
       g.fillText(title, 128, 44);
-      if (m.isNew) {
-        g.fillStyle = '#ef4444';
-        g.beginPath(); g.roundRect(192, 70, 54, 26, 7); g.fill();
-        g.fillStyle = '#fff'; g.font = '800 17px sans-serif';
-        g.fillText('NEW', 219, 84);
-      }
       // 画面
       g.fillStyle = '#0d1738';
       g.beginPath(); g.roundRect(24, 104, 208, 138, 14); g.fill();
@@ -777,7 +771,7 @@
       if (inst.computeBoundingSphere) inst.computeBoundingSphere();
       scene.add(inst);
     }
-    /* 西壁ポスター（新台入替告知など） */
+    /* 西壁ポスター（機種・近日導入の告知） */
     [['🎰', 'ルミナスセブン'], ['⭐', 'ミッドナイトセブン'], ['🎰', 'パチンコ 近日導入']].forEach(function (po, i) {
       var tex = canvasTex(256, 340, function (g) {
         var gr = g.createLinearGradient(0, 0, 0, 340);
@@ -3071,7 +3065,9 @@
     var camD = portrait ? 640 : 730;
     // 横は端の台（x=160等）へワープしても自分が画面外に出ない範囲に留める
     var focusX = Math.max(210, Math.min(W - 210, me.x));
-    var focusY = Math.max(240, Math.min(H - 330, me.y));
+    /* 縦画面は引きが強いぶん南端でフロア外（南壁トリム＋場外床）が
+       画面下2割を占めるので、注視点の南限を北へ寄せて床で埋める */
+    var focusY = Math.max(240, Math.min(portrait ? H - 440 : H - 330, me.y));
     var tx = wx(focusX), tz = wz(focusY);
     var targetOff = portrait ? -30 : -40;
     if (!camPos) {

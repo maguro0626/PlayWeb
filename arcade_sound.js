@@ -22,6 +22,7 @@
   var muted = false;
   var bgmEnabled = true;
   var pachiLevel = 0;      /* 0..1 スロットコーナーへの近さ（位置判定側が設定） */
+  var pachiDuck = 1;       /* 遊戯中ダッキング倍率（1=通常 / 0.5=約-6dB） */
   try {
     muted = localStorage.getItem('pw_arcade_muted') === '1';
     bgmEnabled = localStorage.getItem('pw_arcade_bgm') !== '0';
@@ -663,7 +664,7 @@
     if (!ctx) return;
     var t = now();
     pachiBus.gain.cancelScheduledValues(t);
-    pachiBus.gain.setTargetAtTime(Math.pow(pachiLevel, 1.4) * PACHI_LEVEL, t, tau);
+    pachiBus.gain.setTargetAtTime(Math.pow(pachiLevel, 1.4) * PACHI_LEVEL * pachiDuck, t, tau);
     bgmBus.gain.cancelScheduledValues(t);
     bgmBus.gain.setTargetAtTime(BGM_LEVEL * (1 - 0.88 * Math.pow(pachiLevel, 1.2)), t, tau);
     if (ambNodes) {
@@ -689,9 +690,18 @@
     }
   }
 
+  /* 遊戯画面（slot.html iframe）表示中はホール音を約半分（-6dB）に
+     ダッキングし、離席で戻す。位置判定の setPachiLevel が後から
+     来ても倍率が効き続けるよう applyPachiLevel 側で掛ける。 */
+  function setPachiDuck(on) {
+    pachiDuck = on ? 0.5 : 1;
+    if (ctx) applyPachiLevel(0.35);
+  }
+
   function pachiState() {
     return {
       level: pachiLevel,
+      duck: pachiDuck,
       active: !!pachiNodes,
       gain: pachiBus ? pachiBus.gain.value : 0,
       bgmGain: bgmBus ? bgmBus.gain.value : 0,
@@ -828,6 +838,7 @@
     startAmbience: startAmbience,
     stopAmbience: stopAmbience,
     setPachiLevel: setPachiLevel,
+    setPachiDuck: setPachiDuck,
     pachiState: pachiState,
     ctxState: function () { return ctx ? ctx.state : 'none'; },
     bgmState: function () {
