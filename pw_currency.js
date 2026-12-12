@@ -30,41 +30,53 @@
   var REFUND = { N: 10, R: 30, SR: 80, SSR: 200 };
   var PITY_SR = 10, PITY_SSR = 30, SOFT_FROM = 20;
 
-  /* スコア→通貨換算: coins = clamp(round(score * k), min, max)
-     1プレイで概ね5〜50枚になるようゲームごとに係数を定義。
+  /* スコア→通貨換算: coins = max(min, round(score * k))（上限なし）
+     2026-12-13 本人指定「各ゲームのクリア後のお金は上限設けず、
+     成果に応じて支給」。旧 max:50（survivors 45）で頭打ちだった
+     好成績がそのまま比例して伸びる（ご褒美は「それだけ良いことを
+     したか」で見直す＝成果比例が欲求の源）。
+     1プレイ典型で概ね5〜50枚になるようゲームごとに係数を定義し、
+     k は v229 較正を維持（典型値が変わらないため）。
      未登録ゲームは汎用係数（スコア1000で約10枚）。
      minScore があるゲームは score < minScore の間 min 保証を付けず
      round(score*k) のみ（短時間死亡の min 稼ぎ＝リスク無しリターンの封じ）。
+     scoreCap はコイン上限ではなく「スコア自体の妥当性上限」:
+     バグ・改竄的な巨大スコアで残高が壊れないための最低限の防御で、
+     理論最大・好成績の10〜100倍超に置き、通常プレイでは決して
+     当たらない（当たっても換算は概ね450〜5,000枚で頭打ちになる）。
      survivors (v229): 本人指定「1プレイ平均200コイン分の価値」。
      内通貨ほしのかけら（下の経済注入で1ラン約155⭐・ガチャ単発100⭐）と
      合わせて典型クリアランで約200になる配分として、共通コイン側は
-     典型クリア (score≈24,250) で44枚・上限45枚に調整（旧 k=0.002/max50）。 */
+     典型クリア (score≈24,250) で44枚に調整（旧 k=0.002/max50）。
+     上限撤廃後も典型44枚は不変で、20分クリア級 (score≈47,750) は
+     86枚＋かけら約330⭐≒416（約20.8/分）となり、典型の約19.9/分と
+     時間あたりで整合する。 */
   var SCORE_RULES = {
-    tetris:      { k: 0.004,  min: 5, max: 50 },
-    suica:       { k: 0.01,   min: 5, max: 50 },
-    blockblast:  { k: 0.02,   min: 5, max: 50 },
-    blockzushi:  { k: 0.005,  min: 5, max: 50 },
-    minesweeper: { k: 0.05,   min: 5, max: 50 },
-    snake:       { k: 0.2,    min: 5, max: 50 },
-    jump:        { k: 0.02,   min: 5, max: 50 },
-    survivors:   { k: 0.0018, min: 3, max: 45, minScore: 1500 },
-    taiko:       { k: 0.00005,min: 5, max: 50 },
-    starrhythm:  { k: 0.00005,min: 5, max: 50 },
-    bandstudio:  { k: 0.0001, min: 5, max: 50 },
-    reversi:     { k: 0.5,    min: 5, max: 50 },
-    shogi:       { k: 1,      min: 5, max: 50 },
-    majan:       { k: 0.001,  min: 5, max: 50 },
-    hanahuda:    { k: 0.2,    min: 5, max: 50 },
-    daihugou:    { k: 5,      min: 5, max: 50 },
-    uno:         { k: 0.1,    min: 5, max: 50 },
-    rpg:         { k: 0.01,   min: 5, max: 50 },
-    caring:      { k: 0.1,    min: 5, max: 50 },
-    mofusen:     { k: 0.01,   min: 5, max: 50 },
-    knockback:   { k: 0.1,    min: 5, max: 50 },
-    asmr:        { k: 0.05,   min: 5, max: 50 },
+    tetris:      { k: 0.004,  min: 5, scoreCap: 1000000 },
+    suica:       { k: 0.01,   min: 5, scoreCap: 500000 },
+    blockblast:  { k: 0.02,   min: 5, scoreCap: 250000 },
+    blockzushi:  { k: 0.005,  min: 5, scoreCap: 1000000 },
+    minesweeper: { k: 0.05,   min: 5, scoreCap: 20000 },
+    snake:       { k: 0.2,    min: 5, scoreCap: 25000 },
+    jump:        { k: 0.02,   min: 5, scoreCap: 250000 },
+    survivors:   { k: 0.0018, min: 3, minScore: 1500, scoreCap: 2500000 },
+    taiko:       { k: 0.00005,min: 5, scoreCap: 12000000 },
+    starrhythm:  { k: 0.00005,min: 5, scoreCap: 12000000 },
+    bandstudio:  { k: 0.0001, min: 5, scoreCap: 4500000 },
+    reversi:     { k: 0.5,    min: 5, scoreCap: 2000 },
+    shogi:       { k: 1,      min: 5, scoreCap: 2000 },
+    majan:       { k: 0.001,  min: 5, scoreCap: 2000000 },
+    hanahuda:    { k: 0.2,    min: 5, scoreCap: 5000 },
+    daihugou:    { k: 5,      min: 5, scoreCap: 200 },
+    uno:         { k: 0.1,    min: 5, scoreCap: 20000 },
+    rpg:         { k: 0.01,   min: 5, scoreCap: 500000 },
+    caring:      { k: 0.1,    min: 5, scoreCap: 10000 },
+    mofusen:     { k: 0.01,   min: 5, scoreCap: 500000 },
+    knockback:   { k: 0.1,    min: 5, scoreCap: 50000 },
+    asmr:        { k: 0.05,   min: 5, scoreCap: 20000 },
     slot:        { k: 0,      min: 0, max: 0 }
   };
-  var DEFAULT_RULE = { k: 0.01, min: 5, max: 50 };
+  var DEFAULT_RULE = { k: 0.01, min: 5, scoreCap: 500000 };
 
   /* ---------------- 財布（共通） ---------------- */
   function ls() { try { return root.localStorage || null; } catch (e) { return null; } }
@@ -166,11 +178,14 @@
   var issuedTokens = {};
   function scoreToCoins(gameId, score) {
     var r = SCORE_RULES[gameId] || DEFAULT_RULE;
+    if (!(r.k > 0)) return 0; /* slot 等、スコア報酬なし */
     var s = Math.max(0, Number(score) || 0);
-    if (r.max <= 0) return 0;
+    /* 異常値防御: スコア自体の妥当性上限（Infinity もここで止まる）。
+       コイン側に上限は無いので、好成績は青天井で比例する。 */
+    if (r.scoreCap > 0) s = Math.min(s, r.scoreCap);
     var raw = Math.round(s * r.k);
-    if (r.minScore && s < r.minScore) return Math.min(r.max, raw);
-    return Math.max(r.min, Math.min(r.max, raw));
+    if (r.minScore && s < r.minScore) return raw;
+    return Math.max(r.min, raw);
   }
   /* survivors の token はランごとに一意（時刻+乱数）なので、ページ再読込を
      またいだ再提示でも二重付与しないよう直近100件を永続化する。
@@ -531,17 +546,51 @@
       return true;
     } catch (e) { return false; }
   }
-  (function watchGodReset() {
-    if (maybeResetGodBalance()) return;
+  /* ---------------- 一度きりの補填（unko: +200コイン） ----------------
+     2026-12-13 本人依頼。god リセットと同方式: ユーザー名 unko で
+     ログイン確定した端末で一度だけ既存残高へ +200 し、フラグを立てる。
+     フラグキーもクラウド同期対象（syncableKey で除外されていない）ので、
+     他端末へ同期された後は再付与されない。ゲスト・他ユーザーには無影響。
+     付与は earn() 経由（ゲーセン側モジュール同居時はそちらへ委譲し、
+     二重管理を避ける）。メモリ上の完了フラグを先に立ててから付与し、
+     notify 経由の再入でも二重付与しない。 */
+  var COMPENSATE_FLAG = 'pw_compensate_unko_20261213';
+  var COMPENSATE_COINS = 200;
+  var compensateDone = false;
+  function maybeCompensateUnko() {
+    if (compensateDone) return true;
+    try {
+      var s = ls();
+      if (!s) return false;
+      if (s.getItem(COMPENSATE_FLAG)) { compensateDone = true; return true; }
+      var acc = root.PWAccount;
+      if (!acc || typeof acc.user !== 'function') return false;
+      var u = acc.user();
+      if (!u || !u.username) return false; /* ログイン未確定・ゲスト */
+      /* ユーザー名は大文字小文字を区別せず一意（usernameLower） */
+      if (String(u.username).toLowerCase() !== 'unko') return false;
+      compensateDone = true;
+      earn(COMPENSATE_COINS, '補填');
+      s.setItem(COMPENSATE_FLAG, '1');
+      return true;
+    } catch (e) { return false; }
+  }
+  (function watchOneTimeGrants() {
+    function check() {
+      var a = maybeResetGodBalance();
+      var b = maybeCompensateUnko();
+      return a && b;
+    }
+    if (check()) return;
     var tries = 0, gateHooked = false;
     var timer = setInterval(function () {
       tries++;
       /* PWAccount が後から読み込まれるページもあるため都度確認して接続 */
       if (!gateHooked && root.PWAccount && typeof root.PWAccount.onGateChange === 'function') {
         gateHooked = true;
-        try { root.PWAccount.onGateChange(function () { maybeResetGodBalance(); }); } catch (e) {}
+        try { root.PWAccount.onGateChange(function () { check(); }); } catch (e) {}
       }
-      if (maybeResetGodBalance() || tries >= 240) clearInterval(timer); /* 最大約2分 */
+      if (check() || tries >= 240) clearInterval(timer); /* 最大約2分 */
     }, 500);
   })();
 

@@ -292,7 +292,7 @@
     <li>ぶどう（8枚）とリプレイはどこで押しても揃います。ぶどうの出現率は設定差が大きく、設定推測の核です（台データに逆算推定も出ます）。</li>
     <li>チェリーは左リールだけ（1枚）。チェリーと同時にボーナスに当選する「チェリー重複」があり、単独当選と区別して履歴に残ります。</li>
     <li>ベル（14枚）とマスコット「ルミ」（10枚）はレア役。目押しが必要で、外すと取りこぼします。</li>
-    <li>赤7揃い＝BIG（21G・純増252枚）、青7揃い＝REG（8G・純増96枚）。ボーナス中は2枚掛け固定（自動ベット）で、毎ゲーム必ずぶどう（14枚）が揃います。適当打ちでも取りこぼしません。</li>
+    <li>赤7揃い＝BIG（21G・純増252枚）、赤7・赤7・BAR＝REG（8G・純増96枚。青7揃いでもREGになります）。ペカったらBIGは赤7、REGは赤7・赤7・BAR（または青7）を狙いましょう。ボーナス中も毎ゲームベットが必要です（2枚掛け固定。MAX BETで2枚入れてからレバー）。ボーナス中は毎ゲーム必ずぶどう（14枚）が揃います。適当打ちでも取りこぼしません。</li>
     <li>天井・ゾーン・RTはありません。純粋なノーマルタイプ（Aタイプ）です。</li>
   </ul>
   <h3>メダル</h3>
@@ -372,7 +372,11 @@ const REELS = [
   // 中20番（リプレイ→ぶどう）をぶどうに変更し最大間隔を5コマ以内にした（実機もぶどう密度は左多め）。
   ['A','P','G','C','G','P','E','G','R','P','G','C','P','M','G','P','B','G','R','P','G'],
   ['B','P','G','P','E','G','R','P','G','M','P','A','G','P','R','E','P','G','R','P','G'],
-  ['P','G','E','P','G','B','P','G','R','P','A','G','P','M','G','P','E','G','R','P','P']
+  // v230: 右リールの青7(5番)とマスコット(13番)を入れ替え。REG両成立（AAR/BBB）では
+  // 右リールでBAR狙い範囲(8〜12/18〜1)と青7狙い範囲が重なると、逆押し時にどちらの
+  // 狙いか制御側で判別できず引き込み100%が幾何学的に不可能だったため、青7を13番へ移して
+  // 狙い範囲を分離した（ぶどう/リプレイ/チェリー配置は不変＝必揃い・確率に影響なし）。
+  ['P','G','E','P','G','M','P','G','R','P','A','G','P','B','G','P','E','G','R','P','P']
 ];
 const LINES = [ // [左行, 中行, 右行] 行: 0=上,1=中,2=下
   [1,1,1], [0,0,0], [2,2,2], [0,1,2], [2,1,0]
@@ -460,14 +464,21 @@ function evalWinsL(windows, bet) {
     else if (t === 'MMM') { out.mascot = true; out.winLines.push(li); }
     else if (t === 'PPP') { out.replay = true; out.winLines.push(li); }
     else if (t === 'AAA') { out.big = true; out.winLines.push(li); }
-    else if (t === 'BBB') { out.reg = true; out.winLines.push(li); }
+    // REGは実機通り 赤7・赤7・BAR。既存の青7揃いも併せて成立させる（v230・本人指示。
+    // 青7狙いの既存の打ち方・学習を無効化せず、実機の狙い方もそのまま通る形）
+    else if (t === 'AAR' || t === 'BBB') { out.reg = true; out.winLines.push(li); }
     if (windows[0][LINES[li][0]] === 'C') out.cherryPay = 1; // チェリーは1枚（実機準拠・主役は重複契機）
   }
   return out;
 }
 function evalWins(windows) { return evalWinsL(windows, 3); }
 function hasPayWin(w) { return w.grape || w.bell || w.mascot || w.replay || w.big || w.reg || w.cherryPay > 0; }
-function bonusSymOf(bonus) { return bonus === 'big' ? 'A' : 'B'; }
+function bonusSymOf(bonus) { return bonus === 'big' ? 'A' : 'B'; } // 代表図柄（表示・互換用）。REGの狙い図柄は bonusPatternsOf が正
+/* ボーナス図柄パターン（左,中,右）。BIG=赤7揃い / REG=赤7・赤7・BAR（実機）＋青7揃い（既存互換）の両方。
+   制御（chooseSlip）はこのパターン単位で引き込み可能性を評価する。プレイヤーがどちらの
+   狙い方をしても、狙った側のパターンが残る候補を選ぶ（両パターンは同一窓に同居しない配置）。 */
+const BONUS_PATTERNS = { big: [['A', 'A', 'A']], reg: [['A', 'A', 'R'], ['B', 'B', 'B']] };
+function bonusPatternsOf(bonus) { return BONUS_PATTERNS[bonus] || []; }
 function isReachMe(windows) {
   // リーチ目: 払出なしで、7/BARが絡む「あと1つ」形、BAR揃い、ぶどうこぼし目
   if (hasPayWin(evalWins(windows))) return false;
@@ -479,10 +490,10 @@ function isReachMe(windows) {
     if (f === 2 && (t[0] === 'A' || t[0] === 'B') && (t[2] === 'A' || t[2] === 'B')) return true;
     if (t.join('') === 'RRR') return true; // BAR揃いはリーチ目（ジャグラーの作法）
   }
-  // 7のテンパイ外れ（2つ揃ってライン上に残りがBAR）
+  // 7のテンパイ外れ（2つ揃ってライン上に残りがBAR）。AARはREG入賞そのものなので含めない
   for (let li = 0; li < 5; li++) {
     const t = lineSyms(windows, li).join('');
-    if (t === 'AAR' || t === 'RAA' || t === 'BBR' || t === 'RBB' || t === 'ARA' || t === 'BRB') return true;
+    if (t === 'RAA' || t === 'BBR' || t === 'RBB' || t === 'ARA' || t === 'BRB') return true;
   }
   return false;
 }
@@ -493,8 +504,8 @@ function isChanceEye(windows) {
   let g = 0; for (const win of windows) for (const s of win) if (s === 'G') g++;
   return g >= 3;
 }
-function linesAliveFor(windows, reelIdx, candWin, sym) {
-  // 既停止＋候補ウィンドウで、sym が揃う可能性の残るライン数とテンパイ数
+function linesAliveForPattern(windows, reelIdx, candWin, pattern) {
+  // 既停止＋候補ウィンドウで、pattern（左,中,右の図柄列）が揃う可能性の残るライン数とテンパイ数
   // centerAlive/centerTenpai は中段ライン（ライン0）の内訳（停止テーブルのタイブレーク用）
   const test = windows.slice(); test[reelIdx] = candWin;
   let alive = 0, tenpai = 0, centerAlive = 0, centerTenpai = 0, hAlive = 0, hTenpai = 0;
@@ -503,7 +514,7 @@ function linesAliveFor(windows, reelIdx, candWin, sym) {
     for (let r = 0; r < 3; r++) {
       if (!test[r]) continue;
       stoppedCount++;
-      if (test[r][L[r]] === sym) match++; else { ok = false; break; }
+      if (test[r][L[r]] === pattern[r]) match++; else { ok = false; break; }
     }
     if (ok && stoppedCount > 0) {
       alive++;
@@ -514,6 +525,18 @@ function linesAliveFor(windows, reelIdx, candWin, sym) {
     }
   }
   return { alive, tenpai, centerAlive, centerTenpai, hAlive, hTenpai };
+}
+function linesAliveFor(windows, reelIdx, candWin, sym) {
+  return linesAliveForPattern(windows, reelIdx, candWin, [sym, sym, sym]);
+}
+function linesAliveForPatterns(windows, reelIdx, candWin, patterns) {
+  // 複数パターン（REGのAAR/BBB）では「狙った側が残る」評価にするため最良パターンの値を返す
+  let best = null;
+  for (const p of patterns) {
+    const a = linesAliveForPattern(windows, reelIdx, candWin, p);
+    if (!best || a.alive > best.alive || (a.alive === best.alive && a.tenpai > best.tenpai)) best = a;
+  }
+  return best || { alive: 0, tenpai: 0, centerAlive: 0, centerTenpai: 0, hAlive: 0, hTenpai: 0 };
 }
 const SLIP_CACHE = new Map(); // 停止テーブルのメモ化（同一状態の再計算回避。有界）
 function chooseSlip(reelIdx, pressIdx, ctx) {
@@ -531,7 +554,15 @@ function chooseSlipInner(reelIdx, pressIdx, ctx) {
   const flag = ctx.flag;
   const wantSym = flag.role === 'grape' ? 'G' : flag.role === 'bell' ? 'E' : flag.role === 'mascot' ? 'M' : flag.role === 'replay' ? 'P' : null;
   const bonus = flag.bonus || ctx.heldBonus || null;
-  const bSym = bonus ? bonusSymOf(bonus) : null;
+  let bPatterns = bonus ? bonusPatternsOf(bonus) : null; // REGはAAR/BBBの両パターン
+  if (bPatterns && bPatterns.length > 1) {
+    // 狙い意図の推定: 押下位置が一方のパターンの狙い範囲（図柄位置+0..4コマ）にだけ
+    // 入る場合はそのパターンに絞る。両方/どちらでもない押下（適当打ち）は両方残す。
+    // リール配置上、REG両パターンの狙い範囲は全リールで重ならない（v230で右青7を移設）。
+    const intent = bPatterns.filter(p => REELS[reelIdx].some((s, i) =>
+      s === p[reelIdx] && (((pressIdx - i) % 21) + 21) % 21 <= 4));
+    if (intent.length === 1) bPatterns = intent;
+  }
   let best = 0, bestScore = -1e9;
   for (let s = 0; s <= 4; s++) {
     // リールは実機同様に下向きフロー（pos が減少する方向）で回るため、到達可能な停止位置は pressIdx - s
@@ -570,25 +601,25 @@ function chooseSlipInner(reelIdx, pressIdx, ctx) {
         else if (flag.role === 'cherry' && isChanceEye(test)) score += 2000;
         else if (!bonus && ctx.makeReach && isReachMe(test)) score += 3500;  // ハズレでも時々リーチ目（煽り）
         // ボーナス図柄のテンパイ（2つ揃い）は外れでも少し残す（煽り）
-        if (bSym) { const a = linesAliveFor(test, reelIdx, win, bSym); score += a.tenpai * 60; }
+        if (bPatterns) { const a = linesAliveForPatterns(test, reelIdx, win, bPatterns); score += a.tenpai * 60; }
       }
     } else {
       // 途中停止: 当選役の可能性を殺さない／テンパイを作る
-      const targets = [];
-      if (wantSym) targets.push([wantSym, flag.role]);
-      if (bSym) targets.push([bSym, 'bonus']);
+      const targets = []; // [patterns, tag] patternsは図柄列の候補（小役は単一・REGはAAR/BBB）
+      if (wantSym) targets.push([[[wantSym, wantSym, wantSym]], flag.role]);
+      if (bPatterns) targets.push([bPatterns, 'bonus']);
       if (reelIdx === 0) {
         // チェリーは左リールの停止だけで確定するので、ここで回避/引き込みする
         if (flag.role === 'cherry') {
           // ボーナス成立中は、ボーナスの引き込み可能性を殺す位置へのチェリー引き込みをしない
           // （実機アイム系のボーナス優先制御: チェリーは枠内の他行でも払い出すので、両立できる時だけ狙う）
-          const killsBonus = bSym ? linesAliveFor(ctx.stopped, 0, win, bSym).alive === 0 : false;
+          const killsBonus = bPatterns ? linesAliveForPatterns(ctx.stopped, 0, win, bPatterns).alive === 0 : false;
           if (!killsBonus) { if (win[1] === 'C') score += 30000; else if (win.includes('C')) score += 20000; }
         } else if (win.includes('C')) score -= 20000; // チェリー回避は当選役の引き込み可能性（-300000）より下位（v228: -60000だと狙い位置を殺していた）
       }
       const targetEvals = [];
-      for (const [sym, tag] of targets) {
-        const a = linesAliveFor(ctx.stopped, reelIdx, win, sym);
+      for (const [patterns, tag] of targets) {
+        const a = linesAliveForPatterns(ctx.stopped, reelIdx, win, patterns);
         targetEvals.push({ tag, a });
         // 当選役の引き込み可能性を殺す候補は最下位（v228修正: 従来-20000では制御不能回避-80000に負け、
         // 逆押し・中押しで狙い範囲内でも7/ぶどうが揃わない経路があった＝「スベって揃わない」主因）
@@ -619,29 +650,38 @@ function chooseSlipInner(reelIdx, pressIdx, ctx) {
         let miss = 0;
         // ボーナス保持中はボーナスの引き込みを優先し、ぶどうの全押下保証は求めない
         // （ぶどう必揃いはボーナス中の規定ゲームが対象。保持中は7狙いが正規の打ち方）
-        for (const [sym, tag] of targets.filter(t => !bonus || t[1] === 'bonus')) {
-          for (let r2 = 0; r2 < 3; r2++) {
-            if (base2[r2]) continue;
-            // ぶどうは適当打ち前提で全押下位置、ボーナスは目押し前提で狙い範囲（図柄位置+0..4コマ）だけを評価する。
-            // ボーナスを全押下で評価すると斜め寄せが勝ち、狙い範囲内の押下で揃わなくなるため分ける。
-            const presses = tag === 'bonus'
-              ? [0, 1, 2, 3, 4].map(o => REELS[r2].indexOf(sym) + o)
-              : Array.from({ length: 21 }, (_, p) => p);
-            for (const p of presses) {
-              let ok = false;
-              for (let s2 = 0; s2 <= 4 && !ok; s2++) {
-                const w2 = windowAt(r2, p - s2);
-                if (stoppedN === 1) {
-                  const t2 = base2.slice(); t2[r2] = w2;
-                  const ew = evalWins(t2);
-                  ok = tag === 'bonus' ? (bonus === 'big' ? ew.big : ew.reg) : ew.grape;
-                } else {
-                  ok = linesAliveFor(base2, r2, w2, sym).alive > 0;
+        for (const [patterns, tag] of targets.filter(t => !bonus || t[1] === 'bonus')) {
+          // REGのAAR/BBBはどちらを狙ってもよいので、パターンごとにmissを数えて最良側で評価する
+          // （狙っていない側のmissで候補を罰すると、狙った側の引き込みを殺してしまう）
+          let bestMiss = Infinity;
+          for (const pattern of patterns) {
+            let pMiss = 0;
+            for (let r2 = 0; r2 < 3; r2++) {
+              if (base2[r2]) continue;
+              // ぶどうは適当打ち前提で全押下位置、ボーナスは目押し前提で狙い範囲（図柄位置+0..4コマ）だけを評価する。
+              // ボーナスを全押下で評価すると斜め寄せが勝ち、狙い範囲内の押下で揃わなくなるため分ける。
+              // REG右リールのBARは2個あるが先読みは1個目基準（2個目狙いは最終停止の入賞加点で引き込む）
+              const presses = tag === 'bonus'
+                ? [0, 1, 2, 3, 4].map(o => REELS[r2].indexOf(pattern[r2]) + o)
+                : Array.from({ length: 21 }, (_, p) => p);
+              for (const p of presses) {
+                let ok = false;
+                for (let s2 = 0; s2 <= 4 && !ok; s2++) {
+                  const w2 = windowAt(r2, p - s2);
+                  if (stoppedN === 1) {
+                    const t2 = base2.slice(); t2[r2] = w2;
+                    const ew = evalWins(t2);
+                    ok = tag === 'bonus' ? (bonus === 'big' ? ew.big : ew.reg) : ew.grape;
+                  } else {
+                    ok = linesAliveForPattern(base2, r2, w2, pattern).alive > 0;
+                  }
                 }
+                if (!ok) pMiss++;
               }
-              if (!ok) miss++;
             }
+            if (pMiss < bestMiss) bestMiss = pMiss;
           }
+          miss += bestMiss;
         }
         score -= miss * 200000; // 揃う保証は制御不能回避より優先（miss=0の候補は当選役で回避できるためデッドプレスも生まない）
       }
@@ -668,7 +708,7 @@ function chooseSlipInner(reelIdx, pressIdx, ctx) {
         if (dead > 0) score -= 80000 + dead * 1000; // 当選役を殺す候補（-300000）・揃う保証（miss-50000/件）よりは下位
       }
       // ボーナス図柄の早いテンパイは煽りになるので少し優遇
-      if (bSym) { const a = linesAliveFor(ctx.stopped, reelIdx, win, bSym); score += a.tenpai * 200; }
+      if (bPatterns) { const a = linesAliveForPatterns(ctx.stopped, reelIdx, win, bPatterns); score += a.tenpai * 200; }
     }
     if (score > bestScore) { bestScore = score; best = s; }
   }
@@ -715,9 +755,10 @@ function simPresses(rng, st) {
   // 自動プレイヤーの押下位置。ボーナスフラグがあり告知済み（ペカり後）なら図柄を狙い、
   // それ以外はランダム（適当打ち）。チェリーは左リールだけ薄く狙う（チェリー狙い相当）。
   if (st.heldBonus && st.announced) {
-    const sym = bonusSymOf(st.heldBonus);
-    return REELS.map(reel => {
-      const idx = reel.indexOf(sym);
+    // 実機の狙い方: BIG=赤7揃い / REG=赤7・赤7・BAR（青7揃いでも入賞するが自動プレイヤーは実機形を狙う）
+    const pattern = bonusPatternsOf(st.heldBonus)[0];
+    return REELS.map((reel, r) => {
+      const idx = reel.indexOf(pattern[r]);
       return ((idx + ((rng() * 5) | 0)) % 21 + 21) % 21; // 図柄が滑り範囲（press-0..4）に入る位置で押す
     });
   }
@@ -1102,6 +1143,7 @@ function arcadeSave() {
       bonusVia: (typeof G !== 'undefined' && G) ? G.bonusVia : (prev.bonusVia || null),
       lampOn: (typeof G !== 'undefined' && G) ? !!G.lampOn : !!prev.lampOn,
       freeNext: (typeof G !== 'undefined' && G) ? !!G.freeNext : !!prev.freeNext,
+      betCount: (typeof G !== 'undefined' && G) ? G.betCount : (prev.betCount || 0), // ベット済み離席→再着席で二重払いにしない（v230）
       sgLeft: (typeof G !== 'undefined' && G) ? G.sgLeft : (prev.sgLeft || 0),
       jacLeft: (typeof G !== 'undefined' && G) ? G.jacLeft : (prev.jacLeft || 0),
       jacCount: (typeof G !== 'undefined' && G) ? G.jacCount : (prev.jacCount || 0),
@@ -1449,6 +1491,11 @@ function sit(i) {
       if (G.mode === 'sg') G.sgLeft = clamp(G.sgLeft || BONUS_GAMES.big, 1, BONUS_GAMES.big);
       if (G.mode === 'reg') G.regLeft = clamp(G.regLeft || BONUS_GAMES.reg, 1, BONUS_GAMES.reg);
       if (G.inBonus && !G.bonusBgm) G.bonusBgm = bonusBgmKind(G.mode === 'reg' ? 'reg' : 'big', G.bonusHitGame || 999);
+      // v230互換: 旧仕様で freeNext が残っていてもボーナス中は自動ベットにせず、
+      // 毎G手動2枚ベットを必須にする。ベット済みで離席していた分は復元する（二重払い防止）。
+      // 旧セッション（betCountなし）は0枚＝ベット待ちから再開する
+      G.betCount = G.freeNext ? 0 : clamp(sess.betCount || 0, 0, maxBetN());
+      if (G.mode !== 'normal') G.freeNext = false;
       /* ボーナスBGMは最初のレバー操作で再開する（着席時は鳴らさない） */
     }
   }
@@ -1534,15 +1581,18 @@ function takeCoin() {
   return true;
 }
 function betBlocked() {
-  // リプレイ成立時（freeNext）はベット不可。レバーで前回同枚数が自動ベットされる（実機作法・v228修正）
-  return !G || G.busy || G.betting || G.pendingSpin || G.mode !== 'normal' || G.freeNext ||
+  // リプレイ成立時（freeNext）のみベット不可。レバーで前回同枚数が自動ベットされる（実機作法・v228修正）。
+  // ボーナス中も毎ゲーム手動ベット必須（v230・本人指示「当たり後もベットは必要」）。
+  // 上限は通常3枚／ボーナス中2枚（maxBetN）。ベットランプ消灯＋レバー球がくすむことで
+  // ベット待ちが分かる形にし、説明メッセージは出さない。
+  return !G || G.busy || G.betting || G.pendingSpin || G.freeNext ||
     G.spinning.some(x => x) || G.anim.some(x => x) ||
     (NET.race && !NET.race.ended && !raceActive());
 }
 function betOne() {
   if (betBlocked()) return;
   AU.init();
-  if (G.betCount >= 3) return;
+  if (G.betCount >= maxBetN()) return;
   if (!takeCoin()) { updateMachineUI(); return; }
   G.betCount++;
   AU.betCoin(); // 投入音は操作と同時
@@ -1551,12 +1601,13 @@ function betOne() {
   updateMachineUI();
 }
 function betMax() {
+  // MAX BET: 通常は3枚、ボーナス中は2枚まで1枚ずつ投入する（実機の貯留投入）
   if (betBlocked()) return;
   AU.init();
-  if (G.betCount >= 3) return;
+  if (G.betCount >= maxBetN()) return;
   G.betting = true;
   const step = () => {
-    if (!G || G.betCount >= 3 || G.freeNext || G.mode !== 'normal') { if (G) { G.betting = false; G.betTimer = null; updateMachineUI(); } return; }
+    if (!G || G.betCount >= maxBetN() || G.freeNext) { if (G) { G.betting = false; G.betTimer = null; updateMachineUI(); } return; }
     if (!takeCoin()) { G.betting = false; G.betTimer = null; updateMachineUI(); return; }
     G.betCount++;
     AU.betCoin(); // 1枚ずつ投入音＋ランプが1つずつ増える（実機の貯留投入の感触）
@@ -1567,14 +1618,10 @@ function betMax() {
   };
   step();
 }
-function payBonusBet() {
-  // ボーナス中は2枚掛け固定・自動ベット（レバー時）
-  if (poolBalance() < 2) return false;
-  if (!takeCoin()) return false;
-  if (!takeCoin()) return false;
-  G.bonusBetSum += 2;
-  return true;
-}
+/* ボーナス中ベットは自動化しない（v230）: 毎ゲーム、プレイヤーがベットボタンで
+   2枚入れてからレバーを引く実機の作法。ベット枚数の消化・bonusBetSum計上は lever() 側。
+   クレジット不足時は takeCoin が共通コイン/メダルから自動補充を試み、それでも足りなければ
+   ベットが増えずレバーも効かない（補充ボタン lendAction が既存導線）。 */
 function lendAction() {
   if (!G) return;
   AU.init();
@@ -1710,12 +1757,10 @@ function lever() {
       return; // レバー無効（倒れない・音も鳴らない）
     }
   } else {
-    // ボーナス中: 2枚掛け自動ベット
-    if (G.freeNext) { G.betCount = 2; G.freeNext = false; }
-    else {
-      if (!payBonusBet()) { updateMachineUI(); return; }
-      G.betCount = 2;
-    }
+    // ボーナス中: 毎ゲーム手動で2枚ベット済みでなければレバーは効かない（実機作法・v230）。
+    // 1枚だけのベットでも回らない。ベットした瞬間に残高から引かれている（takeCoin）。
+    if (G.betCount < 2) return; // レバー無効（倒れない・音も鳴らない。ベットランプとレバー球の色で分かる）
+    G.bonusBetSum += G.betCount; // 実際に回したゲーム分だけ計上（純増=払出合計-ベット合計を維持）
   }
   G.curBet = G.betCount;
   if (G.mode === 'normal') G.lastBetCount = G.betCount;
@@ -2331,7 +2376,7 @@ function init() {
     get SV() { return SV; }, get G() { return G; }, get cur() { return cur; }, get DISP() { return DISP; },
     sit, stand, lever, stopReel, betOne, betMax, betBlocked, openDetail, simulate, simBonus, simPlayGame, buildTable, drawFlag, chooseSlip, evalWins, evalWinsL, activeLines, payoutOf, npcSimGames, loadGame, saveGame,
     REELS, windowAt, planAnnouncement, autoPlay, handleNetData, rollover: rolloverDay,
-    bonusBgmKind, BONUS_GAMES, BET_LINES, BET_DRAW_SCALE, AU,
+    bonusBgmKind, bonusPatternsOf, BONUS_PATTERNS, BONUS_GAMES, BET_LINES, BET_DRAW_SCALE, AU,
     WAIT_MS, REEL_SPEED, STOP_MAX_MS
   };
 }
@@ -2424,7 +2469,8 @@ function txt(g, s, x, y, size, color, align, weight) {
 function leverOk2() {
   if (!G || G.busy || G.betting || G.pendingSpin) return false;
   if (G.spinning.some(function (x) { return x; }) || G.anim.some(function (x) { return x; })) return false;
-  if (G.mode !== 'normal' || G.freeNext) return true;
+  if (G.mode !== 'normal') return G.betCount >= 2; // ボーナス中は2枚ベット必須（v230）
+  if (G.freeNext) return true; // リプレイのみ自動ベット
   return G.betCount > 0;
 }
 /* リール速度の実測（posの差分）。モーションブラー量はこれに比例させる */
@@ -4073,8 +4119,8 @@ const sizeState = { hallW: 0, hallH: 0, machW: 0, machH: 0 };
 function leverOkNow() {
   if (typeof G === 'undefined' || !G || G.busy || G.betting || G.pendingSpin) return false;
   if (G.spinning.some(x => x) || G.anim.some(x => x)) return false;
-  if (G.mode !== 'normal') return true; // ボーナス中は自動ベット
-  if (G.freeNext) return true;          // リプレイは自動ベット
+  if (G.mode !== 'normal') return G.betCount >= 2; // ボーナス中は毎G手動2枚ベット必須（v230。未ベット時はレバー球がくすむ）
+  if (G.freeNext) return true;          // リプレイのみ自動ベット
   return G.betCount > 0;
 }
 function fxAnchor3d(a) {
@@ -4159,7 +4205,7 @@ function syncMachine(now) {
   M.domeMat.color.setHex(domeCol);
   M.lampLight.intensity = lightI;
   if (M.lampState !== lampKey) { M.lampState = lampKey; M.lampFace.redraw(); }
-  // ベットランプ（○○○）: ベット枚数分だけ点灯。リプレイ自動ベット・ボーナス自動ベットにも追従
+  // ベットランプ（○○○）: ベット枚数分だけ点灯。ボーナス中のベット待ちは全消灯で分かる（v230）
   for (let i = 0; i < 3; i++) {
     const on = i < (DISP.bet || 0);
     M.betLampMats[i].emissive.setHex(on ? 0xffa63e : 0x000000);
