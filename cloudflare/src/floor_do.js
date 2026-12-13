@@ -40,6 +40,15 @@ const FRAME_MAX_LEN = 120 * 1024; // img (data URL 文字列) の上限
 const FRAME_MIN_INTERVAL_MS = 100; // 送信者ごとの最小送信間隔
 const MAX_FRAME_STREAMS = 4; // フロア全体で同時にフレーム中継できる台数
 const FRAME_STREAM_IDLE_MS = 3000; // この間フレームが来ないストリーム枠は解放する
+// 観戦「状態」中継（スロット等）の制限。状態は小さいJSONで高頻度に流れる
+const STATE_MAX_LEN = 8 * 1024; // payload JSON の上限
+const STATE_MIN_INTERVAL_MS = 33; // 送信者ごとの最小送信間隔（約30回/秒）
+// スロット実台（slot:<unitId>）は1台1席の排他。切断時は60秒席を保持し、
+// 再接続で復帰、それ以降は解放する（2026-12-13 本人指示）。
+const SLOT_SEAT_HOLD_MS = 60 * 1000;
+function isSlotUnitMachine(machineId) {
+return typeof machineId === "string" && machineId.startsWith("slot:");
+}
 
 // NPC（常駐の遊び相手）。台の座標は arcade_data.js のレジストリと合わせる。
 const ENTRANCE = { x: 1280 + 1275, y: 1300 }; // v228: 左1280はパチ屋棟、ゲーセンは+1280
@@ -263,6 +272,12 @@ this.npcPendingGreet = null;
 this.frameStreams = new Map();
 // フレーム送信スロットル: playerId -> 最終送信時刻 (ms)
 this.lastFrameAt = new Map();
+// 観戦状態の直近スナップショット: machineId -> {from, name, payload, ts}
+// 観戦開始・再接続した観戦者へ即送り、途中参加でも現在状態から追随できる。
+// メモリのみ（DO休止で消えても次の状態送信で復旧する）。
+this.lastGameState = new Map();
+// 状態送信スロットル: playerId -> 最終送信時刻 (ms)
+this.lastStateAt = new Map();
 
 this.ctx.blockConcurrencyWhile(async () => {
 // 台戦績テーブル (SQLite storage backend)
@@ -303,6 +318,10 @@ this.machines.set(machineId, {
 seats,
 status: seats.some(Boolean)? (typeof m.status === "string"? m.status: "playing"): "empty",
 spectators,
+specOff: !!m.specOff,
+// 切断席保持も復元する（期限切れは sweepSeatHolds が解放）
+hold: (m.hold && typeof m.hold.until === "number" && seats.includes(m.hold.id))
+? { id: m.hold.id, until: m.hold.until } : null,
 });
 }
 }
@@ -372,6 +391,7 @@ msg = JSON.parse(typeof message === "string"? message: "");
 return; // JSON でないメッセージは破棄
 }
 if (!msg || typeof msg.t!== "string") return;
+this.sweepSeatHolds(); // 切断席保持（60秒）の期限切れを解放する
 
 const att = safeAttachment(ws)?? { joined: false};
 
@@ -406,6 +426,9 @@ break;
 case "game_state":
 if (att.joined) this.handleGameState(ws, att, msg);
 break;
+case "spec_allow":
+if (att.joined) this.handleSpecAllow(ws, att, msg);
+break;
 case "frame":
 if (att.joined) this.handleFrame(ws, att, msg);
 break;
@@ -434,12 +457,14 @@ if (att?.joined && att.id) {
 const replaced = this.listPlayers().some((p) => p.ws !== ws && p.att.id === att.id);
 if (replaced) return;
 this.logEvent(att.name, "leave");
-// 座っていた席・観戦枠を解放する
-this.leaveMachine(att);
+// 座っていた席・観戦枠を解放する。スロット実台の席だけは切断後
+// 60秒保持し、再接続で復帰できるようにする。
+this.leaveMachine(att, { holdSlotSeat: true });
 this.cleanupMatchesOnLeave(att);
 this.lastMoveBroadcastAt.delete(att.id);
 this.lastStampAt.delete(att.id);
 this.lastFrameAt.delete(att.id);
+this.lastStateAt.delete(att.id);
 this.broadcast({ t: "pos", id: att.id, gone: true}, ws);
 }
 }
@@ -553,7 +578,8 @@ return m;
 machinesSnapshot() {
 const out = {};
 for (const [machineId, m] of this.machines.entries()) {
-out[machineId] = { seats: [...m.seats], status: m.status, spectators: [...m.spectators]};
+out[machineId] = { seats: [...m.seats], status: m.status, spectators: [...m.spectators], specOff: !!m.specOff,
+held: !!(m.hold && m.hold.until > Date.now()), hold: m.hold || null };
 }
 return out;
 }
@@ -579,15 +605,60 @@ machineId,
 seats: [...m.seats],
 status: m.status,
 spectators: [...m.spectators],
+specOff: !!m.specOff,
+held: !!(m.hold && m.hold.until > Date.now()),
 });
 }
 
-/** プレイヤーが座っている席と観戦枠をすべて外し、関係する台を配信する。 */
-leaveMachine(att) {
+/**
+* 切断席保持（スロット実台・60秒）の期限切れ解放。
+* 本人が再接続して座り直していれば保持を解く。期限を過ぎたら
+* 席を空け、観戦者へ spec_vacant を知らせる。
+*/
+sweepSeatHolds() {
+const now = Date.now();
+for (const [machineId, m] of this.machines.entries()) {
+if (!m.hold) continue;
+const holder = this.findSocket(m.hold.id);
+if (holder && holder.att.machineId === machineId) {
+m.hold = null; // 再接続で復帰済み
+continue;
+}
+if (m.hold.until > now) continue;
+m.seats = m.seats.map((s) => (s === m.hold.id? null: s));
+m.hold = null;
+this.refreshMachineStatus(m);
+if (!m.seats.some(Boolean)) {
+this.frameStreams.delete(machineId);
+this.lastGameState.delete(machineId);
+m.specOff = false;
+}
+this.broadcastSeat(machineId);
+this.notifySpecCount(machineId);
+if (!m.seats.some(Boolean)) {
+for (const p of this.listPlayers()) {
+if (p.att.spectating === machineId) this.send(p.ws, { t: "spec_vacant", machineId });
+}
+}
+void this.persistMachines();
+}
+}
+
+/** プレイヤーが座っている席と観戦枠をすべて外し、関係する台を配信する。
+* opts.holdSlotSeat: 切断時はスロット実台の席を60秒保持する。 */
+leaveMachine(att, opts = {}) {
 const touched = new Set();
+const heldMachines = new Set();
 for (const [machineId, m] of this.machines.entries()) {
 const before = JSON.stringify(m);
+if (opts.holdSlotSeat && isSlotUnitMachine(machineId) && m.seats.includes(att.id)) {
+// 席は残し、保持期限を付ける（再接続で復帰・期限切れで解放）
+m.hold = { id: att.id, until: Date.now() + SLOT_SEAT_HOLD_MS };
+heldMachines.add(machineId);
+} else {
 m.seats = m.seats.map((s) => (s === att.id? null: s));
+if (m.hold && m.hold.id === att.id) m.hold = null;
+}
 m.spectators = m.spectators.filter((s) => s!== att.id);
 this.refreshMachineStatus(m);
 if (JSON.stringify(m)!== before) touched.add(machineId);
@@ -595,13 +666,36 @@ if (JSON.stringify(m)!== before) touched.add(machineId);
 att.machineId = null;
 att.spectating = null;
 for (const machineId of touched) {
+const m = this.machines.get(machineId);
+// 同一IDの後継接続がいる場合（再接続で畳む旧接続）は空席扱いしない
+const replaced = this.listPlayers().filter((p) => p.att.id === att.id).length > 1;
+const vacant = m && !m.seats.some(Boolean) && !replaced;
+if (vacant) {
+// 着席者がいなくなった台: ストリーム枠・状態キャッシュ・観戦OFFを
+// リセットし、観戦者へ「空いた」ことを知らせる（着席導線へ移れる）
+this.frameStreams.delete(machineId);
+this.lastGameState.delete(machineId);
+m.specOff = false;
+}
 this.broadcastSeat(machineId);
 // 観戦者数・着席者が変わった台は着席者へ spec_count を知らせ直す。
 // 離脱者本人は attachment が未更新の場合があるため数から除外する。
 this.notifySpecCount(machineId, att.id);
-// 着席者がいなくなった台のフレームストリーム枠は解放する
-const m = this.machines.get(machineId);
-if (m && !m.seats.some(Boolean)) this.frameStreams.delete(machineId);
+if (heldMachines.has(machineId)) {
+// 切断保持中: 観戦者には「再接続待ち」を知らせる（空席ではない）
+for (const p of this.listPlayers()) {
+if (p.att.id !== att.id && p.att.spectating === machineId) {
+this.send(p.ws, { t: "spec_hold", machineId });
+}
+}
+}
+if (vacant) {
+for (const p of this.listPlayers()) {
+if (p.att.id !== att.id && p.att.spectating === machineId) {
+this.send(p.ws, { t: "spec_vacant", machineId });
+}
+}
+}
 }
 if (touched.size > 0) void this.persistMachines();
 }
@@ -632,10 +726,29 @@ handleSit(ws, att, msg) {
 const machineId = clampStr(String(msg.machineId?? ""), MACHINE_ID_MAX_LEN);
 if (!machineId) return;
 
-// 既に別の台に座っている/観戦している場合は先に抜ける
-if (att.machineId!== machineId || att.spectating) this.leaveMachine(att);
+// 既に別の台に座っている/観戦している場合は先に抜ける。
+// 再接続直後（attachment の machineId は未復元だが席に自分のIDが
+// 残っている）場合は抜けずにそのまま座り直す（空席誤判定防止）。
+const alreadySeated = this.machines.get(machineId)?.seats.includes(att.id);
+if ((att.machineId && att.machineId!== machineId) || att.spectating ||
+(!att.machineId && !alreadySeated && [...this.machines.values()].some((mm) => mm.seats.includes(att.id)))) {
+this.leaveMachine(att);
+}
 
 const m = this.getOrCreateMachine(machineId);
+// スロット実台は1台1席の排他（切断保持中も含む）。
+// 他プレイヤーが座っていたら着席を断り、観戦へ誘導する。
+if (isSlotUnitMachine(machineId)) {
+const occupant = m.seats.find((s) => s && s !== att.id);
+if (occupant) {
+const occ = this.findSocket(occupant);
+this.send(ws, { t: "sit_denied", machineId,
+name: occ? occ.att.name: "", held: !!(m.hold && m.hold.id === occupant) });
+this.broadcastSeat(machineId);
+return;
+}
+if (m.hold && m.hold.id === att.id) m.hold = null; // 再接続で復帰
+}
 let seatIdx = m.seats.indexOf(att.id);
 if (seatIdx === -1) {
 seatIdx = m.seats.indexOf(null);
@@ -686,11 +799,18 @@ m.spectators.push(att.id);
 }
 ws.serializeAttachment({...att, spectating: machineId});
 
-// 観戦開始時に現在のゲーム状態を中継する場合は、
-// 必ず stripHidden() を通し、`hidden` 配下の情報 (他家の手牌など
-// プレイ本人にも見えていない情報) を落としてから送ること。
-// フェーズ1ではゲーム状態そのものの中継は未実装で、席状態のみ返す。
-// 将来 state 中継を追加する際はこの場所で stripHidden(msg.state) を使う。
+// 観戦開始・再接続時は直近の状態スナップショットを即送る
+// （途中参加でも現在状態から追随できる。保存時に stripHidden 済み）。
+// 観戦OFFの台では状態を送らず spec_off だけ知らせる。
+if (m.specOff) {
+this.send(ws, { t: "spec_off", machineId, on: false });
+} else {
+const cached = this.lastGameState.get(machineId);
+if (cached) {
+this.send(ws, { t: "spectate", machineId, from: cached.from, name: cached.name,
+payload: cached.payload, snapshot: true, ts: cached.ts });
+}
+}
 this.broadcastSeat(machineId);
 void this.persistMachines();
 // 着席者へ観戦者数を知らせる（フレーム/状態キャプチャ開始の合図）
@@ -736,6 +856,7 @@ if (cur === null) await this.ctx.storage.setAlarm(Date.now() + 800);
 }
 
 async alarm() {
+this.sweepSeatHolds();
 this.npcTick();
 if (this.listPlayers().length > 0) {
 await this.ctx.storage.setAlarm(Date.now() + NPC_TICK_MS);
@@ -1244,12 +1365,55 @@ return null;
 handleGameState(ws, att, msg) {
 const machineId = clampStr(String(msg.machineId ?? att.machineId ?? ""), MACHINE_ID_MAX_LEN);
 if (!machineId) return;
+// 状態を送れるのはその台に着席している本人だけ（なりすまし中継防止）
+const m = this.machines.get(machineId);
+if (!m || att.machineId !== machineId || !m.seats.includes(att.id)) return;
+if (m.specOff) return; // プレイヤーが観戦OFFにしている間は中継しない
+const now = Date.now();
+const last = this.lastStateAt.get(att.id) ?? 0;
+if (now - last < STATE_MIN_INTERVAL_MS) return; // 間隔不足は黙って落とす
 const payload = (msg.payload && typeof msg.payload === "object") ? stripHidden(msg.payload) : {};
-const out = { t: "spectate", machineId, from: att.id, name: att.name, payload };
+let jsonLen = 0;
+try { jsonLen = JSON.stringify(payload).length; } catch { return; }
+if (jsonLen > STATE_MAX_LEN) return;
+this.lastStateAt.set(att.id, now);
+// 直近状態をキャッシュ（観戦開始・再接続時のスナップショット用）。
+// 観戦OFF通知（specOff）は状態ではないのでキャッシュしない。
+if (payload.specOff !== true) {
+this.lastGameState.set(machineId, { from: att.id, name: att.name, payload, ts: now });
+}
+const out = { t: "spectate", machineId, from: att.id, name: att.name, payload, ts: now };
 for (const p of this.listPlayers()) {
 if (p.ws !== ws && p.att.spectating === machineId) this.send(p.ws, out);
 }
 if (payload.finished === true) this.firePendingMatch(machineId);
+}
+
+/**
+* 観戦ON/OFF（着席プレイヤーの切替・デフォルトON）。
+* OFFにすると状態中継を止め、観戦者へ spec_off を知らせる。
+* ONに戻すと直近スナップショットを観戦者へ送り直す。
+*/
+handleSpecAllow(ws, att, msg) {
+const machineId = clampStr(String(msg.machineId ?? att.machineId ?? ""), MACHINE_ID_MAX_LEN);
+if (!machineId) return;
+const m = this.machines.get(machineId);
+if (!m || att.machineId !== machineId || !m.seats.includes(att.id)) return;
+m.specOff = msg.on === false;
+this.broadcastSeat(machineId);
+void this.persistMachines();
+for (const p of this.listPlayers()) {
+if (p.ws !== ws && p.att.spectating === machineId) {
+this.send(p.ws, { t: "spec_off", machineId, on: !m.specOff });
+if (!m.specOff) {
+const cached = this.lastGameState.get(machineId);
+if (cached) {
+this.send(p.ws, { t: "spectate", machineId, from: cached.from, name: cached.name,
+payload: cached.payload, snapshot: true, ts: cached.ts });
+}
+}
+}
+}
 }
 
 /**
@@ -1263,6 +1427,7 @@ const machineId = clampStr(String(msg.machineId ?? ""), MACHINE_ID_MAX_LEN);
 if (!machineId || att.machineId !== machineId) return;
 const m = this.machines.get(machineId);
 if (!m || !m.seats.includes(att.id)) return; // 着席者以外は送れない
+if (m.specOff) return; // 観戦OFF中はフレームも中継しない
 const img = msg.img;
 if (typeof img !== "string" || img.length === 0 || img.length > FRAME_MAX_LEN) return;
 if (!img.startsWith("data:image/")) return;

@@ -22,6 +22,15 @@
    canvas 系ゲームは低fps JPEG フレームも中継され、'frame' イベント
    {machineId, img(data URL), from} で届く（表示は PWSpecView 担当）。
 
+   スロット観戦（2026-12-13）: パチ屋の実台は台ごとに
+   machineId='slot:<unitId>'（例 slot:slot3 / slot:majo2）で
+   着席・観戦・状態中継する。代表エントリ 'slot' は一覧・戦績・
+   オフラインNPC観戦用に残す。状態送信は sendGameState()、
+   観戦可否は setSpecAllow()（デフォルトON）。着席者には
+   'spec_count' {machineId,n}、観戦者には 'spec_off'/'spec_vacant'
+   が届く。観戦開始・再接続時はサーバーが直近状態（スナップ
+   ショット）を spectate イベントで送り直す。
+
    台戦績はこのアダプタ越しに読み書きする。フェーズ1の保存先は
    localStorage（pw_arcade_stats_v1）。フェーズ2で DO の SQLite に
    差し替える場合も、呼び出し側（arcade.html）は変更不要。
@@ -71,8 +80,15 @@
     var mode = WORKER_URL ? 'ws' : 'local';
     var me = null;               // {id, name, avatar, x, y, state, machineId}
     var players = {};            // id -> player（自分を含む）
-    var seats = {};              // machineId -> {status, occupants:[ids]}
-    machines.forEach(function (m) { seats[m.id] = { status: 'empty', occupants: [] }; });
+    var seats = {};              // machineId -> {status, occupants:[ids], spectators:n}
+    machines.forEach(function (m) { seats[m.id] = { status: 'empty', occupants: [], spectators: 0 }; });
+    /* スロット実台（slot:<unitId>）等、レジストリ外の machineId も
+       席を持てるよう遅延生成する */
+    function seatOf(machineId) {
+      if (!seats[machineId]) seats[machineId] = { status: 'empty', occupants: [], spectators: 0 };
+      return seats[machineId];
+    }
+    var specAllowWanted = {};    // machineId -> bool（再接続時に送り直す観戦可否）
     var ws = null, wsFloor = 1, simTimer = null, spectating = null;
     var myServerId = null;       // サーバー（DO）が割り当てる自分の接続ID
     /* 端末ごとに永続するクライアントID。フロア→ゲームページ遷移後も
@@ -103,11 +119,14 @@
        自分のみ。台戦績の初期データ（ヌシ等の名前）は「台の記録データ」
        であってフロアの NPC ではないため、seedStats 側に残している。 */
     function updateSeat(machineId, pid, sit) {
-      var s = seats[machineId]; if (!s) return;
+      /* オフラインNPC（タロウ）が代表エントリ 'slot' に座ったら、
+         実台 slot3 の席も占有する（同じ席に座れない排他＋観戦導線） */
+      if (machineId === 'slot' && isNpcId(pid)) updateSeat('slot:slot3', pid, sit);
+      var s = seatOf(machineId);
       if (sit) { if (s.occupants.indexOf(pid) < 0) s.occupants.push(pid); }
       else s.occupants = s.occupants.filter(function (x) { return x !== pid; });
       s.status = s.occupants.length ? 'playing' : 'empty';
-      emit('seat', { machineId: machineId, status: s.status, occupants: s.occupants.slice() });
+      emit('seat', { machineId: machineId, status: s.status, occupants: s.occupants.slice(), spectators: s.spectators || 0 });
     }
 
     /* ---------- WebSocket モード ----------
@@ -157,6 +176,9 @@
           wsSend({ t: 'join', id: clientId(), name: me.name, avatar: me.avatar, x: Math.round(me.x), y: Math.round(me.y) });
           // 再接続時は着席・観戦の希望状態を復元する
           if (me.machineId) wsSend({ t: 'sit', machineId: me.machineId, recruiting: !!recruitWanted[me.machineId] });
+          if (me.machineId && specAllowWanted[me.machineId] === false) {
+            wsSend({ t: 'spec_allow', machineId: me.machineId, on: false });
+          }
           if (spectating) wsSend({ t: 'spectate', machineId: spectating });
           resolve(api);
         };
@@ -174,8 +196,11 @@
             if (msg.machines) Object.keys(msg.machines).forEach(function (mid) {
               var m = msg.machines[mid];
               var occ = convOccupants(m.seats);
-              seats[mid] = { status: seatStatus(m.status, occ), occupants: occ };
+              seats[mid] = { status: seatStatus(m.status, occ), occupants: occ,
+                             spectators: (m.spectators || []).filter(function (id) { return !isNpcId(id); }).length,
+                             specOff: !!m.specOff, held: !!m.held };
             });
+            emit('conn', { live: true });
             emit('snapshot', snapshot());
           } else if (msg.t === 'pos') {
             if (msg.id === myServerId) return;
@@ -191,11 +216,27 @@
           else if (msg.t === 'seat') {
             var occ2 = convOccupants(msg.seats);
             var st2 = seatStatus(msg.status, occ2);
-            if (seats[msg.machineId]) { seats[msg.machineId].status = st2; seats[msg.machineId].occupants = occ2; }
-            emit('seat', { machineId: msg.machineId, status: st2, occupants: occ2.slice() });
+            var seat2 = seatOf(msg.machineId);
+            seat2.status = st2; seat2.occupants = occ2;
+            seat2.spectators = (msg.spectators || []).filter(function (id) { return !isNpcId(id); }).length;
+            seat2.specOff = !!msg.specOff;
+            seat2.held = !!msg.held;
+            emit('seat', { machineId: msg.machineId, status: st2, occupants: occ2.slice(), spectators: seat2.spectators, specOff: seat2.specOff, held: seat2.held });
           }
           else if (msg.t === 'stamp') { if (msg.id !== myServerId && !isNpcId(msg.id)) emit('stamp', { id: msg.id, stamp: msg.stamp }); }
-          else if (msg.t === 'spectate') emit('spectate', msg);
+          else if (msg.t === 'spectate') { if (!isNpcId(msg.from)) emit('spectate', msg); }
+          else if (msg.t === 'spec_count') emit('spec_count', { machineId: msg.machineId, n: msg.n | 0 });
+          else if (msg.t === 'spec_off') emit('spec_off', { machineId: msg.machineId, on: !!msg.on });
+          else if (msg.t === 'spec_vacant') emit('spec_vacant', { machineId: msg.machineId });
+          else if (msg.t === 'spec_hold') emit('spec_hold', { machineId: msg.machineId });
+          else if (msg.t === 'sit_denied') {
+            /* スロット席排他: 先に座っていた人がいた。楽観着席を取り消す */
+            if (me && me.machineId === msg.machineId) me.machineId = null;
+            var sd = seatOf(msg.machineId);
+            sd.occupants = sd.occupants.filter(function (id) { return id !== 'me'; });
+            emit('sit_denied', { machineId: msg.machineId, name: msg.name || '', held: !!msg.held });
+          }
+          else if (msg.t === 'pong') emit('pong', { ts: msg.ts });
           else if (msg.t === 'frame') emit('frame', { machineId: msg.machineId, img: msg.img, from: msg.from });
           else if (msg.t === 'stats') {
             serverStats[msg.machineId] = {
@@ -396,7 +437,7 @@
         stopLocal();
         serverLive = false; spectating = null;
         Object.keys(players).forEach(function (k) { if (k !== 'me') delete players[k]; });
-        machines.forEach(function (mm) { seats[mm.id] = { status: 'empty', occupants: [] }; });
+        Object.keys(seats).forEach(function (mid) { seats[mid] = { status: 'empty', occupants: [], spectators: 0 }; });
         if (me) me.machineId = null;
         mode = next;
         /* 切替の瞬間に旧フロアの住人（オンライン化ならNPC）を消す。
@@ -448,7 +489,14 @@
         if (mode === 'ws') wsSend({ t: 'avatar', avatar: me.avatar, name: name });
         emit('snapshot', snapshot());
       },
-      sit: function (machineId) { if (me) me.machineId = machineId; updateSeat(machineId, 'me', true); if (mode === 'ws') wsSend({ t: 'sit', machineId: machineId, recruiting: !!recruitWanted[machineId] }); },
+      sit: function (machineId) {
+        if (me) me.machineId = machineId;
+        updateSeat(machineId, 'me', true);
+        if (mode === 'ws') {
+          wsSend({ t: 'sit', machineId: machineId, recruiting: !!recruitWanted[machineId] });
+          if (specAllowWanted[machineId] === false) wsSend({ t: 'spec_allow', machineId: machineId, on: false });
+        }
+      },
       stand: function () { if (me && me.machineId) { updateSeat(me.machineId, 'me', false); me.machineId = null; } if (mode === 'ws') wsSend({ t: 'stand' }); },
       setRecruiting: function (machineId, onFlag) {
         var s = seats[machineId]; if (!s) return;
@@ -467,8 +515,21 @@
         }
         spectating = machineId;
         /* ローカルモード: 実プレイヤーがいないため観戦フィードは流れない
-           （NPCのデモプレイは廃止）。観戦UIの開閉のみ動作する。 */
+           （NPC観戦は arcade_npcplay の実プレイシミュレーション担当）。 */
       },
+      spectating: function () { return spectating; },
+      /* プレイ状態を観戦者へ中継する（着席中の台のみサーバーが通す）。
+         payload に hidden 系キーを入れないこと（サーバーでも落とす）。 */
+      sendGameState: function (machineId, payload) {
+        if (mode === 'ws' && machineId) wsSend({ t: 'game_state', machineId: machineId, payload: payload || {} });
+      },
+      /* 観戦ON/OFF（プレイヤー切替・デフォルトON）。OFFの間サーバーは
+         状態中継を止め、観戦者へ spec_off を知らせる。 */
+      setSpecAllow: function (machineId, onFlag) {
+        specAllowWanted[machineId] = !!onFlag;
+        if (mode === 'ws') wsSend({ t: 'spec_allow', machineId: machineId, on: !!onFlag });
+      },
+      ping: function () { if (mode === 'ws') wsSend({ t: 'ping', ts: Date.now() }); },
       /* ── その場対戦マッチング（ws モードのみ実働） ──
          requestMatch: 相手へ申込。queue=true は乱入（次のゲームから）。
          応答・結果は match_req / match_go / match_wait / match_queued /

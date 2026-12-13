@@ -705,8 +705,9 @@ const WORLD = window.PW_ARCADE_WORLD;
 const CORNERS = window.PW_ARCADE_CORNERS;
 const MACHINES = window.PW_ARCADE_MACHINES;
 /* v228: 左1280は独立パチ屋棟、既存ゲーセンは +1280 へ移設（arcade_data.js と一致）。
-   v232: ワールド3840×1740、パチ屋は1列5台×10列（1列目ジャグラー系／
-   2列目まじょさば／3〜10列目空き）。オンラインではNPC客を表示しない。
+   v232: ワールド3840×1740、パチ屋は1列5台×10列。
+   2026-12-13: 各機種2列ずつ（1〜2列目ルミナス10台／3〜4列目
+   まじょさば10台／5〜10列目空き）。オンラインではNPC客を表示しない。
    v233: 列ピッチ156→230（通路72→146）でワールド3840×2480へ増築。
    ゲーセン側の台座標は不変、南はプロムナード。出入口 y=1240。 */
 const OX = 1280;
@@ -945,12 +946,20 @@ net.on('seat', s => {
   refreshPanelIf(s.machineId); refreshMembers(); refreshIntrudeRow();
   refreshGameList();
   updateProx(true);
+  if (window.PWArcadeSlot) window.PWArcadeSlot.onSeatChange(s);
   if (window.PWPixiFx) window.PWPixiFx.seatBurst(s.machineId);
 });
 net.on('conn', c => {
   if (!c.live && arcadeMode === 'ws') document.getElementById('modePill').textContent = '🔄 再接続中…';
   else updateModePill();
+  if (window.PWArcadeSlot) window.PWArcadeSlot.onConn(!!c.live);
 });
+/* スロット観戦: 観戦者数（着席者へ）・観戦OFF・空席通知 */
+net.on('spec_count', ev => { if (window.PWArcadeSlot) window.PWArcadeSlot.onSpecCount(ev); });
+net.on('spec_off', ev => { if (window.PWArcadeSlot) window.PWArcadeSlot.onSpecOff(ev); });
+net.on('spec_vacant', ev => { if (window.PWArcadeSlot) window.PWArcadeSlot.onSpecVacant(ev); });
+net.on('spec_hold', ev => { if (window.PWArcadeSlot) window.PWArcadeSlot.onSpecHold(ev); });
+net.on('sit_denied', ev => { if (window.PWArcadeSlot) window.PWArcadeSlot.onSitDenied(ev); });
 net.on('stamp', s => {
   if (net.mode() === 'ws' && String(s.id).startsWith('npc-')) return;
   stampFx[s.id] = { stamp: s.stamp, until: Date.now() + 2400, born: Date.now() };
@@ -958,6 +967,11 @@ net.on('stamp', s => {
 });
 net.on('stats', s => { refreshPanelIf(s.machineId); });
 net.on('spectate', ev => {
+  /* スロット実台（slot:<unitId>）の観戦は arcade_slot.js の観戦画面へ */
+  if (ev.machineId && String(ev.machineId).startsWith('slot:')) {
+    if (window.PWArcadeSlot) window.PWArcadeSlot.onSpecState(ev);
+    return;
+  }
   if (!specMachine || ev.machineId !== specMachine.id) return;
   if (npcPlayStop) return;
   const p = ev.payload || {};
@@ -1002,6 +1016,7 @@ function setArcadeMode(m, announce) {
     if (typeof stopNpcPlay === 'function') stopNpcPlay();
   }
   net.setMode(m);
+  if (window.PWArcadeSlot) window.PWArcadeSlot.onModeChange(m);
   refreshMembers(); refreshGameList(); updateProx(true);
   if (panelMachine) refreshPanelIf(panelMachine.id);
   if (announce) showMatchToast(m === 'ws' ? '🌐 オンラインのフロアに切り替えたよ' : '🏠 オフラインのフロアに切り替えたよ', false);
@@ -2119,7 +2134,20 @@ function markRecent(id) {
   recents.unshift(id); recents.length = Math.min(recents.length, 5);
   localStorage.setItem('pw_arcade_recent', JSON.stringify(recents));
 }
+/* スロットは台単位（slot:<unitId>）で着席するため、代表エントリの
+   状態は実台の集計で出す。プレイ中の台があれば観戦導線になる。 */
+function slotOccupiedUnit() {
+  if (!window.PWArcadeSlot) return null;
+  const u = (window.PW_ARCADE_SLOT_UNITS || [])
+    .find(u => window.PWArcadeSlot.unitSeat(u.id).occupied);
+  return u || null;
+}
 function machineState(m) {
+  if (m.id === 'slot') {
+    const u = slotOccupiedUnit();
+    return u ? { key: 'playing', label: '🔴 プレイ中（観戦可）', color: '#f472b6' }
+             : { key: 'free', label: '🟢 空き', color: '#4ade80' };
+  }
   const s = net.seats()[m.id];
   if (!s || !s.occupants.length) return { key: 'free', label: '🟢 空き', color: '#4ade80' };
   if (s.status === 'recruiting') return { key: 'recruit', label: '📣 募集中', color: '#fbbf24' };
@@ -2145,7 +2173,7 @@ function glRow(m) {
   const seatOcc = (net.seats()[m.id] || { occupants: [] }).occupants.filter(id => id !== 'me');
   const npcId = seatOcc.find(id => String(id).startsWith('npc-'));
   const realId = seatOcc.find(id => !String(id).startsWith('npc-'));
-  if (m.id === 'slot') play.textContent = '🎰 コーナーへ';
+  if (m.id === 'slot') play.textContent = slotOccupiedUnit() ? '👀 観戦' : '🎰 コーナーへ';
   else if (m.mode === 'solo') play.textContent = '▶ プレイ';
   else if (realId && st.key === 'recruit') play.textContent = '⚔️ 参加';
   else if (npcId) play.textContent = '⚔️ 対戦';
@@ -2154,7 +2182,11 @@ function glRow(m) {
   play.title = '募集・参加・観戦';
   play.onclick = ev => {
     ev.stopPropagation();
-    if (m.id === 'slot') { warpTo(980, PACHIYA.doorY); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
+    if (m.id === 'slot') {
+      const occU = slotOccupiedUnit();
+      if (occU && window.PWArcadeSlot) { window.PWArcadeSlot.openSpectate(occU.id); return; }
+      warpTo(980, PACHIYA.doorY); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return;
+    }
     if (m.mode !== 'solo' && realId && st.key === 'recruit') { joinMachine(m, realId, false); return; }
     if (m.mode !== 'solo' && npcId) { joinMachine(m, npcId, false); return; }
     if (m.mode !== 'solo' && realId) { spectateMachine(m); return; }
@@ -2238,6 +2270,8 @@ function miniAvatar(a, npc) {
   miniAvatarCache[key] = c; return c;
 }
 function myStateForList() {
+  const specUnit = window.PWArcadeSlot && window.PWArcadeSlot.spectatingUnit();
+  if (specUnit) return { state: 'spectating', machineId: 'slot:' + specUnit };
   if (specMachine) return { state: 'spectating', machineId: specMachine.id };
   if (myRecruitMachine) return { state: 'recruiting', machineId: myRecruitMachine };
   if (me.afk) return { state: 'afk', machineId: null };
@@ -2245,7 +2279,12 @@ function myStateForList() {
   return { state: 'idle', machineId: null };
 }
 function memberStateText(m) {
-  const t = m.machineId && byId[m.machineId] ? byId[m.machineId].title : '';
+  let t = m.machineId && byId[m.machineId] ? byId[m.machineId].title : '';
+  if (!t && m.machineId && String(m.machineId).startsWith('slot:')) {
+    const u = (window.PW_ARCADE_SLOT_UNITS || []).find(u => 'slot:' + u.id === m.machineId);
+    if (u) t = u.name + ' ' + u.no + '番台';
+  }
+  if (!t && m.state === 'playing') t = '台';
   switch (m.state) {
     case 'playing': return '🎮 ' + t + ' でプレイ中';
     case 'spectating': return '👀 ' + t + ' を観戦中';
@@ -2536,7 +2575,9 @@ function updateProx(force) {
   let useI = null, useM = null, useU = null;
   if (nearU && (!nearM || bestUD < bestD) && (!nearI || bestUD < bestID + 30)) useU = nearU;
   else if (nearI && (!nearM || bestID < bestD + 30)) useI = nearI; else useM = nearM;
-  const key = useU ? 'u:' + useU.id : useI ? 'i:' + useI.id : useM ? useM.id + ':' + machineState(useM).key : '';
+  const unitOcc = useU && window.PWArcadeSlot ? window.PWArcadeSlot.unitSeat(useU.id) : null;
+  const key = useU ? 'u:' + useU.id + ':' + (unitOcc && unitOcc.occupied ? 'live' : 'free')
+    : useI ? 'i:' + useI.id : useM ? useM.id + ':' + machineState(useM).key : '';
   if (!force && key === proxKey) { proxMachine = useM; proxInteract = useI; proxUnit = useU; return; }
   proxKey = key; proxMachine = useM; proxInteract = useI; proxUnit = useU;
   if (!useM && !useI && !useU) { proxChip.classList.remove('show'); return; }
@@ -2544,11 +2585,16 @@ function updateProx(force) {
     const info = window.PWArcadeSlot ? window.PWArcadeSlot.unitsInfo().find(i => i.id === useU.id) : null;
     document.getElementById('proxName').textContent =
       (info ? info.emoji : '🎰') + ' ' + useU.row + '列目 ' + useU.name + ' ' + useU.no + '番台';
-    document.getElementById('proxState').textContent = !info ? ''
+    document.getElementById('proxState').textContent = unitOcc && unitOcc.occupied
+      ? '🔴 ' + (unitOcc.occupantName || 'プレイヤー') + ' がプレイ中' +
+        (unitOcc.spectators ? ' ／ 👀 ' + unitOcc.spectators + '人' : '')
+      : !info ? ''
       : info.model === 'majosaba' ? 'アニメスロット ／ 設定は日替わり'
       : '総回転 ' + info.stats.games.toLocaleString() + 'G ／ ' + info.hint.label;
-    document.getElementById('proxSit').textContent = '🪑 座る';
-    document.getElementById('proxSpec').style.display = 'none';
+    document.getElementById('proxSit').textContent =
+      unitOcc && unitOcc.occupied ? '👀 観戦する' : '🪑 座る';
+    document.getElementById('proxSpec').style.display =
+      unitOcc && unitOcc.occupied ? '' : 'none';
   } else if (useI) {
     document.getElementById('proxName').textContent = useI.label;
     document.getElementById('proxState').textContent = useI.sub;
@@ -2567,7 +2613,10 @@ document.getElementById('proxSit').onclick = () => {
   else if (proxInteract) proxInteract.fn();
   else if (proxMachine) openPanel(proxMachine);
 };
-document.getElementById('proxSpec').onclick = () => { if (proxMachine) spectateMachine(proxMachine); };
+document.getElementById('proxSpec').onclick = () => {
+  if (proxUnit && window.PWArcadeSlot) window.PWArcadeSlot.openSpectate(proxUnit.id);
+  else if (proxMachine) spectateMachine(proxMachine);
+};
 
 /* ── ランキングボード（全台の今日の1位） ── */
 function openRankBoard() {
@@ -5530,8 +5579,13 @@ if (window.PWArcadeSlot) {
       else if (p && p.type && p[p.type]) { savedAvatar[p.type] = p[p.type]; saveAvatar(); buildDress(); }
     },
     warpTo,
+    net,
     getSlotSeat: () => net.seats()['slot'] || null,
-    spectateSlot: () => { const m = byId['slot']; if (m) spectateMachine(m); },
+    spectateSlot: () => {
+      const occU = slotOccupiedUnit();
+      if (occU) { window.PWArcadeSlot.openSpectate(occU.id); return; }
+      const m = byId['slot']; if (m) spectateMachine(m); /* オフラインNPC観戦 */
+    },
     /* 台に座ったら椅子位置へ、立ったら同じ台の前へ戻る */
     onSeatUnit: (info) => {
       if (!info) return;

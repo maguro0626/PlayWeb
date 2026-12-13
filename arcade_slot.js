@@ -2,8 +2,9 @@
    arcade_slot.js — パチ屋「ルミナスセブン」棟の台・経済・入口
    ------------------------------------------------------------
    パチ屋棟（ワールド左1280）に1列5台×10列で設置された複数台。
-   1列目=ジャグラー系（ルミナスセブン5台）、2列目=まじょさば
-   アニメスロット5台、3〜10列目=空き列（近日導入）。
+   1〜2列目=ルミナスセブン10台（slot1〜10）、3〜4列目=まじょさば
+   アニメスロット10台（majo1〜10）、5〜10列目=空き列（近日導入）。
+   既存 slot1〜5・majo1〜5 は同id継続でセッション保持。
    台ごとに設定（1〜6）が割り当てられ、日付シードで日毎に更新
    される（全端末で同じ配置）。設定は直接表示せず、データ
    カウンター（総回転・BIG/REG・差枚）と示唆で読ませる。
@@ -27,10 +28,34 @@
      → 遊戯（ベット・払い出しはメダル）
      → カウンターで換金（10メダル=1コイン、端数はメダルで残る）
      → 景品交換（メダルでのみ買える限定景品）
+   メダル単価は1枚=20円換算（2026-12-13 本人指示「20円でメダル
+   1枚にして」）。共通コイン1枚=200円換算と定義することで
+   既存レート（1コイン=10メダル）がそのまま20円/枚と一致し、
+   既存のメダル/コイン残高・景品価格・機械割を一切変えずに
+   移行できる（残高毀損なし・補填不要）。円換算は表示のみ。
 
    保存: pw_slot_medals_v1 / pw_slot_sessions_v1 /
          pw_slot_day_stats_v1（いずれもクラウド同期対象キー）
    公開 API: window.PWArcadeSlot
+
+   ── スロット観戦リアルタイム化（2026-12-13 本人指示） ──
+   他プレイヤーが打っている台をリアルタイム観戦できる。映像配信
+   ではなく操作・状態の中継で観戦者端末に再現する既存方式
+   （Cloudflare Workers+Durable Objects）に載せる:
+   - 台ごとに machineId='slot:<unitId>' で着席・観戦する
+     （代表エントリ 'slot' は一覧・戦績・オフラインNPC観戦用）。
+   - 遊戯中: 本体iframe → postMessage {type:'pwslot-state', state}
+     をこのラッパーが検証・間引きして net.sendGameState() で中継。
+     観戦者がいない間は送らない（観戦者数 spec_count で判定）。
+   - 観戦中: このラッパーの観戦オーバーレイが状態からリール・
+     ランプ・液晶・CREDIT/WIN/BET・ボーナス/ATを再現描画する。
+   - 観戦ON/OFFはプレイヤー切替（デフォルトON、pw_slot_spec_on_v1
+     に保存）。観戦者数は遊戯画面上のチップに常時表示。
+   - 遅延・切断時は「再接続中」表示、復帰時はサーバーの直近
+     スナップショット＋再送で状態復元。台が空いたら観戦画面から
+     そのまま着席できる。ゲスト観戦可。オンラインNPCなし維持
+     （NPC観戦はオフラインの既存シミュレーションのみ）。
+   本体側の最小フック仕様は下の「観戦プロトコル」コメント参照。
    ============================================================ */
 (function () {
   'use strict';
@@ -132,11 +157,12 @@
   migrateRetiredUnits();
 
   /* ---------------- 日替わり設定＋データカウンター ----------------
-     設定は機種ごとに1〜6を日付シードでシャッフルして割り当てる。
-     1列5台のため毎日どれか1設定が欠けるが、設定6だけは必ず
-     1台入れる（欠けるのは1〜5のどれか、日替わり）。
-     ルミナスセブンは従来シードを維持する。カウンター初期値も
-     同じシードで決定的に生成し、全端末で同じ数字が見える。 */
+     設定は機種ごとに日付シードでシャッフルして割り当てる
+     （全端末で同じ配置・日替わり）。各機種10台（2列）では
+     設定の内訳を [1,2,2,3,3,4,4,5,5,6] とし、設定6は毎日必ず
+     1台、高設定（4〜6）は4台入れる。5台以下では従来通り
+     1〜6から抽選し設定6を保証する。カウンター初期値も同じ
+     シードで決定的に生成し、全端末で同じ数字が見える。 */
   function settingsForDate(dateStr) {
     var map = {};
     var byModel = {};
@@ -149,14 +175,17 @@
         ? 'pw-slot-settings:' + dateStr
         : 'pw-slot-settings:' + dateStr + ':' + model;
       var rng = mulberry32(hashStr(seedKey));
-      var arr = [1, 2, 3, 4, 5, 6];
+      var n = byModel[model].length;
+      /* 10台: 内訳固定でシャッフル。6台以下: 1〜6から抽選（従来） */
+      var arr = n > 6
+        ? [1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 2, 3, 4, 5, 6].slice(0, n)
+        : [1, 2, 3, 4, 5, 6];
       for (var i = arr.length - 1; i > 0; i--) {
         var j = Math.floor(rng() * (i + 1));
         var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
       }
-      var n = byModel[model].length;
       var picked = arr.slice(0, Math.min(n, arr.length));
-      if (n >= 2 && n < arr.length && picked.indexOf(6) < 0) {
+      if (n >= 2 && picked.indexOf(6) < 0) {
         picked[picked.length - 1] = 6; // 設定6は毎日必ず1台
       }
       byModel[model].forEach(function (u, i) { map[u.id] = picked[i % picked.length]; });
@@ -262,25 +291,33 @@
     medalListeners.forEach(function (cb) { try { cb(loadMedals()); } catch (e) {} });
     refreshAllBalances();
   }
-  /* メダル購入: 1コイン = 10メダル（10枚単位） */
+  /* メダル単価: 1枚=20円換算。共通コイン1枚=200円換算のため
+     1コイン=10メダル（既存レート不変＝残高・景品価格・機械割に影響なし） */
+  var MEDAL_YEN = 20;
+  var COIN_YEN = 200;
+  var MEDALS_PER_COIN = COIN_YEN / MEDAL_YEN; // 10
+  function medalYen(n) { return Math.floor(Number(n) || 0) * MEDAL_YEN; }
+  function coinYen(n) { return Math.floor(Number(n) || 0) * COIN_YEN; }
+  function yenText(yen) { return '¥' + Number(yen || 0).toLocaleString(); }
+  /* メダル購入: 1コイン（200円換算）= 10メダル（20円/枚） */
   function buyMedals(coins) {
     coins = Math.floor(Number(coins) || 0);
     if (coins <= 0) return { ok: false, reason: 'amount' };
     if (!root.PWCurrency || !root.PWCurrency.spend(coins, 'メダル購入')) {
       return { ok: false, reason: 'coins' };
     }
-    setMedals(loadMedals() + coins * 10);
-    return { ok: true, medals: loadMedals(), got: coins * 10 };
+    setMedals(loadMedals() + coins * MEDALS_PER_COIN);
+    return { ok: true, medals: loadMedals(), got: coins * MEDALS_PER_COIN };
   }
-  /* 換金: 10メダル = 1コイン（10枚単位、端数はメダルで残る） */
+  /* 換金: 10メダル（200円換算）= 1コイン（端数はメダルで残る） */
   function cashOut(medalAmount) {
     var have = loadMedals();
     var want = medalAmount == null ? have : Math.min(have, Math.floor(Number(medalAmount) || 0));
-    var units10 = Math.floor(want / 10);
-    if (units10 <= 0) return { ok: false, reason: 'amount', medals: have };
-    setMedals(have - units10 * 10);
-    if (root.PWCurrency) root.PWCurrency.earn(units10, 'メダル換金');
-    return { ok: true, coins: units10, medals: loadMedals(), used: units10 * 10 };
+    var units = Math.floor(want / MEDALS_PER_COIN);
+    if (units <= 0) return { ok: false, reason: 'amount', medals: have };
+    setMedals(have - units * MEDALS_PER_COIN);
+    if (root.PWCurrency) root.PWCurrency.earn(units, 'メダル換金');
+    return { ok: true, coins: units, medals: loadMedals(), used: units * MEDALS_PER_COIN };
   }
 
   /* ---------------- フック（arcade.html から注入） ---------------- */
@@ -288,8 +325,33 @@
     sfx: function () {}, toast: function () {}, closeSheets: function () {},
     refreshCoinPill: function () {}, equipPrize: function () {},
     warpTo: function () {}, getSlotSeat: function () { return null; },
-    spectateSlot: function () {}, onSeatUnit: function () {}, onLeaveUnit: function () {}
+    spectateSlot: function () {}, onSeatUnit: function () {}, onLeaveUnit: function () {},
+    net: null, /* arcade.html が net アダプタを注入（着席・観戦・中継） */
   };
+  function net() { return hooks.net || null; }
+  function machineIdForUnit(unitId) { return 'slot:' + unitId; }
+  function unitIdFromMachine(machineId) {
+    return (typeof machineId === 'string' && machineId.indexOf('slot:') === 0)
+      ? machineId.slice(5) : null;
+  }
+  /* 台の着席状況。オンラインは実プレイヤーのみ（NPCは net 側で遮断済み）、
+     オフラインはNPC着席台も占有として扱う（同じ席に座れない排他）。 */
+  function unitSeat(unitId) {
+    var n = net();
+    var s = n && n.seats ? n.seats()[machineIdForUnit(unitId)] : null;
+    var occ = s ? (s.occupants || []).slice() : [];
+    var others = occ.filter(function (id) { return id !== 'me'; });
+    var name = null;
+    if (others.length && n && n.players) {
+      var ps = n.players();
+      Object.keys(ps).forEach(function (k) { if (ps[k].id === others[0]) name = ps[k].name; });
+    }
+    return { occupied: others.length > 0, mine: occ.indexOf('me') >= 0,
+             npc: others.length > 0 && String(others[0]).indexOf('npc-') === 0,
+             held: !!(s && s.held),
+             spectators: s ? (s.spectators || 0) : 0, specOff: !!(s && s.specOff),
+             occupantName: name };
+  }
   function setHooks(h) { Object.assign(hooks, h || {}); }
 
   /* ---------------- UI（台一覧・カウンター） ---------------- */
@@ -359,10 +421,56 @@
     '.pwslot-prize button{flex:none;min-height:48px;padding:0 14px;border-radius:13px;border:none;cursor:pointer;',
     'background:linear-gradient(135deg,#f59e0b,#ef4444);color:#fff;font-weight:900;font-size:13.5px}',
     '.pwslot-prize button[disabled]{opacity:.45;background:rgba(255,255,255,.14)}',
+    '.pwslot-occ{flex:none;font-size:11px;font-weight:900;padding:5px 9px;border-radius:999px;border:1px solid}',
+    '.pwslot-occ.live{color:#fda4af;border-color:#f43f5e;background:rgba(244,63,94,.18)}',
+    '.pwslot-occ.free{color:#a7f3d0;border-color:#10b981;background:rgba(16,185,129,.14)}',
     /* 遊戯画面（slot.html 埋め込み） */
     '.pwslot-frame{position:fixed;inset:0;z-index:100000;display:none;background:#0d0620}',
     '.pwslot-frame.show{display:block}',
-    '.pwslot-frame iframe{width:100%;height:100%;border:0;display:block}'
+    '.pwslot-frame iframe{width:100%;height:100%;border:0;display:block}',
+    /* 遊戯中の観戦チップ（観戦者数＋ON/OFF切替。44px以上） */
+    '.pwslot-specchip{position:fixed;right:8px;top:50%;transform:translateY(-50%);z-index:100001;display:none;',
+    'min-width:52px;min-height:52px;padding:6px 8px;border-radius:16px;border:1px solid rgba(255,255,255,.4);',
+    'background:rgba(10,8,28,.82);color:#fff;font-weight:900;font-size:13px;line-height:1.25;cursor:pointer;',
+    '-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}',
+    '.pwslot-specchip.show{display:block}',
+    '.pwslot-specchip.off{opacity:.75;border-style:dashed}',
+    '.pwslot-specchip small{display:block;font-size:10px;color:#fcd34d;font-weight:800}',
+    /* 観戦オーバーレイ（状態再現描画。映像ではない） */
+    '.pwslot-spec{position:fixed;inset:0;z-index:100002;display:none;background:radial-gradient(120% 90% at 50% 0%,#2e1065 0%,#0d0620 62%);',
+    'color:#fff;font-family:"Hiragino Maru Gothic ProN","Hiragino Sans",sans-serif;',
+    '-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overflow-y:auto;overscroll-behavior:contain}',
+    '.pwslot-spec.show{display:block}',
+    '.pwslot-spec-in{width:min(560px,100%);margin:0 auto;padding:calc(12px + env(safe-area-inset-top)) 14px calc(18px + env(safe-area-inset-bottom))}',
+    '.pwslot-spec-head{display:flex;align-items:center;gap:9px}',
+    '.pwslot-spec-title{font-size:18px;font-weight:900}',
+    '.pwslot-spec-sub{font-size:12.5px;color:#fcd9a8;font-weight:700;margin-top:2px}',
+    '.pwslot-livepill{flex:none;font-size:11.5px;font-weight:900;padding:6px 10px;border-radius:999px;border:1px solid #f43f5e;background:rgba(244,63,94,.2);color:#fecdd3}',
+    '.pwslot-livepill.wait{border-color:#f59e0b;background:rgba(245,158,11,.18);color:#fde68a}',
+    '.pwslot-livepill.off{border-color:#64748b;background:rgba(100,116,139,.25);color:#cbd5e1}',
+    '.pwslot-lcd{margin-top:12px;min-height:64px;border-radius:16px;border:1px solid rgba(251,191,36,.45);',
+    'background:linear-gradient(160deg,rgba(88,28,135,.85),rgba(30,10,60,.95));display:flex;align-items:center;justify-content:center;',
+    'text-align:center;padding:10px 14px;font-size:19px;font-weight:900;letter-spacing:.04em;text-shadow:0 2px 10px rgba(0,0,0,.6)}',
+    '.pwslot-reels{display:flex;gap:10px;margin-top:12px}',
+    '.pwslot-reel{flex:1;background:linear-gradient(180deg,#f8fafc,#cbd5e1);border-radius:14px;overflow:hidden;',
+    'box-shadow:inset 0 14px 18px rgba(15,23,42,.35),inset 0 -14px 18px rgba(15,23,42,.35),0 8px 22px rgba(0,0,0,.45)}',
+    '.pwslot-cell{height:64px;display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:900;color:#1e293b;line-height:1}',
+    '.pwslot-cell.side{opacity:.45;font-size:28px}',
+    '.pwslot-cell.mid{border-top:2px solid rgba(244,63,94,.55);border-bottom:2px solid rgba(244,63,94,.55);background:rgba(255,255,255,.55)}',
+    '.pwslot-cell .r7{color:#dc2626}.pwslot-cell .b7{color:#2563eb}.pwslot-cell .bar{font-size:22px;letter-spacing:.06em;color:#0f172a}',
+    '.pwslot-specrow{display:flex;align-items:center;gap:10px;margin-top:12px}',
+    '.pwslot-lamp{flex:none;width:58px;height:58px;border-radius:50%;border:2px solid rgba(255,255,255,.35);',
+    'background:radial-gradient(circle at 38% 34%,rgba(255,255,255,.5),rgba(100,116,139,.55) 62%);',
+    'display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;color:rgba(255,255,255,.85)}',
+    '.pwslot-lamp.on{background:radial-gradient(circle at 38% 34%,#fff7cc,#fbbf24 55%,#f59e0b);color:#7c2d12;',
+    'box-shadow:0 0 34px 8px rgba(251,191,36,.75);border-color:#fde68a}',
+    '.pwslot-nums{flex:1;display:flex;gap:8px}',
+    '.pwslot-num{flex:1;background:rgba(0,0,0,.42);border:1px solid rgba(251,191,36,.4);border-radius:13px;padding:7px 8px;text-align:center}',
+    '.pwslot-num small{display:block;font-size:10px;color:#fcd34d;font-weight:800;letter-spacing:.08em}',
+    '.pwslot-num b{font-size:21px;font-variant-numeric:tabular-nums}',
+    '.pwslot-mode{margin-top:10px;text-align:center;font-size:15px;font-weight:900;color:#fde68a;min-height:22px}',
+    '.pwslot-feed{margin-top:10px;font-size:13px;color:#e2e8f0;line-height:1.65;min-height:44px}',
+    '.pwslot-feed div{border-bottom:1px dashed rgba(255,255,255,.14);padding:2px 0}'
   ].join('\n');
   var styleEl = null;
   function ensureStyle() {
@@ -415,8 +523,8 @@
   }
   function balanceBar() {
     var bar = el('div', 'pwslot-bal');
-    var c = el('div', 'b'); c.innerHTML = '<small>🪙 共通コイン</small><span data-bal="coins">' + fmt(coins()) + '</span>';
-    var m = el('div', 'b'); m.innerHTML = '<small>🎰 メダル</small><span data-bal="medals">' + fmt(medals()) + '</span>';
+    var c = el('div', 'b'); c.innerHTML = '<small>🪙 共通コイン（1枚=¥200換算）</small><span data-bal="coins">' + fmt(coins()) + '</span> <small data-bal="coinsYen">' + yenText(coinYen(coins())) + '</small>';
+    var m = el('div', 'b'); m.innerHTML = '<small>🎰 メダル（1枚=¥20）</small><span data-bal="medals">' + fmt(medals()) + '</span> <small data-bal="medalsYen">' + yenText(medalYen(medals())) + '</small>';
     bar.append(c, m);
     return bar;
   }
@@ -424,19 +532,21 @@
     if (!panel) return;
     panel.querySelectorAll('[data-bal="coins"]').forEach(function (e) { e.textContent = fmt(coins()); });
     panel.querySelectorAll('[data-bal="medals"]').forEach(function (e) { e.textContent = fmt(medals()); });
+    panel.querySelectorAll('[data-bal="coinsYen"]').forEach(function (e) { e.textContent = yenText(coinYen(coins())); });
+    panel.querySelectorAll('[data-bal="medalsYen"]').forEach(function (e) { e.textContent = yenText(medalYen(medals())); });
   }
   if (root.PWCurrency && root.PWCurrency.onChange) {
     root.PWCurrency.onChange(function () { refreshAllBalances(); hooks.refreshCoinPill(); });
   }
 
   /* ---------------- 台一覧 ---------------- */
-  function openCorner() {
+  function openCorner(silent) {
     openOverlay();
     view = 'corner';
-    hooks.sfx('open');
+    if (!silent) hooks.sfx('open');
     panel.innerHTML = '';
     panel.appendChild(head('🎰 パチ屋ルミナスセブン',
-      '1列5台×10列。列ごとに機種が違い、台ごとに設定が日替わり。データカウンターと示唆で台を選ぼう。遊戯はメダル制（1コイン=10メダル）。'));
+      '1列5台×10列。各機種2列ずつ（ルミナスセブン10台・まじょさば10台）で、台ごとに設定が日替わり。データカウンターと示唆で台を選ぼう。遊戯は20円スロット（メダル1枚=¥20、1コイン=10メダル）。'));
     panel.appendChild(balanceBar());
     var infos = unitsInfo();
     ROWS.forEach(function (rowDef) {
@@ -468,8 +578,17 @@
             '総回転 ' + fmt(st.games) + 'G ／ BIG ' + st.big + ' ／ REG ' + st.reg +
             ' ／ 合算 1/' + gosen + ' ／ 差枚 ' + (st.diff >= 0 ? '+' : '') + fmt(st.diff)));
         }
+        var seatInfo = unitSeat(info.id);
+        if (seatInfo.occupied) {
+          mid.appendChild(el('div', 'dc',
+            '🔴 ' + (seatInfo.occupantName || 'プレイヤー') + ' がプレイ中' +
+            (seatInfo.spectators ? ' ／ 👀 観戦 ' + seatInfo.spectators + '人' : '') +
+            (seatInfo.specOff ? ' ／ 観戦OFF' : '')));
+        }
         var hint = el('span', 'pwslot-hint h' + info.hint.level, info.hint.label);
-        b.append(no, mid, hint);
+        var occ = el('span', 'pwslot-occ ' + (seatInfo.occupied ? 'live' : 'free'),
+          seatInfo.occupied ? '👀 観戦する' : '🟢 空き');
+        b.append(no, mid, hint, occ);
         b.onclick = function () { openUnit(info.id); };
         panel.appendChild(b);
       });
@@ -479,14 +598,18 @@
     counterBtn.onclick = function () { openCounter(); };
     row.appendChild(counterBtn);
     var seat = hooks.getSlotSeat && hooks.getSlotSeat();
-    if (seat && seat.occupants && seat.occupants.length) {
+    var occupiedUnit = infos.filter(function (i) { return unitSeat(i.id).occupied; })[0];
+    if (occupiedUnit || (seat && seat.occupants && seat.occupants.length)) {
       var specBtn = el('button', 'pwslot-sub2', '👀 観戦');
-      specBtn.onclick = function () { closeAll(); hooks.spectateSlot(); };
+      specBtn.onclick = function () {
+        if (occupiedUnit) { openSpectate(occupiedUnit.id); return; }
+        closeAll(); hooks.spectateSlot(); /* オフラインNPC観戦 */
+      };
       row.appendChild(specBtn);
     }
     panel.appendChild(row);
     panel.appendChild(el('div', 'pwslot-sub',
-      'メダルはカウンターで購入・換金。換金前にメダルでしか買えない限定景品もあるよ。3〜10列目は空き列で、新台を順次導入予定。'));
+      'メダルはカウンターで購入・換金。換金前にメダルでしか買えない限定景品もあるよ。5〜10列目は空き列で、新台を順次導入予定。'));
   }
 
   /* ---------------- カウンター（景品交換所） ---------------- */
@@ -501,7 +624,7 @@
   function renderCounter() {
     panel.innerHTML = '';
     panel.appendChild(head('💱 カウンター（景品交換所）',
-      'メダル購入は1コイン=10メダル。換金は10メダル=1コイン（端数はメダルで残る）。景品はメダルでのみ交換できる限定品。'));
+      '20円スロット: メダル1枚=¥20。購入は1コイン（¥200換算）=10メダル、換金は10メダル=1コイン（端数はメダルで残る）。景品はメダルでのみ交換できる限定品。'));
     panel.appendChild(balanceBar());
     var tabs = el('div', 'pwslot-tabs');
     [['buy', '🎰 メダル購入'], ['cash', '🪙 換金'], ['prize', '🧸 景品交換']].forEach(function (t) {
@@ -524,10 +647,10 @@
     panel.appendChild(row);
   }
   function renderBuy(body) {
-    body.appendChild(el('div', 'pwslot-sub', '共通コインでメダルを買う（10枚単位）。'));
+    body.appendChild(el('div', 'pwslot-sub', '共通コインでメダルを買う（1枚=¥20、10枚単位）。'));
     var amt = el('div', 'pwslot-amt');
     [1, 5, 10, 50, 100].forEach(function (c) {
-      var b = el('button', '', c + 'コイン\n→ ' + fmt(c * 10) + 'メダル');
+      var b = el('button', '', c + 'コイン（' + yenText(coinYen(c)) + '）\n→ ' + fmt(c * MEDALS_PER_COIN) + 'メダル');
       b.disabled = coins() < c;
       b.onclick = function () {
         var r = buyMedals(c);
@@ -541,12 +664,13 @@
   }
   function renderCash(body) {
     var have = medals();
-    var canCoins = Math.floor(have / 10);
+    var canCoins = Math.floor(have / MEDALS_PER_COIN);
     body.appendChild(el('div', 'pwslot-sub',
-      'メダル ' + fmt(have) + '枚 → 最大 ' + fmt(canCoins) + 'コインに換金できる（端数 ' + (have % 10) + '枚はメダルで残る）。'));
+      'メダル ' + fmt(have) + '枚（' + yenText(medalYen(have)) + '）→ 最大 ' + fmt(canCoins) +
+      'コインに換金できる（端数 ' + (have % MEDALS_PER_COIN) + '枚はメダルで残る）。'));
     var amt = el('div', 'pwslot-amt');
     [100, 500, 1000].forEach(function (m) {
-      var b = el('button', '', fmt(m) + 'メダル\n→ ' + fmt(m / 10) + 'コイン');
+      var b = el('button', '', fmt(m) + 'メダル（' + yenText(medalYen(m)) + '）\n→ ' + fmt(m / MEDALS_PER_COIN) + 'コイン');
       b.disabled = have < m;
       b.onclick = function () { doCash(m); };
       amt.appendChild(b);
@@ -575,7 +699,7 @@
       var mid = el('span', 'mid');
       mid.appendChild(el('div', 'nm', p.name + '（' + p.rarity + '）'));
       var typeLabel = { acc: 'アクセサリ', wing: '羽', cape: 'マント', outfit: '服', extra: '装飾', title: '称号' }[p.type] || p.type;
-      mid.appendChild(el('div', 'ds', typeLabel + ' ／ カウンター限定'));
+      mid.appendChild(el('div', 'ds', typeLabel + ' ／ カウンター限定 ／ ' + yenText(medalYen(p.medalPrice)) + '換算'));
       row.appendChild(mid);
       var b = el('button', '', owned ? '所持済み' : fmt(p.medalPrice) + 'メダル');
       b.disabled = owned || medals() < p.medalPrice;
@@ -597,11 +721,461 @@
     });
   }
 
+  /* ---------------- 観戦プロトコル（本体iframe ⇄ ラッパー） ----------------
+     本体 → 親 postMessage（同一オリジン）:
+       { type:'pwslot-state', v:1, unit, ev, state:{...} }
+       ev: 'snapshot'|'bet'|'lever'|'stop'|'payout'|'bonus'|'at'|'idle'
+       state（公開情報のみ。抽選フラグ等の隠し情報は絶対に入れない）:
+         phase   'idle'|'bet'|'spinning'|'stopping'|'payout'|...
+         sym     中段図柄コード×3（'7R'|'7B'|'BAR'|'grape'|'bell'|
+                 'cherry'|'replay'|'cat'|'star'|'gem' 等、絵文字可）
+         pos     リール停止位置×3（0..20、strip と併用で上下段も再現）
+         spin    回転中フラグ×3（bool）
+         strip   図柄配列×3（snapshot時に1回送ればよい。任意）
+         credit / win / bet / medals / games / diff  数値
+         lamp    告知ランプ点灯 bool
+         lcd     液晶表示テキスト（演出状態。任意）
+         mode    'normal'|'big'|'reg'|'at'|'cz' 等
+         modeLeft ボーナス/AT残りゲーム数（任意）
+         note    フィード用短文（任意。遊戯画面には出さない）
+       送信タイミング: ベット/レバー/各停止/払出/ボーナス・AT突入と
+       終了/ランプ点灯のたび。回転中の連続送信は不要（観戦側が
+       spin フラグで回転を再現する）。
+     親 → 本体 postMessage:
+       { type:'pwslot-spec', n, on }  観戦者数と観戦ON/OFFの通知
+       { type:'pwslot-req-state' }    現在状態の snapshot 再送要求
+     ラッパーは state を検証・正規化し、観戦者がいる間だけ
+     約20回/秒上限に間引いて中継する。観戦側は同じ state から
+     リール・ランプ・液晶・数値を再現描画する。 */
+  var SPEC_ON_KEY = 'pw_slot_spec_on_v1';
+  function loadSpecOn() {
+    try { return !root.localStorage || root.localStorage.getItem(SPEC_ON_KEY) !== '0'; }
+    catch (e) { return true; }
+  }
+  var specOn = loadSpecOn();       // 観戦ON/OFF（デフォルトON）
+  var mySpecN = 0;                 // 自分の台の観戦者数
+  var lastMyState = null;          // 直近の自分の状態（再送用キャッシュ）
+  var lastSentAt = 0, pendingState = null, pendingTimer = null;
+
+  function clampInt(v, lo, hi) {
+    var n = Math.round(Number(v));
+    if (!isFinite(n)) return lo;
+    return Math.max(lo, Math.min(hi, n));
+  }
+  function cleanStr(v, max) {
+    return typeof v === 'string' ? v.slice(0, max) : '';
+  }
+  function cleanSym(v) {
+    var s = cleanStr(v, 8);
+    return s || '・';
+  }
+  /* 本体から来た state を安全な形に正規化する（未知キーは捨てる） */
+  function sanitizeSlotState(raw, unitId, model) {
+    if (!raw || typeof raw !== 'object') return null;
+    var sym = Array.isArray(raw.sym) ? raw.sym : [];
+    var pos = Array.isArray(raw.pos) ? raw.pos : [];
+    var spin = Array.isArray(raw.spin) ? raw.spin : [];
+    var strip = null;
+    if (Array.isArray(raw.strip)) {
+      strip = raw.strip.slice(0, 3).map(function (col) {
+        return Array.isArray(col) ? col.slice(0, 21).map(cleanSym) : [];
+      });
+      if (!strip.some(function (c) { return c.length; })) strip = null;
+    }
+    var out = {
+      kind: 'slot', v: 1,
+      unit: cleanStr(raw.unit, 24) || unitId || '',
+      model: cleanStr(raw.model, 24) || model || '',
+      ev: cleanStr(raw.ev, 16),
+      phase: cleanStr(raw.phase, 16),
+      sym: [cleanSym(sym[0]), cleanSym(sym[1]), cleanSym(sym[2])],
+      pos: [0, 1, 2].map(function (i) {
+        return pos[i] == null ? null : clampInt(pos[i], 0, 20);
+      }),
+      spin: [!!spin[0], !!spin[1], !!spin[2]],
+      credit: clampInt(raw.credit, 0, 999999),
+      win: clampInt(raw.win, 0, 999999),
+      bet: clampInt(raw.bet, 0, 99),
+      medals: raw.medals == null ? null : clampInt(raw.medals, 0, 99999999),
+      games: raw.games == null ? null : clampInt(raw.games, 0, 999999),
+      diff: raw.diff == null ? null : clampInt(raw.diff, -999999, 999999),
+      lamp: !!raw.lamp,
+      lcd: cleanStr(raw.lcd, 60),
+      mode: cleanStr(raw.mode, 24) || 'normal',
+      modeLeft: raw.modeLeft == null ? null : clampInt(raw.modeLeft, 0, 9999),
+      note: cleanStr(raw.note, 60),
+    };
+    if (strip) out.strip = strip;
+    if (raw.specOff === true) out.specOff = true;
+    return out;
+  }
+  var GLYPHS = {
+    '7R': '7', '7B': '7', 'BAR': 'BAR', 'grape': '🍇', 'bell': '🔔',
+    'cherry': '🍒', 'replay': '🔁', 'cat': '🐱', 'star': '⭐',
+    'gem': '💎', 'moon': '🌙', 'heart': '💖', 'clover': '🍀',
+    'A': '7', 'B': '7', 'R': 'BAR', 'G': '🍇', 'E': '🔔', 'C': '🍒',
+    'P': '🔁', 'M': '🐱',
+  };
+  function glyphFor(sym) { return GLYPHS[sym] || sym || '・'; }
+
+  /* 自分の状態を観戦者へ中継（観戦者がいる間だけ・約20回/秒上限） */
+  function forwardMyState(state, immediate) {
+    lastMyState = state;
+    if (!playingUnit || !specOn || mySpecN <= 0) return;
+    var n = net();
+    if (!n || !n.sendGameState) return;
+    var now = Date.now();
+    var wait = 50 - (now - lastSentAt);
+    if (immediate || wait <= 0) {
+      if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+      pendingState = null;
+      lastSentAt = now;
+      n.sendGameState(machineIdForUnit(playingUnit.id), state);
+      return;
+    }
+    pendingState = state;
+    if (!pendingTimer) {
+      pendingTimer = setTimeout(function () {
+        pendingTimer = null;
+        if (pendingState) forwardMyState(pendingState, true);
+      }, wait);
+    }
+  }
+  function postToUnit(msg) {
+    try {
+      if (frameEl && frameEl.contentWindow) {
+        frameEl.contentWindow.postMessage(msg, root.location.origin);
+      }
+    } catch (e) {}
+  }
+  function notifyUnitSpec() {
+    postToUnit({ type: 'pwslot-spec', n: mySpecN, on: specOn });
+  }
+
+  /* 遊戯画面上の観戦チップ（観戦者数表示＋ON/OFF切替） */
+  var specChip = null;
+  function ensureSpecChip() {
+    ensureStyle();
+    if (specChip) return specChip;
+    specChip = el('button', 'pwslot-specchip');
+    specChip.type = 'button';
+    specChip.onclick = function () { setSpecOn(!specOn); };
+    document.body.appendChild(specChip);
+    return specChip;
+  }
+  function renderSpecChip() {
+    if (!specChip) return;
+    specChip.classList.toggle('show', !!playingUnit);
+    specChip.classList.toggle('off', !specOn);
+    specChip.innerHTML = '';
+    specChip.appendChild(el('span', '', specOn ? '👀 ' + mySpecN + '人' : '👀 OFF'));
+    specChip.appendChild(el('small', '', specOn ? '観戦OK' : '観戦OFF'));
+    specChip.title = specOn
+      ? '観戦中 ' + mySpecN + '人（タップで観戦OFF）'
+      : '観戦OFF中（タップで観戦ON）';
+  }
+  function setSpecOn(onFlag) {
+    specOn = !!onFlag;
+    try { if (root.localStorage) root.localStorage.setItem(SPEC_ON_KEY, specOn ? '1' : '0'); } catch (e) {}
+    var n = net();
+    if (playingUnit && n) {
+      var mid = machineIdForUnit(playingUnit.id);
+      if (!specOn && n.sendGameState) {
+        /* 旧サーバーでも観戦側がOFFに気づけるよう先に通知してから止める */
+        n.sendGameState(mid, { kind: 'slot', v: 1, unit: playingUnit.id, specOff: true });
+      }
+      if (n.setSpecAllow) n.setSpecAllow(mid, specOn);
+      if (specOn && lastMyState) forwardMyState(lastMyState, true);
+    }
+    notifyUnitSpec();
+    renderSpecChip();
+    hooks.toast(specOn ? '👀 観戦ONにしたよ' : '👀 観戦OFFにしたよ', false);
+  }
+
+  /* ---------------- 観戦オーバーレイ（状態再現描画） ---------------- */
+  var specWrap = null, specEls = null;
+  var spectating = null;      // {info, status, state, feed:[], lastAt}
+  var spinTimer = null, spinTick = 0;
+  var SPIN_CYCLE = ['🍇', '🔔', '7', '🍒', 'BAR', '🔁', '🐱', '⭐'];
+  function ensureSpecView() {
+    ensureStyle();
+    if (specWrap) return;
+    specWrap = el('div', 'pwslot-spec');
+    var inner = el('div', 'pwslot-spec-in');
+    var head = el('div', 'pwslot-spec-head');
+    var left = el('div');
+    left.style.flex = '1'; left.style.minWidth = '0';
+    var title = el('div', 'pwslot-spec-title', '👀 観戦中');
+    var sub = el('div', 'pwslot-spec-sub', '');
+    left.append(title, sub);
+    var pill = el('span', 'pwslot-livepill wait', '⏳ 状態待ち');
+    var x = el('button', 'pwslot-x', '✕');
+    x.onclick = function () { closeSpectate(); };
+    head.append(left, pill, x);
+    var lcd = el('div', 'pwslot-lcd', '🎰');
+    var reels = el('div', 'pwslot-reels');
+    var cells = [];
+    for (var r = 0; r < 3; r++) {
+      var reel = el('div', 'pwslot-reel');
+      var col = [];
+      ['side', 'mid', 'side'].forEach(function (cls) {
+        var c = el('div', 'pwslot-cell ' + cls, '・');
+        reel.appendChild(c); col.push(c);
+      });
+      reels.appendChild(reel); cells.push(col);
+    }
+    var row = el('div', 'pwslot-specrow');
+    var lamp = el('div', 'pwslot-lamp', 'BONUS');
+    var nums = el('div', 'pwslot-nums');
+    var numEls = {};
+    [['credit', 'CREDIT'], ['win', 'WIN'], ['bet', 'BET']].forEach(function (pair) {
+      var box = el('div', 'pwslot-num');
+      box.appendChild(el('small', '', pair[1]));
+      var b = el('b', '', '0');
+      box.appendChild(b);
+      nums.appendChild(box);
+      numEls[pair[0]] = b;
+    });
+    row.append(lamp, nums);
+    var mode = el('div', 'pwslot-mode', '');
+    var feed = el('div', 'pwslot-feed');
+    var btnRow = el('div', 'pwslot-btnrow');
+    var sitBtn = el('button', 'pwslot-big', '🪑 この台に座る');
+    sitBtn.style.display = 'none';
+    sitBtn.onclick = function () {
+      if (!spectating) return;
+      var unitId = spectating.info.id;
+      closeSpectate();
+      openUnit(unitId);
+    };
+    var closeBtn = el('button', 'pwslot-sub2', '観戦をやめる');
+    closeBtn.onclick = function () { closeSpectate(); };
+    btnRow.append(sitBtn, closeBtn);
+    inner.append(head, lcd, reels, row, mode, feed, btnRow);
+    specWrap.appendChild(inner);
+    document.body.appendChild(specWrap);
+    specEls = { title: title, sub: sub, pill: pill, lcd: lcd, cells: cells,
+                lamp: lamp, nums: numEls, mode: mode, feed: feed, sitBtn: sitBtn };
+  }
+  function cellGlyph(cell, sym) {
+    cell.innerHTML = '';
+    var span = el('span', sym === '7R' || sym === 'A' ? 'r7'
+      : sym === '7B' || sym === 'B' ? 'b7'
+      : sym === 'BAR' || sym === 'R' ? 'bar' : '', glyphFor(sym));
+    cell.appendChild(span);
+  }
+  function modeLabel(st) {
+    if (!st) return '';
+    var m = st.mode || 'normal';
+    var left = st.modeLeft != null ? ' 残り' + st.modeLeft + 'G' : '';
+    if (m === 'big') return '🌈 BIGボーナス中' + left;
+    if (m === 'reg') return '✨ REGボーナス中' + left;
+    if (m === 'bonus') return '🌈 ボーナス中' + left;
+    if (m === 'at') return '⭐ AT中' + left;
+    if (m === 'cz') return '🔥 CZ中' + left;
+    if (st.lamp) return '💡 告知ランプ点灯中';
+    return st.games != null ? '総回転 ' + fmt(st.games) + 'G' : '';
+  }
+  function renderSpectate() {
+    if (!spectating || !specEls) return;
+    var info = spectating.info, st = spectating.state;
+    var seatInfo = unitSeat(info.id);
+    specEls.title.textContent = '👀 ' + info.name + ' ' + info.no + '番台を観戦中';
+    specEls.sub.textContent =
+      (seatInfo.occupantName ? seatInfo.occupantName + ' がプレイ中' : 'プレイ中') +
+      (seatInfo.spectators ? ' ／ 観戦 ' + seatInfo.spectators + '人' : '');
+    var status = spectating.status;
+    var pill = specEls.pill;
+    pill.className = 'pwslot-livepill' +
+      (status === 'live' ? '' : status === 'off' || status === 'vacant' ? ' off' : ' wait');
+    pill.textContent = status === 'live' ? '● LIVE'
+      : status === 'reconnect' ? '🔄 再接続中…'
+      : status === 'off' ? '👀 観戦OFF'
+      : status === 'vacant' ? '🪑 空きました'
+      : '⏳ 状態待ち';
+    specEls.sitBtn.style.display = status === 'vacant' ? '' : 'none';
+    specEls.lcd.textContent = status === 'off' ? '👀 プレイヤーが観戦OFFにしています'
+      : status === 'vacant' ? '🪑 台が空きました。座れるよ！'
+      : (st && st.lcd) || (info.emoji || '🎰') + ' ' + info.name;
+    for (var r = 0; r < 3; r++) {
+      var col = specEls.cells[r];
+      if (st && st.spin[r]) {
+        /* 回転中は観戦側で図柄を回して再現（停止で実図柄に合流） */
+        var strip = st.strip && st.strip[r] && st.strip[r].length ? st.strip[r] : null;
+        for (var k = 0; k < 3; k++) {
+          var idx = spinTick + r * 3 + k;
+          cellGlyph(col[k], strip ? strip[idx % strip.length]
+            : SPIN_CYCLE[idx % SPIN_CYCLE.length]);
+        }
+      } else if (st) {
+        var strip2 = st.strip && st.strip[r] && st.strip[r].length ? st.strip[r] : null;
+        var p = st.pos[r];
+        if (strip2 && p != null) {
+          cellGlyph(col[0], strip2[(p + strip2.length - 1) % strip2.length]);
+          cellGlyph(col[1], strip2[p % strip2.length]);
+          cellGlyph(col[2], strip2[(p + 1) % strip2.length]);
+        } else {
+          cellGlyph(col[0], '・');
+          cellGlyph(col[1], st.sym[r]);
+          cellGlyph(col[2], '・');
+        }
+      }
+    }
+    specEls.lamp.classList.toggle('on', !!(st && st.lamp));
+    specEls.nums.credit.textContent = st ? fmt(st.credit) : '0';
+    specEls.nums.win.textContent = st ? fmt(st.win) : '0';
+    specEls.nums.bet.textContent = st ? fmt(st.bet) : '0';
+    specEls.mode.textContent = modeLabel(st);
+    specEls.feed.innerHTML = '';
+    spectating.feed.slice(0, 4).forEach(function (line) {
+      specEls.feed.appendChild(el('div', '', line));
+    });
+    var spinning = !!(st && st.spin.some(Boolean));
+    if (spinning && !spinTimer) {
+      spinTimer = setInterval(function () { spinTick++; renderSpectate(); }, 90);
+    } else if (!spinning && spinTimer) {
+      clearInterval(spinTimer); spinTimer = null;
+    }
+  }
+  function openSpectate(unitId) {
+    var info = unitsInfo().filter(function (i) { return i.id === unitId; })[0];
+    if (!info) return;
+    ensureSpecView();
+    hooks.closeSheets(null);
+    if (ov) ov.classList.remove('show');
+    spectating = { info: info, status: 'waiting', state: null, feed: [], lastAt: 0 };
+    var n = net();
+    if (n && n.spectate) n.spectate(machineIdForUnit(unitId));
+    hooks.sfx('open');
+    specWrap.classList.add('show');
+    renderSpectate();
+  }
+  function closeSpectate() {
+    if (!spectating) return;
+    spectating = null;
+    if (spinTimer) { clearInterval(spinTimer); spinTimer = null; }
+    var n = net();
+    if (n && n.spectate) n.spectate(null);
+    if (specWrap) specWrap.classList.remove('show');
+    hooks.sfx('close');
+  }
+  /* net イベント受け口（arcade.html から配線） */
+  function onSpecState(ev) {
+    if (!spectating || !ev || ev.machineId !== machineIdForUnit(spectating.info.id)) return;
+    var payload = ev.payload || {};
+    if (payload.specOff === true) { spectating.status = 'off'; renderSpectate(); return; }
+    var st = sanitizeSlotState(payload, spectating.info.id, spectating.info.model);
+    if (!st) return;
+    /* strip は snapshot でだけ来ることがあるので前回分を引き継ぐ */
+    if (!st.strip && spectating.state && spectating.state.strip) st.strip = spectating.state.strip;
+    spectating.state = st;
+    spectating.lastAt = Date.now();
+    if (spectating.status !== 'vacant') spectating.status = 'live';
+    var line = st.note || (st.ev === 'payout' && st.win > 0 ? '🎉 ' + st.win + '枚払い出し'
+      : st.ev === 'bonus' ? '🌈 ボーナス！'
+      : st.ev === 'at' ? '⭐ AT突入！' : '');
+    if (line && spectating.feed[0] !== line) spectating.feed.unshift(line);
+    renderSpectate();
+  }
+  function onSpecCount(ev) {
+    if (!playingUnit || !ev || ev.machineId !== machineIdForUnit(playingUnit.id)) return;
+    var was = mySpecN;
+    mySpecN = Math.max(0, ev.n | 0);
+    renderSpecChip();
+    notifyUnitSpec();
+    if (mySpecN > 0 && was === 0) {
+      /* 観戦者が来たら直近状態を即送り、本体にも再送を要求する */
+      if (lastMyState) forwardMyState(lastMyState, true);
+      postToUnit({ type: 'pwslot-req-state' });
+    }
+  }
+  function onSpecOff(ev) {
+    if (!spectating || !ev || ev.machineId !== machineIdForUnit(spectating.info.id)) return;
+    spectating.status = ev.on ? 'waiting' : 'off';
+    renderSpectate();
+  }
+  /* 席排他で着席を断られた（同時着席の競合）: 遊戯画面を閉じて観戦へ */
+  function onSitDenied(ev) {
+    if (!ev) return;
+    var unitId = unitIdFromMachine(ev.machineId);
+    if (!unitId) return;
+    hooks.toast('🪑 ' + (ev.name || 'ほかのプレイヤー') + ' が先に座っているよ。観戦しよう', false);
+    if (playingUnit && playingUnit.id === unitId) {
+      /* iframeを閉じる（離席宣言はサーバー未着席のため不要だが状態を戻す） */
+      view = null;
+      playingUnit = null;
+      mySpecN = 0;
+      lastMyState = null;
+      renderSpecChip();
+      if (root.PWArcadeSound && root.PWArcadeSound.setPachiDuck) root.PWArcadeSound.setPachiDuck(false);
+      if (frameWrap) frameWrap.classList.remove('show');
+      if (frameEl) frameEl.src = 'about:blank';
+    }
+    openSpectate(unitId);
+  }
+  /* プレイヤー切断で席保持中（60秒）: 観戦画面は再接続待ち表示 */
+  function onSpecHold(ev) {
+    if (!spectating || !ev || ev.machineId !== machineIdForUnit(spectating.info.id)) return;
+    spectating.status = 'reconnect';
+    renderSpectate();
+  }
+  function onSpecVacant(ev) {
+    if (!spectating || !ev || ev.machineId !== machineIdForUnit(spectating.info.id)) return;
+    spectating.status = 'vacant';
+    renderSpectate();
+  }
+  function onSeatChange(ev) {
+    /* 台一覧を開いている間は着席状況を静かに追随させる */
+    if (view === 'corner' && ev && unitIdFromMachine(ev.machineId)) openCorner(true);
+    if (!spectating || !ev || ev.machineId !== machineIdForUnit(spectating.info.id)) return;
+    var seatInfo = unitSeat(spectating.info.id);
+    if (!seatInfo.occupied && !seatInfo.mine) spectating.status = 'vacant';
+    else if (seatInfo.held) spectating.status = 'reconnect';
+    else if (spectating.status === 'vacant' || spectating.status === 'reconnect') {
+      spectating.status = spectating.state ? 'live' : 'waiting';
+    }
+    renderSpectate();
+  }
+  /* オンライン⇄オフライン切替時: オフラインでは実プレイヤー観戦を閉じ
+     （NPC観戦はオフライン既存経路）、オンライン復帰時は着席し直す */
+  function onModeChange(mode) {
+    if (mode !== 'ws') {
+      closeSpectate();
+      mySpecN = 0;
+      renderSpecChip();
+      notifyUnitSpec();
+      return;
+    }
+    if (playingUnit) {
+      var n = net();
+      if (n && n.sit) {
+        n.sit(machineIdForUnit(playingUnit.id));
+        if (n.setSpecAllow) n.setSpecAllow(machineIdForUnit(playingUnit.id), specOn);
+      }
+      postToUnit({ type: 'pwslot-req-state' });
+    }
+  }
+  function onConn(live) {
+    if (spectating) {
+      if (!live) spectating.status = 'reconnect';
+      else if (spectating.status === 'reconnect') {
+        /* 再接続時は net が観戦を復元し、サーバーが直近状態を送り直す */
+        spectating.status = spectating.state ? 'live' : 'waiting';
+      }
+      renderSpectate();
+    }
+    if (live && playingUnit && specOn && mySpecN > 0 && lastMyState) {
+      forwardMyState(lastMyState, true);
+      postToUnit({ type: 'pwslot-req-state' });
+    }
+  }
+
   /* ---------------- 遊戯（機種本体HTMLを全画面で開く） ----------------
      ジャグラー系=slot.html／まじょさば=majosaba_slot.html。
      受け渡しは共通: ?arcade=1&unit=&no=&row=&name=&model=&setting=&base=
      離席は本体から postMessage {type:'pwslot-leave'}（戻る導線1つ）、
-     ランプ告知 {type:'pwslot-lamp',on}、メダル変動 {type:'pwslot-medals'}。
+     ランプ告知 {type:'pwslot-lamp',on}、メダル変動 {type:'pwslot-medals'}、
+     観戦状態 {type:'pwslot-state',ev,state}（上のプロトコル参照）。
      財布 pw_slot_medals_v1 は両本体と単一財布で共有する。 */
   var frameWrap = null, frameEl = null;
   var playingUnit = null; // unitsInfo の1件
@@ -615,23 +1189,61 @@
     frameEl.setAttribute('allow', 'autoplay');
     frameWrap.appendChild(frameEl);
     document.body.appendChild(frameWrap);
+    frameEl.addEventListener('load', function () {
+      notifyUnitSpec();
+      postToUnit({ type: 'pwslot-req-state' });
+    });
     root.addEventListener('message', function (e) {
       if (e.origin !== root.location.origin) return;
       var d = e.data || {};
       if (d.type === 'pwslot-leave') leaveUnit();
-      else if (d.type === 'pwslot-lamp') lampOn = !!d.on;
+      else if (d.type === 'pwslot-lamp') {
+        lampOn = !!d.on;
+        if (playingUnit && lastMyState && lastMyState.lamp !== lampOn) {
+          var next = Object.assign({}, lastMyState, { lamp: lampOn });
+          forwardMyState(next, true);
+        }
+      }
       else if (d.type === 'pwslot-medals') refreshAllBalances();
+      else if (d.type === 'pwslot-state' && playingUnit) {
+        if (d.unit && d.unit !== playingUnit.id) return;
+        var raw = Object.assign({}, d.state || {}, { ev: d.ev || (d.state && d.state.ev) });
+        var st = sanitizeSlotState(raw, playingUnit.id, playingUnit.model);
+        if (!st) return;
+        if (!st.strip && lastMyState && lastMyState.strip) st.strip = lastMyState.strip;
+        var immediate = ['bet', 'lever', 'stop', 'payout', 'bonus', 'at', 'snapshot']
+          .indexOf(st.ev) >= 0;
+        forwardMyState(st, immediate);
+      }
     });
   }
   function openUnit(unitId) {
     var info = unitsInfo().filter(function (i) { return i.id === unitId; })[0];
     if (!info) return;
+    /* 他プレイヤー/NPCが打っている台は着席でなく観戦へ（タップ/一覧/近接共通。
+       同じ席にほかの人が座れない排他。切断保持中も観戦導線） */
+    var seat0 = unitSeat(unitId);
+    if (seat0.occupied) {
+      if (seat0.npc) { hooks.spectateSlot(); return; } /* オフラインNPC観戦 */
+      openSpectate(unitId);
+      return;
+    }
     ensureFrame();
+    ensureSpecChip();
     hooks.closeSheets(null);
     if (ov) ov.classList.remove('show');
     view = 'play';
     playingUnit = info;
     lampOn = false;
+    mySpecN = 0;
+    lastMyState = null;
+    /* 台単位で着席を宣言（他端末に「プレイ中」が見え、観戦できる） */
+    var n = net();
+    if (n && n.sit) {
+      n.sit(machineIdForUnit(info.id));
+      if (n.setSpecAllow) n.setSpecAllow(machineIdForUnit(info.id), specOn);
+    }
+    renderSpecChip();
     /* 遊戯中はホール音を通常の1/5（旧水準比1/20）に。両機種共通経路 */
     if (root.PWArcadeSound && root.PWArcadeSound.setPachiDuck) root.PWArcadeSound.setPachiDuck(true);
     hooks.sfx('sit');
@@ -659,6 +1271,14 @@
     view = null;
     playingUnit = null;
     lampOn = false;
+    mySpecN = 0;
+    lastMyState = null;
+    if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+    pendingState = null;
+    renderSpecChip();
+    /* 離席を宣言（観戦者には空席通知が届き、着席導線へ移れる） */
+    var n = net();
+    if (n && n.stand) n.stand();
     if (root.PWArcadeSound && root.PWArcadeSound.setPachiDuck) root.PWArcadeSound.setPachiDuck(false);
     if (frameWrap) frameWrap.classList.remove('show');
     if (frameEl) frameEl.src = 'about:blank';
@@ -679,12 +1299,41 @@
     medals: medals,
     buyMedals: buyMedals,
     cashOut: cashOut,
+    /* メダル単価（1枚=20円・1コイン=200円換算=10メダル） */
+    MEDAL_YEN: MEDAL_YEN,
+    COIN_YEN: COIN_YEN,
+    MEDALS_PER_COIN: MEDALS_PER_COIN,
+    medalYen: medalYen,
+    coinYen: coinYen,
     openCorner: openCorner,
     openUnit: openUnit,
     openCounter: openCounter,
     closeAll: closeAll,
     leaveUnit: leaveUnit,
     setHooks: setHooks,
+    /* 観戦（arcade.html の net イベントから配線する） */
+    openSpectate: openSpectate,
+    closeSpectate: closeSpectate,
+    spectatingUnit: function () { return spectating ? spectating.info.id : null; },
+    unitSeat: unitSeat,
+    specOn: function () { return specOn; },
+    setSpecOn: setSpecOn,
+    onSpecState: onSpecState,
+    onSpecCount: onSpecCount,
+    onSpecOff: onSpecOff,
+    onSpecVacant: onSpecVacant,
+    onSpecHold: onSpecHold,
+    onSitDenied: onSitDenied,
+    onSeatChange: onSeatChange,
+    onConn: onConn,
+    onModeChange: onModeChange,
+    /* テスト用（純粋関数） */
+    _spec: {
+      machineIdForUnit: machineIdForUnit,
+      unitIdFromMachine: unitIdFromMachine,
+      sanitizeSlotState: sanitizeSlotState,
+      glyphFor: glyphFor,
+    },
     onMedalsChange: function (cb) { if (typeof cb === 'function') medalListeners.push(cb); },
     /* 3Dフロア表示用: 座っている台とペカり中の台 */
     seatUnit: function () { return playingUnit ? playingUnit.id : null; },

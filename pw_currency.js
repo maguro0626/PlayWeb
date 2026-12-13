@@ -32,51 +32,64 @@
 
   /* スコア→通貨換算: coins = max(min, round(score * k))（上限なし）
      2026-12-13 本人指定「各ゲームのクリア後のお金は上限設けず、
-     成果に応じて支給」。旧 max:50（survivors 45）で頭打ちだった
-     好成績がそのまま比例して伸びる（ご褒美は「それだけ良いことを
-     したか」で見直す＝成果比例が欲求の源）。
-     1プレイ典型で概ね5〜50枚になるようゲームごとに係数を定義し、
-     k は v229 較正を維持（典型値が変わらないため）。
-     未登録ゲームは汎用係数（スコア1000で約10枚）。
+     成果に応じて支給」。好成績はそのまま比例して伸びる。
+     同日23:28 本人指定「20円でメダル1枚にして、全体的にゲームで
+     貰えるお金を増やして」への対応で、全ゲーム一律 ×2 に増額した
+     （k と min を2倍。slot は対象外のまま0）。
+     倍率の根拠（較正表 .qa/currency_reward_x2_20261213.md）:
+       典型プレイ中央値 約32枚→約64枚。ガチャ単発100枚は
+       約3.1プレイ分→約1.6プレイ分で、1プレイで必ず引ける水準
+       （×3では典型約96枚）にはしない。景品交換所の最高額
+       3,000メダル（=300コイン換算）も約4.7典型プレイ分を要し、
+       全景品合計13,800メダル（=1,380コイン）は約22プレイ分。
+       好成績は概ね100〜180枚（ガチャ1〜1.8回分）で、長時間
+       マラソン級の tetris だけ400枚まで伸びる（成果比例のまま）。
+     未登録ゲームは汎用係数（スコア1000で約20枚）。
      minScore があるゲームは score < minScore の間 min 保証を付けず
-     round(score*k) のみ（短時間死亡の min 稼ぎ＝リスク無しリターンの封じ）。
+     round(score*k) のみ（短時間死亡の min 稼ぎ＝リスク無しリターンの封じ。
+     survivors 30秒即死 score450 は1→2枚で、稼ぎにはならない）。
      scoreCap はコイン上限ではなく「スコア自体の妥当性上限」:
-     バグ・改竄的な巨大スコアで残高が壊れないための最低限の防御で、
-     理論最大・好成績の10〜100倍超に置き、通常プレイでは決して
-     当たらない（当たっても換算は概ね450〜5,000枚で頭打ちになる）。
-     survivors (v229): 本人指定「1プレイ平均200コイン分の価値」。
-     内通貨ほしのかけら（下の経済注入で1ラン約155⭐・ガチャ単発100⭐）と
-     合わせて典型クリアランで約200になる配分として、共通コイン側は
-     典型クリア (score≈24,250) で44枚に調整（旧 k=0.002/max50）。
-     上限撤廃後も典型44枚は不変で、20分クリア級 (score≈47,750) は
-     86枚＋かけら約330⭐≒416（約20.8/分）となり、典型の約19.9/分と
-     時間あたりで整合する。 */
+     バグ・改竄的な巨大スコアで残高が壊れないための最低限の防御。
+     ×2増額に合わせ scoreCap は半分にし、異常値で頭打ちになる
+     コイン額は増額前と同額（概ね450〜5,000枚）に据え置いた。
+     半分でも理論最大・好成績の約5〜50倍あり、通常プレイでは
+     決して当たらない（taiko 理論最大120万 < cap600万 等）。
+     survivors: v229 の「1プレイ平均200コイン分の価値」
+     （共通44枚＋ほしのかけら約155⭐）も ×2 の対象に含めたため、
+     典型クリア (score≈24,250) は共通87枚＋かけら約155⭐≒242価値
+     （200設計から+21%）。他ゲームも一律×2で時間あたり単価が
+     上がるため、まじょさばだけ据え置くと相対的に割に合わなくなる。
+     20分クリア級 (score≈47,750) は172枚＋かけら約330⭐≒502
+     （約25.1/分）で、典型の約24.2/分と時間あたりで整合する。
+     asmr は1分ごとの滞在報酬（score100〜160）で7→14枚/分級に
+     なるが、セッション上限30枚は asmr.html 側にあるため
+     1セッション総額は不変（到達が早くなるだけ）。 */
   var SCORE_RULES = {
-    tetris:      { k: 0.004,  min: 5, scoreCap: 1000000 },
-    suica:       { k: 0.01,   min: 5, scoreCap: 500000 },
-    blockblast:  { k: 0.02,   min: 5, scoreCap: 250000 },
-    blockzushi:  { k: 0.005,  min: 5, scoreCap: 1000000 },
-    minesweeper: { k: 0.05,   min: 5, scoreCap: 20000 },
-    snake:       { k: 0.2,    min: 5, scoreCap: 25000 },
-    jump:        { k: 0.02,   min: 5, scoreCap: 250000 },
-    survivors:   { k: 0.0018, min: 3, minScore: 1500, scoreCap: 2500000 },
-    taiko:       { k: 0.00005,min: 5, scoreCap: 12000000 },
-    starrhythm:  { k: 0.00005,min: 5, scoreCap: 12000000 },
-    bandstudio:  { k: 0.0001, min: 5, scoreCap: 4500000 },
-    reversi:     { k: 0.5,    min: 5, scoreCap: 2000 },
-    shogi:       { k: 1,      min: 5, scoreCap: 2000 },
-    majan:       { k: 0.001,  min: 5, scoreCap: 2000000 },
-    hanahuda:    { k: 0.2,    min: 5, scoreCap: 5000 },
-    daihugou:    { k: 5,      min: 5, scoreCap: 200 },
-    uno:         { k: 0.1,    min: 5, scoreCap: 20000 },
-    rpg:         { k: 0.01,   min: 5, scoreCap: 500000 },
-    caring:      { k: 0.1,    min: 5, scoreCap: 10000 },
-    mofusen:     { k: 0.01,   min: 5, scoreCap: 500000 },
-    knockback:   { k: 0.1,    min: 5, scoreCap: 50000 },
-    asmr:        { k: 0.05,   min: 5, scoreCap: 20000 },
+    tetris:      { k: 0.008,  min: 10, scoreCap: 500000 },
+    suica:       { k: 0.02,   min: 10, scoreCap: 250000 },
+    blockblast:  { k: 0.04,   min: 10, scoreCap: 125000 },
+    blockzushi:  { k: 0.01,   min: 10, scoreCap: 500000 },
+    minesweeper: { k: 0.1,    min: 10, scoreCap: 10000 },
+    snake:       { k: 0.4,    min: 10, scoreCap: 12500 },
+    jump:        { k: 0.04,   min: 10, scoreCap: 125000 },
+    survivors:   { k: 0.0036, min: 6, minScore: 1500, scoreCap: 1250000 },
+    taiko:       { k: 0.0001, min: 10, scoreCap: 6000000 },
+    starrhythm:  { k: 0.0001, min: 10, scoreCap: 6000000 },
+    bandstudio:  { k: 0.0002, min: 10, scoreCap: 2250000 },
+    reversi:     { k: 1,      min: 10, scoreCap: 1000 },
+    shogi:       { k: 2,      min: 10, scoreCap: 1000 },
+    majan:       { k: 0.002,  min: 10, scoreCap: 1000000 },
+    hanahuda:    { k: 0.4,    min: 10, scoreCap: 2500 },
+    daihugou:    { k: 10,     min: 10, scoreCap: 100 },
+    uno:         { k: 0.2,    min: 10, scoreCap: 10000 },
+    rpg:         { k: 0.02,   min: 10, scoreCap: 250000 },
+    caring:      { k: 0.2,    min: 10, scoreCap: 5000 },
+    mofusen:     { k: 0.02,   min: 10, scoreCap: 250000 },
+    knockback:   { k: 0.2,    min: 10, scoreCap: 25000 },
+    asmr:        { k: 0.1,    min: 10, scoreCap: 10000 },
     slot:        { k: 0,      min: 0, max: 0 }
   };
-  var DEFAULT_RULE = { k: 0.01, min: 5, scoreCap: 500000 };
+  var DEFAULT_RULE = { k: 0.02, min: 10, scoreCap: 250000 };
 
   /* ---------------- 財布（共通） ---------------- */
   function ls() { try { return root.localStorage || null; } catch (e) { return null; } }
