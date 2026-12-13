@@ -576,9 +576,11 @@ html,body{
   box-shadow:0 0 0 1.5px var(--shu), 0 8px 20px rgba(0,0,0,.45);
 }
 .score-card.active-turn::after{
-  content:'手番'; position:absolute; top:-9px; right:10px;
-  background:var(--shu); color:#fff7e8; font-size:10px; font-weight:900; letter-spacing:.18em;
-  padding:2px 8px 2px 10px; border-radius:3px; box-shadow:0 2px 6px rgba(0,0,0,.4);
+  /* 手数表示（右上）と重ならないよう、札の上辺より外へ寄せる
+     （従来は横画面で「手番」バッジが手数を覆って読めなかった） */
+  content:'手番'; position:absolute; top:-12px; right:10px; z-index:2;
+  background:var(--shu); color:#fff7e8; font-size:10px; font-weight:900; letter-spacing:.18em; line-height:1.2;
+  padding:1px 8px 1px 10px; border-radius:3px; box-shadow:0 2px 6px rgba(0,0,0,.4);
 }
 .score-label{ font-size:11.5px; letter-spacing:.06em; color:var(--sumi-2); text-transform:none; font-weight:800; }
 .move-count{ font-family:'Noto Serif JP',serif; font-size:20px; color:var(--sumi); }
@@ -724,15 +726,17 @@ body.view-flipped .hand-piece.npc.clickable:hover{ transform:translateY(-3px); }
 /* 盤面最大化: 周囲を詰めて初期画面でも盤を小さくしない */
 .glass-header{ height:46px; }
 .mode-bar{ padding-top:7px; }
-.mode-bar .seg button{ min-height:42px; }
+.mode-bar .seg button{ min-height:44px; }
 .score-grid{ padding-top:7px; }
 .score-card{ padding:6px 10px; gap:4px; }
 .komadai{ min-height:37px; }
 #eval-wrap{ padding-top:5px; }
 .controls-card{ padding:8px 12px; gap:6px; }
-.controls-card .seg button{ min-height:38px; }
+/* タップ対象44px下限（盤は flex で吸収し一画面に収まる） */
+.controls-card .seg button{ min-height:44px; }
 .btn-dark,.btn-ghost{ min-height:44px; padding-top:10px; padding-bottom:10px; }
-.btn-mini{ min-height:38px; }
+.btn-mini{ min-height:44px; }
+.head-btn{ min-height:44px; min-width:44px; }
 @media(max-height:760px){
   .glass-header{ height:46px; }
   .score-card{ padding:6px 9px; }
@@ -764,7 +768,7 @@ body.view-flipped .hand-piece.npc.clickable:hover{ transform:translateY(-3px); }
   .mode-bar .seg button{ min-height:30px; padding-top:4px; padding-bottom:4px; }
   .score-grid{ padding-top:4px; gap:5px; }
   .score-card{ padding:4px 9px; gap:2px; }
-  .score-card.active-turn::after{ top:3px; right:6px; }
+  .score-card.active-turn::after{ top:-11px; right:6px; }
   .komadai{ min-height:32px; padding:1px 5px; }
   .hand-piece{ width:30px !important; height:30px !important; font-size:13px !important; padding-top:3px; }
   .mini-piece{ width:18px; height:18px; }
@@ -1400,19 +1404,79 @@ function pseudoMoves(pc,r,c,brd){
   return ms;
 }
 function kingPos(o,brd){for(let r=0;r<9;r++)for(let c=0;c<9;c++){const p=brd[r]&&brd[r][c];if(p&&p.owner===o&&p.type==='king')return[r,c];}return null;}
-function isInCheck(o,brd){
-  const kp=kingPos(o,brd);if(!kp)return false;
-  const opp=o==='player'?'npc':'player';
-  for(let r=0;r<9;r++)for(let c=0;c<9;c++){const p=brd[r][c];if(p&&p.owner===opp&&pseudoMoves(p,r,c,brd).some(([mr,mc])=>mr===kp[0]&&mc===kp[1]))return true;}
+/* 王手判定の高速化（CPUフリーズ対策）:
+   従来は全駒の pseudoMoves を生成して玉マスを探していたため、合法手生成・
+   詰み判定・探索の各ノードで盤面全体を何度も走査し、持ち駒の増えた
+   中終盤で思考が数秒〜十数秒に膨らんで「CPUが固まった」ように見えた。
+   玉マスから逆向きに「利いている駒があるか」だけを見る（近接駒＋
+   飛び駒のレイ走査）ことで、判定結果は同一のまま桁違いに軽くする。 */
+function isSquareAttacked(brd,kr,kc,by){
+  const d=D(by);
+  /* 近接駒（玉の周囲8マス＋桂馬の2マス） */
+  for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){
+    if(!dr&&!dc)continue;
+    const r=kr+dr,c=kc+dc;if(r<0||r>8||c<0||c>8)continue;
+    const p=brd[r][c];if(!p||p.owner!==by)continue;
+    const mr=kr-r,mc=kc-c; /* 駒から玉へのベクトル */
+    if(p.type==='king')return true;
+    if(p.promoted&&PROMOTES_TO_GOLD.includes(p.type)){
+      if((mr===d&&Math.abs(mc)<=1)||(mr===0&&Math.abs(mc)===1)||(mr===-d&&mc===0))return true;
+    }else if(p.type==='gold'){
+      if((mr===d&&Math.abs(mc)<=1)||(mr===0&&Math.abs(mc)===1)||(mr===-d&&mc===0))return true;
+    }else if(p.type==='silver'&&!p.promoted){
+      if((mr===d&&Math.abs(mc)<=1)||(mr===-d&&Math.abs(mc)===1))return true;
+    }else if(p.type==='pawn'&&!p.promoted){
+      if(mr===d&&mc===0)return true;
+    }else if(p.type==='bishop'&&p.promoted){
+      if(mr===0||mc===0)return true;
+    }else if(p.type==='rook'&&p.promoted){
+      if(Math.abs(mr)===1&&Math.abs(mc)===1)return true;
+    }
+  }
+  for(const dc of[-1,1]){
+    const r=kr-2*d,c=kc+dc;if(r<0||r>8||c<0||c>8)continue;
+    const p=brd[r][c];
+    if(p&&p.owner===by&&p.type==='knight'&&!p.promoted)return true;
+  }
+  /* 飛び駒: 縦横（飛・香）／斜め（角）のレイで最初に当たる駒だけ見る */
+  for(const[dr,dc]of[[1,0],[-1,0],[0,1],[0,-1]]){
+    let r=kr+dr,c=kc+dc;
+    while(r>=0&&r<9&&c>=0&&c<9){
+      const p=brd[r][c];
+      if(p){
+        if(p.owner===by){
+          if(p.type==='rook')return true;
+          if(p.type==='lance'&&!p.promoted&&dc===0&&Math.sign(kr-r)===d)return true;
+        }
+        break;
+      }
+      r+=dr;c+=dc;
+    }
+  }
+  for(const[dr,dc]of[[1,1],[1,-1],[-1,1],[-1,-1]]){
+    let r=kr+dr,c=kc+dc;
+    while(r>=0&&r<9&&c>=0&&c<9){
+      const p=brd[r][c];
+      if(p){if(p.owner===by&&p.type==='bishop')return true;break;}
+      r+=dr;c+=dc;
+    }
+  }
   return false;
 }
-function applyTemp(fr,fc,tr,tc,brd){
-  const nb=brd.map(row=>row.map(c=>c?{...c}:null));
-  const pc={...nb[fr][fc]};nb[fr][fc]=null;nb[tr][tc]=pc;return nb;
+function isInCheck(o,brd){
+  const kp=kingPos(o,brd);if(!kp)return false;
+  return isSquareAttacked(brd,kp[0],kp[1],o==='player'?'npc':'player');
 }
 function legalMovesFor(r,c,brd){
   const p=brd[r][c];if(!p)return[];
-  return pseudoMoves(p,r,c,brd).filter(([tr,tc])=>!isInCheck(p.owner,applyTemp(r,c,tr,tc,brd)));
+  /* 盤面クローン（81マス複製）をやめ、同期的に置いて戻す */
+  return pseudoMoves(p,r,c,brd).filter(([tr,tc])=>{
+    const tgt=brd[tr][tc];
+    brd[tr][tc]=p;brd[r][c]=null;
+    const ok=!isInCheck(p.owner,brd);
+    brd[r][c]=p;brd[tr][tc]=tgt;
+    return ok;
+  });
 }
 function inPromoZone(r,o){return o==='player'?r<=2:r>=6;}
 function mustPromote(type,r,o){
@@ -1430,14 +1494,21 @@ function isValidDrop(type,o,r,c,brd,cap,depth){
     /* 打ち歩詰め判定。旧実装は「相手の詰み判定→相手の歩打ち判定→自分の詰み判定…」と
        持ち駒を減らさず相互再帰し、両者が歩を持つ中盤以降で指数爆発してフリーズした。
        根治策: (1) 歩を打っても王手でなければ詰みになり得ないので判定自体を省略する
-              (2) 持ち駒を正しく減らして次段へ渡す (3) 再帰に深さ上限を設ける */
+              (2) 持ち駒を正しく減らして次段へ渡す (3) 再帰に深さ上限を設ける
+       追加の高速化: 歩の利きは真前1マスだけなので、王手になる打ち先は
+       「相手玉の真前のマス」ただ1つ。それ以外は盤面複製も王手判定もしない
+       （従来は全ての空きマスで複製＋王手判定をしており、探索の各ノードで
+       持ち駒の歩があるたびに重くなっていた）。 */
     if(depth<4){
-      const nb=brd.map(row=>row.map(ce=>ce?{...ce}:null));nb[r][c]={type:'pawn',owner:o,promoted:false};
       const opp=o==='player'?'npc':'player';
-      if(isInCheck(opp,nb)){
+      const kp=kingPos(opp,brd);
+      if(kp&&kp[0]===r+D(o)&&kp[1]===c){
         const nc={player:[...cap.player],npc:[...cap.npc]};
         const idx=nc[o].indexOf('pawn');if(idx!==-1)nc[o].splice(idx,1);
-        if(!hasAnyLegalMove(opp,nb,nc,depth+1))return false;
+        brd[r][c]={type:'pawn',owner:o,promoted:false};
+        const mate=!hasAnyLegalMove(opp,brd,nc,depth+1);
+        brd[r][c]=null;
+        if(mate)return false;
       }
     }
   }
@@ -1446,11 +1517,17 @@ function isValidDrop(type,o,r,c,brd,cap,depth){
 function validDropSquares(type,o,brd,cap,depth){
   cap=cap||captured;depth=depth||0;
   const sq=[];
+  /* 駒を「置く」だけでは自玉への利きは増えない（遮るだけ）ので、
+     王手がかかっていない局面では置いた後の王手判定は不要。
+     従来は全マスで盤面複製＋王手判定をしており合法手生成が重かった。 */
+  const inCheck=isInCheck(o,brd);
   for(let r=0;r<9;r++)for(let c=0;c<9;c++){
-    if(isValidDrop(type,o,r,c,brd,cap,depth)){
-      const nb=brd.map(row=>row.map(ce=>ce?{...ce}:null));nb[r][c]={type,owner:o,promoted:false};
-      if(!isInCheck(o,nb))sq.push([r,c]);
-    }
+    if(!isValidDrop(type,o,r,c,brd,cap,depth))continue;
+    if(!inCheck){sq.push([r,c]);continue;}
+    brd[r][c]={type,owner:o,promoted:false};
+    const ok=!isInCheck(o,brd);
+    brd[r][c]=null;
+    if(ok)sq.push([r,c]);
   }
   return sq;
 }
@@ -1476,11 +1553,15 @@ function hasAnyLegalMove(o,brd,cap,depth){
     const p=brd[r][c];if(!p||p.owner!==o)continue;
     if(legalMovesFor(r,c,brd).length)return true;
   }
+  const inCheck=isInCheck(o,brd);
   for(const pt of new Set(cap[o])){
     for(let r=0;r<9;r++)for(let c=0;c<9;c++){
       if(!isValidDrop(pt,o,r,c,brd,cap,depth))continue;
-      const nb=brd.map(row=>row.map(ce=>ce?{...ce}:null));nb[r][c]={type:pt,owner:o,promoted:false};
-      if(!isInCheck(o,nb))return true;
+      if(!inCheck)return true; /* 置くだけでは自玉への利きは増えない */
+      brd[r][c]={type:pt,owner:o,promoted:false};
+      const ok=!isInCheck(o,brd);
+      brd[r][c]=null;
+      if(ok)return true;
     }
   }
   return false;
@@ -1533,7 +1614,30 @@ function aiPseudo(o,brd,cap){
       else ms.push({type:'move',from:[r,c],to:[tr,tc],promote:false});
     });
   }
-  [...new Set(cap[o])].forEach(pt=>{for(let r=0;r<9;r++)for(let c=0;c<9;c++){if(!brd[r][c]&&isValidDrop(pt,o,r,c,brd,cap,0))ms.push({type:'drop',piece:pt,owner:o,to:[r,c]});}});
+  /* 持ち駒打ちの生成（探索の全ノードで走るため軽量化）:
+     従来は駒種×全81マスで isValidDrop を呼んでいた。二歩の列・行き場の
+     ない段を先に求め、打ち歩詰めの判定が要る「相手玉の真前」1マスだけ
+     isValidDrop に回す。生成される手の集合は従来と同一。 */
+  const types=[...new Set(cap[o])];
+  if(types.length){
+    const nifuCols=new Set();
+    if(types.includes('pawn'))for(let r=0;r<9;r++)for(let c=0;c<9;c++){const p=brd[r][c];if(p&&p.owner===o&&p.type==='pawn'&&!p.promoted)nifuCols.add(c);}
+    const oppKing=types.includes('pawn')?kingPos(o==='player'?'npc':'player',brd):null;
+    for(const pt of types){
+      for(let r=0;r<9;r++){
+        if((pt==='pawn'||pt==='lance')&&(o==='player'?r===0:r===8))continue;
+        if(pt==='knight'&&(o==='player'?r<=1:r>=7))continue;
+        for(let c=0;c<9;c++){
+          if(brd[r][c])continue;
+          if(pt==='pawn'){
+            if(nifuCols.has(c))continue;
+            if(oppKing&&oppKing[0]===r+D(o)&&oppKing[1]===c&&!isValidDrop(pt,o,r,c,brd,cap,0))continue;
+          }
+          ms.push({type:'drop',piece:pt,owner:o,to:[r,c]});
+        }
+      }
+    }
+  }
   return ms;
 }
 function minimax(brd,cap,depth,alpha,beta,maxing,lim){
@@ -1543,14 +1647,20 @@ function minimax(brd,cap,depth,alpha,beta,maxing,lim){
   const branch=difficulty==='hard'?60:40;if(ms.length>branch)ms=ms.slice(0,branch);
   if(!ms.length)return{score:maxing?-50000:50000};
   let best=null;
+  /* 時間上限（安全弁）: 持ち駒の多い局面では分岐が数百手に膨らみ、
+     従来はノード数上限だけだったため端末によって数秒〜十数秒固まった。
+     上限を超えたら探索を打ち切り、それまでに読めた最善手（駒を取る手を
+     先に読む順序なので実用上問題ない）を使う。通常局面は高速化により
+     上限前に読み切るため、強さは落とさない。 */
+  const overTime=()=>lim.deadline&&performance.now()>lim.deadline;
   if(maxing){
     let max=-Infinity;
-    for(const mv of ms){lim.n++;if(lim.n>2500)break;const{nb,nc}=applyAI(brd,cap,mv);const{score}=minimax(nb,nc,depth-1,alpha,beta,false,lim);if(score>max){max=score;best=mv;}alpha=Math.max(alpha,score);if(beta<=alpha)break;}
-    return{score:max,move:best};
+    for(const mv of ms){lim.n++;if((lim.n&31)===0&&overTime()){lim.aborted=true;break;}const{nb,nc}=applyAI(brd,cap,mv);const{score}=minimax(nb,nc,depth-1,alpha,beta,false,lim);if(score>max){max=score;best=mv;}alpha=Math.max(alpha,score);if(beta<=alpha||lim.aborted)break;}
+    return{score:best?max:evalBoard(brd,cap),move:best};
   }else{
     let min=Infinity;
-    for(const mv of ms){lim.n++;if(lim.n>2500)break;const{nb,nc}=applyAI(brd,cap,mv);const{score}=minimax(nb,nc,depth-1,alpha,beta,true,lim);if(score<min){min=score;best=mv;}beta=Math.min(beta,score);if(beta<=alpha)break;}
-    return{score:min,move:best};
+    for(const mv of ms){lim.n++;if((lim.n&31)===0&&overTime()){lim.aborted=true;break;}const{nb,nc}=applyAI(brd,cap,mv);const{score}=minimax(nb,nc,depth-1,alpha,beta,true,lim);if(score<min){min=score;best=mv;}beta=Math.min(beta,score);if(beta<=alpha||lim.aborted)break;}
+    return{score:best?min:evalBoard(brd,cap),move:best};
   }
 }
 function sameMove(a,b){
@@ -1567,7 +1677,12 @@ function getBestMoveFor(side){
   if(!legal.length)return null;
   if(difficulty==='easy')return legal[Math.floor(Math.random()*legal.length)];
   const depth=difficulty==='hard'?3:2;
-  const{move}=minimax(board,captured,depth,-Infinity,Infinity,side==='npc',{n:0});
+  let move=null;
+  try{
+    const budgetMs=difficulty==='hard'?2000:1000;
+    move=minimax(board,captured,depth,-Infinity,Infinity,side==='npc',
+      {n:0,deadline:performance.now()+budgetMs,aborted:false}).move;
+  }catch(e){move=null;/* 探索で例外が出ても下の1手読みで必ず指す（固まらせない） */}
   if(move&&legal.some(m=>sameMove(m,move)))return move;
   /* 探索が合法手を返さなかった場合は、合法手の中から1手読み評価で最良の手を選ぶ */
   let best=null,bestScore=-Infinity;
@@ -2451,13 +2566,20 @@ async function animateDropMove(type,owner,tr,tc){
 // ═══════════════════════════════════════════════════════════
 // GAME FLOW (async)
 // ═══════════════════════════════════════════════════════════
+/* 着手アニメーションの安全弁: rAF が止まる環境（タブ非表示・3Dループ停止等）や
+   演出側の例外で Promise が解決しないと isAnimating が立ったまま対局が
+   二度と進まなくなる。3秒で打ち切って手の適用へ進む（盤面は直後の
+   render/sync で正しい状態に描き直される）。 */
+async function animateGuard(promise){
+  try{await Promise.race([promise,sleep(3000)]);}catch(e){/* 演出の失敗で対局を止めない */}
+}
 async function executeMove(fr,fc,tr,tc,promo){
   isAnimating=true;
   const gen=gameGen;
   const mp=board[fr][fc], cap=board[tr][tc];
   const promotedBefore=mp.promoted;
   const didPromote=!promotedBefore&&(promo||mustPromote(mp.type,tr,mp.owner));
-  await animatePieceMove(fr,fc,tr,tc,mp.type,mp.owner,promo||mp.promoted,!!cap,cap?.type,cap?.owner,cap?.promoted);
+  await animateGuard(animatePieceMove(fr,fc,tr,tc,mp.type,mp.owner,promo||mp.promoted,!!cap,cap?.type,cap?.owner,cap?.promoted));
   if(gen!==gameGen)return; /* アニメーション中に対局がリセットされたら、旧対局の手を新しい盤面へ適用しない */
   doMove(fr,fc,tr,tc,promo);
   if(mp.owner==='player')moveCountPlayer++;else moveCountNpc++;
@@ -2484,7 +2606,7 @@ async function executeMove(fr,fc,tr,tc,promo){
 async function executeDrop(type,owner,tr,tc){
   isAnimating=true;
   const gen=gameGen;
-  await animateDropMove(type,owner,tr,tc);
+  await animateGuard(animateDropMove(type,owner,tr,tc));
   if(gen!==gameGen)return; /* executeMove と同じく、リセットを跨いだ打ち手は適用しない */
   doDrop(type,owner,tr,tc);
   if(owner==='player')moveCountPlayer++;else moveCountNpc++;
@@ -2549,7 +2671,12 @@ async function doNPCTurn(){
   const gen=gameGen;
   /* 待った・最初から・モード切替で手番が戻った後に、予約済みタイマーが発火しても指さない */
   if(!gameActive||mode!=='cpu'||turn!==cpu)return;
-  if(isAnimating)return; /* 実行中の CPU 手番との二重起動防止 */
+  if(isAnimating){
+    /* アニメーション中にタイマーが発火したら、CPU手番を落とさず少し待って
+       指し直す（従来はここで return して二度と指さず固まった） */
+    if(!npcTimer)npcTimer=setTimeout(()=>{npcTimer=null;doNPCTurn();},400);
+    return;
+  }
   isAnimating=true;
   showCpuThinking();
   updateUI();
@@ -2564,11 +2691,41 @@ async function doNPCTurn(){
     endGame(cpu,'declaration');
     return;
   }
-  const move=getBestMove();
+  let move=null;
+  try{move=getBestMove();}catch(e){move=null;}
+  if(!move){
+    /* 探索が失敗しても、合法手が残っている限り必ず1手指す（固まらせない） */
+    try{
+      const legal=allLegalMoves(cpu,board,captured);
+      if(legal.length)move=legal[Math.floor(Math.random()*legal.length)];
+    }catch(e){/* 合法手生成自体が失敗した場合は下の詰み扱いへ */}
+  }
   if(!move){hideCpuThinking();gameActive=false;isAnimating=false;render();updateUI();endGame(humanSide,'checkmate');return;}
   /* 思考中表示は CPU の着手アニメーションが終わるまで維持する */
-  if(move.type==='move')await executeMove(move.from[0],move.from[1],move.to[0],move.to[1],move.promote);
-  else await executeDrop(move.piece,cpu,move.to[0],move.to[1]);
+  const kifuBefore=kifuList.length;
+  try{
+    if(move.type==='move')await executeMove(move.from[0],move.from[1],move.to[0],move.to[1],move.promote);
+    else await executeDrop(move.piece,cpu,move.to[0],move.to[1]);
+  }catch(e){
+    /* 着手処理で例外が出ても、手が適用されていない場合だけ直接適用して
+       対局を続ける（適用済みなら二重適用しない） */
+    if(gen===gameGen&&gameActive&&turn===cpu&&kifuList.length===kifuBefore){
+      try{
+        const before=kifuList.length;
+        if(move.type==='move'&&board[move.from[0]][move.from[1]]){
+          const mp=board[move.from[0]][move.from[1]];
+          doMove(move.from[0],move.from[1],move.to[0],move.to[1],move.promote);
+          if(mp.owner==='player')moveCountPlayer++;else moveCountNpc++;
+          kifuList.push(kifuText(mp.owner,mp.type,mp.promoted,false,move.to[0],move.to[1],false));
+        }else if(move.type==='drop'&&captured[cpu].includes(move.piece)){
+          doDrop(move.piece,cpu,move.to[0],move.to[1]);
+          if(cpu==='player')moveCountPlayer++;else moveCountNpc++;
+          kifuList.push(kifuText(cpu,move.piece,false,false,move.to[0],move.to[1],true));
+        }
+        if(kifuList.length>before){snapshots.push(takeSnapshot());posHist.push(posEntryFor(board,captured,humanSide));}
+      }catch(e2){/* ここまで失敗したら手番だけ人間に戻して操作可能にする */}
+    }
+  }
   if(gen!==gameGen)return; /* 着手中にリセットされたら、手番戻し・保存など旧対局の後処理を新しい対局へ持ち込まない */
   hideCpuThinking();
   /* CPU の応答が適用されたら、手番を人間に戻したこの時点で必ず保存する
