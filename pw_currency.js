@@ -25,71 +25,74 @@
 
   var WALLET_KEY = 'pw_arcade_wallet_v1';
   var SKINS_KEY = 'pw_skins_v1';
-  var INITIAL_COINS = 300;
+  var INITIAL_COINS = 3000;
   var RATES = { N: 0.60, R: 0.25, SR: 0.12, SSR: 0.03 };
-  var REFUND = { N: 10, R: 30, SR: 80, SSR: 200 };
+  var REFUND = { N: 100, R: 300, SR: 800, SSR: 2000 };
   var PITY_SR = 10, PITY_SSR = 30, SOFT_FROM = 20;
 
   /* スコア→通貨換算: coins = max(min, round(score * k))（上限なし）
      2026-12-13 本人指定「各ゲームのクリア後のお金は上限設けず、
      成果に応じて支給」。好成績はそのまま比例して伸びる。
-     同日23:28 本人指定「20円でメダル1枚にして、全体的にゲームで
-     貰えるお金を増やして」への対応で、全ゲーム一律 ×2 に増額した
-     （k と min を2倍。slot は対象外のまま0）。
-     倍率の根拠（較正表 .qa/currency_reward_x2_20261213.md）:
-       典型プレイ中央値 約32枚→約64枚。ガチャ単発100枚は
-       約3.1プレイ分→約1.6プレイ分で、1プレイで必ず引ける水準
-       （×3では典型約96枚）にはしない。景品交換所の最高額
-       3,000メダル（=300コイン換算）も約4.7典型プレイ分を要し、
-       全景品合計13,800メダル（=1,380コイン）は約22プレイ分。
-       好成績は概ね100〜180枚（ガチャ1〜1.8回分）で、長時間
-       マラソン級の tetris だけ400枚まで伸びる（成果比例のまま）。
-     未登録ゲームは汎用係数（スコア1000で約20枚）。
+     同日23:28 本人指定「全体的にゲームで貰えるお金を増やして」
+     への対応で、全ゲーム一律 ×2 に増額した
+     （k と min を2倍。slot は対象外のまま0。×2は維持）。
+     メダル単価は2026-12-14本人訂正で20コイン=1メダル
+     （v234の円換算は誤解釈で全廃）。スロット3枚掛け1G=60コイン
+     相当のため、×2後の典型プレイ約62コイン≒3.1メダル≒約1G分
+     では足りず、同日本人指示「ゲームで貰える通貨も増やしてね」
+     「計算して」でさらに全ゲーム一律 ×10 に増額した
+     （計算表 .qa/currency_reward_medal_20261214.md）:
+       典型プレイ中央値 約62→約620コイン≒31メダル≒約10.3G分。
+       好成績は概ね1,000〜1,800枚（16.7〜30G分）、長尺 tetris
+       好成績は4,000枚（66.7G分）まで伸びる（成果比例のまま）。
+       ガチャ単発等のコイン建て価格・還元・初期残高も同率×10
+       （単発100→1,000）にして相対バランスを維持。景品交換所の
+       価格はメダル建て据え置き（最高額3,000メダル=購入換算
+       60,000コイン=典型約97プレイ分の長期目標）。
+     未登録ゲームは汎用係数（スコア1000で約200枚）。
      minScore があるゲームは score < minScore の間 min 保証を付けず
      round(score*k) のみ（短時間死亡の min 稼ぎ＝リスク無しリターンの封じ。
-     survivors 30秒即死 score450 は1→2枚で、稼ぎにはならない）。
+     survivors 30秒即死 score450 は16枚で、稼ぎにはならない）。
      scoreCap はコイン上限ではなく「スコア自体の妥当性上限」:
      バグ・改竄的な巨大スコアで残高が壊れないための最低限の防御。
-     ×2増額に合わせ scoreCap は半分にし、異常値で頭打ちになる
-     コイン額は増額前と同額（概ね450〜5,000枚）に据え置いた。
-     半分でも理論最大・好成績の約5〜50倍あり、通常プレイでは
-     決して当たらない（taiko 理論最大120万 < cap600万 等）。
-     survivors: v229 の「1プレイ平均200コイン分の価値」
-     （共通44枚＋ほしのかけら約155⭐）も ×2 の対象に含めたため、
-     典型クリア (score≈24,250) は共通87枚＋かけら約155⭐≒242価値
-     （200設計から+21%）。他ゲームも一律×2で時間あたり単価が
-     上がるため、まじょさばだけ据え置くと相対的に割に合わなくなる。
-     20分クリア級 (score≈47,750) は172枚＋かけら約330⭐≒502
-     （約25.1/分）で、典型の約24.2/分と時間あたりで整合する。
-     asmr は1分ごとの滞在報酬（score100〜160）で7→14枚/分級に
-     なるが、セッション上限30枚は asmr.html 側にあるため
-     1セッション総額は不変（到達が早くなるだけ）。 */
+     ×10増額に合わせ scoreCap は半分にし、異常値で頭打ちになる
+     コイン額はv234比×5（概ね2,250〜25,000枚）に抑えた。
+     半分でも理論最大・好成績より十分上あり、通常プレイでは
+     決して当たらない（taiko 理論最大120万 < cap300万、
+     tetris 好成績5万 < cap25万、survivors 30分クリア76,250 <
+     cap62.5万 等）。
+     survivors: 典型クリア (score≈24,250) は共通873枚＋ほしの
+     かけら約155⭐。かけら経済（内ガチャ単発100⭐）は内側で
+     閉じているため据え置き。20分クリア級 (score≈47,750) は
+     約1,719枚＋かけら約330⭐。
+     asmr は1分ごとの滞在報酬（score100〜160）で約130枚/分級。
+     セッション上限は asmr.html 側で30→300枚に引き上げ済み。 */
   var SCORE_RULES = {
-    tetris:      { k: 0.008,  min: 10, scoreCap: 500000 },
-    suica:       { k: 0.02,   min: 10, scoreCap: 250000 },
-    blockblast:  { k: 0.04,   min: 10, scoreCap: 125000 },
-    blockzushi:  { k: 0.01,   min: 10, scoreCap: 500000 },
-    minesweeper: { k: 0.1,    min: 10, scoreCap: 10000 },
-    snake:       { k: 0.4,    min: 10, scoreCap: 12500 },
-    jump:        { k: 0.04,   min: 10, scoreCap: 125000 },
-    survivors:   { k: 0.0036, min: 6, minScore: 1500, scoreCap: 1250000 },
-    taiko:       { k: 0.0001, min: 10, scoreCap: 6000000 },
-    starrhythm:  { k: 0.0001, min: 10, scoreCap: 6000000 },
-    bandstudio:  { k: 0.0002, min: 10, scoreCap: 2250000 },
-    reversi:     { k: 1,      min: 10, scoreCap: 1000 },
-    shogi:       { k: 2,      min: 10, scoreCap: 1000 },
-    majan:       { k: 0.002,  min: 10, scoreCap: 1000000 },
-    hanahuda:    { k: 0.4,    min: 10, scoreCap: 2500 },
-    daihugou:    { k: 10,     min: 10, scoreCap: 100 },
-    uno:         { k: 0.2,    min: 10, scoreCap: 10000 },
-    rpg:         { k: 0.02,   min: 10, scoreCap: 250000 },
-    caring:      { k: 0.2,    min: 10, scoreCap: 5000 },
-    mofusen:     { k: 0.02,   min: 10, scoreCap: 250000 },
-    knockback:   { k: 0.2,    min: 10, scoreCap: 25000 },
-    asmr:        { k: 0.1,    min: 10, scoreCap: 10000 },
+    tetris:      { k: 0.08,   min: 100, scoreCap: 250000 },
+    suica:       { k: 0.2,    min: 100, scoreCap: 125000 },
+    blockblast:  { k: 0.4,    min: 100, scoreCap: 62500 },
+    blockzushi:  { k: 0.1,    min: 100, scoreCap: 250000 },
+    minesweeper: { k: 1,      min: 100, scoreCap: 5000 },
+    snake:       { k: 4,      min: 100, scoreCap: 6250 },
+    jump:        { k: 0.4,    min: 100, scoreCap: 62500 },
+    survivors:   { k: 0.036,  min: 60, minScore: 1500, scoreCap: 625000 },
+    taiko:       { k: 0.001,  min: 100, scoreCap: 3000000 },
+    starrhythm:  { k: 0.001,  min: 100, scoreCap: 3000000 },
+    bandstudio:  { k: 0.002,  min: 100, scoreCap: 1125000 },
+    reversi:     { k: 10,     min: 100, scoreCap: 500 },
+    shogi:       { k: 20,     min: 100, scoreCap: 500 },
+    majan:       { k: 0.02,   min: 100, scoreCap: 500000 },
+    hanahuda:    { k: 4,      min: 100, scoreCap: 1250 },
+    daihugou:    { k: 100,    min: 100, scoreCap: 50 },
+    uno:         { k: 2,      min: 100, scoreCap: 5000 },
+    rpg:         { k: 0.2,    min: 100, scoreCap: 125000 },
+    caring:      { k: 2,      min: 100, scoreCap: 2500 },
+    mofusen:     { k: 0.2,    min: 100, scoreCap: 125000 },
+    knockback:   { k: 2,      min: 100, scoreCap: 12500 },
+    asmr:        { k: 1,      min: 100, scoreCap: 5000 },
     slot:        { k: 0,      min: 0, max: 0 }
   };
-  var DEFAULT_RULE = { k: 0.02, min: 10, scoreCap: 250000 };
+  var DEFAULT_RULE = { k: 0.2, min: 100, scoreCap: 125000 };
 
   /* ---------------- 財布（共通） ---------------- */
   function ls() { try { return root.localStorage || null; } catch (e) { return null; } }
@@ -296,10 +299,16 @@
     }
     return last;
   }
+  /* ガチャ価格建て: 各ゲームは旧建て price:100 を渡す。報酬×10増額
+     （2026-12-14）に合わせ実額は10倍（単発1,000コイン）で表示・徴収する */
+  var GACHA_PRICE_SCALE = 10;
+  function gachaPrice(opts) {
+    return (opts && opts.price != null ? opts.price : 100) * GACHA_PRICE_SCALE;
+  }
   /* 1回引く（UIなし）。不足時は null。 */
   function pullGacha(opts) {
     opts = opts || {};
-    var gameId = opts.gameId, pool = opts.pool || [], price = opts.price == null ? 100 : opts.price;
+    var gameId = opts.gameId, pool = opts.pool || [], price = gachaPrice(opts);
     if (!gameId || !pool.length) return null;
     if (!spend(price, (opts.title || gameId) + 'ガチャ')) return null;
     var byRarity = { N: [], R: [], SR: [], SSR: [] };
@@ -311,7 +320,7 @@
     var isNew = st.owned.indexOf(prize.id) < 0;
     var refund = 0;
     if (isNew) st.owned.push(prize.id);
-    else { refund = REFUND[rarity] || 10; }
+    else { refund = REFUND[rarity] || 100; }
     st.pity = (rarity === 'SR' || rarity === 'SSR') ? 0 : st.pity + 1;
     st.ssrPity = (rarity === 'SSR') ? 0 : st.ssrPity + 1;
     st.pulls = (st.pulls || 0) + 1;
@@ -446,7 +455,7 @@
     opts = opts || {};
     if (typeof document === 'undefined') return null;
     injectCSS(); hookGacha();
-    var price = opts.price == null ? 100 : opts.price;
+    var price = gachaPrice(opts);
     var pool = opts.pool || [];
     var sfx = typeof opts.sfx === 'function' ? opts.sfx : function () {};
     var onEquip = typeof opts.onEquip === 'function' ? opts.onEquip : function () {};
@@ -529,9 +538,9 @@
     return { close: close, refresh: refresh };
   }
 
-  /* ---------------- 一度きりの残高リセット（god: 100コイン） ----------------
+  /* ---------------- 一度きりの残高リセット（god: 1,000コイン） ----------------
      2026-12-12 本人依頼。ユーザー名 god でログインした端末で一度だけ
-     残高を100にし、フラグを立てる。フラグキーもクラウド同期対象
+     残高を1,000にし（報酬×10増額に合わせ旧100から換算）、フラグを立てる。フラグキーもクラウド同期対象
      （account.js syncableKey で除外されていない）なので、他端末へ
      同期された後は再リセットされない。ゲスト・他ユーザーには無影響。 */
   var RESET_FLAG = 'pw_balance_reset_god_20261212';
@@ -550,25 +559,25 @@
       if (String(u.username).toLowerCase() !== 'god') return false;
       var w = ensureWallet();
       var before = w.coins;
-      w.coins = 100;
+      w.coins = 1000;
       writeWallet(w);
       s.setItem(RESET_FLAG, '1');
       resetDone = true;
       /* ゲーセン側モジュール同居時も wallet() の読み直しで追従する */
-      notify('balance-reset', 100 - before);
+      notify('balance-reset', 1000 - before);
       return true;
     } catch (e) { return false; }
   }
-  /* ---------------- 一度きりの補填（unko: +200コイン） ----------------
+  /* ---------------- 一度きりの補填（unko: +2,000コイン） ----------------
      2026-12-13 本人依頼。god リセットと同方式: ユーザー名 unko で
-     ログイン確定した端末で一度だけ既存残高へ +200 し、フラグを立てる。
+     ログイン確定した端末で一度だけ既存残高へ +2,000 し（報酬×10増額に合わせ旧+200から換算）、フラグを立てる。
      フラグキーもクラウド同期対象（syncableKey で除外されていない）ので、
      他端末へ同期された後は再付与されない。ゲスト・他ユーザーには無影響。
      付与は earn() 経由（ゲーセン側モジュール同居時はそちらへ委譲し、
      二重管理を避ける）。メモリ上の完了フラグを先に立ててから付与し、
      notify 経由の再入でも二重付与しない。 */
   var COMPENSATE_FLAG = 'pw_compensate_unko_20261213';
-  var COMPENSATE_COINS = 200;
+  var COMPENSATE_COINS = 2000;
   var compensateDone = false;
   function maybeCompensateUnko() {
     if (compensateDone) return true;

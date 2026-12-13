@@ -24,15 +24,17 @@
        同じ台の前に戻る（戻る導線は1つ）
 
    メダル経済（本物の流れ）:
-     共通コイン → メダル購入（1コイン=10メダル、10枚単位）
+     共通コイン → メダル購入（20コイン=1メダル、1枚単位）
      → 遊戯（ベット・払い出しはメダル）
-     → カウンターで換金（10メダル=1コイン、端数はメダルで残る）
+     → カウンターで換金（1メダル=20コイン、端数なし）
      → 景品交換（メダルでのみ買える限定景品）
-   メダル単価は1枚=20円換算（2026-12-13 本人指示「20円でメダル
-   1枚にして」）。共通コイン1枚=200円換算と定義することで
-   既存レート（1コイン=10メダル）がそのまま20円/枚と一致し、
-   既存のメダル/コイン残高・景品価格・機械割を一切変えずに
-   移行できる（残高毀損なし・補填不要）。円換算は表示のみ。
+   メダル単価は20コイン=1メダル（2026-12-14 本人訂正。v234の
+   「メダル1枚=20円・共通コイン1枚=200円換算」は誤解釈で、
+   円換算表示は全廃した）。既存のメダル残高・共通コイン残高の
+   枚数は減らさない（メダルの実質価値が上がる方向なので補填
+   不要）。景品価格はメダル建てのまま据え置き（メダル収入=
+   スロット払出との比は不変のため）。典型プレイ報酬約64コイン
+   ≒メダル約3枚分で、3枚掛け1G=60コイン相当の経済感。
 
    保存: pw_slot_medals_v1 / pw_slot_sessions_v1 /
          pw_slot_day_stats_v1（いずれもクラウド同期対象キー）
@@ -291,33 +293,30 @@
     medalListeners.forEach(function (cb) { try { cb(loadMedals()); } catch (e) {} });
     refreshAllBalances();
   }
-  /* メダル単価: 1枚=20円換算。共通コイン1枚=200円換算のため
-     1コイン=10メダル（既存レート不変＝残高・景品価格・機械割に影響なし） */
-  var MEDAL_YEN = 20;
-  var COIN_YEN = 200;
-  var MEDALS_PER_COIN = COIN_YEN / MEDAL_YEN; // 10
-  function medalYen(n) { return Math.floor(Number(n) || 0) * MEDAL_YEN; }
-  function coinYen(n) { return Math.floor(Number(n) || 0) * COIN_YEN; }
-  function yenText(yen) { return '¥' + Number(yen || 0).toLocaleString(); }
-  /* メダル購入: 1コイン（200円換算）= 10メダル（20円/枚） */
+  /* メダル単価: 20コイン=1メダル（2026-12-14 本人訂正）。
+     購入・換金とも1メダル単位で端数なし。既存残高の枚数は不変。 */
+  var COINS_PER_MEDAL = 20;
+  /* メダル購入: 20コイン=1メダル（20の倍数でない分は使わない） */
   function buyMedals(coins) {
     coins = Math.floor(Number(coins) || 0);
-    if (coins <= 0) return { ok: false, reason: 'amount' };
-    if (!root.PWCurrency || !root.PWCurrency.spend(coins, 'メダル購入')) {
+    var got = Math.floor(coins / COINS_PER_MEDAL);
+    if (got <= 0) return { ok: false, reason: 'amount' };
+    var spent = got * COINS_PER_MEDAL;
+    if (!root.PWCurrency || !root.PWCurrency.spend(spent, 'メダル購入')) {
       return { ok: false, reason: 'coins' };
     }
-    setMedals(loadMedals() + coins * MEDALS_PER_COIN);
-    return { ok: true, medals: loadMedals(), got: coins * MEDALS_PER_COIN };
+    setMedals(loadMedals() + got);
+    return { ok: true, medals: loadMedals(), got: got, spent: spent };
   }
-  /* 換金: 10メダル（200円換算）= 1コイン（端数はメダルで残る） */
+  /* 換金: 1メダル=20コイン（1枚単位・端数なし） */
   function cashOut(medalAmount) {
     var have = loadMedals();
     var want = medalAmount == null ? have : Math.min(have, Math.floor(Number(medalAmount) || 0));
-    var units = Math.floor(want / MEDALS_PER_COIN);
-    if (units <= 0) return { ok: false, reason: 'amount', medals: have };
-    setMedals(have - units * MEDALS_PER_COIN);
-    if (root.PWCurrency) root.PWCurrency.earn(units, 'メダル換金');
-    return { ok: true, coins: units, medals: loadMedals(), used: units * MEDALS_PER_COIN };
+    if (want <= 0) return { ok: false, reason: 'amount', medals: have };
+    var gotCoins = want * COINS_PER_MEDAL;
+    setMedals(have - want);
+    if (root.PWCurrency) root.PWCurrency.earn(gotCoins, 'メダル換金');
+    return { ok: true, coins: gotCoins, medals: loadMedals(), used: want };
   }
 
   /* ---------------- フック（arcade.html から注入） ---------------- */
@@ -523,8 +522,8 @@
   }
   function balanceBar() {
     var bar = el('div', 'pwslot-bal');
-    var c = el('div', 'b'); c.innerHTML = '<small>🪙 共通コイン（1枚=¥200換算）</small><span data-bal="coins">' + fmt(coins()) + '</span> <small data-bal="coinsYen">' + yenText(coinYen(coins())) + '</small>';
-    var m = el('div', 'b'); m.innerHTML = '<small>🎰 メダル（1枚=¥20）</small><span data-bal="medals">' + fmt(medals()) + '</span> <small data-bal="medalsYen">' + yenText(medalYen(medals())) + '</small>';
+    var c = el('div', 'b'); c.innerHTML = '<small>🪙 共通コイン</small><span data-bal="coins">' + fmt(coins()) + '</span> <small>枚</small>';
+    var m = el('div', 'b'); m.innerHTML = '<small>🎰 メダル（20コイン=1枚）</small><span data-bal="medals">' + fmt(medals()) + '</span> <small>枚</small>';
     bar.append(c, m);
     return bar;
   }
@@ -532,8 +531,6 @@
     if (!panel) return;
     panel.querySelectorAll('[data-bal="coins"]').forEach(function (e) { e.textContent = fmt(coins()); });
     panel.querySelectorAll('[data-bal="medals"]').forEach(function (e) { e.textContent = fmt(medals()); });
-    panel.querySelectorAll('[data-bal="coinsYen"]').forEach(function (e) { e.textContent = yenText(coinYen(coins())); });
-    panel.querySelectorAll('[data-bal="medalsYen"]').forEach(function (e) { e.textContent = yenText(medalYen(medals())); });
   }
   if (root.PWCurrency && root.PWCurrency.onChange) {
     root.PWCurrency.onChange(function () { refreshAllBalances(); hooks.refreshCoinPill(); });
@@ -546,7 +543,7 @@
     if (!silent) hooks.sfx('open');
     panel.innerHTML = '';
     panel.appendChild(head('🎰 パチ屋ルミナスセブン',
-      '1列5台×10列。各機種2列ずつ（ルミナスセブン10台・まじょさば10台）で、台ごとに設定が日替わり。データカウンターと示唆で台を選ぼう。遊戯は20円スロット（メダル1枚=¥20、1コイン=10メダル）。'));
+      '1列5台×10列。各機種2列ずつ（ルミナスセブン10台・まじょさば10台）で、台ごとに設定が日替わり。データカウンターと示唆で台を選ぼう。メダルは20コイン=1枚（3枚掛け1G=60コイン相当）。'));
     panel.appendChild(balanceBar());
     var infos = unitsInfo();
     ROWS.forEach(function (rowDef) {
@@ -624,7 +621,7 @@
   function renderCounter() {
     panel.innerHTML = '';
     panel.appendChild(head('💱 カウンター（景品交換所）',
-      '20円スロット: メダル1枚=¥20。購入は1コイン（¥200換算）=10メダル、換金は10メダル=1コイン（端数はメダルで残る）。景品はメダルでのみ交換できる限定品。'));
+      'メダルは20コイン=1枚。購入も換金も1メダル単位で端数なし（換金は1メダル=20コイン）。景品はメダルでのみ交換できる限定品。'));
     panel.appendChild(balanceBar());
     var tabs = el('div', 'pwslot-tabs');
     [['buy', '🎰 メダル購入'], ['cash', '🪙 換金'], ['prize', '🧸 景品交換']].forEach(function (t) {
@@ -647,10 +644,10 @@
     panel.appendChild(row);
   }
   function renderBuy(body) {
-    body.appendChild(el('div', 'pwslot-sub', '共通コインでメダルを買う（1枚=¥20、10枚単位）。'));
+    body.appendChild(el('div', 'pwslot-sub', '共通コインでメダルを買う（20コイン=1メダル、1枚単位）。'));
     var amt = el('div', 'pwslot-amt');
-    [1, 5, 10, 50, 100].forEach(function (c) {
-      var b = el('button', '', c + 'コイン（' + yenText(coinYen(c)) + '）\n→ ' + fmt(c * MEDALS_PER_COIN) + 'メダル');
+    [20, 100, 200, 1000, 2000].forEach(function (c) {
+      var b = el('button', '', fmt(c) + 'コイン\n→ ' + fmt(c / COINS_PER_MEDAL) + 'メダル');
       b.disabled = coins() < c;
       b.onclick = function () {
         var r = buyMedals(c);
@@ -664,13 +661,13 @@
   }
   function renderCash(body) {
     var have = medals();
-    var canCoins = Math.floor(have / MEDALS_PER_COIN);
+    var canCoins = have * COINS_PER_MEDAL;
     body.appendChild(el('div', 'pwslot-sub',
-      'メダル ' + fmt(have) + '枚（' + yenText(medalYen(have)) + '）→ 最大 ' + fmt(canCoins) +
-      'コインに換金できる（端数 ' + (have % MEDALS_PER_COIN) + '枚はメダルで残る）。'));
+      'メダル ' + fmt(have) + '枚 → 最大 ' + fmt(canCoins) +
+      'コインに換金できる（1メダル=20コイン、1枚単位で端数なし）。'));
     var amt = el('div', 'pwslot-amt');
-    [100, 500, 1000].forEach(function (m) {
-      var b = el('button', '', fmt(m) + 'メダル（' + yenText(medalYen(m)) + '）\n→ ' + fmt(m / MEDALS_PER_COIN) + 'コイン');
+    [1, 5, 10, 50].forEach(function (m) {
+      var b = el('button', '', fmt(m) + 'メダル\n→ ' + fmt(m * COINS_PER_MEDAL) + 'コイン');
       b.disabled = have < m;
       b.onclick = function () { doCash(m); };
       amt.appendChild(b);
@@ -683,7 +680,7 @@
     function doCash(m) {
       var r = cashOut(m);
       if (r.ok) { hooks.sfx('coin'); hooks.toast('🪙 ' + fmt(r.used) + 'メダル → ' + fmt(r.coins) + 'コインに換金（メダル残り ' + fmt(r.medals) + '枚）', false); }
-      else { hooks.sfx('error'); hooks.toast('換金できるメダルが足りないよ（10枚単位）', false); }
+      else { hooks.sfx('error'); hooks.toast('換金できるメダルが足りないよ（1枚単位）', false); }
       renderCounter();
     }
   }
@@ -699,7 +696,7 @@
       var mid = el('span', 'mid');
       mid.appendChild(el('div', 'nm', p.name + '（' + p.rarity + '）'));
       var typeLabel = { acc: 'アクセサリ', wing: '羽', cape: 'マント', outfit: '服', extra: '装飾', title: '称号' }[p.type] || p.type;
-      mid.appendChild(el('div', 'ds', typeLabel + ' ／ カウンター限定 ／ ' + yenText(medalYen(p.medalPrice)) + '換算'));
+      mid.appendChild(el('div', 'ds', typeLabel + ' ／ カウンター限定 ／ メダルでのみ交換可'));
       row.appendChild(mid);
       var b = el('button', '', owned ? '所持済み' : fmt(p.medalPrice) + 'メダル');
       b.disabled = owned || medals() < p.medalPrice;
@@ -1299,12 +1296,8 @@
     medals: medals,
     buyMedals: buyMedals,
     cashOut: cashOut,
-    /* メダル単価（1枚=20円・1コイン=200円換算=10メダル） */
-    MEDAL_YEN: MEDAL_YEN,
-    COIN_YEN: COIN_YEN,
-    MEDALS_PER_COIN: MEDALS_PER_COIN,
-    medalYen: medalYen,
-    coinYen: coinYen,
+    /* メダル単価（20コイン=1メダル） */
+    COINS_PER_MEDAL: COINS_PER_MEDAL,
     openCorner: openCorner,
     openUnit: openUnit,
     openCounter: openCounter,

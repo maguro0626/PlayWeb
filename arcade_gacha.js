@@ -16,10 +16,12 @@
 
   /* ---------------- 定数 ---------------- */
   var STORE_KEY = 'pw_arcade_wallet_v1';
-  var PULL_COST = 100;
-  var INITIAL_COINS = 300;
+  /* 報酬×10増額（2026-12-14）に合わせ価格・還元・初期残高も×10。
+     既存残高は減らさない（新規初期残高のみ3,000） */
+  var PULL_COST = 1000;
+  var INITIAL_COINS = 3000;
   var RATES = { N: 0.60, R: 0.25, SR: 0.12, SSR: 0.03 };
-  var REFUND = { N: 10, R: 30, SR: 80, SSR: 200 };
+  var REFUND = { N: 100, R: 300, SR: 800, SSR: 2000 };
   var PITY_SR = 10;    /* 10連でSR以上保証 */
   var PITY_SSR = 30;   /* 30連でSSR天井 */
   var SOFT_FROM = 20;  /* 20連目以降SSR率+2%/回 */
@@ -156,12 +158,12 @@
   PRIZES.forEach(function (p) { if (p.source === 'gacha') POOL[p.rarity].push(p); });
 
   var MISSIONS = [
-    { id: 'play',     label: '台で1回遊ぶ',       reward: 50, emoji: '🕹️' },
-    { id: 'stamp',    label: 'スタンプを送る',     reward: 20, emoji: '💬' },
-    { id: 'npc',      label: 'NPCに話しかける',    reward: 30, emoji: '🤖' },
-    { id: 'gacha',    label: 'ガチャを1回回す',    reward: 30, emoji: '🎁' },
-    { id: 'spectate', label: '誰かのプレイを観戦', reward: 30, emoji: '👀' },
-    { id: 'omikuji',  label: 'おみくじを引く',     reward: 20, emoji: '⛩️' }
+    { id: 'play',     label: '台で1回遊ぶ',       reward: 500, emoji: '🕹️' },
+    { id: 'stamp',    label: 'スタンプを送る',     reward: 200, emoji: '💬' },
+    { id: 'npc',      label: 'NPCに話しかける',    reward: 300, emoji: '🤖' },
+    { id: 'gacha',    label: 'ガチャを1回回す',    reward: 300, emoji: '🎁' },
+    { id: 'spectate', label: '誰かのプレイを観戦', reward: 300, emoji: '👀' },
+    { id: 'omikuji',  label: 'おみくじを引く',     reward: 200, emoji: '⛩️' }
   ];
   var MISSION_BY_ID = {};
   MISSIONS.forEach(function (m) { MISSION_BY_ID[m.id] = m; });
@@ -226,8 +228,8 @@
     W.streak = (W.lastDate === todayStr(y)) ? (W.streak || 0) + 1 : 1;
     W.lastDate = t;
     W.daily = { date: t, missions: {} };
-    /* 連続来店ボーナス（2日目以降、最大+100） */
-    if (W.streak >= 2) W.coins += Math.min(100, 20 + (W.streak - 2) * 10);
+    /* 連続来店ボーナス（2日目以降、最大+1,000） */
+    if (W.streak >= 2) W.coins += Math.min(1000, 200 + (W.streak - 2) * 100);
     save(); notify();
   }
   rollover();
@@ -570,11 +572,11 @@
           '<button class="pwg-tab" data-tab="mission">ミッション</button></div>' +
         '<div class="pwg-page" data-page="gacha">' +
           '<div class="pwg-machine"><div class="pwg-dome"></div>' +
-            '<div class="pwg-base"><div style="font-weight:900;font-size:14px">1回 🪙100</div>' +
+            '<div class="pwg-base"><div style="font-weight:900;font-size:14px">1回 🪙1,000</div>' +
             '<div class="pwg-slot"><div class="pwg-drop"></div></div></div></div>' +
           '<div class="pwg-result"><div class="pwg-r-meta">ハンドルを回して景品ゲット！<br>羽・マント・服・アクセサリ・称号が当たるよ</div></div>' +
-          '<div class="pwg-btns"><button class="pwg-pull pwg-pull1">1回まわす<br><small>🪙100</small></button>' +
-          '<button class="pwg-pull pwg-pull10">10連まわす<br><small>🪙1000</small></button></div>' +
+          '<div class="pwg-btns"><button class="pwg-pull pwg-pull1">1回まわす<br><small>🪙1,000</small></button>' +
+          '<button class="pwg-pull pwg-pull10">10連まわす<br><small>🪙10,000</small></button></div>' +
           '<div class="pwg-pity"></div>' +
           '<div class="pwg-rates">排出率 SSR 3% / SR 12% / R 25% / N 60%（10連でSR以上保証・30連でSSR天井）</div>' +
         '</div>' +

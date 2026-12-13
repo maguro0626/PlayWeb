@@ -166,8 +166,8 @@
       var st = load();
       var isBest = score > (st.best.mogura || 0);
       if (isBest) { st.best.mogura = score; save(st); }
-      var pay = earnCapped('mogura', score, 100, 'もぐらたたき');
-      msg('終了！ ' + score + '点' + (isBest ? '（ベスト更新！）' : '') + ' → 🪙 +' + pay + (pay < score ? '（本日の上限）' : ''));
+      var pay = earnCapped('mogura', score * 10, 1000, 'もぐらたたき');
+      msg('終了！ ' + score + '点' + (isBest ? '（ベスト更新！）' : '') + ' → 🪙 +' + pay + (pay < score * 10 ? '（本日の上限）' : ''));
       sfx('match');
       bodyEl.querySelector('#mgStart').textContent = 'もう1回';
       bodyEl.querySelector('#mgStart').disabled = false;
@@ -262,8 +262,8 @@
     function finish() {
       if (!playing) return;
       playing = false; cancelAnimationFrame(raf);
-      var pay = earnCapped('shateki', score, 100, '射的屋台');
-      msg('終了！ ' + score + '点 → 🪙 +' + pay + (pay < score ? '（本日の上限）' : ''));
+      var pay = earnCapped('shateki', score * 10, 1000, '射的屋台');
+      msg('終了！ ' + score + '点 → 🪙 +' + pay + (pay < score * 10 ? '（本日の上限）' : ''));
       bodyEl.querySelector('#shStart').textContent = 'もう1回';
       bodyEl.querySelector('#shStart').disabled = false;
     }
@@ -279,13 +279,13 @@
 
   /* ============================================================
      3) コイン落とし（メダルプッシャー）
-     1枚5コインで投入、手前の縁から落ちた分が払い出し。
-     横の溝に落ちた分は没収。1日の純増上限80コイン。
+     1枚50コインで投入、手前の縁から落ちた分が払い出し。
+     横の溝に落ちた分は没収。1日の純増上限800コイン。
      ============================================================ */
   function openPusher() {
     open('🪙 コイン落とし');
     bodyEl.appendChild(el(
-      '<div style="font-size:13px;font-weight:700;opacity:.85">タップした位置からコインを落とそう（1枚5コイン）<br>手前に落ちたら払い出し！横の溝は没収…</div>' +
+      '<div style="font-size:13px;font-weight:700;opacity:.85">タップした位置からコインを落とそう（1枚50コイン）<br>手前に落ちたら払い出し！横の溝は没収…</div>' +
       '<canvas id="puCv" width="360" height="340" style="width:100%;border-radius:14px;margin-top:8px;background:linear-gradient(180deg,#172554,#1e3a8a 55%,#172554);touch-action:manipulation"></canvas>' +
       '<div style="display:flex;justify-content:space-between;font-weight:900;font-size:15px;margin-top:6px"><span>残高 <span id="puBal"></span>🪙</span><span>払い出し <span id="puOut">0</span>枚</span></div>' + MSG));
     var cv = bodyEl.querySelector('#puCv'), g = cv.getContext('2d');
@@ -332,7 +332,7 @@
       coins = coins.filter(function (c) {
         if (c.y > H - 26) { // 手前の払い出し口
           outCount++;
-          var pay = earnCapped('pusher', c.gold ? 25 : 5, 80 + spentToday(), 'コイン落とし');
+          var pay = earnCapped('pusher', c.gold ? 250 : 50, 800 + spentToday(), 'コイン落とし');
           if (pay > 0) { sfx('match'); msg('🎉 ' + (c.gold ? '金コイン！' : 'コイン') + '払い出し +' + pay + '🪙'); }
           sync();
           return false;
@@ -380,7 +380,7 @@
         g.beginPath(); g.arc(c.x, c.y, R, 0, 7); g.fill();
         g.strokeStyle = 'rgba(120,53,15,.8)'; g.lineWidth = 2; g.stroke();
         g.fillStyle = 'rgba(120,53,15,.85)'; g.font = '900 13px sans-serif';
-        g.fillText(c.gold ? '★' : '¥', c.x, c.y + 5);
+        g.fillText(c.gold ? '★' : '●', c.x, c.y + 5);
       });
     }
     cv.addEventListener('pointermove', function (e) {
@@ -390,8 +390,8 @@
     cv.addEventListener('pointerdown', function (e) {
       var rect = cv.getBoundingClientRect();
       dropX = Math.max(40, Math.min(W - 40, (e.clientX - rect.left) / rect.width * W));
-      if (!spend(5)) { msg('🪙 コインが足りない（1枚5コイン）'); sfx('error'); return; }
-      var s = load(); s.pusherSpent = (s.pusherSpent || 0) + 5; save(s);
+      if (!spend(50)) { msg('🪙 コインが足りない（1枚50コイン）'); sfx('error'); return; }
+      var s = load(); s.pusherSpent = (s.pusherSpent || 0) + 50; save(s);
       coins.push({ x: dropX, y: 74, vx: 0, vy: 40, gold: Math.random() < 0.06 });
       sfx('pop'); sync();
     });
@@ -405,10 +405,10 @@
   function openRoulette() {
     open('🎡 抽選ルーレット');
     var SEG = [
-      { label: '5', coins: 5, col: '#38bdf8' }, { label: 'はずれ', coins: 0, col: '#475569' },
-      { label: '20', coins: 20, col: '#4ade80' }, { label: '10', coins: 10, col: '#f472b6' },
-      { label: '100', coins: 100, col: '#fbbf24' }, { label: 'はずれ', coins: 0, col: '#475569' },
-      { label: '30', coins: 30, col: '#a78bfa' }, { label: '50', coins: 50, col: '#fb923c' },
+      { label: '50', coins: 50, col: '#38bdf8' }, { label: 'はずれ', coins: 0, col: '#475569' },
+      { label: '200', coins: 200, col: '#4ade80' }, { label: '100', coins: 100, col: '#f472b6' },
+      { label: '1000', coins: 1000, col: '#fbbf24' }, { label: 'はずれ', coins: 0, col: '#475569' },
+      { label: '300', coins: 300, col: '#a78bfa' }, { label: '500', coins: 500, col: '#fb923c' },
     ];
     var WEIGHTS = [22, 18, 16, 18, 3, 13, 7, 3];
     bodyEl.appendChild(el(
@@ -470,7 +470,7 @@
         spinning = false;
         var prize = SEG[idx];
         if (prize.coins > 0) {
-          var pay = earnCapped('roulette', prize.coins, 1000, '抽選ルーレット');
+          var pay = earnCapped('roulette', prize.coins, 10000, '抽選ルーレット');
           msg('🎉 ' + prize.coins + 'コイン当選！ 🪙 +' + pay);
           sfx('match');
           if (window.PWPixiFx) window.PWPixiFx.confetti();
@@ -531,7 +531,7 @@
               var s = load();
               if (s.jankenWins < 2) {
                 s.jankenWins++; save(s);
-                var pay = earnCapped('janken', 30, 60, 'じゃんけん道場');
+                var pay = earnCapped('janken', 300, 600, 'じゃんけん道場');
                 msg('🏆 勝利！ 🪙 +' + pay + '（閉じて開き直すと再戦）');
                 if (window.PWPixiFx) window.PWPixiFx.confetti();
               } else {
@@ -565,8 +565,8 @@
     bodyEl.querySelector('#chOpen').onclick = function () {
       this.disabled = true;
       var st = load(); st.chestOpened = true; save(st);
-      var coins = 50 + Math.floor(Math.random() * 101); // 50〜150
-      var pay = earnCapped('chest', coins, 150, '隠し宝箱');
+      var coins = 500 + Math.floor(Math.random() * 1010); // 500〜1500
+      var pay = earnCapped('chest', coins, 1500, '隠し宝箱');
       bodyEl.querySelector('#chBox').textContent = '💰';
       msg('🎉 コインがざくざく！ 🪙 +' + pay);
       sfx('match');
