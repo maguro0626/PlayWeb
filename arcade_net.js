@@ -122,6 +122,21 @@
        - プレイヤーの状態は icon（idle/playing）で届くため、移動の有無から
          クライアント形式の state（walk/sit/idle）へ変換する。 */
     function wsSend(obj) { if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(obj)); } catch (e) {} } }
+    /* v232: オンラインではNPC客を表示しない。サーバー（FloorDO）は
+       NPC（タロウ/ハナコ/ジロウ）を snapshot/pos/seat/stamp で
+       送ってくるため、クライアント側で全経路を遮断する。
+       オフライン（local）のNPCは下のクライアントシミュレーション
+       が従来通り徘徊・着席・観戦・対戦を担う。 */
+    var NPC_IDS = { 'npc-1': 1, 'npc-2': 1, 'npc-3': 1 };
+    var NPC_NAMES_SET = { 'タロウ': 1, 'ハナコ': 1, 'ジロウ': 1 };
+    function isNpcId(id) { return typeof id === 'string' && (id.indexOf('npc-') === 0 || !!NPC_IDS[id]); }
+    function isNpcPlayer(sp) { return !!sp && (!!sp.npc || isNpcId(sp.id)); }
+    function seatStatus(status, occupants) {
+      // NPCだけが座っていた台はオンラインでは「空き」に戻す
+      // （募集/参加/観戦の導線がNPC前提で壊れないように）
+      if (!occupants.length) return 'empty';
+      return status || 'playing';
+    }
     function convPlayer(sp, prev) {
       var state = 'idle';
       if (sp.machineId) state = 'sit';
@@ -131,7 +146,8 @@
                state: state, machineId: sp.machineId || null, npc: !!sp.npc };
     }
     function convOccupants(ids) {
-      return (ids || []).filter(Boolean).map(function (id) { return id === myServerId ? 'me' : id; });
+      return (ids || []).filter(Boolean).filter(function (id) { return !isNpcId(id); })
+        .map(function (id) { return id === myServerId ? 'me' : id; });
     }
     function connectWS() {
       return new Promise(function (resolve) {
@@ -151,22 +167,34 @@
             reconnectDelay = 1000;
             myServerId = msg.you || myServerId;
             var keep = { me: me };
-            (msg.players || []).forEach(function (sp) { if (sp.id !== myServerId) keep[sp.id] = convPlayer(sp, players[sp.id]); });
+            (msg.players || []).forEach(function (sp) {
+              if (sp.id !== myServerId && !isNpcPlayer(sp)) keep[sp.id] = convPlayer(sp, players[sp.id]);
+            });
             players = keep;
             if (msg.machines) Object.keys(msg.machines).forEach(function (mid) {
               var m = msg.machines[mid];
-              seats[mid] = { status: m.status || 'empty', occupants: convOccupants(m.seats) };
+              var occ = convOccupants(m.seats);
+              seats[mid] = { status: seatStatus(m.status, occ), occupants: occ };
             });
             emit('snapshot', snapshot());
           } else if (msg.t === 'pos') {
             if (msg.id === myServerId) return;
+            if (isNpcPlayer(msg)) {
+              if (players[msg.id]) { delete players[msg.id]; emit('pos', { id: msg.id, gone: true }); }
+              return;
+            }
             if (msg.gone) { delete players[msg.id]; emit('pos', { id: msg.id, gone: true }); return; }
             var p = convPlayer(msg, players[msg.id]);
             players[msg.id] = p;
             emit('pos', p);
           }
-          else if (msg.t === 'seat') { if (seats[msg.machineId]) { seats[msg.machineId].status = msg.status; seats[msg.machineId].occupants = convOccupants(msg.seats); } emit('seat', { machineId: msg.machineId, status: msg.status, occupants: seats[msg.machineId] ? seats[msg.machineId].occupants.slice() : [] }); }
-          else if (msg.t === 'stamp') { if (msg.id !== myServerId) emit('stamp', { id: msg.id, stamp: msg.stamp }); }
+          else if (msg.t === 'seat') {
+            var occ2 = convOccupants(msg.seats);
+            var st2 = seatStatus(msg.status, occ2);
+            if (seats[msg.machineId]) { seats[msg.machineId].status = st2; seats[msg.machineId].occupants = occ2; }
+            emit('seat', { machineId: msg.machineId, status: st2, occupants: occ2.slice() });
+          }
+          else if (msg.t === 'stamp') { if (msg.id !== myServerId && !isNpcId(msg.id)) emit('stamp', { id: msg.id, stamp: msg.stamp }); }
           else if (msg.t === 'spectate') emit('spectate', msg);
           else if (msg.t === 'frame') emit('frame', { machineId: msg.machineId, img: msg.img, from: msg.from });
           else if (msg.t === 'stats') {
@@ -178,8 +206,8 @@
             emit('stats', { machineId: msg.machineId, stats: serverStats[msg.machineId] });
           }
           else if (msg.t === 'full') { wsFloor = msg.suggestFloor || (wsFloor + 1); emit('full', msg); try { ws.close(); } catch (e) {} connectWS(); }
-          else if (msg.t.indexOf('match_') === 0) emit(msg.t, msg);
-          else if (msg.t === 'log') emit('log', { entries: msg.entries || [] });
+          else if (msg.t.indexOf('match_') === 0) { if (!isNpcId(msg.from) && !isNpcId(msg.to)) emit(msg.t, msg); }
+          else if (msg.t === 'log') emit('log', { entries: (msg.entries || []).filter(function (e) { return !NPC_NAMES_SET[e.name]; }) });
         };
         ws.onclose = function () {
           serverLive = false;
@@ -211,10 +239,11 @@
       });
     }
     /* ---------- オフラインNPC ----------
-       オンラインではサーバー側NPCが徘徊する。オフラインでも同じ3人が
-       クライアント側シミュレーションで歩き回り、台に座って遊ぶ。
+       v232: オンラインではNPC客を表示しない（サーバー側NPCは
+       上のフィルタで遮断）。オフラインでは同じ3人がクライアント
+       側シミュレーションで歩き回り、台に座って遊ぶ。
        観戦（実プレイシミュレーション）とNPC対戦申込がそのまま使える。 */
-    /* v228: タロウはパチ屋棟に常駐（スロット島で遊ぶ）、
+    /* タロウはパチ屋棟に常駐（1列目ジャグラーで遊ぶ）、
        ハナコ/ジロウはゲーセン側。壁を越える目標は持たせない。 */
     var LOCAL_NPCS = [
       { id: 'npc-1', name: 'タロウ', avatar: { hair: 1, body: 5, style: 1 }, speed: 300, sitMin: 18000, sitMax: 42000, pachiya: true },
@@ -226,8 +255,8 @@
       stopLocal();
       LOCAL_NPCS.forEach(function (def, i) {
         var p = { id: def.id, name: def.name, avatar: def.avatar, npc: true,
-                  x: def.pachiya ? 450 : 1280 + 1100 + (i - 1) * 180,
-                  y: def.pachiya ? 470 : 1180, state: 'idle', machineId: null };
+                  x: def.pachiya ? 480 : 1280 + 1100 + (i - 1) * 180,
+                  y: def.pachiya ? 290 : 1180, state: 'idle', machineId: null };
         players[def.id] = p;
         npcState[def.id] = { def: def, phase: 'idle', until: Date.now() + 1500 + i * 2500, tx: p.x, ty: p.y, machineId: null };
       });
@@ -273,7 +302,7 @@
         p.x += vx / vl * stepLen;
         p.y += vy / vl * stepLen;
         p.x = Math.max(40, Math.min(3800, p.x));
-        p.y = Math.max(64, Math.min(1410, p.y));
+        p.y = Math.max(64, Math.min(1710, p.y));
         if (COL) COL.resolve(p, 26);
         if (Math.hypot(tx - p.x, ty - p.y) < 6) break;
       }
@@ -319,13 +348,15 @@
             });
             if (Math.random() < 0.72 && pool.length) {
               var m = pool[(Math.random() * pool.length) | 0];
-              st.machineId = m.id; st.tx = m.x; st.ty = m.y + 98;
+              // スロット列は列ピッチ156のため椅子位置は +84（次列に埋まらない）
+              st.machineId = m.id; st.tx = m.x; st.ty = m.y + (m.id === 'slot' ? 84 : 98);
             } else {
               st.machineId = null;
               var COL = window.PW_ARCADE_COLLIDE, tries = 0;
               do {
-                if (def.pachiya) { st.tx = 150 + Math.random() * 950; st.ty = 180 + Math.random() * 1100; }
-                else { st.tx = 1280 + 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1000; }
+                // タロウはパチ屋内（列の通路・東通路）、他はゲーセン内
+                if (def.pachiya) { st.tx = 120 + Math.random() * 1020; st.ty = 160 + Math.random() * 1480; }
+                else { st.tx = 1280 + 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1250; }
               } while (COL && COL.blocked(st.tx, st.ty, 40) && ++tries < 12);
             }
             st.phase = 'walk';
@@ -335,7 +366,10 @@
     }
 
     function snapshot() {
-      return { mode: mode, floor: wsFloor, me: me, players: Object.keys(players).map(function (k) { return players[k]; }), seats: seats };
+      // オンラインではNPCを人数・一覧にも出さない（防御的フィルタ）
+      var list = Object.keys(players).map(function (k) { return players[k]; });
+      if (mode === 'ws') list = list.filter(function (p) { return !isNpcPlayer(p); });
+      return { mode: mode, floor: wsFloor, me: me, players: list, seats: seats };
     }
 
     var api = {
@@ -365,6 +399,9 @@
         machines.forEach(function (mm) { seats[mm.id] = { status: 'empty', occupants: [] }; });
         if (me) me.machineId = null;
         mode = next;
+        /* 切替の瞬間に旧フロアの住人（オンライン化ならNPC）を消す。
+           snapshot到着を待つとNPCが残って見えるため即時emitする。 */
+        emit('snapshot', snapshot());
         if (mode === 'ws') { wantConnected = true; return connectWS().then(function () { emit('snapshot', snapshot()); return api; }); }
         startLocal();
         emit('snapshot', snapshot());
@@ -374,10 +411,13 @@
       snapshot: snapshot,
       players: function () { return players; },
       /* フロアメンバー一覧（メンバーパネル用データ境界）。
-         ローカルモードでは自分のみ、ws モードでは実プレイヤーが同じ形で返る。
+         オフラインでは自分+NPC3人、オンラインでは実プレイヤーのみ
+         （NPC名は一覧に残さない）。
          state: 'playing'|'walking'|'idle'（着席は seats から解決する） */
       members: function () {
-        return Object.keys(players).map(function (k) {
+        return Object.keys(players).filter(function (k) {
+          return mode !== 'ws' || !isNpcPlayer(players[k]);
+        }).map(function (k) {
           var p = players[k];
           var mid = null;
           Object.keys(seats).forEach(function (mk) { if (seats[mk].occupants.indexOf(p.id) >= 0) mid = mk; });
@@ -434,7 +474,10 @@
          応答・結果は match_req / match_go / match_wait / match_queued /
          match_declined / match_cancelled / match_error イベントで届く。 */
       requestMatch: function (toId, machineId, queue) {
-        if (mode === 'ws') { wsSend({ t: 'match_req', to: toId, machineId: machineId, queue: !!queue }); return; }
+        if (mode === 'ws') {
+          if (isNpcId(toId)) return; // オンラインではNPC対戦は無い
+          wsSend({ t: 'match_req', to: toId, machineId: machineId, queue: !!queue }); return;
+        }
         if (players[toId] && players[toId].npc) {
           setTimeout(function () {
             emit('match_go', { machineId: machineId, session: 'npc-' + Date.now().toString(36), role: 'host' });

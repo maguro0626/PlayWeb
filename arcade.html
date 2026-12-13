@@ -469,7 +469,7 @@
     <div class="cap">🗺️ ミニマップ・🎮 ゲーム一覧</div>
     <button id="mapToggle" aria-expanded="false">🎮 一覧を開く</button>
   </div>
-  <canvas id="mini" width="708" height="264"></canvas>
+  <canvas id="mini" width="708" height="321"></canvas>
   <div id="warpBtns"></div>
   <div id="gameListWrap">
     <div class="cap" style="margin-top:9px">🎮 ゲーム一覧</div>
@@ -704,7 +704,9 @@
 const WORLD = window.PW_ARCADE_WORLD;
 const CORNERS = window.PW_ARCADE_CORNERS;
 const MACHINES = window.PW_ARCADE_MACHINES;
-/* v228: 左1280は独立パチ屋棟、既存ゲーセンは +1280 へ移設（arcade_data.js と一致） */
+/* v228: 左1280は独立パチ屋棟、既存ゲーセンは +1280 へ移設（arcade_data.js と一致）。
+   v232: ワールド3840×1740、パチ屋は1列5台×10列（1列目ジャグラー系／
+   2列目まじょさば／3〜10列目空き）。オンラインではNPC客を表示しない。 */
 const OX = 1280;
 const PACHIYA = window.PW_ARCADE_PACHIYA || { x: 0, w: OX, wallX: OX, doorY: 1080, doorHalf: 110 };
 const AV = window.PW_ARCADE_AVATAR;
@@ -774,10 +776,13 @@ function resize() {
 }
 window.addEventListener('resize', resize); resize();
 const isPortrait = () => VH >= VW;
+/* v232: パチ屋内は10列の見通しのため約10%引く。境界で跳ねないよう
+   step() で指数追従させる（3Dカメラの引きと揃える） */
+let viewScaleMul = 1;
 function viewScale() {
   /* v228 カメラ引き: 周囲の台・コーナー・出入口が広く見えるよう約18%引く */
-  if (isPortrait()) return VW / 1020;
-  return Math.max(VW / 1620, VH / 1020);
+  if (isPortrait()) return VW / 1020 * viewScaleMul;
+  return Math.max(VW / 1620, VH / 1020) * viewScaleMul;
 }
 function fs(px) { return px / viewScale(); }
 function toWorld(sx, sy) {
@@ -895,21 +900,25 @@ function sampleHist(o, now) {
   };
 }
 net.on('snapshot', snap => {
-  document.getElementById('floorPill').innerHTML = snap.floor + 'F フロア <b>' + snap.players.length + '人</b>';
   updateModePill();
   const seen = new Set();
   snap.players.forEach(p => {
     if (p.id === 'me') return;
+    /* v232: オンラインではNPC客を表示しない（net側フィルタの二重防御） */
+    if (net.mode() === 'ws' && (p.npc || String(p.id).startsWith('npc-'))) return;
     seen.add(p.id);
     const o = others[p.id] || (others[p.id] = Object.assign({ x: p.x, y: p.y, walkPh: 0, face: 1 }, p));
     Object.assign(o, { state: p.state, machineId: p.machineId, name: p.name, avatar: p.avatar, npc: p.npc });
     pushHist(o, p.x, p.y);
   });
   Object.keys(others).forEach(id => { if (!seen.has(id)) delete others[id]; });
-  updateMemberBadge(snap.players.length);
+  document.getElementById('floorPill').innerHTML = snap.floor + 'F フロア <b>' + (seen.size + 1) + '人</b>';
+  updateMemberBadge(seen.size + 1);
+  refreshMembers(); refreshGameList(); updateProx(true);
 });
 net.on('pos', p => {
   if (p.id === 'me') return;
+  if (net.mode() === 'ws' && (p.npc || String(p.id).startsWith('npc-'))) { delete others[p.id]; return; }
   if (p.gone) { delete others[p.id]; return; }
   const isNew = !others[p.id];
   const o = others[p.id] || (others[p.id] = Object.assign({ x: p.x, y: p.y, walkPh: 0, face: 1 }, p));
@@ -928,6 +937,7 @@ net.on('conn', c => {
   else updateModePill();
 });
 net.on('stamp', s => {
+  if (net.mode() === 'ws' && String(s.id).startsWith('npc-')) return;
   stampFx[s.id] = { stamp: s.stamp, until: Date.now() + 2400, born: Date.now() };
   if (window.PWPixiFx) window.PWPixiFx.stampBurst(s.id);
 });
@@ -968,7 +978,17 @@ function setArcadeMode(m, announce) {
   arcadeMode = m;
   localStorage.setItem('pw_arcade_mode', m === 'ws' ? 'online' : 'offline');
   updateModePill();
+  if (m === 'ws') {
+    /* オンライン化の瞬間にNPCを消す（snapshot到着待ちにしない）。
+       NPC観戦中なら止め、台パネル/一覧/近接の導線も即時更新する。 */
+    Object.keys(others).forEach(id => {
+      if (others[id].npc || String(id).startsWith('npc-')) { delete others[id]; delete stampFx[id]; }
+    });
+    if (typeof stopNpcPlay === 'function') stopNpcPlay();
+  }
   net.setMode(m);
+  refreshMembers(); refreshGameList(); updateProx(true);
+  if (panelMachine) refreshPanelIf(panelMachine.id);
   if (announce) showMatchToast(m === 'ws' ? '🌐 オンラインのフロアに切り替えたよ' : '🏠 オフラインのフロアに切り替えたよ', false);
 }
 document.getElementById('modePill').onclick = () => {
@@ -1150,13 +1170,18 @@ function tapSelect(wx, wy) {
     const o = others[id];
     if (Math.abs(wx - o.x) < 56 && wy > o.y - 155 && wy < o.y + 50) { openPlayerPop(id, o); return; }
   }
+  /* スロット台タップ: 列ピッチ156で判定が重なるため最近傍の台を選ぶ
+     （筐体〜椅子の範囲。空き列には台が無いので反応しない） */
+  let bestU = null, bestUD = 1e9;
   for (const u of (window.PW_ARCADE_SLOT_UNITS || [])) {
-    const dir = u.face === 'N' ? -1 : 1; // 北向き列は椅子・前面が北側
-    if (Math.abs(wx - u.x) < 58 && wy > u.y + dir * 100 - 118 && wy < u.y + dir * 100 + 118) {
-      if (window.PWPixiFx) window.PWPixiFx.cabBounce(u.id);
-      if (window.PWArcadeSlot) window.PWArcadeSlot.openUnit(u.id);
-      return;
-    }
+    if (Math.abs(wx - u.x) >= 62 || wy <= u.y - 78 || wy >= u.y + 112) continue;
+    const d = Math.hypot(wx - u.x, wy - (u.y + 10));
+    if (d < bestUD) { bestUD = d; bestU = u; }
+  }
+  if (bestU) {
+    if (window.PWPixiFx) window.PWPixiFx.cabBounce(bestU.id);
+    if (window.PWArcadeSlot) window.PWArcadeSlot.openUnit(bestU.id);
+    return;
   }
   for (const m of MACHINES) {
     if (m.id === 'slot') continue;
@@ -1214,13 +1239,14 @@ function poke() { me.lastAct = Date.now(); me.afk = false; focus = null; }
 const DECOR = {
   jukebox: { x: OX + 1740, y: 1268 },
   rankBoard: { x: OX + 1520, y: 1168 },
-  prize: { x: 1075, y: 1252 },
+  prize: { x: 1100, y: 1252 },
   guideBoard: { x: OX + 430, y: 1210 },
   pachiyaVending: { x: 1090, y: 300 },
   pachiyaRest: { x: 1090, y: 470 },
-  plants: [[OX + 70, 90], [OX + 2490, 90], [OX + 70, 1360], [OX + 2490, 1360], [OX + 856, 90], [OX + 1704, 90], [OX + 856, 1360], [OX + 1704, 1360],
-           [70, 90], [70, 1360], [1190, 90], [1190, 1360]],
-  benches: [[OX + 430, 645], [OX + 2130, 645], [OX + 1275, 645], [OX + 430, 1330]],
+  plants: [[OX + 70, 90], [OX + 2490, 90], [OX + 70, 1660], [OX + 2490, 1660], [OX + 856, 90], [OX + 1704, 90], [OX + 856, 1660], [OX + 1704, 1660],
+           [70, 90], [70, 1660], [1190, 90], [1190, 1660], [1190, 760]],
+  benches: [[OX + 430, 645], [OX + 2130, 645], [OX + 1275, 645], [OX + 430, 1330],
+            [OX + 430, 1580], [OX + 1275, 1580], [OX + 2130, 1580]],
   gacha: [[OX + 1960, 1330], [OX + 2050, 1330], [OX + 2140, 1330]],
   omikuji: { x: OX + 1520, y: 1272 },
   vending: { x: OX + 875, y: 1306 },
@@ -1298,7 +1324,7 @@ function openOmikuji() {
   document.getElementById('omiBig').textContent = done ? '済' : pick[0];
   document.getElementById('omiMsg').textContent = done
     ? '今日のおみくじはもう引いたよ。また明日来てね。'
-    : pick[2] + '（🪙 +' + pick[3] + '）';
+    : (arcadeMode === 'ws' ? pick[2].replace('NPCに', '誰かに') : pick[2]) + '（🪙 +' + pick[3] + '）';
   document.getElementById('omikujiModal').classList.add('show');
   sfx(done ? 'tap' : 'coin');
 }
@@ -1359,7 +1385,8 @@ function openBulletin() {
   list.innerHTML = '';
   const mine = JSON.parse(localStorage.getItem('pw_arcade_bulletin') || '[]');
   const day = Math.floor(Date.now() / 86400000);
-  const npcPosts = [0, 1, 2, 3].map(i => {
+  /* オンラインではNPC客の書き込みも出さない（オフラインのみ） */
+  const npcPosts = arcadeMode === 'ws' ? [] : [0, 1, 2, 3].map(i => {
     const p = BULLETIN_NPC[(day + i * 3) % BULLETIN_NPC.length];
     return { name: '🤖 ' + p[0], text: p[1], ts: null };
   });
@@ -2156,8 +2183,10 @@ document.querySelectorAll('#glFilters button').forEach(b => {
 const warpBtns = document.getElementById('warpBtns');
 CORNERS.forEach(c => {
   const b = document.createElement('button'); b.className = 'wbtn'; b.textContent = c.icon + ' ' + c.name.replace('コーナー', '');
-  /* パチ屋は全域がコーナーなので中心でなく出入口内へ飛ぶ */
-  b.onclick = () => c.key === 'slot' ? warpTo(980, 1080) : warpTo(c.x + c.w / 2, Math.min(c.y + c.h - 96, WORLD.h - 60));
+  /* パチ屋は出入口内（東通路）へ、入口ロビーはロビー中心へ飛ぶ */
+  b.onclick = () => c.key === 'slot' ? warpTo(980, 1080)
+    : c.key === 'entrance' ? warpTo(OX + 1275, 1266)
+    : warpTo(c.x + c.w / 2, Math.min(c.y + c.h - 96, WORLD.h - 60));
   warpBtns.appendChild(b);
 });
 
@@ -2495,9 +2524,11 @@ function updateProx(force) {
   if (!useM && !useI && !useU) { proxChip.classList.remove('show'); return; }
   if (useU) {
     const info = window.PWArcadeSlot ? window.PWArcadeSlot.unitsInfo().find(i => i.id === useU.id) : null;
-    document.getElementById('proxName').textContent = '🎰 ' + useU.name + ' ' + useU.no + '番台';
-    document.getElementById('proxState').textContent = info
-      ? '総回転 ' + info.stats.games.toLocaleString() + 'G ／ ' + info.hint.label : '';
+    document.getElementById('proxName').textContent =
+      (info ? info.emoji : '🎰') + ' ' + useU.row + '列目 ' + useU.name + ' ' + useU.no + '番台';
+    document.getElementById('proxState').textContent = !info ? ''
+      : info.model === 'majosaba' ? 'アニメスロット ／ 設定は日替わり'
+      : '総回転 ' + info.stats.games.toLocaleString() + 'G ／ ' + info.hint.label;
     document.getElementById('proxSit').textContent = '🪑 座る';
     document.getElementById('proxSpec').style.display = 'none';
   } else if (useI) {
@@ -2931,6 +2962,7 @@ function step(dt) {
     o.dirY = (o.dirY || 0) + (targetDirY - (o.dirY || 0)) * Math.min(1, dt * 7);
   });
   /* カメラ: デッドゾーン＋先読み＋指数減衰 */
+  viewScaleMul += ((me.x < OX ? 0.9 : 1) - viewScaleMul) * Math.min(1, dt * 3.2);
   const s = viewScale();
   const TOP_INSET = 104;
   const ft = (focus && Date.now() < focus.until) ? focus : null;
@@ -3481,6 +3513,14 @@ function blinkOf(p, now) {
 
 /* ── Canvas2D フォールバック描画 ── */
 function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+/* スロット台の2D/Pixi筐体表示（機種色・絵柄） */
+function slotUnitCabinet(u) {
+  const model = (window.PW_ARCADE_SLOT_MODELS || {})[u.model] || {};
+  return {
+    id: u.id, title: u.name + ' ' + u.no + '番台', emoji: model.emoji || '🎰',
+    grad: 'linear-gradient(135deg,' + (model.color || '#f59e0b') + ',' + (model.deep || '#7c2d12') + ')',
+  };
+}
 function draw2D() {
   const s = viewScale();
   const now = performance.now();
@@ -3491,8 +3531,8 @@ function draw2D() {
   ctx.translate(VW / 2 + sh.x, VH / 2 + sh.y); ctx.scale(s, s); ctx.translate(-cam.x, -cam.y);
   drawFloor2D(now);
   MACHINES.filter(m => m.id !== 'slot').slice().sort((a, b) => a.y - b.y).forEach(m => drawCabinet2D(m, m.x, m.y, false, now));
-  (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => drawCabinet2D(
-    { id: u.id, title: u.name + ' ' + u.no + '番台', emoji: '🎰', grad: '#b45309' }, u.x, u.y, false, now));
+  /* スロット台は列ピッチ156に収まるミニ筐体（椅子が次列に重ならない） */
+  (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => drawCabinet2D(slotUnitCabinet(u), u.x, u.y, true, now));
   const folks = folksList();
   folks.slice().sort((a, b) => a.y - b.y).forEach(p => {
     if (p.me) { ctx.strokeStyle = '#fde68a'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(p.x, p.y + 3, 26, 9, 0, 0, 7); ctx.stroke(); }
@@ -3554,21 +3594,41 @@ function drawPachiya2D(now) {
   ctx.fillStyle = g; ctx.fillRect(0, 0, OX, WORLD.h);
   ctx.strokeStyle = 'rgba(251,191,36,.16)'; ctx.lineWidth = 2;
   for (let gx = 64; gx < OX; gx += 128) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, WORLD.h); ctx.stroke(); }
-  (window.PW_ARCADE_ISLANDS || []).forEach(is => {
+  /* 10列: 列枠＋列色帯＋東端の列番号。空き列は台座5つ＋破線枠＋空き表示 */
+  (window.PW_ARCADE_ROWS || window.PW_ARCADE_ISLANDS || []).forEach(is => {
     const reserved = is.kind === 'reserved';
-    ctx.fillStyle = reserved ? 'rgba(30,10,10,.55)' : 'rgba(20,8,8,.5)';
-    rr(is.cx - 270, is.cy - 108, 540, 216, 18); ctx.fill();
-    ctx.strokeStyle = reserved ? '#f59e0b' : '#fbbf24'; ctx.lineWidth = 3;
-    rr(is.cx - 270, is.cy - 108, 540, 216, 18); ctx.stroke();
-    ctx.fillStyle = '#fde68a'; ctx.font = '900 ' + fs(14) + 'px sans-serif'; ctx.textAlign = 'center';
+    const model = (window.PW_ARCADE_SLOT_MODELS || {})[is.model] || {};
+    const color = is.color || model.color || '#fbbf24';
+    ctx.fillStyle = reserved ? 'rgba(30,10,10,.42)' : 'rgba(20,8,8,.5)';
+    rr(is.cx - 400, is.cy - 58, 800, 116, 14); ctx.fill();
+    ctx.strokeStyle = color; ctx.lineWidth = 3;
+    if (reserved) ctx.setLineDash([14, 10]);
+    rr(is.cx - 400, is.cy - 58, 800, 116, 14); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = color;
+    ctx.fillRect(is.cx - 400, is.cy - 58, 800, 6);
     if (reserved) {
-      ctx.fillText('🎰 パチンココーナー', is.cx, is.cy - 18);
-      ctx.fillStyle = '#fff'; ctx.font = '800 ' + fs(15) + 'px sans-serif';
-      ctx.fillText('近日導入！お楽しみに', is.cx, is.cy + 22);
+      for (let dc = 0; dc < 5; dc++) {
+        const dx = 150 + dc * 165;
+        ctx.fillStyle = 'rgba(31,41,55,.85)';
+        rr(dx - 48, is.cy - 42, 96, 84, 10); ctx.fill();
+        ctx.strokeStyle = color; ctx.lineWidth = 2;
+        rr(dx - 48, is.cy - 42, 96, 84, 10); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.font = '900 ' + fs(13) + 'px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('空き', dx, is.cy + 4);
+      }
+      ctx.fillStyle = '#fde68a'; ctx.font = '900 ' + fs(14) + 'px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(is.row + '列目 空き ― 近日導入', is.cx, is.cy + 78);
     } else {
-      const model = (window.PW_ARCADE_SLOT_MODELS || {})[is.model];
-      ctx.fillText('🎰 ' + (model ? model.name : ''), is.cx, is.cy - 122);
+      ctx.fillStyle = '#fff7ed'; ctx.font = '900 ' + fs(15) + 'px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText((model.emoji || '🎰') + ' ' + is.row + '列目 ' + (model.name || ''), is.cx, is.cy - 70);
     }
+    /* 東端の列番号看板 */
+    ctx.fillStyle = 'rgba(20,8,8,.92)';
+    rr(900 - 34, is.cy - 24, 68, 48, 10); ctx.fill();
+    ctx.strokeStyle = color; ctx.lineWidth = 2.5; rr(900 - 34, is.cy - 24, 68, 48, 10); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = '900 ' + fs(15) + 'px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(is.row + '列目', 900, is.cy + 5);
   });
   /* 間仕切り壁＋出入口アーチ */
   const wallX = PACHIYA.wallX, doorY = PACHIYA.doorY, dh = PACHIYA.doorHalf;
@@ -3870,12 +3930,22 @@ function drawLabel2D(p, now) {
   }
 }
 function drawMini() {
-  /* 論理236×88を3倍の実ピクセルで描く（DPR3でもラベルがぼやけない） */
-  const mw = 236, mh = 88, sx = mw / WORLD.w, sy = mh / WORLD.h;
+  /* 論理236×107（3840×1740比）を3倍の実ピクセルで描く（DPR3でもぼやけない） */
+  const mw = 236, mh = 107, sx = mw / WORLD.w, sy = mh / WORLD.h;
   mctx.setTransform(3, 0, 0, 3, 0, 0);
   mctx.clearRect(0, 0, mw, mh);
   mctx.fillStyle = '#0c1226'; mctx.fillRect(0, 0, mw, mh);
   CORNERS.forEach(c => { mctx.fillStyle = c.color + '66'; mctx.fillRect(c.x * sx, c.y * sy, c.w * sx, c.h * sy); });
+  /* パチ屋10列: 稼働列は機種色の帯＋台ドット、空き列は列色の薄い帯 */
+  (window.PW_ARCADE_ROWS || []).forEach(r => {
+    const model = (window.PW_ARCADE_SLOT_MODELS || {})[r.model] || {};
+    mctx.fillStyle = (r.color || model.color || '#f59e0b') + (r.kind === 'reserved' ? '33' : '88');
+    mctx.fillRect(80 * sx, (r.cy - 52) * sy, 800 * sx, 104 * sy);
+  });
+  (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => {
+    mctx.fillStyle = u.model === 'majosaba' ? '#f9a8d4' : '#fde68a';
+    mctx.beginPath(); mctx.arc(u.x * sx, u.y * sy, 1.7, 0, 7); mctx.fill();
+  });
   /* 間仕切り壁＋出入口（パチ屋とゲーセンの境界が分かるように） */
   mctx.fillStyle = 'rgba(255,255,255,.75)';
   mctx.fillRect(PACHIYA.wallX * sx - 0.75, 0, 1.5, (PACHIYA.doorY - PACHIYA.doorHalf) * sy);
@@ -4064,10 +4134,27 @@ function buildFloorP() {
   pg3.beginFill(0x450a0a, 0.72); pg3.drawRect(0, 0, OX, WORLD.h); pg3.endFill();
   pg3.lineStyle(2, 0xfbbf24, 0.14);
   for (let gx = 64; gx < OX; gx += 128) { pg3.moveTo(gx, 0); pg3.lineTo(gx, WORLD.h); }
-  (window.PW_ARCADE_ISLANDS || []).forEach(is => {
+  /* 10列: 列枠＋列色帯。空き列は台座5つ（歩ける低台座） */
+  (window.PW_ARCADE_ROWS || []).forEach(is => {
     const reserved = is.kind === 'reserved';
-    pg3.lineStyle(3, reserved ? 0xf59e0b : 0xfbbf24, 0.95);
-    pg3.beginFill(0x140808, 0.55); pg3.drawRoundedRect(is.cx - 270, is.cy - 108, 540, 216, 18); pg3.endFill();
+    const model = (window.PW_ARCADE_SLOT_MODELS || {})[is.model] || {};
+    const colHex = parseInt(String(is.color || model.color || '#fbbf24').slice(1), 16);
+    pg3.lineStyle(3, colHex, 0.95);
+    pg3.beginFill(0x140808, reserved ? 0.42 : 0.55);
+    pg3.drawRoundedRect(is.cx - 400, is.cy - 58, 800, 116, 14); pg3.endFill();
+    pg3.lineStyle(0); pg3.beginFill(colHex, 0.9);
+    pg3.drawRect(is.cx - 400, is.cy - 58, 800, 6); pg3.endFill();
+    if (reserved) {
+      for (let dc = 0; dc < 5; dc++) {
+        const dx = 150 + dc * 165;
+        pg3.lineStyle(2, colHex, 0.85);
+        pg3.beginFill(0x1f2937, 0.9);
+        pg3.drawRoundedRect(dx - 48, is.cy - 42, 96, 84, 10); pg3.endFill();
+      }
+    }
+    /* 東端の列番号看板 */
+    pg3.lineStyle(2.5, colHex, 1); pg3.beginFill(0x140808, 0.95);
+    pg3.drawRoundedRect(900 - 34, is.cy - 24, 68, 48, 10); pg3.endFill();
   });
   const wallX = PACHIYA.wallX, doorY = PACHIYA.doorY, dh = PACHIYA.doorHalf;
   pg3.lineStyle(0); pg3.beginFill(0x2a1215);
@@ -4090,16 +4177,20 @@ function buildFloorP() {
   const doorLabel = pText('🎰 ルミナスセブン', fs(17), 0xfff7ed, '900');
   doorLabel.anchor.set(0.5); doorLabel.position.set(wallX, doorY - dh - 38);
   st.addChild(doorLabel);
-  (window.PW_ARCADE_ISLANDS || []).forEach(is => {
+  (window.PW_ARCADE_ROWS || []).forEach(is => {
+    const num = pText(is.row + '列目', fs(14), 0xffffff, '900');
+    num.anchor.set(0.5); num.position.set(900, is.cy); st.addChild(num);
     if (is.kind === 'reserved') {
-      const t1 = pText('🎰 パチンココーナー', fs(14), 0xfde68a, '900');
-      t1.anchor.set(0.5); t1.position.set(is.cx, is.cy - 24); st.addChild(t1);
-      const t2 = pText('近日導入！お楽しみに', fs(15), 0xffffff, '800');
-      t2.anchor.set(0.5); t2.position.set(is.cx, is.cy + 16); st.addChild(t2);
+      for (let dc = 0; dc < 5; dc++) {
+        const t = pText('空き', fs(12), 0xffffff, '900');
+        t.anchor.set(0.5); t.position.set(150 + dc * 165, is.cy); t.alpha = 0.55; st.addChild(t);
+      }
+      const t2 = pText(is.row + '列目 空き ― 近日導入', fs(13.5), 0xfde68a, '900');
+      t2.anchor.set(0.5); t2.position.set(is.cx, is.cy + 76); st.addChild(t2);
     } else {
-      const model = (window.PW_ARCADE_SLOT_MODELS || {})[is.model];
-      const t1 = pText('🎰 ' + (model ? model.name : ''), fs(14), 0xfde68a, '900');
-      t1.anchor.set(0.5); t1.position.set(is.cx, is.cy - 128); st.addChild(t1);
+      const model = (window.PW_ARCADE_SLOT_MODELS || {})[is.model] || {};
+      const t1 = pText((model.emoji || '🎰') + ' ' + is.row + '列目 ' + (model.name || ''), fs(14.5), 0xfff7ed, '900');
+      t1.anchor.set(0.5); t1.position.set(is.cx, is.cy - 72); st.addChild(t1);
     }
   });
   lastSignFs = fs(15);
@@ -4739,8 +4830,8 @@ function buildCabinetP(m, x, y, mini) {
 }
 function buildCabinetsP() {
   MACHINES.forEach(m => { if (m.id !== 'slot') buildCabinetP(m, m.x, m.y, false); });
-  (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => buildCabinetP(
-    { id: u.id, title: u.name + ' ' + u.no + '番台', emoji: '🎰', grad: 'linear-gradient(135deg,#f59e0b,#7c2d12)' }, u.x, u.y, false));
+  /* スロット台は列ピッチ156に収まるミニ筐体 */
+  (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => buildCabinetP(slotUnitCabinet(u), u.x, u.y, true));
 }
 function drawLampP(cab, col) {
   if (cab.lampCol === col) return;
@@ -5305,12 +5396,12 @@ function drawPixi() {
   sparkleT += frameDt;
   if (sparkleT > 0.16) {
     sparkleT = 0;
-    /* パチ屋の島まわりで金色のきらめき（パチ屋の署名演出） */
+    /* パチ屋の列まわりで金色のきらめき（パチ屋の署名演出） */
     if (Math.random() < fxScale()) {
-      const islands = window.PW_ARCADE_ISLANDS || [];
+      const islands = window.PW_ARCADE_ROWS || [];
       if (islands.length) {
         const is = islands[Math.floor(Math.random() * islands.length)];
-        spawnP(is.cx + (Math.random() * 440 - 220), is.cy + (Math.random() * 160 - 80), 0xfde68a,
+        spawnP(is.cx + (Math.random() * 720 - 360), is.cy + (Math.random() * 90 - 45), 0xfde68a,
                { vx: (Math.random() - 0.5) * 8, vy: -15 - Math.random() * 11, ttl: 1.1 + Math.random() * 0.5, size: 4 + Math.random() * 5, alpha: 0.7 });
       }
     }
@@ -5431,7 +5522,8 @@ if (window.PWArcadeSlot) {
     },
     onLeaveUnit: (info) => {
       if (!info) return;
-      me.x = info.x; me.y = info.y + (info.face === 'N' ? -118 : 118);
+      /* 列ピッチ156のため椅子位置（+84）へ戻る。+118だと次列筐体に食い込む */
+      me.x = info.x; me.y = info.y + (info.face === 'N' ? -84 : 84);
       resolveBody(me);
       me.vx = me.vy = 0; cam.x = me.x; cam.y = me.y;
       net.sendMove(me.x, me.y, 'idle');

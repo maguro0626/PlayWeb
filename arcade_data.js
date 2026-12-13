@@ -20,16 +20,21 @@ seats 対戦/協力の席数（solo は 1）
 spectate 観戦可否（操作・状態の中継で再現する方式）
 
 
-ワールドは 3840×1440。左 1280×1440 全体が独立したパチ屋
-「ルミナスセブン」棟、右 2560×1440 が従来のゲーセン。
+ワールドは 3840×1740。左 1280×1740 全体が独立したパチ屋
+「ルミナスセブン」棟、右 2560×1740 がゲーセン（v232でパチ屋
+10列化に合わせて縦を 1440→1740 へ増築。ゲーセン側の台配置は
+旧座標のまま、南側は休憩プロムナードとして拡張）。
 ゲーセン側の座標は旧ワールド（2560×1440）の相対配置のまま
 OX=1280 を足して移行する（下の変換コード参照）。
 境界 x=1280 に間仕切り壁＋出入口（中心 y=1080、幅220）。
-パチ屋の島・機種は PW_ARCADE_ISLANDS / PW_ARCADE_SLOT_MODELS
-へのデータ登録だけで増やせる（台は島定義から自動生成）。
+パチ屋は 1列5台×10列（列ピッチ156・全列南向き）。
+1列目=ジャグラー系、2列目=まじょさば、3〜10列目=空き列。
+列・機種は PW_ARCADE_ROWS / PW_ARCADE_SLOT_MODELS への
+データ登録だけで増やせる（台は列定義から自動生成。
+空き列は kind を 'slot' にして model を指定するだけ）。
 ============================================================ */
 window.PW_ARCADE_OX = 1280; // ゲーセン側の旧座標→新座標オフセット
-window.PW_ARCADE_WORLD = { w: 3840, h: 1440};
+window.PW_ARCADE_WORLD = { w: 3840, h: 1740};
 window.PW_ARCADE_PACHIYA = {
 x: 0, w: 1280, wallX: 1280, doorY: 1080, doorHalf: 110,
 name: 'ルミナスセブン',
@@ -77,8 +82,8 @@ window.PW_ARCADE_MACHINES = [
 { id: 'knockback', title: 'ふっとばしアリーナ', emoji: '💥', grad: 'linear-gradient(135deg,#f43f5e,#f59e0b 55%,#7c3aed)', path: 'knockback.html', corner: 'action', x: 2280, y: 1120, mode: 'vs', seats: 2, spectate: true},
 /* ── スロット（パチ屋棟の実台は PW_ARCADE_SLOT_UNITS。
 このレジストリ件は一覧・戦績・観戦のための代表エントリ。
-座標は島A南列中央台＝NPCが座る位置の基準） ── */
-{ id: 'slot', title: 'パチ屋ルミナスセブン', emoji: '🎰', grad: 'linear-gradient(135deg,#f59e0b,#ef4444 55%,#7c3aed)', path: 'slot.html', corner: 'slot', x: 450, y: 372, mode: 'both', seats: 2, spectate: true},
+座標は1列目中央台（slot3）＝オフラインNPCが座る位置の基準） ── */
+{ id: 'slot', title: 'パチ屋ルミナスセブン', emoji: '🎰', grad: 'linear-gradient(135deg,#f59e0b,#ef4444 55%,#7c3aed)', path: 'slot.html', corner: 'slot', x: 480, y: 206, mode: 'both', seats: 2, spectate: true},
 ];
 
 /* ── ゲーセン側を +OX へ移行（パチ屋棟を左に増築） ──────────
@@ -89,10 +94,13 @@ window.PW_ARCADE_MACHINES = [
 var OX = window.PW_ARCADE_OX;
 window.PW_ARCADE_CORNERS.forEach(function (c) {
 if (c.key === 'slot') {
-c.x = 16; c.y = 16; c.w = 1248; c.h = 1408; c.color = '#b91c1c';
+c.x = 16; c.y = 16; c.w = 1248; c.h = 1708; c.color = '#b91c1c';
 } else {
 c.x += OX;
-if (c.key === 'story') c.h = 750; // 下段（旧スロット跡地）まで拡張
+/* v232: 縦増築分（南プロムナード）までコーナー床を拡張 */
+if (c.key === 'story') c.h = 1050;
+if (c.key === 'action') c.h = 1050;
+if (c.key === 'entrance') c.h = 550;
 }
 });
 window.PW_ARCADE_MACHINES.forEach(function (m) {
@@ -101,69 +109,100 @@ if (m.id!== 'slot') m.x += OX;
 })();
 
 /* ── パチ屋の機種レジストリ ──────────────────────────────────
-機種を増やすときはここに1件＋島を1件足すだけ。
-color: 島・台の主色 / deep: 筐体の深色 / accent: 発光色 /
+機種を増やすときはここに1件足し、空き列の model に指定するだけ。
+color: 列・台の主色 / deep: 筐体の深色 / accent: 発光色 /
+page: 遊戯画面HTML（iframe埋め込み先） /
+idPrefix: 台idの接頭辞（セッション保存キーになるので変更禁止） /
+genre: 列看板のジャンル表記 / emoji: 台一覧・2D筐体の絵柄 /
 shell・crown・strip: 遊戯画面（slot.html）の筐体色 /
-hue: 遊戯画面2D表示の色相回転（deg） */
+hue: 遊戯画面2D表示の色相回転（deg）
+ミッドナイトセブンは v232 の10列化で一旦撤去（定義は将来の
+空き列への再導入用に保持。旧台 slot7〜12 のセッションは
+arcade_slot.js が残台へ移行する）。 */
 window.PW_ARCADE_SLOT_MODELS = {
 luminous: {
-key: 'luminous', name: 'ルミナスセブン',
+key: 'luminous', name: 'ルミナスセブン', genre: 'ジャグラー系',
+page: 'slot.html', idPrefix: 'slot', emoji: '🎰',
 color: '#f59e0b', deep: '#2a1052', accent: '#a78bfa',
 shell: 0x160a33, crown: 0x3a2370, strip: 0x8a5cff, hue: 0,
 },
+majosaba: {
+key: 'majosaba', name: 'まじょさば', genre: 'アニメスロット',
+page: 'majosaba_slot.html', idPrefix: 'majo', emoji: '🐱',
+color: '#ec4899', deep: '#2e1065', accent: '#fbbf24',
+shell: 0x2e1065, crown: 0x6d28d9, strip: 0xec4899, hue: 0,
+},
 midnight: {
-key: 'midnight', name: 'ミッドナイトセブン',
+key: 'midnight', name: 'ミッドナイトセブン', genre: 'ジャグラー系',
+page: 'slot.html', idPrefix: 'slotM', emoji: '⭐',
 color: '#38bdf8', deep: '#081a33', accent: '#f472b6',
 shell: 0x081a33, crown: 0x0f3a70, strip: 0x38bdf8, hue: 35,
 },
 };
 
-/* ── パチ屋の島レジストリ ────────────────────────────────────
-島 = 背中合わせ2列（北向き列＋南向き列）。cols は1列の台数。
-kind: 'slot'（遊戯可能）| 'reserved'（近日導入の予約島。
-偽の台は置かず、島枠＋告知だけ描く）。
-島を増やすときはここに1件足すだけで台・判定・描画が追随する。 */
-window.PW_ARCADE_ISLANDS = [
-{ id: 'islandA', kind: 'slot', model: 'luminous', cx: 450, cy: 330, cols: 3, label: 'ルミナスセブン島'},
-{ id: 'islandB', kind: 'slot', model: 'midnight', cx: 450, cy: 660, cols: 3, label: 'ミッドナイトセブン島'},
-{ id: 'islandP', kind: 'reserved', model: null, cx: 450, cy: 960, cols: 3, label: 'パチンココーナー 近日導入'},
+/* ── パチ屋の列レジストリ（1列5台×10列・全列南向き） ─────────
+列ピッチ156（筐体奥行84＋椅子・通路72）。台x = 150,315,480,645,810
+（ピッチ165）。西通路 x<102、東通路 x>918（出入口・カウンター・
+自販機・休憩は東通路側）。列中心 cx=480、列枠は x80〜880。
+kind: 'slot'（遊戯可能）| 'reserved'（空き列。偽の台は置かず、
+列枠＋台座＋看板で「空き・近日導入」と分かる形に描く。
+台を足すときは kind:'slot' と model を指定するだけで、
+台生成・当たり判定・描画・台一覧が追随する）。
+PW_ARCADE_ISLANDS は旧名互換のエイリアス（同じ配列）。 */
+window.PW_ARCADE_ROWS = (function () {
+var defs = [
+{ kind: 'slot', model: 'luminous' },
+{ kind: 'slot', model: 'majosaba' },
 ];
-
-/* 島定義から台を自動生成する。
-台番号は機種ごとに1..、id は slot1.. の通し（既存セーブ互換のため
-ルミナスセブンが slot1〜6、ミッドナイトが slot7〜12）。
-設定（1〜6）の割り当てとデータカウンター初期値は、日付シード
-から決定的に生成する（arcade_slot.js）ので全端末で同じ配置。
-遊戯は元の slot.html を全画面で開く（arcade_slot.js）。 */
-window.PW_ARCADE_SLOT_UNITS = (function () {
-var units = [];
-var serial = 0;
-var perModel = {};
-window.PW_ARCADE_ISLANDS.forEach(function (isl) {
-if (isl.kind!== 'slot') return;
-var model = window.PW_ARCADE_SLOT_MODELS[isl.model];
-for (var side = 0; side < 2; side++) {
-for (var col = 0; col < isl.cols; col++) {
-serial++;
-perModel[isl.model] = (perModel[isl.model] || 0) + 1;
-units.push({
-id: 'slot' + serial,
-no: perModel[isl.model],
-name: model.name,
-model: isl.model,
-island: isl.id,
-face: side === 0? 'N': 'S',
-x: isl.cx + (col - (isl.cols - 1) / 2) * 170,
-y: isl.cy + (side === 0? -42: 42),
+var emptyColors = ['#38bdf8', '#34d399', '#a78bfa', '#fb923c', '#f472b6', '#22d3ee', '#facc15', '#94a3b8'];
+var rows = [];
+for (var i = 0; i < 10; i++) {
+var d = defs[i] || { kind: 'reserved', model: null };
+var model = d.model ? window.PW_ARCADE_SLOT_MODELS[d.model] : null;
+rows.push({
+id: 'row' + (i + 1), row: i + 1, kind: d.kind, model: d.model,
+cx: 480, cy: 206 + i * 156, cols: 5,
+color: model ? model.color : emptyColors[i - 2],
+label: (i + 1) + '列目 ' + (model ? model.name : '空き（近日導入）'),
 });
 }
+return rows;
+})();
+window.PW_ARCADE_ISLANDS = window.PW_ARCADE_ROWS;
+
+/* 列定義から台を自動生成する。
+台番号は機種ごとに1..5、id は機種の idPrefix+番号
+（ルミナスセブン slot1〜5 は旧配置と同idでセーブ互換、
+まじょさば majo1〜5 は新規キーで旧台と混ざらない）。
+設定（1〜6）の割り当てとデータカウンター初期値は、日付シード
+から決定的に生成する（arcade_slot.js）ので全端末で同じ配置。
+遊戯は機種の page を全画面iframeで開く（arcade_slot.js）。 */
+window.PW_ARCADE_SLOT_UNITS = (function () {
+var units = [];
+var perModel = {};
+window.PW_ARCADE_ROWS.forEach(function (row) {
+if (row.kind!== 'slot') return;
+var model = window.PW_ARCADE_SLOT_MODELS[row.model];
+for (var col = 0; col < row.cols; col++) {
+perModel[row.model] = (perModel[row.model] || 0) + 1;
+units.push({
+id: (model.idPrefix || model.key) + perModel[row.model],
+no: perModel[row.model],
+name: model.name,
+model: row.model,
+island: row.id,
+row: row.row,
+face: 'S',
+x: 150 + col * 165,
+y: row.cy,
+});
 }
 });
 return units;
 })();
-/* カウンター（景品交換所）: パチ屋内・出入口の南側。
+/* カウンター（景品交換所）: パチ屋内・東通路、出入口の南側。
 メダル購入・換金・景品交換 */
-window.PW_ARCADE_SLOT_COUNTER = { x: 1075, y: 1252};
+window.PW_ARCADE_SLOT_COUNTER = { x: 1100, y: 1252};
 
 /* ── 屋台・ミニゲーム要素（arcade_fun.js） ──────────────────
 筐体レジストリとは別枠の「その場で遊ぶ」要素。
@@ -217,30 +256,26 @@ boxes.push({ x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2, id:
 // スロットは代表エントリではなく実台（複数台）に判定を付ける
 window.PW_ARCADE_MACHINES.forEach(function (m) { if (m.id!== 'slot') box(m.x, m.y, 152, 92, m.id);});
 (window.PW_ARCADE_SLOT_UNITS || []).forEach(function (u) { box(u.x, u.y, 96, 84, u.id);});
-// 島の端キャップ（看板柱）と予約島（パチンコ）の島枠
-window.PW_ARCADE_ISLANDS.forEach(function (isl) {
-var halfW = (isl.cols - 1) / 2 * 170 + 78;
-if (isl.kind === 'reserved') {
-box(isl.cx, isl.cy, halfW * 2, 150, 'reservedIsland');
-} else {
-box(isl.cx - halfW - 6, isl.cy, 44, 176, isl.id + 'CapL');
-box(isl.cx + halfW + 6, isl.cy, 44, 176, isl.id + 'CapR');
-}
+// 列の東端キャップ（列番号看板柱 x900）。空き列の台座は低い
+// プラットフォームとして歩ける（死んだ空間にしない）ため判定なし。
+// 西端に柱を置くと西通路が列ごとに分断されるので置かない。
+window.PW_ARCADE_ROWS.forEach(function (row) {
+box(900, row.cy, 36, 100, row.id + 'CapR');
 });
 // 間仕切り壁（出入口 y970〜1190 だけ通れる）
 var P = window.PW_ARCADE_PACHIYA;
 var doorTop = P.doorY - P.doorHalf, doorBot = P.doorY + P.doorHalf;
 box(P.wallX, doorTop / 2, 44, doorTop, 'pachiyaWallN');
-box(P.wallX, (doorBot + 1440) / 2, 44, 1440 - doorBot, 'pachiyaWallS');
-// パチ屋内装飾: カウンター・景品棚・自販機・休憩ベンチ脇の植栽
+box(P.wallX, (doorBot + window.PW_ARCADE_WORLD.h) / 2, 44, window.PW_ARCADE_WORLD.h - doorBot, 'pachiyaWallS');
+// パチ屋内装飾: カウンター・自販機・休憩スペース・植栽
+// （旧 prizeShelf は見えない壁になっていたため撤去）
 var counter = window.PW_ARCADE_SLOT_COUNTER;
 box(counter.x, counter.y, 210, 84, 'prize');
-box(1075, 1128, 210, 44, 'prizeShelf');
 box(1090, 300, 86, 62, 'pachiyaVending');
 box(1090, 470, 120, 60, 'pachiyaRest');
-[[70, 90], [70, 1360], [1190, 90], [1190, 1360]].forEach(function (p) { box(p[0], p[1], 40, 40, 'plant');});
+[[70, 90], [70, 1660], [1190, 90], [1190, 1660], [1190, 760]].forEach(function (p) { box(p[0], p[1], 40, 40, 'plant');});
 // 装飾（arcade.html の DECOR と一致させること。旧座標+OX）
-[[70, 90], [2490, 90], [70, 1360], [2490, 1360], [856, 90], [1704, 90], [856, 1360], [1704, 1360]]
+[[70, 90], [2490, 90], [70, 1660], [2490, 1660], [856, 90], [1704, 90], [856, 1660], [1704, 1660]]
 .forEach(function (p) { box(p[0] + OX, p[1], 40, 40, 'plant');});
 [[1960, 1330], [2050, 1330], [2140, 1330]].forEach(function (p) { box(p[0] + OX, p[1], 64, 58, 'gacha');});
 box(1520 + OX, 1168, 120, 40, 'rankBoard');

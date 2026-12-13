@@ -1,15 +1,18 @@
 /* ============================================================
    arcade_slot.js — パチ屋「ルミナスセブン」棟の台・経済・入口
    ------------------------------------------------------------
-   パチ屋棟（ワールド左1280）に島レイアウトで設置された複数台。
+   パチ屋棟（ワールド左1280）に1列5台×10列で設置された複数台。
+   1列目=ジャグラー系（ルミナスセブン5台）、2列目=まじょさば
+   アニメスロット5台、3〜10列目=空き列（近日導入）。
    台ごとに設定（1〜6）が割り当てられ、日付シードで日毎に更新
    される（全端末で同じ配置）。設定は直接表示せず、データ
    カウンター（総回転・BIG/REG・差枚）と示唆で読ませる。
 
-   遊戯画面は元の slot.html そのもの（フル3D筐体・ペカリ演出・
-   実機配置）を全画面オーバーレイに埋め込んで使う。簡易リール
-   の再実装はしない（v228で廃止）。台番号・設定・データ・
-   メダル財布は URL パラメータ＋共有 localStorage で引き継ぐ:
+   遊戯画面は機種ごとの本体HTML（ジャグラー系=元の slot.html
+   そのもの／まじょさば=majosaba_slot.html）を全画面オーバーレイ
+   に埋め込んで使う。簡易リールの再実装はしない（v228で廃止）。
+   台番号・設定・データ・メダル財布は URL パラメータ＋共有
+   localStorage で引き継ぐ（まじょさばも同じ受け渡し方式）:
      - 設定: arcade_slot.js が日替わり抽選し ?setting= で注入
      - データ: 決定的な初期値（base）を ?base= で渡し、自分の
        実績デルタは pw_slot_day_stats_v1 に slot.html 側が書く
@@ -37,9 +40,11 @@
   /* ---------------- 定数 ---------------- */
   var MEDAL_KEY = 'pw_slot_medals_v1';
   var DAY_STATS_KEY = 'pw_slot_day_stats_v1';
+  var SESSION_KEY = 'pw_slot_sessions_v1';
   var UNITS = (root.PW_ARCADE_SLOT_UNITS || []).slice();
   var MODELS = root.PW_ARCADE_SLOT_MODELS || {};
-  var COUNTER_POS = root.PW_ARCADE_SLOT_COUNTER || { x: 1075, y: 1252 };
+  var ROWS = (root.PW_ARCADE_ROWS || root.PW_ARCADE_ISLANDS || []).slice();
+  var COUNTER_POS = root.PW_ARCADE_SLOT_COUNTER || { x: 1100, y: 1252 };
 
   /* 抽選スペック（slot.html と同一の公表スペック準拠値。
      ここではデータカウンター初期値と示唆の生成にだけ使う。
@@ -71,12 +76,67 @@
     return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
   }
 
+  /* ---------------- 廃止台のデータ移行（v232 10列化） ----------------
+     旧12台（ルミナス6＋ミッドナイト6）→ 新10台（各5台）。
+     slot1〜5 は同idでそのまま継続。廃止台 slot6・slot7〜12 の
+     セッション（クレジット／ボーナス・フラグ保持）は、空いている
+     残存ジャグラー台へ丸ごと移す。移し先が無ければクレジット分を
+     メダル財布へ返して消す（メダルを失わせない）。
+     当日実績デルタ（day stats）の廃止台分は、他台へ混ぜると
+     データカウンターが歪むため破棄する（財布・セッションは保持）。
+     冪等: 移行後は廃止キーが消えるので二重実行しても何も起きない。 */
+  function migrateRetiredUnits() {
+    try {
+      if (!root.localStorage) return;
+      var alive = {};
+      UNITS.forEach(function (u) { alive[u.id] = u; });
+      var rawS = root.localStorage.getItem(SESSION_KEY);
+      var sessions = rawS ? JSON.parse(rawS) : null;
+      if (sessions && typeof sessions === 'object') {
+        var targets = UNITS.filter(function (u) { return u.model === 'luminous'; });
+        var changed = false;
+        Object.keys(sessions).forEach(function (id) {
+          if (alive[id]) return;
+          var sess = sessions[id];
+          delete sessions[id];
+          changed = true;
+          if (!sess || typeof sess !== 'object') return;
+          var meaningful = (sess.credit > 0) || sess.heldBonus || sess.inBonus || sess.lampOn;
+          if (!meaningful) return;
+          var dest = targets.filter(function (u) {
+            var cur = sessions[u.id];
+            return !cur || !(cur.credit > 0 || cur.heldBonus || cur.inBonus || cur.lampOn);
+          })[0];
+          if (dest) {
+            sessions[dest.id] = sess;
+          } else if (sess.credit > 0) {
+            var rawM = root.localStorage.getItem(MEDAL_KEY);
+            var wallet = rawM ? JSON.parse(rawM) : null;
+            var have = wallet && typeof wallet.medals === 'number' ? wallet.medals : 0;
+            root.localStorage.setItem(MEDAL_KEY, JSON.stringify({ medals: have + Math.floor(sess.credit) }));
+          }
+        });
+        if (changed) root.localStorage.setItem(SESSION_KEY, JSON.stringify(sessions));
+      }
+      var rawD = root.localStorage.getItem(DAY_STATS_KEY);
+      var ds = rawD ? JSON.parse(rawD) : null;
+      if (ds && ds.units && typeof ds.units === 'object') {
+        var changedD = false;
+        Object.keys(ds.units).forEach(function (id) {
+          if (!alive[id]) { delete ds.units[id]; changedD = true; }
+        });
+        if (changedD) root.localStorage.setItem(DAY_STATS_KEY, JSON.stringify(ds));
+      }
+    } catch (e) {}
+  }
+  migrateRetiredUnits();
+
   /* ---------------- 日替わり設定＋データカウンター ----------------
-     設定は機種ごとに「1〜6が1台ずつ」を日付シードでシャッフル
-     して割り当てる（機種が増えても各島に設定6が1台入る）。
-     ルミナスセブンは v227 以前のシードを維持し、同日中の配置が
-     変わらないようにする。カウンター初期値も同じシードで
-     決定的に生成し、全端末で同じ数字が見える。 */
+     設定は機種ごとに1〜6を日付シードでシャッフルして割り当てる。
+     1列5台のため毎日どれか1設定が欠けるが、設定6だけは必ず
+     1台入れる（欠けるのは1〜5のどれか、日替わり）。
+     ルミナスセブンは従来シードを維持する。カウンター初期値も
+     同じシードで決定的に生成し、全端末で同じ数字が見える。 */
   function settingsForDate(dateStr) {
     var map = {};
     var byModel = {};
@@ -94,7 +154,12 @@
         var j = Math.floor(rng() * (i + 1));
         var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
       }
-      byModel[model].forEach(function (u, i) { map[u.id] = arr[i % arr.length]; });
+      var n = byModel[model].length;
+      var picked = arr.slice(0, Math.min(n, arr.length));
+      if (n >= 2 && n < arr.length && picked.indexOf(6) < 0) {
+        picked[picked.length - 1] = 6; // 設定6は毎日必ず1台
+      }
+      byModel[model].forEach(function (u, i) { map[u.id] = picked[i % picked.length]; });
     });
     return map;
   }
@@ -163,10 +228,17 @@
         cur: mine.cur != null ? mine.cur : base.cur,
         grape: base.grape + (mine.grape || 0), cherry: base.cherry + (mine.cherry || 0)
       };
+      var model = MODELS[u.model] || {};
       return {
         id: u.id, no: u.no, name: u.name, model: u.model, island: u.island,
-        face: u.face, x: u.x, y: u.y,
-        setting: setting, base: base, stats: stats, hint: hintFor(stats)
+        row: u.row, face: u.face, x: u.x, y: u.y,
+        page: model.page || 'slot.html', genre: model.genre || '', emoji: model.emoji || '🎰',
+        setting: setting, base: base, stats: stats,
+        /* 示唆はジャグラー系のBIG/REG尤度。アニメスロットには
+           当てはまらないので「新台」表示に留める */
+        hint: u.model === 'majosaba'
+          ? { label: '✨ 新台', level: 2, pHigh: 0.5 }
+          : hintFor(stats)
       };
     });
   }
@@ -244,6 +316,10 @@
     '.pwslot-island{font-size:13px;font-weight:900;color:#fde68a;letter-spacing:.08em;margin:14px 2px 7px;',
     'display:flex;align-items:center;gap:8px}',
     '.pwslot-island::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(251,191,36,.55),transparent)}',
+    '.pwslot-empty{display:flex;align-items:center;gap:9px;min-height:44px;padding:8px 13px;margin-bottom:7px;',
+    'border:1px dashed rgba(255,255,255,.28);border-radius:14px;color:#cbd5e1;font-size:13.5px;font-weight:800;',
+    'background:rgba(255,255,255,.04)}',
+    '.pwslot-empty .dot{flex:none;width:12px;height:12px;border-radius:50%;box-shadow:0 0 10px currentColor}',
     '.pwslot-unit{display:flex;align-items:center;gap:11px;width:100%;text-align:left;cursor:pointer;color:#fff;',
     'background:linear-gradient(135deg,rgba(127,29,29,.55),rgba(40,8,10,.92));border:1px solid rgba(251,191,36,.35);',
     'border-radius:16px;padding:11px 13px;margin-bottom:9px;min-height:64px}',
@@ -360,15 +436,23 @@
     hooks.sfx('open');
     panel.innerHTML = '';
     panel.appendChild(head('🎰 パチ屋ルミナスセブン',
-      '島ごとに機種が違う。台ごとに設定が違い、設定は日替わり。データカウンターと示唆で台を選ぼう。遊戯はメダル制（1コイン=10メダル）。'));
+      '1列5台×10列。列ごとに機種が違い、台ごとに設定が日替わり。データカウンターと示唆で台を選ぼう。遊戯はメダル制（1コイン=10メダル）。'));
     panel.appendChild(balanceBar());
     var infos = unitsInfo();
-    var islands = root.PW_ARCADE_ISLANDS || [];
-    islands.forEach(function (isl) {
-      if (isl.kind !== 'slot') return;
-      var model = MODELS[isl.model] || {};
-      panel.appendChild(el('div', 'pwslot-island', '🎰 ' + (model.name || isl.label) + '島'));
-      infos.filter(function (i) { return i.island === isl.id; }).forEach(function (info) {
+    ROWS.forEach(function (rowDef) {
+      var model = MODELS[rowDef.model] || {};
+      if (rowDef.kind !== 'slot') {
+        var empty = el('div', 'pwslot-empty');
+        var dot = el('span', 'dot');
+        dot.style.background = rowDef.color || '#64748b';
+        empty.append(dot, el('span', '', rowDef.row + '列目　空き ― 近日導入（新台準備中）'));
+        panel.appendChild(empty);
+        return;
+      }
+      panel.appendChild(el('div', 'pwslot-island',
+        (model.emoji || '🎰') + ' ' + rowDef.row + '列目 ' + (model.name || rowDef.label) +
+        (model.genre ? '（' + model.genre + '）' : '')));
+      infos.filter(function (i) { return i.island === rowDef.id; }).forEach(function (info) {
         var b = el('button', 'pwslot-unit');
         b.dataset.unit = info.id;
         var no = el('span', 'no', info.no + '番');
@@ -376,10 +460,14 @@
         var mid = el('span', 'mid');
         mid.appendChild(el('div', 'nm', info.name + ' ' + info.no + '番台'));
         var st = info.stats;
-        var gosen = (st.big + st.reg) > 0 ? Math.round(st.games / (st.big + st.reg)) : 0;
-        mid.appendChild(el('div', 'dc',
-          '総回転 ' + fmt(st.games) + 'G ／ BIG ' + st.big + ' ／ REG ' + st.reg +
-          ' ／ 合算 1/' + gosen + ' ／ 差枚 ' + (st.diff >= 0 ? '+' : '') + fmt(st.diff)));
+        if (info.model === 'majosaba') {
+          mid.appendChild(el('div', 'dc', 'アニメスロット ／ 設定は日替わり ／ データは台で確認'));
+        } else {
+          var gosen = (st.big + st.reg) > 0 ? Math.round(st.games / (st.big + st.reg)) : 0;
+          mid.appendChild(el('div', 'dc',
+            '総回転 ' + fmt(st.games) + 'G ／ BIG ' + st.big + ' ／ REG ' + st.reg +
+            ' ／ 合算 1/' + gosen + ' ／ 差枚 ' + (st.diff >= 0 ? '+' : '') + fmt(st.diff)));
+        }
         var hint = el('span', 'pwslot-hint h' + info.hint.level, info.hint.label);
         b.append(no, mid, hint);
         b.onclick = function () { openUnit(info.id); };
@@ -398,7 +486,7 @@
     }
     panel.appendChild(row);
     panel.appendChild(el('div', 'pwslot-sub',
-      'メダルはカウンターで購入・換金。換金前にメダルでしか買えない限定景品もあるよ。パチンココーナーは近日導入予定。'));
+      'メダルはカウンターで購入・換金。換金前にメダルでしか買えない限定景品もあるよ。3〜10列目は空き列で、新台を順次導入予定。'));
   }
 
   /* ---------------- カウンター（景品交換所） ---------------- */
@@ -509,7 +597,12 @@
     });
   }
 
-  /* ---------------- 遊戯（元の slot.html を全画面で開く） ---------------- */
+  /* ---------------- 遊戯（機種本体HTMLを全画面で開く） ----------------
+     ジャグラー系=slot.html／まじょさば=majosaba_slot.html。
+     受け渡しは共通: ?arcade=1&unit=&no=&row=&name=&model=&setting=&base=
+     離席は本体から postMessage {type:'pwslot-leave'}（戻る導線1つ）、
+     ランプ告知 {type:'pwslot-lamp',on}、メダル変動 {type:'pwslot-medals'}。
+     財布 pw_slot_medals_v1 は両本体と単一財布で共有する。 */
   var frameWrap = null, frameEl = null;
   var playingUnit = null; // unitsInfo の1件
   var lampOn = false;
@@ -547,16 +640,18 @@
       arcade: '1',
       unit: info.id,
       no: String(info.no),
+      row: String(info.row || ''),
       name: info.name,
       model: info.model || 'luminous',
       setting: String(info.setting),
       base: [info.base.games, info.base.big, info.base.reg, info.base.diff,
              info.base.cur, info.base.grape, info.base.cherry].join(',')
     });
+    frameEl.title = info.name + ' ' + info.no + '番台 遊戯画面';
     /* 先に表示してから読み込む（非表示のまま初期化すると
-       slot.html 側のキャンバスサイズが0になる） */
+       本体側のキャンバスサイズが0になる） */
     frameWrap.classList.add('show');
-    frameEl.src = 'slot.html?' + q.toString();
+    frameEl.src = (info.page || 'slot.html') + '?' + q.toString();
   }
   function leaveUnit() {
     if (view !== 'play') return;
@@ -576,6 +671,7 @@
   /* ---------------- 公開 API ---------------- */
   root.PWArcadeSlot = {
     units: UNITS,
+    rows: ROWS,
     counterPos: COUNTER_POS,
     unitsInfo: unitsInfo,
     settingsForDate: settingsForDate,
