@@ -44,7 +44,7 @@
   var UNITS = (root.PW_ARCADE_SLOT_UNITS || []).slice();
   var MODELS = root.PW_ARCADE_SLOT_MODELS || {};
   var ROWS = (root.PW_ARCADE_ROWS || root.PW_ARCADE_ISLANDS || []).slice();
-  var COUNTER_POS = root.PW_ARCADE_SLOT_COUNTER || { x: 1100, y: 1252 };
+  var COUNTER_POS = root.PW_ARCADE_SLOT_COUNTER || { x: 1100, y: 1471 };
 
   /* 抽選スペック（slot.html と同一の公表スペック準拠値。
      ここではデータカウンター初期値と示唆の生成にだけ使う。
@@ -632,7 +632,7 @@
     view = 'play';
     playingUnit = info;
     lampOn = false;
-    /* 遊戯中はホール音（パチ屋ガヤガヤ）を約1/4 -12dB に */
+    /* 遊戯中はホール音を通常の1/5（旧水準比1/20）に。両機種共通経路 */
     if (root.PWArcadeSound && root.PWArcadeSound.setPachiDuck) root.PWArcadeSound.setPachiDuck(true);
     hooks.sfx('sit');
     hooks.onSeatUnit(info);

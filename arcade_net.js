@@ -302,7 +302,7 @@
         p.x += vx / vl * stepLen;
         p.y += vy / vl * stepLen;
         p.x = Math.max(40, Math.min(3800, p.x));
-        p.y = Math.max(64, Math.min(1710, p.y));
+        p.y = Math.max(64, Math.min(((window.PW_ARCADE_WORLD || {}).h || 2480) - 30, p.y));
         if (COL) COL.resolve(p, 26);
         if (Math.hypot(tx - p.x, ty - p.y) < 6) break;
       }
@@ -348,14 +348,14 @@
             });
             if (Math.random() < 0.72 && pool.length) {
               var m = pool[(Math.random() * pool.length) | 0];
-              // スロット列は列ピッチ156のため椅子位置は +84（次列に埋まらない）
+              // スロット列の椅子位置は +84（列ピッチ230で次列まで余裕）
               st.machineId = m.id; st.tx = m.x; st.ty = m.y + (m.id === 'slot' ? 84 : 98);
             } else {
               st.machineId = null;
               var COL = window.PW_ARCADE_COLLIDE, tries = 0;
               do {
                 // タロウはパチ屋内（列の通路・東通路）、他はゲーセン内
-                if (def.pachiya) { st.tx = 120 + Math.random() * 1020; st.ty = 160 + Math.random() * 1480; }
+                if (def.pachiya) { st.tx = 120 + Math.random() * 1020; st.ty = 160 + Math.random() * 2220; }
                 else { st.tx = 1280 + 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1250; }
               } while (COL && COL.blocked(st.tx, st.ty, 40) && ++tries < 12);
             }

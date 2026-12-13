@@ -20,23 +20,25 @@ seats 対戦/協力の席数（solo は 1）
 spectate 観戦可否（操作・状態の中継で再現する方式）
 
 
-ワールドは 3840×1740。左 1280×1740 全体が独立したパチ屋
-「ルミナスセブン」棟、右 2560×1740 がゲーセン（v232でパチ屋
-10列化に合わせて縦を 1440→1740 へ増築。ゲーセン側の台配置は
-旧座標のまま、南側は休憩プロムナードとして拡張）。
+ワールドは 3840×2480。左 1280×2480 全体が独立したパチ屋
+「ルミナスセブン」棟、右 2560×2480 がゲーセン（v232でパチ屋
+10列化に合わせて縦を 1440→1740 へ増築。v233で列間隔を広げる
+ため縦を 1740→2480 へ再増築。ゲーセン側の台配置は旧座標の
+まま、南側は休憩プロムナードとして拡張）。
 ゲーセン側の座標は旧ワールド（2560×1440）の相対配置のまま
 OX=1280 を足して移行する（下の変換コード参照）。
-境界 x=1280 に間仕切り壁＋出入口（中心 y=1080、幅220）。
-パチ屋は 1列5台×10列（列ピッチ156・全列南向き）。
+境界 x=1280 に間仕切り壁＋出入口（中心 y=1240、幅220。
+5列目と6列目の間の通路中心に合わせた）。
+パチ屋は 1列5台×10列（列ピッチ230・全列南向き）。
 1列目=ジャグラー系、2列目=まじょさば、3〜10列目=空き列。
 列・機種は PW_ARCADE_ROWS / PW_ARCADE_SLOT_MODELS への
 データ登録だけで増やせる（台は列定義から自動生成。
 空き列は kind を 'slot' にして model を指定するだけ）。
 ============================================================ */
 window.PW_ARCADE_OX = 1280; // ゲーセン側の旧座標→新座標オフセット
-window.PW_ARCADE_WORLD = { w: 3840, h: 1740};
+window.PW_ARCADE_WORLD = { w: 3840, h: 2480};
 window.PW_ARCADE_PACHIYA = {
-x: 0, w: 1280, wallX: 1280, doorY: 1080, doorHalf: 110,
+x: 0, w: 1280, wallX: 1280, doorY: 1240, doorHalf: 110,
 name: 'ルミナスセブン',
 };
 
@@ -94,13 +96,14 @@ window.PW_ARCADE_MACHINES = [
 var OX = window.PW_ARCADE_OX;
 window.PW_ARCADE_CORNERS.forEach(function (c) {
 if (c.key === 'slot') {
-c.x = 16; c.y = 16; c.w = 1248; c.h = 1708; c.color = '#b91c1c';
+c.x = 16; c.y = 16; c.w = 1248; c.h = 2448; c.color = '#b91c1c';
 } else {
 c.x += OX;
-/* v232: 縦増築分（南プロムナード）までコーナー床を拡張 */
-if (c.key === 'story') c.h = 1050;
-if (c.key === 'action') c.h = 1050;
-if (c.key === 'entrance') c.h = 550;
+/* v232/v233: 縦増築分（南プロムナード）までコーナー床を拡張。
+台配置は旧座標のまま、床だけ南端（y2450）まで伸ばす */
+if (c.key === 'story') c.h = 1790;
+if (c.key === 'action') c.h = 1790;
+if (c.key === 'entrance') c.h = 1290;
 }
 });
 window.PW_ARCADE_MACHINES.forEach(function (m) {
@@ -141,9 +144,12 @@ shell: 0x081a33, crown: 0x0f3a70, strip: 0x38bdf8, hue: 35,
 };
 
 /* ── パチ屋の列レジストリ（1列5台×10列・全列南向き） ─────────
-列ピッチ156（筐体奥行84＋椅子・通路72）。台x = 150,315,480,645,810
-（ピッチ165）。西通路 x<102、東通路 x>918（出入口・カウンター・
-自販機・休憩は東通路側）。列中心 cx=480、列枠は x80〜880。
+列ピッチ230（筐体奥行84＋椅子・通路146。v233で156→230へ拡張し、
+椅子背後〜次列筐体の空きは約7→約81で人がすれ違える幅にした）。
+台x = 150,315,480,645,810（ピッチ165）。西通路 x<102、東通路
+x>918（出入口・カウンター・自販機・休憩は東通路側）。
+列中心 cx=480、列枠は x80〜880。1列目 cy=206 は不変
+（ルミナス5台の座標・セーブ互換を保ち、南へだけ広げる）。
 kind: 'slot'（遊戯可能）| 'reserved'（空き列。偽の台は置かず、
 列枠＋台座＋看板で「空き・近日導入」と分かる形に描く。
 台を足すときは kind:'slot' と model を指定するだけで、
@@ -161,7 +167,7 @@ var d = defs[i] || { kind: 'reserved', model: null };
 var model = d.model ? window.PW_ARCADE_SLOT_MODELS[d.model] : null;
 rows.push({
 id: 'row' + (i + 1), row: i + 1, kind: d.kind, model: d.model,
-cx: 480, cy: 206 + i * 156, cols: 5,
+cx: 480, cy: 206 + i * 230, cols: 5,
 color: model ? model.color : emptyColors[i - 2],
 label: (i + 1) + '列目 ' + (model ? model.name : '空き（近日導入）'),
 });
@@ -202,7 +208,7 @@ return units;
 })();
 /* カウンター（景品交換所）: パチ屋内・東通路、出入口の南側。
 メダル購入・換金・景品交換 */
-window.PW_ARCADE_SLOT_COUNTER = { x: 1100, y: 1252};
+window.PW_ARCADE_SLOT_COUNTER = { x: 1100, y: 1471};
 
 /* ── 屋台・ミニゲーム要素（arcade_fun.js） ──────────────────
 筐体レジストリとは別枠の「その場で遊ぶ」要素。
@@ -262,7 +268,7 @@ window.PW_ARCADE_MACHINES.forEach(function (m) { if (m.id!== 'slot') box(m.x, m.
 window.PW_ARCADE_ROWS.forEach(function (row) {
 box(900, row.cy, 36, 100, row.id + 'CapR');
 });
-// 間仕切り壁（出入口 y970〜1190 だけ通れる）
+// 間仕切り壁（出入口 y1130〜1350 だけ通れる）
 var P = window.PW_ARCADE_PACHIYA;
 var doorTop = P.doorY - P.doorHalf, doorBot = P.doorY + P.doorHalf;
 box(P.wallX, doorTop / 2, 44, doorTop, 'pachiyaWallN');
@@ -271,11 +277,11 @@ box(P.wallX, (doorBot + window.PW_ARCADE_WORLD.h) / 2, 44, window.PW_ARCADE_WORL
 // （旧 prizeShelf は見えない壁になっていたため撤去）
 var counter = window.PW_ARCADE_SLOT_COUNTER;
 box(counter.x, counter.y, 210, 84, 'prize');
-box(1090, 300, 86, 62, 'pachiyaVending');
-box(1090, 470, 120, 60, 'pachiyaRest');
-[[70, 90], [70, 1660], [1190, 90], [1190, 1660], [1190, 760]].forEach(function (p) { box(p[0], p[1], 40, 40, 'plant');});
+box(1090, 321, 86, 62, 'pachiyaVending');
+box(1090, 551, 120, 60, 'pachiyaRest');
+[[70, 90], [70, 2400], [1190, 90], [1190, 2400], [1190, 781]].forEach(function (p) { box(p[0], p[1], 40, 40, 'plant');});
 // 装飾（arcade.html の DECOR と一致させること。旧座標+OX）
-[[70, 90], [2490, 90], [70, 1660], [2490, 1660], [856, 90], [1704, 90], [856, 1660], [1704, 1660]]
+[[70, 90], [2490, 90], [70, 2400], [2490, 2400], [856, 90], [1704, 90], [856, 2400], [1704, 2400]]
 .forEach(function (p) { box(p[0] + OX, p[1], 40, 40, 'plant');});
 [[1960, 1330], [2050, 1330], [2140, 1330]].forEach(function (p) { box(p[0] + OX, p[1], 64, 58, 'gacha');});
 box(1520 + OX, 1168, 120, 40, 'rankBoard');

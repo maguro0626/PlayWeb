@@ -469,7 +469,7 @@
     <div class="cap">🗺️ ミニマップ・🎮 ゲーム一覧</div>
     <button id="mapToggle" aria-expanded="false">🎮 一覧を開く</button>
   </div>
-  <canvas id="mini" width="708" height="321"></canvas>
+  <canvas id="mini" width="708" height="456"></canvas>
   <div id="warpBtns"></div>
   <div id="gameListWrap">
     <div class="cap" style="margin-top:9px">🎮 ゲーム一覧</div>
@@ -706,9 +706,11 @@ const CORNERS = window.PW_ARCADE_CORNERS;
 const MACHINES = window.PW_ARCADE_MACHINES;
 /* v228: 左1280は独立パチ屋棟、既存ゲーセンは +1280 へ移設（arcade_data.js と一致）。
    v232: ワールド3840×1740、パチ屋は1列5台×10列（1列目ジャグラー系／
-   2列目まじょさば／3〜10列目空き）。オンラインではNPC客を表示しない。 */
+   2列目まじょさば／3〜10列目空き）。オンラインではNPC客を表示しない。
+   v233: 列ピッチ156→230（通路72→146）でワールド3840×2480へ増築。
+   ゲーセン側の台座標は不変、南はプロムナード。出入口 y=1240。 */
 const OX = 1280;
-const PACHIYA = window.PW_ARCADE_PACHIYA || { x: 0, w: OX, wallX: OX, doorY: 1080, doorHalf: 110 };
+const PACHIYA = window.PW_ARCADE_PACHIYA || { x: 0, w: OX, wallX: OX, doorY: 1240, doorHalf: 110 };
 const AV = window.PW_ARCADE_AVATAR;
 const byId = {}; MACHINES.forEach(m => byId[m.id] = m);
 const cornerByKey = {}; CORNERS.forEach(c => cornerByKey[c.key] = c);
@@ -776,8 +778,8 @@ function resize() {
 }
 window.addEventListener('resize', resize); resize();
 const isPortrait = () => VH >= VW;
-/* v232: パチ屋内は10列の見通しのため約10%引く。境界で跳ねないよう
-   step() で指数追従させる（3Dカメラの引きと揃える） */
+/* v233: パチ屋内は広げた列間隔（ピッチ230）の見通しのため約15%引く。
+   境界で跳ねないよう step() で指数追従させる（3Dカメラの引きと揃える） */
 let viewScaleMul = 1;
 function viewScale() {
   /* v228 カメラ引き: 周囲の台・コーナー・出入口が広く見えるよう約18%引く */
@@ -810,6 +812,14 @@ if (settings.rememberPos) {
         localStorage.setItem('pw_arcade_pos_v2', '1');
         localStorage.setItem('pw_arcade_pos', JSON.stringify(p));
       }
+      /* v233 移行: 列ピッチ156→230でパチ屋内の保存位置だけ一度だけ
+         列中心基準で縦に伸ばす（旧列/通路の相対位置を保つ）。
+         ゲーセン側（x>=OX）は座標不変なので触らない */
+      if (!localStorage.getItem('pw_arcade_pos_v3')) {
+        if (p.x < OX) p.y = Math.round(206 + (p.y - 206) * 230 / 156);
+        localStorage.setItem('pw_arcade_pos_v3', '1');
+        localStorage.setItem('pw_arcade_pos', JSON.stringify(p));
+      }
       if (p.x < WORLD.w - 40) { me.x = p.x; me.y = p.y; }
     }
   } catch (e) {}
@@ -819,6 +829,11 @@ const COLLIDE = window.PW_ARCADE_COLLIDE || null;
 const BODY_R = 26; // キャラの当たり半径
 function resolveBody(p, r) { if (COLLIDE) COLLIDE.resolve(p, r || BODY_R); }
 resolveBody(me); // 保存位置が筐体内なら押し出す
+/* 押し出してもなお判定に埋まっている場合（筐体と看板柱の隙間等）は
+   パチ屋出入口内側の安全位置へ退避し、壁内スポーンを防ぐ */
+if (COLLIDE && COLLIDE.blocked(me.x, me.y, BODY_R)) {
+  if (me.x < OX) { me.x = 980; me.y = PACHIYA.doorY; } else { me.x = OX + 1275; me.y = 1266; }
+}
 let cam = { x: me.x, y: me.y };
 
 /* ── スロットコーナーのパチ屋ガヤガヤ（距離クロスフェード） ──
@@ -1170,7 +1185,7 @@ function tapSelect(wx, wy) {
     const o = others[id];
     if (Math.abs(wx - o.x) < 56 && wy > o.y - 155 && wy < o.y + 50) { openPlayerPop(id, o); return; }
   }
-  /* スロット台タップ: 列ピッチ156で判定が重なるため最近傍の台を選ぶ
+  /* スロット台タップ: 列ピッチ230でも判定が近接するため最近傍の台を選ぶ
      （筐体〜椅子の範囲。空き列には台が無いので反応しない） */
   let bestU = null, bestUD = 1e9;
   for (const u of (window.PW_ARCADE_SLOT_UNITS || [])) {
@@ -1239,14 +1254,15 @@ function poke() { me.lastAct = Date.now(); me.afk = false; focus = null; }
 const DECOR = {
   jukebox: { x: OX + 1740, y: 1268 },
   rankBoard: { x: OX + 1520, y: 1168 },
-  prize: { x: 1100, y: 1252 },
+  prize: { x: 1100, y: 1471 },
   guideBoard: { x: OX + 430, y: 1210 },
-  pachiyaVending: { x: 1090, y: 300 },
-  pachiyaRest: { x: 1090, y: 470 },
-  plants: [[OX + 70, 90], [OX + 2490, 90], [OX + 70, 1660], [OX + 2490, 1660], [OX + 856, 90], [OX + 1704, 90], [OX + 856, 1660], [OX + 1704, 1660],
-           [70, 90], [70, 1660], [1190, 90], [1190, 1660], [1190, 760]],
+  pachiyaVending: { x: 1090, y: 321 },
+  pachiyaRest: { x: 1090, y: 551 },
+  plants: [[OX + 70, 90], [OX + 2490, 90], [OX + 70, 2400], [OX + 2490, 2400], [OX + 856, 90], [OX + 1704, 90], [OX + 856, 2400], [OX + 1704, 2400],
+           [70, 90], [70, 2400], [1190, 90], [1190, 2400], [1190, 781]],
   benches: [[OX + 430, 645], [OX + 2130, 645], [OX + 1275, 645], [OX + 430, 1330],
-            [OX + 430, 1580], [OX + 1275, 1580], [OX + 2130, 1580]],
+            [OX + 430, 1580], [OX + 1275, 1580], [OX + 2130, 1580],
+            [OX + 430, 2250], [OX + 1275, 2250], [OX + 2130, 2250]],
   gacha: [[OX + 1960, 1330], [OX + 2050, 1330], [OX + 2140, 1330]],
   omikuji: { x: OX + 1520, y: 1272 },
   vending: { x: OX + 875, y: 1306 },
@@ -2138,7 +2154,7 @@ function glRow(m) {
   play.title = '募集・参加・観戦';
   play.onclick = ev => {
     ev.stopPropagation();
-    if (m.id === 'slot') { warpTo(980, 1080); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
+    if (m.id === 'slot') { warpTo(980, PACHIYA.doorY); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
     if (m.mode !== 'solo' && realId && st.key === 'recruit') { joinMachine(m, realId, false); return; }
     if (m.mode !== 'solo' && npcId) { joinMachine(m, npcId, false); return; }
     if (m.mode !== 'solo' && realId) { spectateMachine(m); return; }
@@ -2149,7 +2165,7 @@ function glRow(m) {
   // プレースホルダが見える状態を作らない）。ワープは背後で進める。
   row.onclick = () => {
     sfx('tap');
-    if (m.id === 'slot') { warpTo(980, 1080); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
+    if (m.id === 'slot') { warpTo(980, PACHIYA.doorY); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
     openPanel(m);
     warpTo(m.x, Math.min(m.y + 118, WORLD.h - 60), () => refreshPanelIf(m.id));
   };
@@ -2184,9 +2200,11 @@ const warpBtns = document.getElementById('warpBtns');
 CORNERS.forEach(c => {
   const b = document.createElement('button'); b.className = 'wbtn'; b.textContent = c.icon + ' ' + c.name.replace('コーナー', '');
   /* パチ屋は出入口内（東通路）へ、入口ロビーはロビー中心へ飛ぶ */
-  b.onclick = () => c.key === 'slot' ? warpTo(980, 1080)
+  b.onclick = () => c.key === 'slot' ? warpTo(980, PACHIYA.doorY)
     : c.key === 'entrance' ? warpTo(OX + 1275, 1266)
-    : warpTo(c.x + c.w / 2, Math.min(c.y + c.h - 96, WORLD.h - 60));
+    /* 南プロムナードまで床を伸ばしたコーナーは、台のある活動域
+       （旧南端相当 y1614）へ飛ぶ。空の南端へ落とさない */
+    : warpTo(c.x + c.w / 2, Math.min(c.y + c.h - 96, 1614, WORLD.h - 60));
   warpBtns.appendChild(b);
 });
 
@@ -2962,7 +2980,7 @@ function step(dt) {
     o.dirY = (o.dirY || 0) + (targetDirY - (o.dirY || 0)) * Math.min(1, dt * 7);
   });
   /* カメラ: デッドゾーン＋先読み＋指数減衰 */
-  viewScaleMul += ((me.x < OX ? 0.9 : 1) - viewScaleMul) * Math.min(1, dt * 3.2);
+  viewScaleMul += ((me.x < OX ? 0.85 : 1) - viewScaleMul) * Math.min(1, dt * 3.2);
   const s = viewScale();
   const TOP_INSET = 104;
   const ft = (focus && Date.now() < focus.until) ? focus : null;
@@ -3531,7 +3549,7 @@ function draw2D() {
   ctx.translate(VW / 2 + sh.x, VH / 2 + sh.y); ctx.scale(s, s); ctx.translate(-cam.x, -cam.y);
   drawFloor2D(now);
   MACHINES.filter(m => m.id !== 'slot').slice().sort((a, b) => a.y - b.y).forEach(m => drawCabinet2D(m, m.x, m.y, false, now));
-  /* スロット台は列ピッチ156に収まるミニ筐体（椅子が次列に重ならない） */
+  /* スロット台はミニ筐体（列ピッチ230の通路に椅子が収まる） */
   (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => drawCabinet2D(slotUnitCabinet(u), u.x, u.y, true, now));
   const folks = folksList();
   folks.slice().sort((a, b) => a.y - b.y).forEach(p => {
@@ -3930,8 +3948,9 @@ function drawLabel2D(p, now) {
   }
 }
 function drawMini() {
-  /* 論理236×107（3840×1740比）を3倍の実ピクセルで描く（DPR3でもぼやけない） */
-  const mw = 236, mh = 107, sx = mw / WORLD.w, sy = mh / WORLD.h;
+  /* 論理236×152（3840×2480比）を3倍の実ピクセルで描く（DPR3でもぼやけない）。
+     列ピッチはミニマップ上 約14px で10列が判読できる */
+  const mw = 236, mh = 152, sx = mw / WORLD.w, sy = mh / WORLD.h;
   mctx.setTransform(3, 0, 0, 3, 0, 0);
   mctx.clearRect(0, 0, mw, mh);
   mctx.fillStyle = '#0c1226'; mctx.fillRect(0, 0, mw, mh);
@@ -4830,7 +4849,7 @@ function buildCabinetP(m, x, y, mini) {
 }
 function buildCabinetsP() {
   MACHINES.forEach(m => { if (m.id !== 'slot') buildCabinetP(m, m.x, m.y, false); });
-  /* スロット台は列ピッチ156に収まるミニ筐体 */
+  /* スロット台はミニ筐体（列ピッチ230） */
   (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => buildCabinetP(slotUnitCabinet(u), u.x, u.y, true));
 }
 function drawLampP(cab, col) {
@@ -5522,7 +5541,7 @@ if (window.PWArcadeSlot) {
     },
     onLeaveUnit: (info) => {
       if (!info) return;
-      /* 列ピッチ156のため椅子位置（+84）へ戻る。+118だと次列筐体に食い込む */
+      /* 椅子位置（+84）へ戻る（列ピッチ230で次列まで余裕がある） */
       me.x = info.x; me.y = info.y + (info.face === 'N' ? -84 : 84);
       resolveBody(me);
       me.vx = me.vy = 0; cam.x = me.x; cam.y = me.y;

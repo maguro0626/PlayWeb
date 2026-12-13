@@ -22,7 +22,7 @@
   var muted = false;
   var bgmEnabled = true;
   var pachiLevel = 0;      /* 0..1 スロットコーナーへの近さ（位置判定側が設定） */
-  var pachiDuck = 1;       /* 遊戯中ダッキング倍率（1=通常 / 0.25=約-12dB） */
+  var pachiDuck = 1;       /* 遊戯中ダッキング倍率（1=通常 / 0.20=通常の1/5） */
   try {
     muted = localStorage.getItem('pw_arcade_muted') === '1';
     bgmEnabled = localStorage.getItem('pw_arcade_bgm') !== '0';
@@ -32,10 +32,12 @@
   /* 曲は -21LUFS 正規化済み。店内BGMとして会話の邪魔にならない控えめ音量 */
   var BGM_LEVEL = 0.16;
   var AMB_LEVEL = 0.32;    /* setAmbience(1) 時の上限 */
-  /* スロットコーナーの爆音ガヤガヤ上限。マスターのコンプレッサ
-     （threshold -18 / ratio 8）の内側で、店内BGM(0.16)より
-     明確に大きく、耳を壊すほどにはしない水準 */
-  var PACHI_LEVEL = 0.55;
+  /* パチ屋ホール音（ガヤガヤ）の上限。v233で本人指示により
+     旧0.55の1/4=0.1375へ下げた（デフォルトで控えめに）。
+     遊戯中はダッキング0.20で旧水準の1/20=0.0275になる。
+     ユーザー音量設定はミュート/BGMオンオフのみで、ホール音の
+     保存値は無いため移行は不要（既存設定は上書きしない） */
+  var PACHI_LEVEL = 0.1375;
   var SFX_LEVEL = 0.65;
   var CROSSFADE = 2.0;     /* 曲間クロスフェード秒 */
 
@@ -690,13 +692,13 @@
     }
   }
 
-  /* 遊戯画面（slot.html iframe）表示中はホール音を約1/4（-12dB）に
-     ダッキングし、離席で戻す。環境音は優先度が最も低く、肝心の
-     スロット自体の効果音/BGM（主役）を邪魔しないための深さ。
-     位置判定の setPachiLevel が後から来ても倍率が効き続けるよう
-     applyPachiLevel 側で掛ける。 */
+  /* 遊戯画面（slot.html / majosaba_slot.html iframe）表示中は
+     ホール音を通常の1/5（旧水準比1/20）にダッキングし、離席で
+     戻す。肝心のスロット自体の効果音/BGM（主役、別AudioContext）
+     は触らない。位置判定の setPachiLevel が後から来ても倍率が
+     効き続けるよう applyPachiLevel 側で掛ける。 */
   function setPachiDuck(on) {
-    pachiDuck = on ? 0.25 : 1;
+    pachiDuck = on ? 0.2 : 1;
     if (ctx) applyPachiLevel(0.35);
   }
 

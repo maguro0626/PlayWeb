@@ -1,6 +1,6 @@
 /* ============================================================
    ゲーセン フロア 3D描画（Three.js r128）
-   ・ワールド座標は2D版と共通（x: 0..3840, y: 0..1740 → 3Dの x,z。
+   ・ワールド座標は2D版と共通（x: 0..3840, y: 0..2480 → 3Dの x,z。
      左1280はパチ屋棟（1列5台×10列）、右2560がゲーセン）
    ・筐体・キャラ・装飾を立体化し、斜め上から追うパースカメラ
    ・読み込み失敗時は arcade.html 側が Pixi/Canvas2D にフォールバック
@@ -13,7 +13,7 @@
   'use strict';
   var T = null; // THREE
   var renderer = null, scene = null, camera = null;
-  var W = 3840, H = 1740; // init で opts.world から上書きされる
+  var W = 3840, H = 2480; // init で opts.world から上書きされる
   var OX = 1280; // パチ屋棟の幅（ゲーセン側オフセット）
   var cabMap = {};       // machineId -> {group, lamp, lampGlow, ring, screenMat, chair, bounce, baseY}
   var avatarMap = {};    // id -> avatar object
@@ -88,13 +88,17 @@
 
   /* ── 床テクスチャ（市松＋カーペット＋レーンを1枚に焼く） ── */
   function buildFloor(corners) {
-    var tex = canvasTex(2048, 928, function (g) {
-      var sx = 2048 / W, sy = 928 / H;
-      g.fillStyle = '#141b42'; g.fillRect(0, 0, 2048, 928);
+    /* 床テクスチャはワールド比（3840×2480）に合わせ 2048×1328。
+       比を崩すとカーペット柄が縦に潰れる */
+    var TH = 1328;
+    var doorY = (opts.pachiya && opts.pachiya.doorY) || 1240;
+    var tex = canvasTex(2048, TH, function (g) {
+      var sx = 2048 / W, sy = TH / H;
+      g.fillStyle = '#141b42'; g.fillRect(0, 0, 2048, TH);
       /* パチ屋棟: 赤〜金の暖色カーペット（ゲーセンの青紫と明確に変える） */
-      var pg = g.createLinearGradient(0, 0, 0, 928);
+      var pg = g.createLinearGradient(0, 0, 0, TH);
       pg.addColorStop(0, '#5b1214'); pg.addColorStop(1, '#38090c');
-      g.fillStyle = pg; g.fillRect(0, 0, OX * sx, 928);
+      g.fillStyle = pg; g.fillRect(0, 0, OX * sx, TH);
       g.strokeStyle = 'rgba(251,191,36,.20)'; g.lineWidth = 2;
       for (var ppx = 64; ppx < OX; ppx += 128) for (var ppy = 64; ppy < H; ppy += 128) {
         g.beginPath();
@@ -132,25 +136,25 @@
       }
       g.fillStyle = 'rgba(56,189,248,.1)';
       g.fillRect(OX * sx, 630 * sy, 2048 - OX * sx, 30 * sy);
-      g.fillRect((OX + 840) * sx, 0, 32 * sx, 928);
-      g.fillRect((OX + 1648) * sx, 0, 32 * sx, 928);
+      g.fillRect((OX + 840) * sx, 0, 32 * sx, TH);
+      g.fillRect((OX + 1648) * sx, 0, 32 * sx, TH);
       g.fillStyle = 'rgba(185,28,28,.5)';
       g.fillRect((OX + 1150) * sx, 1180 * sy, 250 * sx, (H - 1180) * sy);
       g.strokeStyle = 'rgba(251,191,36,.6)'; g.lineWidth = 2;
       g.beginPath();
-      g.moveTo((OX + 1150) * sx, 1180 * sy); g.lineTo((OX + 1150) * sx, 928);
-      g.moveTo((OX + 1400) * sx, 1180 * sy); g.lineTo((OX + 1400) * sx, 928);
+      g.moveTo((OX + 1150) * sx, 1180 * sy); g.lineTo((OX + 1150) * sx, TH);
+      g.moveTo((OX + 1400) * sx, 1180 * sy); g.lineTo((OX + 1400) * sx, TH);
       g.stroke();
       /* 入口ロビーからパチ屋出入口への床誘導ライン＋矢印 */
       g.strokeStyle = 'rgba(251,191,36,.85)'; g.lineWidth = 5; g.setLineDash([16 * sx, 12 * sx]);
       g.beginPath();
       g.moveTo((OX + 430) * sx, 1210 * sy); g.lineTo((OX + 180) * sx, 1210 * sy);
-      g.lineTo((OX + 180) * sx, 1080 * sy); g.lineTo((OX + 30) * sx, 1080 * sy);
+      g.lineTo((OX + 180) * sx, doorY * sy); g.lineTo((OX + 30) * sx, doorY * sy);
       g.stroke(); g.setLineDash([]);
       g.fillStyle = '#fbbf24';
       g.beginPath();
-      g.moveTo((OX + 18) * sx, 1080 * sy); g.lineTo((OX + 56) * sx, (1080 - 16) * sy);
-      g.lineTo((OX + 56) * sx, (1080 + 16) * sy); g.closePath(); g.fill();
+      g.moveTo((OX + 18) * sx, doorY * sy); g.lineTo((OX + 56) * sx, (doorY - 16) * sy);
+      g.lineTo((OX + 56) * sx, (doorY + 16) * sy); g.closePath(); g.fill();
     });
     // 壁の外側もカーペット柄で埋める（画面下部が暗い空白にならないように、
     // フロア外周まで柄のある床を大きく広げる）
@@ -634,7 +638,7 @@
      webgl_instancing_scatter の方式）。発光は emissive/Basic 板で
      実ライトは増やさない。 */
   function buildPachiya() {
-    var p = opts.pachiya || { wallX: OX, doorY: 1080, doorHalf: 110 };
+    var p = opts.pachiya || { wallX: OX, doorY: 1240, doorHalf: 110 };
     var wallX = p.wallX, doorY = p.doorY, dh = p.doorHalf;
     var WH = 300;
     var wallMatP = mat(0x3a1418, { emissive: 0x180608 });
@@ -812,7 +816,7 @@
       var poster = new T.Mesh(new T.PlaneGeometry(150, 200),
         new T.MeshBasicMaterial({ map: tex, transparent: true }));
       poster.rotation.y = Math.PI / 2;
-      poster.position.set(wx(26), 190, wz(362 + i * 468));
+      poster.position.set(wx(26), 190, wz(400 + i * 760));
       scene.add(poster);
     });
   }
@@ -3085,9 +3089,9 @@
     // フロア外の暗い空白にならず、床と筐体で画面いっぱいになる。
     var portrait = window.innerHeight > window.innerWidth;
     /* v228 カメラ引き: 周囲の台・コーナー・出入口が広く見えるよう約18%引く。
-       v232: パチ屋内は10列の見通しのためさらに約12%引く
+       v233: パチ屋内は広げた列間隔（ピッチ230）が見通せるよう約18%引く
        （camPos の指数追従で境界を跨いでも滑らかに移る） */
-    var pull = me.x < OX ? 1.12 : 1;
+    var pull = me.x < OX ? 1.18 : 1;
     var camH = (portrait ? 760 : 660) * pull;
     var camD = (portrait ? 640 : 730) * pull;
     // 横は端の台（x=160等）へワープしても自分が画面外に出ない範囲に留める
@@ -3183,7 +3187,7 @@
     /* 実ライトは6灯まで（モバイル性能）。ゲーセン=青〜紫、パチ屋=赤〜金の暖色 */
     [
       [OX + 1275, 1250, 0x22d3ee, 0.85, 1050],
-      [480, 870, 0xffb36b, 0.95, 1400],
+      [480, 1240, 0xffb36b, 0.95, 1700],
       [OX + 1275, 880, 0xa78bfa, 0.8, 1000],
       [OX + 2130, 980, 0xf87171, 0.7, 950],
       [OX + 430, 320, 0x2dd4bf, 0.65, 950],
