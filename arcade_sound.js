@@ -156,7 +156,8 @@
     { id: 'yamanobori',    title: '山登りの詩' },
     { id: 'yumenohanashi', title: 'ゆめのはなし' },
     { id: 'oppaiko',       title: 'おっぱい子ちゃん' },
-    { id: 'shinryaku',     title: '地球侵略' }
+    { id: 'shinryaku',     title: '地球侵略' },
+    { id: 'itokimitoboku', title: 'Iとキミと僕' }
   ];
 
   var bgmWanted = false;   /* startBgm 済み（init前・無効化中も記憶） */
