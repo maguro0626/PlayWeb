@@ -469,7 +469,7 @@
     <div class="cap">🗺️ ミニマップ・🎮 ゲーム一覧</div>
     <button id="mapToggle" aria-expanded="false">🎮 一覧を開く</button>
   </div>
-  <canvas id="mini" width="708" height="456"></canvas>
+  <canvas id="mini" width="960" height="450"></canvas>
   <div id="warpBtns"></div>
   <div id="gameListWrap">
     <div class="cap" style="margin-top:9px">🎮 ゲーム一覧</div>
@@ -710,8 +710,10 @@ const MACHINES = window.PW_ARCADE_MACHINES;
    まじょさば10台／5〜10列目空き）。オンラインではNPC客を表示しない。
    v233: 列ピッチ156→230（通路72→146）でワールド3840×2480へ増築。
    ゲーセン側の台座標は不変、南はプロムナード。出入口 y=1240。 */
-const OX = 1280;
-const PACHIYA = window.PW_ARCADE_PACHIYA || { x: 0, w: OX, wallX: OX, doorY: 1240, doorHalf: 110 };
+const OX = window.PW_ARCADE_OX || 2720; // ゲーセン開始x（v236）
+const PACHIYA = window.PW_ARCADE_PACHIYA || { x: 1440, w: 1280, wallX: OX, doorY: 1240, doorHalf: 110 };
+const PACHINKO_ZONE = window.PW_ARCADE_PACHINKO_ZONE || { x: 0, w: 1280, wallX: 1280, doorY: 1240, doorHalf: 110 };
+const ZONES = window.PW_ARCADE_ZONES || [];
 const AV = window.PW_ARCADE_AVATAR;
 const byId = {}; MACHINES.forEach(m => byId[m.id] = m);
 const cornerByKey = {}; CORNERS.forEach(c => cornerByKey[c.key] = c);
@@ -809,7 +811,7 @@ if (settings.rememberPos) {
       /* v228 移行: 旧ワールド（幅2560）の保存位置は一度だけ +1280 して
          ゲーセン側に復元する（パチ屋内に湧く・壁に埋まるのを防ぐ） */
       if (!localStorage.getItem('pw_arcade_pos_v2')) {
-        if (p.x < 2560) p.x += OX;
+        if (p.x < 2560) p.x += 1280; /* 当時のオフセット（固定値） */
         localStorage.setItem('pw_arcade_pos_v2', '1');
         localStorage.setItem('pw_arcade_pos', JSON.stringify(p));
       }
@@ -817,8 +819,17 @@ if (settings.rememberPos) {
          列中心基準で縦に伸ばす（旧列/通路の相対位置を保つ）。
          ゲーセン側（x>=OX）は座標不変なので触らない */
       if (!localStorage.getItem('pw_arcade_pos_v3')) {
-        if (p.x < OX) p.y = Math.round(206 + (p.y - 206) * 230 / 156);
+        if (p.x < 1280) p.y = Math.round(206 + (p.y - 206) * 230 / 156);
         localStorage.setItem('pw_arcade_pos_v3', '1');
+        localStorage.setItem('pw_arcade_pos', JSON.stringify(p));
+      }
+      /* v236 移行: パチンコゾーン＋連絡通路（1440）を左に増築。
+         旧ワールド（3840幅）の保存位置は一度だけ +1440 して
+         同じ場所（スロット/ゲーセン）へ復元する。台id・セッション・
+         クレジットは id キーなので不変。 */
+      if (!localStorage.getItem('pw_arcade_pos_v4')) {
+        if (p.x < 3840) p.x += 1440;
+        localStorage.setItem('pw_arcade_pos_v4', '1');
         localStorage.setItem('pw_arcade_pos', JSON.stringify(p));
       }
       if (p.x < WORLD.w - 40) { me.x = p.x; me.y = p.y; }
@@ -833,7 +844,9 @@ resolveBody(me); // 保存位置が筐体内なら押し出す
 /* 押し出してもなお判定に埋まっている場合（筐体と看板柱の隙間等）は
    パチ屋出入口内側の安全位置へ退避し、壁内スポーンを防ぐ */
 if (COLLIDE && COLLIDE.blocked(me.x, me.y, BODY_R)) {
-  if (me.x < OX) { me.x = 980; me.y = PACHIYA.doorY; } else { me.x = OX + 1275; me.y = 1266; }
+  if (me.x < 1280) { me.x = 980; me.y = 1240; }
+  else if (me.x < OX) { me.x = 2420; me.y = PACHIYA.doorY; }
+  else { me.x = OX + 1275; me.y = 1266; }
 }
 let cam = { x: me.x, y: me.y };
 
@@ -847,8 +860,8 @@ function updatePachiProximity() {
   const nowMs = performance.now();
   if (nowMs - pachiCheckT < 120) return;
   pachiCheckT = nowMs;
-  /* パチ屋棟内（x<1280）は最大。出入口を通って漏れる分だけを
-     ゲーセン側で減衰させる（壁越しにはほぼ聞こえない）。 */
+  /* パチンコ/通路/スロット両ゾーン内（x<2720）は最大。出入口を
+     通って漏れる分だけをゲーセン側で減衰させる。 */
   let level;
   if (me.x < PACHIYA.wallX) level = 1;
   else {
@@ -1214,7 +1227,7 @@ function tapSelect(wx, wy) {
     return;
   }
   for (const m of MACHINES) {
-    if (m.id === 'slot') continue;
+    if (m.id === 'slot' || m.id === 'pachinko') continue;
     if (Math.abs(wx - m.x) < 86 && wy > m.y - 118 && wy < m.y + 100) {
       if (window.PWPixiFx) window.PWPixiFx.cabBounce(m.id);
       openPanel(m); return;
@@ -1269,12 +1282,16 @@ function poke() { me.lastAct = Date.now(); me.afk = false; focus = null; }
 const DECOR = {
   jukebox: { x: OX + 1740, y: 1268 },
   rankBoard: { x: OX + 1520, y: 1168 },
-  prize: { x: 1100, y: 1471 },
+  prize: { x: 2540, y: 1471 },
+  prizePachi: { x: 1100, y: 1471 },
   guideBoard: { x: OX + 430, y: 1210 },
-  pachiyaVending: { x: 1090, y: 321 },
-  pachiyaRest: { x: 1090, y: 551 },
+  pachiyaVending: { x: 2530, y: 321 },
+  pachiyaRest: { x: 2530, y: 551 },
+  pachiVending: { x: 1090, y: 321 },
+  pachiRest: { x: 1090, y: 551 },
   plants: [[OX + 70, 90], [OX + 2490, 90], [OX + 70, 2400], [OX + 2490, 2400], [OX + 856, 90], [OX + 1704, 90], [OX + 856, 2400], [OX + 1704, 2400],
-           [70, 90], [70, 2400], [1190, 90], [1190, 2400], [1190, 781]],
+           [70, 90], [70, 2400], [1190, 90], [1190, 2400], [1190, 781],
+           [1510, 90], [1510, 2400], [2630, 90], [2630, 2400], [2630, 781]],
   benches: [[OX + 430, 645], [OX + 2130, 645], [OX + 1275, 645], [OX + 430, 1330],
             [OX + 430, 1580], [OX + 1275, 1580], [OX + 2130, 1580],
             [OX + 430, 2250], [OX + 1275, 2250], [OX + 2130, 2250]],
@@ -1377,9 +1394,9 @@ function useVending() {
 }
 
 /* カウンター（景品交換所）: メダル購入・換金・景品交換は arcade_slot.js */
-function openPrizeCounter() {
+function openPrizeCounter(zone) {
   startSound();
-  if (window.PWArcadeSlot) window.PWArcadeSlot.openCounter();
+  if (window.PWArcadeSlot) window.PWArcadeSlot.openCounter(null, zone || (me.x < 1440 ? 'pachinko' : 'slot'));
 }
 
 /* フォトスポット */
@@ -1513,12 +1530,15 @@ function usePhotoSpot() {
 /* インタラクト可能オブジェクト（近接チップ＋タップ共通） */
 const INTERACTS = [
   { id: 'gacha', x: OX + 2050, y: 1330, r: 150, label: '🎰 ガチャ', sub: '1,000コインで回せる', action: '🎰 回す', fn: openGachaUI },
-  { id: 'guide', x: DECOR.guideBoard.x, y: DECOR.guideBoard.y, r: 120, label: '🗺️ フロア案内', sub: 'パチ屋は左の出入口から・一覧とマップ', action: '🗺️ 案内を見る', fn: () => { setMapCollapsed(false); refreshGameList(); sfx('open'); } },
+  { id: 'guide', x: DECOR.guideBoard.x, y: DECOR.guideBoard.y, r: 120, label: '🗺️ フロア案内', sub: '左へ スロット→パチンコゾーン・一覧とマップ', action: '🗺️ 案内を見る', fn: () => { setMapCollapsed(false); refreshGameList(); sfx('open'); } },
   { id: 'pachiyaVending', x: DECOR.pachiyaVending.x, y: DECOR.pachiyaVending.y, r: 85, label: '🥤 自販機', sub: '100コインでスピードアップ', action: '🥤 買う', fn: useVending },
   { id: 'pachiyaRest', x: DECOR.pachiyaRest.x, y: DECOR.pachiyaRest.y, r: 95, label: '🪑 休憩スペース', sub: 'ひと休みできる', action: '🪑 座る', fn: () => sitBench(DECOR.pachiyaRest.x, DECOR.pachiyaRest.y) },
+  { id: 'pachiVending', x: DECOR.pachiVending.x, y: DECOR.pachiVending.y, r: 85, label: '🥤 自販機', sub: '100コインでスピードアップ', action: '🥤 買う', fn: useVending },
+  { id: 'pachiRest', x: DECOR.pachiRest.x, y: DECOR.pachiRest.y, r: 95, label: '🪑 休憩スペース', sub: 'ひと休みできる', action: '🪑 座る', fn: () => sitBench(DECOR.pachiRest.x, DECOR.pachiRest.y) },
   { id: 'omikuji', x: DECOR.omikuji.x, y: DECOR.omikuji.y, r: 95, label: '⛩️ おみくじ', sub: '1日1回・無料', action: '⛩️ 引く', fn: openOmikuji },
   { id: 'vending', x: DECOR.vending.x, y: DECOR.vending.y, r: 85, label: '🥤 自販機', sub: '100コインでスピードアップ', action: '🥤 買う', fn: useVending },
-  { id: 'prize', x: DECOR.prize.x, y: DECOR.prize.y, r: 130, label: '💱 カウンター（景品交換所）', sub: 'メダル購入・換金・景品交換', action: '💱 カウンターへ', fn: openPrizeCounter },
+  { id: 'prize', x: DECOR.prize.x, y: DECOR.prize.y, r: 130, label: '💱 カウンター（景品交換所）', sub: 'メダル購入・換金・景品交換', action: '💱 カウンターへ', fn: () => openPrizeCounter('slot') },
+  { id: 'prizePachi', x: DECOR.prizePachi.x, y: DECOR.prizePachi.y, r: 130, label: '💱 パチンコカウンター', sub: '玉購入・換金・景品交換（1玉=4コイン）', action: '💱 カウンターへ', fn: () => openPrizeCounter('pachinko') },
   { id: 'photo', x: DECOR.photo.x, y: DECOR.photo.y, r: 95, label: '📸 フォトスポット', sub: '記念撮影', action: '📸 撮る', fn: usePhotoSpot },
   { id: 'jukebox', x: DECOR.jukebox.x, y: DECOR.jukebox.y, r: 85, label: '🎵 ジュークボックス', sub: '草沢聖愛 店内BGM', action: '⏭️ 次の曲', fn: () => cycleBgm() },
   { id: 'rank', x: DECOR.rankBoard.x, y: DECOR.rankBoard.y, r: 95, label: '🏆 ランキング', sub: '今日の台別トップ', action: '🏆 見る', fn: openRankBoard },
@@ -2136,15 +2156,16 @@ function markRecent(id) {
 }
 /* スロットは台単位（slot:<unitId>）で着席するため、代表エントリの
    状態は実台の集計で出す。プレイ中の台があれば観戦導線になる。 */
-function slotOccupiedUnit() {
+function slotOccupiedUnit(zone) {
   if (!window.PWArcadeSlot) return null;
   const u = (window.PW_ARCADE_SLOT_UNITS || [])
+    .filter(u => !zone || u.zone === zone)
     .find(u => window.PWArcadeSlot.unitSeat(u.id).occupied);
   return u || null;
 }
 function machineState(m) {
-  if (m.id === 'slot') {
-    const u = slotOccupiedUnit();
+  if (m.id === 'slot' || m.id === 'pachinko') {
+    const u = slotOccupiedUnit(m.id === 'pachinko' ? 'pachinko' : 'slot');
     return u ? { key: 'playing', label: '🔴 プレイ中（観戦可）', color: '#f472b6' }
              : { key: 'free', label: '🟢 空き', color: '#4ade80' };
   }
@@ -2173,7 +2194,7 @@ function glRow(m) {
   const seatOcc = (net.seats()[m.id] || { occupants: [] }).occupants.filter(id => id !== 'me');
   const npcId = seatOcc.find(id => String(id).startsWith('npc-'));
   const realId = seatOcc.find(id => !String(id).startsWith('npc-'));
-  if (m.id === 'slot') play.textContent = slotOccupiedUnit() ? '👀 観戦' : '🎰 コーナーへ';
+  if (m.id === 'slot' || m.id === 'pachinko') play.textContent = slotOccupiedUnit(m.id === 'pachinko' ? 'pachinko' : 'slot') ? '👀 観戦' : (m.id === 'pachinko' ? '🩵 ゾーンへ' : '🎰 ゾーンへ');
   else if (m.mode === 'solo') play.textContent = '▶ プレイ';
   else if (realId && st.key === 'recruit') play.textContent = '⚔️ 参加';
   else if (npcId) play.textContent = '⚔️ 対戦';
@@ -2182,10 +2203,13 @@ function glRow(m) {
   play.title = '募集・参加・観戦';
   play.onclick = ev => {
     ev.stopPropagation();
-    if (m.id === 'slot') {
-      const occU = slotOccupiedUnit();
+    if (m.id === 'slot' || m.id === 'pachinko') {
+      const zone = m.id === 'pachinko' ? 'pachinko' : 'slot';
+      const occU = slotOccupiedUnit(zone);
       if (occU && window.PWArcadeSlot) { window.PWArcadeSlot.openSpectate(occU.id); return; }
-      warpTo(980, PACHIYA.doorY); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return;
+      warpTo(zone === 'pachinko' ? 980 : 2420, 1240);
+      if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(zone);
+      return;
     }
     if (m.mode !== 'solo' && realId && st.key === 'recruit') { joinMachine(m, realId, false); return; }
     if (m.mode !== 'solo' && npcId) { joinMachine(m, npcId, false); return; }
@@ -2197,7 +2221,12 @@ function glRow(m) {
   // プレースホルダが見える状態を作らない）。ワープは背後で進める。
   row.onclick = () => {
     sfx('tap');
-    if (m.id === 'slot') { warpTo(980, PACHIYA.doorY); if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
+    if (m.id === 'slot' || m.id === 'pachinko') {
+      const zone = m.id === 'pachinko' ? 'pachinko' : 'slot';
+      warpTo(zone === 'pachinko' ? 980 : 2420, 1240);
+      if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(zone);
+      return;
+    }
     openPanel(m);
     warpTo(m.x, Math.min(m.y + 118, WORLD.h - 60), () => refreshPanelIf(m.id));
   };
@@ -2232,7 +2261,8 @@ const warpBtns = document.getElementById('warpBtns');
 CORNERS.forEach(c => {
   const b = document.createElement('button'); b.className = 'wbtn'; b.textContent = c.icon + ' ' + c.name.replace('コーナー', '');
   /* パチ屋は出入口内（東通路）へ、入口ロビーはロビー中心へ飛ぶ */
-  b.onclick = () => c.key === 'slot' ? warpTo(980, PACHIYA.doorY)
+  b.onclick = () => c.key === 'slot' ? warpTo(2420, PACHIYA.doorY)
+    : c.key === 'pachinko' ? warpTo(980, 1240)
     : c.key === 'entrance' ? warpTo(OX + 1275, 1266)
     /* 南プロムナードまで床を伸ばしたコーナーは、台のある活動域
        （旧南端相当 y1614）へ飛ぶ。空の南端へ落とさない */
@@ -2348,7 +2378,10 @@ function openPanel(m) {
   // ゲーム名が空欄・プレースホルダのままにならないようにする
   if (m && m.id && byId[m.id]) m = byId[m.id];
   if (!m) return;
-  if (m.id === 'slot') { if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
+  if (m.id === 'slot' || m.id === 'pachinko') {
+    if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(m.id === 'pachinko' ? 'pachinko' : 'slot');
+    return;
+  }
   panelMachine = m;
   sfx('open');
   document.getElementById('pTile').textContent = m.emoji || '🎰';
@@ -2450,7 +2483,10 @@ function refreshPanelIf(id) { if (panelMachine && panelMachine.id === id && pane
 document.getElementById('panelClose').onclick = () => { panel.classList.remove('open'); sfx('close'); };
 function sitMachine(m) {
   if (!m) return;
-  if (m.id === 'slot') { if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(); return; }
+  if (m.id === 'slot' || m.id === 'pachinko') {
+    if (window.PWArcadeSlot) window.PWArcadeSlot.openCorner(m.id === 'pachinko' ? 'pachinko' : 'slot');
+    return;
+  }
   if (arcadeMode === 'ws' && isGuest() && m.mode !== 'solo') { sfx('error'); if (acct) acct.openModal(); return; }
   startSound(); sfx('sit');
   net.sit(m.id);
@@ -2553,7 +2589,7 @@ let proxUnit = null;
 function updateProx(force) {
   let best = null, bestD = 1e9;
   for (const m of MACHINES) {
-    if (m.id === 'slot') continue;
+    if (m.id === 'slot' || m.id === 'pachinko') continue;
     const d = Math.hypot(me.x - m.x, me.y - (m.y + 84));
     if (d < bestD) { bestD = d; best = m; }
   }
@@ -2589,6 +2625,7 @@ function updateProx(force) {
       ? '🔴 ' + (unitOcc.occupantName || 'プレイヤー') + ' がプレイ中' +
         (unitOcc.spectators ? ' ／ 👀 ' + unitOcc.spectators + '人' : '')
       : !info ? ''
+      : info.kind === 'pachinko' ? '総回転 ' + info.stats.games.toLocaleString() + '回 ／ 大当たり ' + info.stats.big + '回 ／ 差玉 ' + (info.stats.diff >= 0 ? '+' : '') + info.stats.diff.toLocaleString() + '玉'
       : info.model === 'majosaba' ? 'アニメスロット ／ 設定は日替わり'
       : '総回転 ' + info.stats.games.toLocaleString() + 'G ／ ' + info.hint.label;
     document.getElementById('proxSit').textContent =
@@ -3597,7 +3634,7 @@ function draw2D() {
   ctx.save();
   ctx.translate(VW / 2 + sh.x, VH / 2 + sh.y); ctx.scale(s, s); ctx.translate(-cam.x, -cam.y);
   drawFloor2D(now);
-  MACHINES.filter(m => m.id !== 'slot').slice().sort((a, b) => a.y - b.y).forEach(m => drawCabinet2D(m, m.x, m.y, false, now));
+  MACHINES.filter(m => m.id !== 'slot' && m.id !== 'pachinko').slice().sort((a, b) => a.y - b.y).forEach(m => drawCabinet2D(m, m.x, m.y, false, now));
   /* スロット台はミニ筐体（列ピッチ230の通路に椅子が収まる） */
   (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => drawCabinet2D(slotUnitCabinet(u), u.x, u.y, true, now));
   const folks = folksList();
@@ -3641,7 +3678,7 @@ function drawFloor2D(now) {
     ctx.strokeStyle = c.color; ctx.lineWidth = 3; ctx.globalAlpha = 0.9; rr(c.x, c.y, c.w, c.h, 28); ctx.stroke(); ctx.globalAlpha = 1;
     ctx.strokeStyle = c.color + '88'; ctx.lineWidth = 2; ctx.setLineDash([10, 8]);
     rr(c.x + 12, c.y + 12, c.w - 24, c.h - 24, 20); ctx.stroke(); ctx.setLineDash([]);
-    if (c.key !== 'slot') {
+    if (c.key !== 'slot' && c.key !== 'pachinko') {
       ctx.globalAlpha = 0.09; ctx.font = '200px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(c.icon, c.x + c.w / 2, c.y + c.h / 2 + 74); ctx.globalAlpha = 1;
     }
@@ -3655,12 +3692,24 @@ function drawFloor2D(now) {
   ctx.strokeRect(6, 6, WORLD.w - 12, WORLD.h - 12);
 }
 function drawPachiya2D(now) {
-  /* パチ屋棟: 赤金カーペット・島枠・予約島告知・間仕切り壁と出入口 */
+  /* ゾーン色分け: パチンコ=青系／連絡通路=中立／スロット=赤金 */
+  const gp = ctx.createLinearGradient(0, 0, 0, WORLD.h);
+  gp.addColorStop(0, 'rgba(3,105,161,.55)'); gp.addColorStop(1, 'rgba(8,47,73,.68)');
+  ctx.fillStyle = gp; ctx.fillRect(0, 0, 1280, WORLD.h);
+  ctx.fillStyle = 'rgba(30,41,59,.85)'; ctx.fillRect(1280, 0, 160, WORLD.h);
+  ctx.fillStyle = 'rgba(56,189,248,.5)'; ctx.fillRect(1352, 0, 16, WORLD.h);
   const g = ctx.createLinearGradient(0, 0, 0, WORLD.h);
   g.addColorStop(0, 'rgba(127,29,29,.55)'); g.addColorStop(1, 'rgba(69,10,10,.65)');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, OX, WORLD.h);
+  ctx.fillStyle = g; ctx.fillRect(1440, 0, 1280, WORLD.h);
   ctx.strokeStyle = 'rgba(251,191,36,.16)'; ctx.lineWidth = 2;
   for (let gx = 64; gx < OX; gx += 128) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, WORLD.h); ctx.stroke(); }
+  ctx.fillStyle = '#e0f2fe'; ctx.font = '900 ' + fs(20) + 'px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('🩵 パチンコゾーン', 640, 64);
+  ctx.fillStyle = '#fff7ed';
+  ctx.fillText('🎰 スロットゾーン', 2080, 64);
+  ctx.save(); ctx.translate(1360, 1240); ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = '#bae6fd'; ctx.font = '900 ' + fs(15) + 'px sans-serif';
+  ctx.fillText('⇄ 連絡通路', 0, 5); ctx.restore();
   /* 10列: 列枠＋列色帯＋東端の列番号。空き列は台座5つ＋破線枠＋空き表示 */
   (window.PW_ARCADE_ROWS || window.PW_ARCADE_ISLANDS || []).forEach(is => {
     const reserved = is.kind === 'reserved';
@@ -3676,7 +3725,7 @@ function drawPachiya2D(now) {
     ctx.fillRect(is.cx - 400, is.cy - 58, 800, 6);
     if (reserved) {
       for (let dc = 0; dc < 5; dc++) {
-        const dx = 150 + dc * 165;
+        const dx = is.zoneX + 150 + dc * 165;
         ctx.fillStyle = 'rgba(31,41,55,.85)';
         rr(dx - 48, is.cy - 42, 96, 84, 10); ctx.fill();
         ctx.strokeStyle = color; ctx.lineWidth = 2;
@@ -3691,29 +3740,34 @@ function drawPachiya2D(now) {
       ctx.fillText((model.emoji || '🎰') + ' ' + is.row + '列目 ' + (model.name || ''), is.cx, is.cy - 70);
     }
     /* 東端の列番号看板 */
+    const capX = is.zoneX + 900;
     ctx.fillStyle = 'rgba(20,8,8,.92)';
-    rr(900 - 34, is.cy - 24, 68, 48, 10); ctx.fill();
-    ctx.strokeStyle = color; ctx.lineWidth = 2.5; rr(900 - 34, is.cy - 24, 68, 48, 10); ctx.stroke();
+    rr(capX - 34, is.cy - 24, 68, 48, 10); ctx.fill();
+    ctx.strokeStyle = color; ctx.lineWidth = 2.5; rr(capX - 34, is.cy - 24, 68, 48, 10); ctx.stroke();
     ctx.fillStyle = '#fff'; ctx.font = '900 ' + fs(15) + 'px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(is.row + '列目', 900, is.cy + 5);
+    ctx.fillText(is.row + '列目', capX, is.cy + 5);
   });
-  /* 間仕切り壁＋出入口アーチ */
-  const wallX = PACHIYA.wallX, doorY = PACHIYA.doorY, dh = PACHIYA.doorHalf;
-  ctx.fillStyle = '#2a1215';
-  ctx.fillRect(wallX - 14, 0, 28, doorY - dh);
-  ctx.fillRect(wallX - 14, doorY + dh, 28, WORLD.h - doorY - dh);
-  ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(wallX - 14, 0); ctx.lineTo(wallX - 14, doorY - dh);
-  ctx.moveTo(wallX + 14, 0); ctx.lineTo(wallX + 14, doorY - dh);
-  ctx.moveTo(wallX - 14, doorY + dh); ctx.lineTo(wallX - 14, WORLD.h);
-  ctx.moveTo(wallX + 14, doorY + dh); ctx.lineTo(wallX + 14, WORLD.h);
-  ctx.stroke();
-  ctx.fillStyle = 'rgba(185,28,28,.92)';
-  rr(wallX - 120, doorY - dh - 64, 240, 52, 12); ctx.fill();
-  ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2.5; rr(wallX - 120, doorY - dh - 64, 240, 52, 12); ctx.stroke();
-  ctx.fillStyle = '#fff7ed'; ctx.font = '900 ' + fs(17) + 'px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('🎰 ルミナスセブン', wallX, doorY - dh - 30);
+  /* 間仕切り壁3枚＋出入口アーチ（パチンコ/通路/スロット/ゲーセン） */
+  const doorY = 1240, dh = 110;
+  [[1280, '#0c2a4a', '#38bdf8', '🩵 パチンコ'], [1440, '#2a1215', '#f59e0b', '🎰 スロット'],
+   [2720, '#2a1215', '#f59e0b', '🎰 ルミナスセブン']].forEach(([wallX, wallC, trimC, label]) => {
+    ctx.fillStyle = wallC;
+    ctx.fillRect(wallX - 14, 0, 28, doorY - dh);
+    ctx.fillRect(wallX - 14, doorY + dh, 28, WORLD.h - doorY - dh);
+    ctx.strokeStyle = trimC; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(wallX - 14, 0); ctx.lineTo(wallX - 14, doorY - dh);
+    ctx.moveTo(wallX + 14, 0); ctx.lineTo(wallX + 14, doorY - dh);
+    ctx.moveTo(wallX - 14, doorY + dh); ctx.lineTo(wallX - 14, WORLD.h);
+    ctx.moveTo(wallX + 14, doorY + dh); ctx.lineTo(wallX + 14, WORLD.h);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(10,14,34,.94)';
+    rr(wallX - 120, doorY - dh - 64, 240, 52, 12); ctx.fill();
+    ctx.strokeStyle = trimC; ctx.lineWidth = 2.5; rr(wallX - 120, doorY - dh - 64, 240, 52, 12); ctx.stroke();
+    ctx.fillStyle = '#fff7ed'; ctx.font = '900 ' + fs(17) + 'px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(label, wallX, doorY - dh - 30);
+  });
+  const wallX = PACHIYA.wallX;
   /* 入口ロビーからパチ屋への床誘導ライン */
   ctx.strokeStyle = 'rgba(251,191,36,.75)'; ctx.lineWidth = 5; ctx.setLineDash([16, 12]);
   ctx.beginPath(); ctx.moveTo(OX + 430, 1210); ctx.lineTo(OX + 180, 1210); ctx.lineTo(OX + 180, doorY); ctx.lineTo(wallX + 30, doorY); ctx.stroke();
@@ -3722,6 +3776,7 @@ function drawPachiya2D(now) {
   ctx.beginPath(); ctx.moveTo(wallX + 18, doorY); ctx.lineTo(wallX + 52, doorY - 14); ctx.lineTo(wallX + 52, doorY + 14); ctx.closePath(); ctx.fill();
 }
 function drawSign2D(c, now) {
+  if (c.key === 'pachinko') return; /* ゾーン題字＋出入口看板で表示済み */
   const label = c.icon + ' ' + c.name;
   ctx.font = '800 ' + fs(15) + 'px sans-serif'; ctx.textAlign = 'left';
   const tw = ctx.measureText(label).width;
@@ -3803,15 +3858,17 @@ function drawDecor2D(now) {
     ctx.fillStyle = '#1f2937'; rr(gx - 12, gy + 14, 24, 16, 4); ctx.fill();
     ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(gx, gy + 4, 5, 0, 7); ctx.fill();
   });
-  // 景品カウンター
-  const pz = DECOR.prize;
-  ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(pz.x - 96, pz.y + 26, 192, 14, 7); ctx.fill();
-  ctx.fillStyle = '#4c1d95'; rr(pz.x - 100, pz.y - 34, 200, 64, 10); ctx.fill();
-  ctx.fillStyle = 'rgba(196,181,253,.35)'; rr(pz.x - 92, pz.y - 26, 184, 30, 7); ctx.fill();
-  ctx.font = '26px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('🧸 🎁 🏆 🎮', pz.x, pz.y - 2);
-  ctx.fillStyle = '#fde68a'; ctx.font = '800 ' + fs(13) + 'px sans-serif';
-  ctx.fillText('カウンター（景品交換所）', pz.x, pz.y + 22);
+  // 景品カウンター（各ゾーン）
+  [[DECOR.prize, '#4c1d95', 'カウンター（景品交換所）'],
+   [DECOR.prizePachi, '#075985', 'パチンコカウンター']].forEach(([pz, col, label]) => {
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(pz.x - 96, pz.y + 26, 192, 14, 7); ctx.fill();
+    ctx.fillStyle = col; rr(pz.x - 100, pz.y - 34, 200, 64, 10); ctx.fill();
+    ctx.fillStyle = 'rgba(196,181,253,.35)'; rr(pz.x - 92, pz.y - 26, 184, 30, 7); ctx.fill();
+    ctx.font = '26px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('🧸 🎁 🏆 🎮', pz.x, pz.y - 2);
+    ctx.fillStyle = '#fde68a'; ctx.font = '800 ' + fs(13) + 'px sans-serif';
+    ctx.fillText(label, pz.x, pz.y + 22);
+  });
   // 入口ロビーの案内板
   const gb = DECOR.guideBoard;
   ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(gb.x - 112, gb.y + 34, 224, 12, 6); ctx.fill();
@@ -3820,22 +3877,23 @@ function drawDecor2D(now) {
   ctx.fillStyle = '#e0f2fe'; ctx.font = '900 ' + fs(15) + 'px sans-serif'; ctx.textAlign = 'center';
   ctx.fillText('🗺️ フロア案内', gb.x, gb.y - 34);
   ctx.font = '700 ' + fs(12.5) + 'px sans-serif'; ctx.fillStyle = '#bae6fd';
-  ctx.fillText('🎰 パチ屋は左の出入口から', gb.x, gb.y - 6);
+  ctx.fillText('左へ スロット→パチンコ', gb.x, gb.y - 6);
   ctx.fillText('タップで一覧・マップ', gb.x, gb.y + 20);
-  // パチ屋の自販機・休憩スペース
-  const pv = DECOR.pachiyaVending;
-  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(pv.x, pv.y + 44, 32, 8, 0, 0, 7); ctx.fill();
-  ctx.fillStyle = '#991b1b'; rr(pv.x - 28, pv.y - 52, 56, 96, 8); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,.85)'; rr(pv.x - 20, pv.y - 44, 40, 52, 5); ctx.fill();
-  ctx.font = '24px sans-serif'; ctx.fillText('🥤', pv.x, pv.y - 8);
-  ctx.fillStyle = '#fecaca'; ctx.font = '800 ' + fs(11.5) + 'px sans-serif';
-  ctx.fillText('自販機', pv.x, pv.y + 30);
-  const pr = DECOR.pachiyaRest;
-  ctx.fillStyle = 'rgba(0,0,0,.3)'; rr(pr.x - 66, pr.y + 26, 132, 12, 6); ctx.fill();
-  ctx.fillStyle = '#7f1d1d'; rr(pr.x - 70, pr.y - 24, 140, 54, 12); ctx.fill();
-  ctx.fillStyle = '#991b1b'; rr(pr.x - 62, pr.y - 16, 124, 24, 9); ctx.fill();
-  ctx.fillStyle = '#fecaca'; ctx.font = '800 ' + fs(12) + 'px sans-serif';
-  ctx.fillText('🪑 休憩スペース', pr.x, pr.y + 22);
+  // 各ゾーンの自販機・休憩スペース
+  [[DECOR.pachiyaVending, DECOR.pachiyaRest, '#991b1b', '#7f1d1d'],
+   [DECOR.pachiVending, DECOR.pachiRest, '#0369a1', '#075985']].forEach(([pv, pr, c1, c2]) => {
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(pv.x, pv.y + 44, 32, 8, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = c1; rr(pv.x - 28, pv.y - 52, 56, 96, 8); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.85)'; rr(pv.x - 20, pv.y - 44, 40, 52, 5); ctx.fill();
+    ctx.font = '24px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('🥤', pv.x, pv.y - 8);
+    ctx.fillStyle = '#fecaca'; ctx.font = '800 ' + fs(11.5) + 'px sans-serif';
+    ctx.fillText('自販機', pv.x, pv.y + 30);
+    ctx.fillStyle = 'rgba(0,0,0,.3)'; rr(pr.x - 66, pr.y + 26, 132, 12, 6); ctx.fill();
+    ctx.fillStyle = c2; rr(pr.x - 70, pr.y - 24, 140, 54, 12); ctx.fill();
+    ctx.fillStyle = c1; rr(pr.x - 62, pr.y - 16, 124, 24, 9); ctx.fill();
+    ctx.fillStyle = '#fecaca'; ctx.font = '800 ' + fs(12) + 'px sans-serif';
+    ctx.fillText('🪑 休憩スペース', pr.x, pr.y + 22);
+  });
   // ランキングボード
   const rb = DECOR.rankBoard;
   ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(rb.x - 62, rb.y + 52, 124, 12, 6); ctx.fill();
@@ -3999,7 +4057,7 @@ function drawLabel2D(p, now) {
 function drawMini() {
   /* 論理236×152（3840×2480比）を3倍の実ピクセルで描く（DPR3でもぼやけない）。
      列ピッチはミニマップ上 約14px で10列が判読できる */
-  const mw = 236, mh = 152, sx = mw / WORLD.w, sy = mh / WORLD.h;
+  const mw = 320, mh = 150, sx = mw / WORLD.w, sy = mh / WORLD.h;
   mctx.setTransform(3, 0, 0, 3, 0, 0);
   mctx.clearRect(0, 0, mw, mh);
   mctx.fillStyle = '#0c1226'; mctx.fillRect(0, 0, mw, mh);
@@ -4008,25 +4066,26 @@ function drawMini() {
   (window.PW_ARCADE_ROWS || []).forEach(r => {
     const model = (window.PW_ARCADE_SLOT_MODELS || {})[r.model] || {};
     mctx.fillStyle = (r.color || model.color || '#f59e0b') + (r.kind === 'reserved' ? '33' : '88');
-    mctx.fillRect(80 * sx, (r.cy - 52) * sy, 800 * sx, 104 * sy);
+    mctx.fillRect((r.zoneX + 80) * sx, (r.cy - 52) * sy, 800 * sx, 104 * sy);
   });
   (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => {
-    mctx.fillStyle = u.model === 'majosaba' ? '#f9a8d4' : '#fde68a';
+    mctx.fillStyle = u.kind === 'pachinko' ? '#7dd3fc' : u.model === 'majosaba' ? '#f9a8d4' : '#fde68a';
     mctx.beginPath(); mctx.arc(u.x * sx, u.y * sy, 1.7, 0, 7); mctx.fill();
   });
-  /* 間仕切り壁＋出入口（パチ屋とゲーセンの境界が分かるように） */
-  mctx.fillStyle = 'rgba(255,255,255,.75)';
-  mctx.fillRect(PACHIYA.wallX * sx - 0.75, 0, 1.5, (PACHIYA.doorY - PACHIYA.doorHalf) * sy);
-  mctx.fillRect(PACHIYA.wallX * sx - 0.75, (PACHIYA.doorY + PACHIYA.doorHalf) * sy, 1.5, mh - (PACHIYA.doorY + PACHIYA.doorHalf) * sy);
-  mctx.fillStyle = '#fde047';
-  mctx.fillRect(PACHIYA.wallX * sx - 1.5, (PACHIYA.doorY - PACHIYA.doorHalf) * sy, 3, PACHIYA.doorHalf * 2 * sy);
-  /* 店舗・コーナーのラベル（見切れない短い表記） */
+  /* 間仕切り壁3枚＋出入口（ゾーン境界が分かるように） */
+  [1280, 1440, 2720].forEach(wallX => {
+    mctx.fillStyle = 'rgba(255,255,255,.75)';
+    mctx.fillRect(wallX * sx - 0.75, 0, 1.5, (1240 - 110) * sy);
+    mctx.fillRect(wallX * sx - 0.75, (1240 + 110) * sy, 1.5, mh - (1240 + 110) * sy);
+    mctx.fillStyle = '#fde047';
+    mctx.fillRect(wallX * sx - 1.5, (1240 - 110) * sy, 3, 220 * sy);
+  });
   mctx.font = '800 9px sans-serif'; mctx.textAlign = 'center'; mctx.textBaseline = 'middle';
-  /* パチ屋区画は横78pxしかないので短い表記で見切れを防ぐ */
-  mctx.fillStyle = '#fecaca'; mctx.fillText('🎰 パチ屋', (PACHIYA.w / 2) * sx, 9);
+  mctx.fillStyle = '#bae6fd'; mctx.fillText('🩵 パチンコ', 640 * sx, 9);
+  mctx.fillStyle = '#fecaca'; mctx.fillText('🎰 スロット', 2080 * sx, 9);
   mctx.font = '700 7.5px sans-serif';
   CORNERS.forEach(c => {
-    if (c.key === 'slot' || c.key === 'entrance') return;
+    if (c.key === 'slot' || c.key === 'pachinko' || c.key === 'entrance') return;
     mctx.fillStyle = 'rgba(255,255,255,.82)';
     /* 上段コーナーはラベルが上端で切れないよう最低8pxに置く */
     mctx.fillText(c.name.replace('コーナー', ''), (c.x + c.w / 2) * sx, Math.max(8, (c.y + 26) * sy));
@@ -4126,7 +4185,7 @@ function buildFloorP() {
     cg.lineStyle(3, col, 0.85); cg.beginFill(col, 0.2); cg.drawRoundedRect(c.x, c.y, c.w, c.h, 28); cg.endFill();
     cg.lineStyle(2, col, 0.35); cg.beginFill(0x000000, 0); cg.drawRoundedRect(c.x + 12, c.y + 12, c.w - 24, c.h - 24, 20); cg.endFill();
     st.addChild(cg);
-    if (c.key !== 'slot') {
+    if (c.key !== 'slot' && c.key !== 'pachinko') {
       const ghost = pText(c.icon, 200, 0xffffff);
       ghost.anchor.set(0.5); ghost.position.set(c.x + c.w / 2, c.y + c.h / 2 + 30); ghost.alpha = 0.07;
       st.addChild(ghost);
@@ -4134,7 +4193,7 @@ function buildFloorP() {
       st.addChild(pool);
     }
     // 北壁（高さ94）: 壁紙ストライプ＋腰壁＋ネオン trim（入口・パチ屋は開放）
-    const wallH = (c.key === 'entrance' || c.key === 'slot') ? 0 : 94;
+    const wallH = (c.key === 'entrance' || c.key === 'slot' || c.key === 'pachinko') ? 0 : 94;
     if (wallH > 0) {
     const wg = new PXI.Graphics();
     wg.beginFill(shadeInt(c.color, 0.42)); wg.drawRect(c.x + 6, c.y - 2, c.w - 12, wallH); wg.endFill();
@@ -4161,6 +4220,7 @@ function buildFloorP() {
       st.addChild(pt);
     });
     }
+    if (c.key === 'pachinko') return; /* ゾーン題字＋出入口看板で表示 */
     // 看板（壁にマウント）。パチ屋看板は出入口脇（ゲーセン側から見える位置）
     const label = c.icon + ' ' + c.name;
     const lt = pText(label, fs(15), 0xffffff, '800');
@@ -4197,9 +4257,12 @@ function buildFloorP() {
       floorLayer.addChild(cone);
     }
   });
-  /* パチ屋棟: 赤金カーペット・島枠・予約島告知・間仕切り壁と出入口 */
+  /* ゾーン色分け: パチンコ青／通路中立／スロット赤金 */
   const pg3 = new PXI.Graphics();
-  pg3.beginFill(0x450a0a, 0.72); pg3.drawRect(0, 0, OX, WORLD.h); pg3.endFill();
+  pg3.beginFill(0x082f49, 0.78); pg3.drawRect(0, 0, 1280, WORLD.h); pg3.endFill();
+  pg3.beginFill(0x1e293b, 0.9); pg3.drawRect(1280, 0, 160, WORLD.h); pg3.endFill();
+  pg3.beginFill(0x38bdf8, 0.5); pg3.drawRect(1352, 0, 16, WORLD.h); pg3.endFill();
+  pg3.beginFill(0x450a0a, 0.72); pg3.drawRect(1440, 0, 1280, WORLD.h); pg3.endFill();
   pg3.lineStyle(2, 0xfbbf24, 0.14);
   for (let gx = 64; gx < OX; gx += 128) { pg3.moveTo(gx, 0); pg3.lineTo(gx, WORLD.h); }
   /* 10列: 列枠＋列色帯。空き列は台座5つ（歩ける低台座） */
@@ -4214,7 +4277,7 @@ function buildFloorP() {
     pg3.drawRect(is.cx - 400, is.cy - 58, 800, 6); pg3.endFill();
     if (reserved) {
       for (let dc = 0; dc < 5; dc++) {
-        const dx = 150 + dc * 165;
+        const dx = is.zoneX + 150 + dc * 165;
         pg3.lineStyle(2, colHex, 0.85);
         pg3.beginFill(0x1f2937, 0.9);
         pg3.drawRoundedRect(dx - 48, is.cy - 42, 96, 84, 10); pg3.endFill();
@@ -4222,36 +4285,45 @@ function buildFloorP() {
     }
     /* 東端の列番号看板 */
     pg3.lineStyle(2.5, colHex, 1); pg3.beginFill(0x140808, 0.95);
-    pg3.drawRoundedRect(900 - 34, is.cy - 24, 68, 48, 10); pg3.endFill();
+    pg3.drawRoundedRect(is.zoneX + 900 - 34, is.cy - 24, 68, 48, 10); pg3.endFill();
   });
-  const wallX = PACHIYA.wallX, doorY = PACHIYA.doorY, dh = PACHIYA.doorHalf;
-  pg3.lineStyle(0); pg3.beginFill(0x2a1215);
-  pg3.drawRect(wallX - 14, 0, 28, doorY - dh);
-  pg3.drawRect(wallX - 14, doorY + dh, 28, WORLD.h - doorY - dh);
-  pg3.endFill();
-  pg3.lineStyle(3, 0xf59e0b, 1);
-  pg3.moveTo(wallX - 14, 0); pg3.lineTo(wallX - 14, doorY - dh);
-  pg3.moveTo(wallX + 14, 0); pg3.lineTo(wallX + 14, doorY - dh);
-  pg3.moveTo(wallX - 14, doorY + dh); pg3.lineTo(wallX - 14, WORLD.h);
-  pg3.moveTo(wallX + 14, doorY + dh); pg3.lineTo(wallX + 14, WORLD.h);
-  pg3.lineStyle(2.5, 0xfbbf24, 1); pg3.beginFill(0xb91c1c, 0.95);
-  pg3.drawRoundedRect(wallX - 120, doorY - dh - 64, 240, 52, 12); pg3.endFill();
+  const wallX = PACHIYA.wallX, doorY = 1240, dh = 110;
+  [[1280, 0x0c2a4a, 0x38bdf8], [1440, 0x2a1215, 0xf59e0b], [2720, 0x2a1215, 0xf59e0b]]
+  .forEach(([wx2, wallC, trimC]) => {
+    pg3.lineStyle(0); pg3.beginFill(wallC);
+    pg3.drawRect(wx2 - 14, 0, 28, doorY - dh);
+    pg3.drawRect(wx2 - 14, doorY + dh, 28, WORLD.h - doorY - dh);
+    pg3.endFill();
+    pg3.lineStyle(3, trimC, 1);
+    pg3.moveTo(wx2 - 14, 0); pg3.lineTo(wx2 - 14, doorY - dh);
+    pg3.moveTo(wx2 + 14, 0); pg3.lineTo(wx2 + 14, doorY - dh);
+    pg3.moveTo(wx2 - 14, doorY + dh); pg3.lineTo(wx2 - 14, WORLD.h);
+    pg3.moveTo(wx2 + 14, doorY + dh); pg3.lineTo(wx2 + 14, WORLD.h);
+    pg3.lineStyle(2.5, trimC, 1); pg3.beginFill(0x0a0e22, 0.95);
+    pg3.drawRoundedRect(wx2 - 120, doorY - dh - 64, 240, 52, 12); pg3.endFill();
+  });
   /* 入口ロビーからパチ屋への床誘導ライン */
   pg3.lineStyle(5, 0xfbbf24, 0.7);
   pg3.moveTo(OX + 430, 1210); pg3.lineTo(OX + 180, 1210); pg3.lineTo(OX + 180, doorY); pg3.lineTo(wallX + 30, doorY);
   pg3.lineStyle(0); pg3.beginFill(0xfbbf24);
   pg3.moveTo(wallX + 18, doorY); pg3.lineTo(wallX + 52, doorY - 14); pg3.lineTo(wallX + 52, doorY + 14); pg3.closePath(); pg3.endFill();
   st.addChild(pg3);
-  const doorLabel = pText('🎰 ルミナスセブン', fs(17), 0xfff7ed, '900');
-  doorLabel.anchor.set(0.5); doorLabel.position.set(wallX, doorY - dh - 38);
-  st.addChild(doorLabel);
+  [[1280, '🩵 パチンコ'], [1440, '🎰 スロット'], [2720, '🎰 ルミナスセブン']].forEach(([wx2, label]) => {
+    const doorLabel = pText(label, fs(17), 0xfff7ed, '900');
+    doorLabel.anchor.set(0.5); doorLabel.position.set(wx2, doorY - dh - 38);
+    st.addChild(doorLabel);
+  });
+  [['🩵 パチンコゾーン', 640, 0xe0f2fe], ['🎰 スロットゾーン', 2080, 0xfff7ed]].forEach(([label, x, col]) => {
+    const zt = pText(label, fs(20), col, '900');
+    zt.anchor.set(0.5); zt.position.set(x, 56); st.addChild(zt);
+  });
   (window.PW_ARCADE_ROWS || []).forEach(is => {
     const num = pText(is.row + '列目', fs(14), 0xffffff, '900');
-    num.anchor.set(0.5); num.position.set(900, is.cy); st.addChild(num);
+    num.anchor.set(0.5); num.position.set(is.zoneX + 900, is.cy); st.addChild(num);
     if (is.kind === 'reserved') {
       for (let dc = 0; dc < 5; dc++) {
         const t = pText('空き', fs(12), 0xffffff, '900');
-        t.anchor.set(0.5); t.position.set(150 + dc * 165, is.cy); t.alpha = 0.55; st.addChild(t);
+        t.anchor.set(0.5); t.position.set(is.zoneX + 150 + dc * 165, is.cy); t.alpha = 0.55; st.addChild(t);
       }
       const t2 = pText(is.row + '列目 空き ― 近日導入', fs(13.5), 0xfde68a, '900');
       t2.anchor.set(0.5); t2.position.set(is.cx, is.cy + 76); st.addChild(t2);
@@ -4515,42 +4587,47 @@ function buildDecorEntitiesP() {
     root.addChild(g);
     const lb = pText('ガチャ', 12, 0xffffff, '800'); lb.anchor.set(0.5, 0); lb.position.set(0, 48); root.addChild(lb);
   }));
-  decorEnt(DECOR.prize.x, DECOR.prize.y, 34, root => {
+  [[DECOR.prize, 0x3b1470, 0x4c1d95, 'カウンター（景品交換所）'],
+   [DECOR.prizePachi, 0x0c4a6e, 0x075985, 'パチンコカウンター']].forEach(([pz, cTop, cBody, label]) =>
+  decorEnt(pz.x, pz.y, 34, root => {
     const g = G();
     g.beginFill(0x000000, 0.4); g.drawRoundedRect(-94, 28, 196, 15, 7); g.endFill();
-    g.beginFill(0x3b1470); g.moveTo(-102, -36); g.lineTo(-88, -50); g.lineTo(114, -50); g.lineTo(100, -36); g.closePath(); g.endFill();
-    g.beginFill(0x4c1d95); g.drawRoundedRect(-102, -36, 204, 66, 10); g.endFill();
+    g.beginFill(cTop); g.moveTo(-102, -36); g.lineTo(-88, -50); g.lineTo(114, -50); g.lineTo(100, -36); g.closePath(); g.endFill();
+    g.beginFill(cBody); g.drawRoundedRect(-102, -36, 204, 66, 10); g.endFill();
     g.beginFill(0xc4b5fd, 0.32); g.drawRoundedRect(-94, -28, 188, 32, 7); g.endFill();
     g.lineStyle(2, 0xfde68a, 0.8); g.moveTo(-102, 4); g.lineTo(102, 4);
     root.addChild(g);
     const t = pText('🧸 🎁 🏆 🎮', 26, 0xffffff); t.anchor.set(0.5); t.position.set(0, -12); root.addChild(t);
-    const lb = pText('カウンター（景品交換所）', fs(13), 0xfde68a, '800'); lb.anchor.set(0.5, 0); lb.position.set(0, 9); root.addChild(lb);
-  });
+    const lb = pText(label, fs(13), 0xfde68a, '800'); lb.anchor.set(0.5, 0); lb.position.set(0, 9); root.addChild(lb);
+  }));
   decorEnt(DECOR.guideBoard.x, DECOR.guideBoard.y, 40, root => {
     const g = G();
     g.beginFill(0x000000, 0.4); g.drawRoundedRect(-112, 36, 224, 12, 6); g.endFill();
     g.lineStyle(2.5, 0x38bdf8, 1); g.beginFill(0x0c2a4a); g.drawRoundedRect(-116, -66, 232, 104, 12); g.endFill();
     root.addChild(g);
     const t1 = pText('🗺️ フロア案内', fs(15), 0xe0f2fe, '900'); t1.anchor.set(0.5); t1.position.set(0, -42); root.addChild(t1);
-    const t2 = pText('🎰 パチ屋は左の出入口から', fs(12.5), 0xbae6fd, '700'); t2.anchor.set(0.5); t2.position.set(0, -12); root.addChild(t2);
+    const t2 = pText('左へ スロット→パチンコ', fs(12.5), 0xbae6fd, '700'); t2.anchor.set(0.5); t2.position.set(0, -12); root.addChild(t2);
     const t3 = pText('タップで一覧・マップ', fs(12.5), 0xbae6fd, '700'); t3.anchor.set(0.5); t3.position.set(0, 14); root.addChild(t3);
   });
-  decorEnt(DECOR.pachiyaVending.x, DECOR.pachiyaVending.y, 48, root => {
-    const g = G();
-    g.beginFill(0x000000, 0.4); g.drawEllipse(3, 46, 34, 9); g.endFill();
-    g.beginFill(0x991b1b); g.drawRoundedRect(-28, -52, 56, 96, 8); g.endFill();
-    g.beginFill(0xffffff, 0.88); g.drawRoundedRect(-20, -44, 40, 52, 5); g.endFill();
-    root.addChild(g);
-    const t = pText('🥤', 24, 0xffffff); t.anchor.set(0.5); t.position.set(0, -18); root.addChild(t);
-    const lb = pText('自販機', fs(11.5), 0xfecaca, '800'); lb.anchor.set(0.5, 0); lb.position.set(0, 16); root.addChild(lb);
-  });
-  decorEnt(DECOR.pachiyaRest.x, DECOR.pachiyaRest.y, 32, root => {
-    const g = G();
-    g.beginFill(0x000000, 0.36); g.drawRoundedRect(-66, 28, 132, 12, 6); g.endFill();
-    g.beginFill(0x7f1d1d); g.drawRoundedRect(-70, -24, 140, 54, 12); g.endFill();
-    g.beginFill(0x991b1b); g.drawRoundedRect(-62, -16, 124, 24, 9); g.endFill();
-    root.addChild(g);
-    const lb = pText('🪑 休憩スペース', fs(12), 0xfecaca, '800'); lb.anchor.set(0.5, 0); lb.position.set(0, 10); root.addChild(lb);
+  [[DECOR.pachiyaVending, DECOR.pachiyaRest, 0x991b1b, 0x7f1d1d],
+   [DECOR.pachiVending, DECOR.pachiRest, 0x0369a1, 0x075985]].forEach(([pv, pr, c1, c2]) => {
+    decorEnt(pv.x, pv.y, 48, root => {
+      const g = G();
+      g.beginFill(0x000000, 0.4); g.drawEllipse(3, 46, 34, 9); g.endFill();
+      g.beginFill(c1); g.drawRoundedRect(-28, -52, 56, 96, 8); g.endFill();
+      g.beginFill(0xffffff, 0.88); g.drawRoundedRect(-20, -44, 40, 52, 5); g.endFill();
+      root.addChild(g);
+      const t = pText('🥤', 24, 0xffffff); t.anchor.set(0.5); t.position.set(0, -18); root.addChild(t);
+      const lb = pText('自販機', fs(11.5), 0xfecaca, '800'); lb.anchor.set(0.5, 0); lb.position.set(0, 16); root.addChild(lb);
+    });
+    decorEnt(pr.x, pr.y, 32, root => {
+      const g = G();
+      g.beginFill(0x000000, 0.36); g.drawRoundedRect(-66, 28, 132, 12, 6); g.endFill();
+      g.beginFill(c2); g.drawRoundedRect(-70, -24, 140, 54, 12); g.endFill();
+      g.beginFill(c1); g.drawRoundedRect(-62, -16, 124, 24, 9); g.endFill();
+      root.addChild(g);
+      const lb = pText('🪑 休憩スペース', fs(12), 0xfecaca, '800'); lb.anchor.set(0.5, 0); lb.position.set(0, 10); root.addChild(lb);
+    });
   });
   decorEnt(DECOR.rankBoard.x, DECOR.rankBoard.y, 58, root => {
     const g = G();
@@ -4897,7 +4974,7 @@ function buildCabinetP(m, x, y, mini) {
   return cab;
 }
 function buildCabinetsP() {
-  MACHINES.forEach(m => { if (m.id !== 'slot') buildCabinetP(m, m.x, m.y, false); });
+  MACHINES.forEach(m => { if (m.id !== 'slot' && m.id !== 'pachinko') buildCabinetP(m, m.x, m.y, false); });
   /* スロット台はミニ筐体（列ピッチ230） */
   (window.PW_ARCADE_SLOT_UNITS || []).forEach(u => buildCabinetP(slotUnitCabinet(u), u.x, u.y, true));
 }
@@ -5552,7 +5629,7 @@ if (window.PWLoadThree && window.PWArcade3D) {
     try {
       window.PWArcade3D.init(THREE, {
         world: WORLD, corners: CORNERS, machines: MACHINES,
-        decor: DECOR, avatarDef: AV, pachiya: PACHIYA,
+        decor: DECOR, avatarDef: AV, pachiya: PACHIYA, zones: ZONES, ox: OX,
         islands: window.PW_ARCADE_ISLANDS || [], models: window.PW_ARCADE_SLOT_MODELS || {},
         slotUnits: window.PWArcadeSlot ? window.PWArcadeSlot.unitsInfo() : [],
         getMe: () => me,

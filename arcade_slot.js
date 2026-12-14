@@ -66,12 +66,14 @@
 
   /* ---------------- 定数 ---------------- */
   var MEDAL_KEY = 'pw_slot_medals_v1';
+  var BALL_KEY = 'pw_pachinko_balls_v1'; /* パチンコ玉財布（1玉=4コイン） */
   var DAY_STATS_KEY = 'pw_slot_day_stats_v1';
   var SESSION_KEY = 'pw_slot_sessions_v1';
   var UNITS = (root.PW_ARCADE_SLOT_UNITS || []).slice();
   var MODELS = root.PW_ARCADE_SLOT_MODELS || {};
   var ROWS = (root.PW_ARCADE_ROWS || root.PW_ARCADE_ISLANDS || []).slice();
-  var COUNTER_POS = root.PW_ARCADE_SLOT_COUNTER || { x: 1100, y: 1471 };
+  var COUNTER_POS = root.PW_ARCADE_SLOT_COUNTER || { x: 2540, y: 1471 };
+  var COUNTERS = root.PW_ARCADE_COUNTERS || { slot: COUNTER_POS, pachinko: { x: 1100, y: 1471 } };
 
   /* 抽選スペック（slot.html と同一の公表スペック準拠値。
      ここではデータカウンター初期値と示唆の生成にだけ使う。
@@ -169,6 +171,7 @@
     var map = {};
     var byModel = {};
     UNITS.forEach(function (u) {
+      if (u.kind === 'pachinko') return; /* パチンコは設定なし（データカウンターのみ） */
       var m = u.model || 'luminous';
       (byModel[m] = byModel[m] || []).push(u);
     });
@@ -245,13 +248,25 @@
     } catch (e) {}
     return { date: todayStr(), units: {} };
   }
+  /* パチンコのデータカウンター初期値（設定なし・決定的生成で全端末同じ）。
+     総回転・大当たり回数・現在回転・差玉。 */
+  function basePachiStatsForDate(dateStr, unitId) {
+    var rng = mulberry32(hashStr('pw-pachi-stats:' + dateStr + ':' + unitId));
+    var games = 800 + Math.floor(rng() * 3200);
+    var big = Math.max(0, Math.round(games / 320 + (rng() * 2 - 1) * 2.2));
+    var cur = Math.floor(rng() * 700);
+    var diff = Math.round((rng() * 2 - 1) * 9000 + big * 420 - games * 1.1);
+    return { games: games, big: big, reg: 0, diff: diff, cur: cur, grape: 0, cherry: 0 };
+  }
   function unitsInfo(dateStr) {
     dateStr = dateStr || todayStr();
     var settings = settingsForDate(dateStr);
     var ds = dateStr === todayStr() ? loadDayStats() : { units: {} };
     return UNITS.map(function (u) {
-      var setting = settings[u.id];
-      var base = baseStatsForDate(dateStr, u.id, setting);
+      var isPachi = u.kind === 'pachinko';
+      var setting = isPachi ? null : settings[u.id];
+      var base = isPachi ? basePachiStatsForDate(dateStr, u.id)
+        : baseStatsForDate(dateStr, u.id, setting);
       var mine = ds.units[u.id] || {};
       var stats = {
         games: base.games + (mine.games || 0), big: base.big + (mine.big || 0),
@@ -262,12 +277,15 @@
       var model = MODELS[u.model] || {};
       return {
         id: u.id, no: u.no, name: u.name, model: u.model, island: u.island,
+        kind: u.kind || 'slot', zone: u.zone || 'slot',
         row: u.row, face: u.face, x: u.x, y: u.y,
         page: model.page || 'slot.html', genre: model.genre || '', emoji: model.emoji || '🎰',
         setting: setting, base: base, stats: stats,
         /* 示唆はジャグラー系のBIG/REG尤度。アニメスロットには
-           当てはまらないので「新台」表示に留める */
-        hint: u.model === 'majosaba'
+           当てはまらないので「新台」表示に留める。パチンコは設定なし */
+        hint: isPachi
+          ? { label: '🩵 パチンコ', level: 2, pHigh: 0.5 }
+          : u.model === 'majosaba'
           ? { label: '✨ 新台', level: 2, pHigh: 0.5 }
           : hintFor(stats)
       };
@@ -317,6 +335,55 @@
     setMedals(have - want);
     if (root.PWCurrency) root.PWCurrency.earn(gotCoins, 'メダル換金');
     return { ok: true, coins: gotCoins, medals: loadMedals(), used: want };
+  }
+
+  /* ---------------- パチンコ玉経済 ----------------
+     1玉=4コイン。購入・換金とも1玉単位・端数なし。円表示禁止。
+     景品の玉払いは 1メダル=20コイン=5玉 の同価値換算
+     （既存景品のメダル建て価格は据え置き）。既存のコイン/メダル
+     残高は減らさない（玉財布は新規キーで0から）。 */
+  var COINS_PER_BALL = 4;
+  var BALLS_PER_MEDAL = COINS_PER_MEDAL / COINS_PER_BALL; // 5
+  function loadBalls() {
+    try {
+      var raw = root.localStorage && root.localStorage.getItem(BALL_KEY);
+      var p = raw ? JSON.parse(raw) : null;
+      if (p && typeof p.balls === 'number') return Math.max(0, Math.floor(p.balls));
+      if (typeof p === 'number') return Math.max(0, Math.floor(p));
+    } catch (e) {}
+    return 0;
+  }
+  function saveBalls(n) {
+    /* 本体 pachinko.html と共有するため数値文字列で保存する
+       （読み込みは旧JSON形式 {balls:n} も許容） */
+    try { if (root.localStorage) root.localStorage.setItem(BALL_KEY, String(Math.max(0, Math.floor(n)))); } catch (e) {}
+  }
+  var ballListeners = [];
+  function balls() { return loadBalls(); }
+  function setBalls(n) {
+    saveBalls(n);
+    ballListeners.forEach(function (cb) { try { cb(loadBalls()); } catch (e) {} });
+    refreshAllBalances();
+  }
+  function buyBalls(coins) {
+    coins = Math.floor(Number(coins) || 0);
+    var got = Math.floor(coins / COINS_PER_BALL);
+    if (got <= 0) return { ok: false, reason: 'amount' };
+    var spent = got * COINS_PER_BALL;
+    if (!root.PWCurrency || !root.PWCurrency.spend(spent, 'パチンコ玉購入')) {
+      return { ok: false, reason: 'coins' };
+    }
+    setBalls(loadBalls() + got);
+    return { ok: true, balls: loadBalls(), got: got, spent: spent };
+  }
+  function cashOutBalls(ballAmount) {
+    var have = loadBalls();
+    var want = ballAmount == null ? have : Math.min(have, Math.floor(Number(ballAmount) || 0));
+    if (want <= 0) return { ok: false, reason: 'amount', balls: have };
+    var gotCoins = want * COINS_PER_BALL;
+    setBalls(have - want);
+    if (root.PWCurrency) root.PWCurrency.earn(gotCoins, 'パチンコ玉換金');
+    return { ok: true, coins: gotCoins, balls: loadBalls(), used: want };
   }
 
   /* ---------------- フック（arcade.html から注入） ---------------- */
@@ -520,35 +587,51 @@
     h.append(left, x);
     return h;
   }
-  function balanceBar() {
+  function balanceBar(zone) {
     var bar = el('div', 'pwslot-bal');
     var c = el('div', 'b'); c.innerHTML = '<small>🪙 共通コイン</small><span data-bal="coins">' + fmt(coins()) + '</span> <small>枚</small>';
-    var m = el('div', 'b'); m.innerHTML = '<small>🎰 メダル（20コイン=1枚）</small><span data-bal="medals">' + fmt(medals()) + '</span> <small>枚</small>';
-    bar.append(c, m);
+    bar.appendChild(c);
+    if (zone !== 'pachinko') {
+      var m = el('div', 'b'); m.innerHTML = '<small>🎰 メダル（20コイン=1枚）</small><span data-bal="medals">' + fmt(medals()) + '</span> <small>枚</small>';
+      bar.appendChild(m);
+    }
+    if (zone !== 'slot') {
+      var b = el('div', 'b'); b.innerHTML = '<small>🩵 パチンコ玉（4コイン=1玉）</small><span data-bal="balls">' + fmt(balls()) + '</span> <small>玉</small>';
+      bar.appendChild(b);
+    }
     return bar;
   }
   function refreshAllBalances() {
     if (!panel) return;
     panel.querySelectorAll('[data-bal="coins"]').forEach(function (e) { e.textContent = fmt(coins()); });
     panel.querySelectorAll('[data-bal="medals"]').forEach(function (e) { e.textContent = fmt(medals()); });
+    panel.querySelectorAll('[data-bal="balls"]').forEach(function (e) { e.textContent = fmt(balls()); });
   }
   if (root.PWCurrency && root.PWCurrency.onChange) {
     root.PWCurrency.onChange(function () { refreshAllBalances(); hooks.refreshCoinPill(); });
   }
 
-  /* ---------------- 台一覧 ---------------- */
-  function openCorner(silent) {
+  /* ---------------- 台一覧（ゾーン別） ---------------- */
+  var cornerZone = 'slot';
+  function openCorner(zone, silent) {
+    if (typeof zone === 'boolean') { silent = zone; zone = cornerZone; }
+    cornerZone = zone === 'pachinko' ? 'pachinko' : 'slot';
     openOverlay();
     view = 'corner';
     if (!silent) hooks.sfx('open');
     panel.innerHTML = '';
-    panel.appendChild(head('🎰 パチ屋ルミナスセブン',
-      '1列5台×10列。各機種2列ずつ（ルミナスセブン10台・まじょさば10台）で、台ごとに設定が日替わり。データカウンターと示唆で台を選ぼう。メダルは20コイン=1枚（3枚掛け1G=60コイン相当）。'));
-    panel.appendChild(balanceBar());
+    if (cornerZone === 'pachinko') {
+      panel.appendChild(head('🩵 パチンコゾーン',
+        '1列5台×10列。1〜2列目がパチンコ10台、3〜10列目は空き列。設定はなく、データカウンター（総回転・大当たり・差玉）で台を選ぼう。玉は4コイン=1玉。'));
+    } else {
+      panel.appendChild(head('🎰 スロットゾーン ルミナスセブン',
+        '1列5台×10列。各機種2列ずつ（ルミナスセブン10台・まじょさば10台）で、台ごとに設定が日替わり。データカウンターと示唆で台を選ぼう。メダルは20コイン=1枚（3枚掛け1G=60コイン相当）。'));
+    }
+    panel.appendChild(balanceBar(cornerZone));
     var infos = unitsInfo();
-    ROWS.forEach(function (rowDef) {
+    ROWS.filter(function (r) { return (r.zone || 'slot') === cornerZone; }).forEach(function (rowDef) {
       var model = MODELS[rowDef.model] || {};
-      if (rowDef.kind !== 'slot') {
+      if (rowDef.kind === 'reserved') {
         var empty = el('div', 'pwslot-empty');
         var dot = el('span', 'dot');
         dot.style.background = rowDef.color || '#64748b';
@@ -567,7 +650,11 @@
         var mid = el('span', 'mid');
         mid.appendChild(el('div', 'nm', info.name + ' ' + info.no + '番台'));
         var st = info.stats;
-        if (info.model === 'majosaba') {
+        if (info.kind === 'pachinko') {
+          mid.appendChild(el('div', 'dc',
+            '総回転 ' + fmt(st.games) + '回 ／ 大当たり ' + st.big + '回 ／ 現在 ' + fmt(st.cur) +
+            '回 ／ 差玉 ' + (st.diff >= 0 ? '+' : '') + fmt(st.diff) + '玉'));
+        } else if (info.model === 'majosaba') {
           mid.appendChild(el('div', 'dc', 'アニメスロット ／ 設定は日替わり ／ データは台で確認'));
         } else {
           var gosen = (st.big + st.reg) > 0 ? Math.round(st.games / (st.big + st.reg)) : 0;
@@ -592,10 +679,20 @@
     });
     var row = el('div', 'pwslot-btnrow');
     var counterBtn = el('button', 'pwslot-big', '💱 カウンター（購入・換金・景品）');
-    counterBtn.onclick = function () { openCounter(); };
+    counterBtn.onclick = function () { openCounter(null, cornerZone); };
     row.appendChild(counterBtn);
+    var otherBtn = el('button', 'pwslot-sub2',
+      cornerZone === 'pachinko' ? '🎰 スロットゾーンへ' : '🩵 パチンコゾーンへ');
+    otherBtn.onclick = function () {
+      var z = cornerZone === 'pachinko' ? 'slot' : 'pachinko';
+      if (hooks.warpTo) hooks.warpTo(z === 'pachinko' ? 980 : 2420, 1240);
+      openCorner(z);
+    };
+    row.appendChild(otherBtn);
     var seat = hooks.getSlotSeat && hooks.getSlotSeat();
-    var occupiedUnit = infos.filter(function (i) { return unitSeat(i.id).occupied; })[0];
+    var occupiedUnit = infos.filter(function (i) {
+      return i.zone === cornerZone && unitSeat(i.id).occupied;
+    })[0];
     if (occupiedUnit || (seat && seat.occupants && seat.occupants.length)) {
       var specBtn = el('button', 'pwslot-sub2', '👀 観戦');
       specBtn.onclick = function () {
@@ -605,26 +702,33 @@
       row.appendChild(specBtn);
     }
     panel.appendChild(row);
-    panel.appendChild(el('div', 'pwslot-sub',
-      'メダルはカウンターで購入・換金。換金前にメダルでしか買えない限定景品もあるよ。5〜10列目は空き列で、新台を順次導入予定。'));
+    panel.appendChild(el('div', 'pwslot-sub', cornerZone === 'pachinko'
+      ? '玉はカウンターで購入・換金（1玉=4コイン）。景品は玉でも交換できるよ（1メダル=5玉換算）。3〜10列目は空き列で、新台を順次導入予定。'
+      : 'メダルはカウンターで購入・換金。換金前にメダルでしか買えない限定景品もあるよ。5〜10列目は空き列で、新台を順次導入予定。'));
   }
 
   /* ---------------- カウンター（景品交換所） ---------------- */
   var counterTab = 'buy';
-  function openCounter(tab) {
+  var counterZone = 'slot';
+  function openCounter(tab, zone) {
     openOverlay();
     view = 'counter';
     if (tab) counterTab = tab;
+    counterZone = zone === 'pachinko' ? 'pachinko' : zone === 'slot' ? 'slot' : cornerZone;
+    cornerZone = counterZone;
     hooks.sfx('open');
     renderCounter();
   }
   function renderCounter() {
     panel.innerHTML = '';
-    panel.appendChild(head('💱 カウンター（景品交換所）',
-      'メダルは20コイン=1枚。購入も換金も1メダル単位で端数なし（換金は1メダル=20コイン）。景品はメダルでのみ交換できる限定品。'));
-    panel.appendChild(balanceBar());
+    var isPachi = counterZone === 'pachinko';
+    panel.appendChild(head(isPachi ? '💱 パチンコカウンター（景品交換所）' : '💱 カウンター（景品交換所）',
+      isPachi
+        ? '玉は4コイン=1玉。購入も換金も1玉単位で端数なし（換金は1玉=4コイン）。景品は玉でも交換できる（1メダル=5玉換算）。'
+        : 'メダルは20コイン=1枚。購入も換金も1メダル単位で端数なし（換金は1メダル=20コイン）。景品はメダルでのみ交換できる限定品。'));
+    panel.appendChild(balanceBar(counterZone));
     var tabs = el('div', 'pwslot-tabs');
-    [['buy', '🎰 メダル購入'], ['cash', '🪙 換金'], ['prize', '🧸 景品交換']].forEach(function (t) {
+    [['buy', isPachi ? '🩵 玉購入' : '🎰 メダル購入'], ['cash', '🪙 換金'], ['prize', '🧸 景品交換']].forEach(function (t) {
       var b = el('button', counterTab === t[0] ? 'on' : '', t[1]);
       b.dataset.tab = t[0];
       b.onclick = function () { counterTab = t[0]; hooks.sfx('tap'); renderCounter(); };
@@ -634,12 +738,12 @@
     var body = el('div');
     body.id = 'pwslotCounterBody';
     panel.appendChild(body);
-    if (counterTab === 'buy') renderBuy(body);
-    else if (counterTab === 'cash') renderCash(body);
+    if (counterTab === 'buy') { if (isPachi) renderBuyBalls(body); else renderBuy(body); }
+    else if (counterTab === 'cash') { if (isPachi) renderCashBalls(body); else renderCash(body); }
     else renderPrizes(body);
     var row = el('div', 'pwslot-btnrow');
-    var back = el('button', 'pwslot-sub2', '🎰 台一覧へ戻る');
-    back.onclick = openCorner;
+    var back = el('button', 'pwslot-sub2', '台一覧へ戻る');
+    back.onclick = function () { openCorner(counterZone); };
     row.appendChild(back);
     panel.appendChild(row);
   }
@@ -684,8 +788,52 @@
       renderCounter();
     }
   }
+  function renderBuyBalls(body) {
+    body.appendChild(el('div', 'pwslot-sub', '共通コインでパチンコ玉を買う（4コイン=1玉、1玉単位）。'));
+    var amt = el('div', 'pwslot-amt');
+    [100, 500, 1000, 2000, 4000].forEach(function (c) {
+      var b = el('button', '', fmt(c) + 'コイン\n→ ' + fmt(c / COINS_PER_BALL) + '玉');
+      b.disabled = coins() < c;
+      b.onclick = function () {
+        var r = buyBalls(c);
+        if (r.ok) { hooks.sfx('coin'); hooks.toast('🩵 玉 +' + fmt(r.got) + '玉（残り ' + fmt(r.balls) + '玉）', false); }
+        else { hooks.sfx('error'); hooks.toast('🪙 コインが足りないよ。他のゲームで稼ごう', false); }
+        renderCounter();
+      };
+      amt.appendChild(b);
+    });
+    body.appendChild(amt);
+  }
+  function renderCashBalls(body) {
+    var have = balls();
+    var canCoins = have * COINS_PER_BALL;
+    body.appendChild(el('div', 'pwslot-sub',
+      '玉 ' + fmt(have) + '玉 → 最大 ' + fmt(canCoins) +
+      'コインに換金できる（1玉=4コイン、1玉単位で端数なし）。'));
+    var amt = el('div', 'pwslot-amt');
+    [25, 100, 250, 500].forEach(function (m) {
+      var b = el('button', '', fmt(m) + '玉\n→ ' + fmt(m * COINS_PER_BALL) + 'コイン');
+      b.disabled = have < m;
+      b.onclick = function () { doCashBalls(m); };
+      amt.appendChild(b);
+    });
+    var all = el('button', '', '全部換金\n→ ' + fmt(canCoins) + 'コイン');
+    all.disabled = canCoins <= 0;
+    all.onclick = function () { doCashBalls(null); };
+    amt.appendChild(all);
+    body.appendChild(amt);
+    function doCashBalls(m) {
+      var r = cashOutBalls(m);
+      if (r.ok) { hooks.sfx('coin'); hooks.toast('🪙 ' + fmt(r.used) + '玉 → ' + fmt(r.coins) + 'コインに換金（玉残り ' + fmt(r.balls) + '玉）', false); }
+      else { hooks.sfx('error'); hooks.toast('換金できる玉が足りないよ（1玉単位）', false); }
+      renderCounter();
+    }
+  }
   function renderPrizes(body) {
-    body.appendChild(el('div', 'pwslot-sub', 'ここでしか買えない限定景品。換金する前にメダルで交換しよう。'));
+    var isPachi = counterZone === 'pachinko';
+    body.appendChild(el('div', 'pwslot-sub', isPachi
+      ? 'ここでしか買えない限定景品。玉でも交換できるよ（価格は1メダル=5玉換算）。'
+      : 'ここでしか買えない限定景品。換金する前にメダルで交換しよう。'));
     var g = root.PWArcadeGacha;
     var list = g && g.counterPrizes ? g.counterPrizes() : [];
     if (!list.length) { body.appendChild(el('div', 'pwslot-sub', '景品は準備中…')); return; }
@@ -696,19 +844,23 @@
       var mid = el('span', 'mid');
       mid.appendChild(el('div', 'nm', p.name + '（' + p.rarity + '）'));
       var typeLabel = { acc: 'アクセサリ', wing: '羽', cape: 'マント', outfit: '服', extra: '装飾', title: '称号' }[p.type] || p.type;
-      mid.appendChild(el('div', 'ds', typeLabel + ' ／ カウンター限定 ／ メダルでのみ交換可'));
+      var price = isPachi ? p.medalPrice * BALLS_PER_MEDAL : p.medalPrice;
+      var unitLabel = isPachi ? '玉' : 'メダル';
+      var have = isPachi ? balls() : medals();
+      mid.appendChild(el('div', 'ds', typeLabel + ' ／ カウンター限定 ／ ' +
+        (isPachi ? '玉で交換可（' + fmt(p.medalPrice) + 'メダル相当）' : 'メダルでのみ交換可')));
       row.appendChild(mid);
-      var b = el('button', '', owned ? '所持済み' : fmt(p.medalPrice) + 'メダル');
-      b.disabled = owned || medals() < p.medalPrice;
+      var b = el('button', '', owned ? '所持済み' : fmt(price) + unitLabel);
+      b.disabled = owned || have < price;
       b.onclick = function () {
-        if (medals() < p.medalPrice) { hooks.sfx('error'); return; }
-        setMedals(medals() - p.medalPrice);
+        if ((isPachi ? balls() : medals()) < price) { hooks.sfx('error'); return; }
+        if (isPachi) setBalls(balls() - price); else setMedals(medals() - price);
         if (g.grantPrize(p.id)) {
           hooks.sfx('match');
           hooks.equipPrize(p);
           hooks.toast('🧸 ' + p.name + ' を交換して装備したよ！', false);
         } else {
-          setMedals(medals() + p.medalPrice); // 付与失敗時は返金
+          if (isPachi) setBalls(balls() + price); else setMedals(medals() + price);
           hooks.sfx('error');
         }
         renderCounter();
@@ -779,8 +931,9 @@
       });
       if (!strip.some(function (c) { return c.length; })) strip = null;
     }
+    var isPachi = raw.kind === 'pachinko' || /^pachi\d+$/.test(unitId || raw.unit || '');
     var out = {
-      kind: 'slot', v: 1,
+      kind: isPachi ? 'pachinko' : 'slot', v: 1,
       unit: cleanStr(raw.unit, 24) || unitId || '',
       model: cleanStr(raw.model, 24) || model || '',
       ev: cleanStr(raw.ev, 16),
@@ -801,7 +954,35 @@
       mode: cleanStr(raw.mode, 24) || 'normal',
       modeLeft: raw.modeLeft == null ? null : clampInt(raw.modeLeft, 0, 9999),
       note: cleanStr(raw.note, 60),
+      /* パチンコ公開情報（持玉/保留/リーチ/大当たり/ラウンド/総回転/差玉） */
+      balls: raw.balls == null ? (raw.mochidama == null ? null : clampInt(raw.mochidama, 0, 9999999))
+        : clampInt(raw.balls, 0, 9999999),
+      hold: raw.hold == null ? (raw.holds == null
+          ? (raw.reserve == null ? null : clampInt(raw.reserve, 0, 99))
+          : clampInt(raw.holds, 0, 99))
+        : clampInt(raw.hold, 0, 99),
+      reach: raw.reach === true ? true : cleanStr(raw.reach, 24) || false,
+      jackpot: !!(raw.jackpot || raw.bigBonus || raw.atari),
+      round: raw.round == null ? null : clampInt(raw.round, 0, 99),
+      totalGames: raw.totalGames == null
+        ? (raw.spins == null
+            ? (raw.games == null ? null : clampInt(raw.games, 0, 999999))
+            : clampInt(raw.spins, 0, 999999))
+        : clampInt(raw.totalGames, 0, 999999),
+      diffBalls: raw.diffBalls == null ? (raw.diff == null ? null : clampInt(raw.diff, -9999999, 9999999))
+        : clampInt(raw.diffBalls, -9999999, 9999999),
     };
+    if (isPachi) {
+      if (out.games == null) out.games = out.totalGames;
+      if (out.diff == null) out.diff = out.diffBalls;
+      if (out.lamp === false && out.jackpot) out.lamp = true;
+      /* 本体は図柄を送らないため、大当たり図柄だけ digit から再現 */
+      if (raw.digit != null && !out.sym[0]) {
+        var dg = String(clampInt(raw.digit, 0, 9));
+        out.sym = [dg, dg, dg];
+      }
+      if (!out.lcd) out.lcd = out.jackpot ? '🌈 大当たり！' : out.reach ? '🔥 リーチ！' : '🩵 パチンコ';
+    }
     if (strip) out.strip = strip;
     if (raw.specOff === true) out.specOff = true;
     return out;
@@ -925,13 +1106,16 @@
     var lamp = el('div', 'pwslot-lamp', 'BONUS');
     var nums = el('div', 'pwslot-nums');
     var numEls = {};
+    var numLabels = {};
     [['credit', 'CREDIT'], ['win', 'WIN'], ['bet', 'BET']].forEach(function (pair) {
       var box = el('div', 'pwslot-num');
-      box.appendChild(el('small', '', pair[1]));
+      var lab = el('small', '', pair[1]);
+      box.appendChild(lab);
       var b = el('b', '', '0');
       box.appendChild(b);
       nums.appendChild(box);
       numEls[pair[0]] = b;
+      numLabels[pair[0]] = lab;
     });
     row.append(lamp, nums);
     var mode = el('div', 'pwslot-mode', '');
@@ -952,7 +1136,7 @@
     specWrap.appendChild(inner);
     document.body.appendChild(specWrap);
     specEls = { title: title, sub: sub, pill: pill, lcd: lcd, cells: cells,
-                lamp: lamp, nums: numEls, mode: mode, feed: feed, sitBtn: sitBtn };
+                lamp: lamp, nums: numEls, numLabels: numLabels, mode: mode, feed: feed, sitBtn: sitBtn };
   }
   function cellGlyph(cell, sym) {
     cell.innerHTML = '';
@@ -963,6 +1147,20 @@
   }
   function modeLabel(st) {
     if (!st) return '';
+    if (st.kind === 'pachinko') {
+      var parts = [];
+      if (st.jackpot) parts.push('🌈 大当たり中' + (st.round != null ? ' ' + st.round + 'R' : ''));
+      else if (st.reach) parts.push('🔥 リーチ' + (typeof st.reach === 'string' ? '（' + st.reach + '）' : ''));
+      var modeNames = { jackpot: '大当たり', kakuhen: '確変中', jitan: '時短中',
+                        right: '右打ち', normal: '通常' };
+      if (st.mode && st.mode !== 'normal' && st.mode !== 'jackpot') {
+        parts.push(modeNames[st.mode] || st.mode);
+      }
+      if (st.hold != null) parts.push('保留 ' + st.hold);
+      if (st.games != null) parts.push('総回転 ' + fmt(st.games) + '回');
+      if (st.diff != null) parts.push('差玉 ' + (st.diff >= 0 ? '+' : '') + fmt(st.diff) + '玉');
+      return parts.join(' ／ ');
+    }
     var m = st.mode || 'normal';
     var left = st.modeLeft != null ? ' 残り' + st.modeLeft + 'G' : '';
     if (m === 'big') return '🌈 BIGボーナス中' + left;
@@ -1018,10 +1216,17 @@
         }
       }
     }
-    specEls.lamp.classList.toggle('on', !!(st && st.lamp));
-    specEls.nums.credit.textContent = st ? fmt(st.credit) : '0';
-    specEls.nums.win.textContent = st ? fmt(st.win) : '0';
-    specEls.nums.bet.textContent = st ? fmt(st.bet) : '0';
+    var isPachi = info.kind === 'pachinko' || (st && st.kind === 'pachinko');
+    specEls.lamp.textContent = isPachi ? '大当り' : 'BONUS';
+    specEls.lamp.classList.toggle('on', !!(st && (st.lamp || st.jackpot)));
+    if (specEls.numLabels) {
+      specEls.numLabels.credit.textContent = isPachi ? '持玉' : 'CREDIT';
+      specEls.numLabels.win.textContent = isPachi ? '保留' : 'WIN';
+      specEls.numLabels.bet.textContent = isPachi ? 'ラウンド' : 'BET';
+    }
+    specEls.nums.credit.textContent = st ? fmt(isPachi && st.balls != null ? st.balls : st.credit) : '0';
+    specEls.nums.win.textContent = st ? fmt(isPachi && st.hold != null ? st.hold : st.win) : '0';
+    specEls.nums.bet.textContent = st ? fmt(isPachi && st.round != null ? st.round : st.bet) : '0';
     specEls.mode.textContent = modeLabel(st);
     specEls.feed.innerHTML = '';
     spectating.feed.slice(0, 4).forEach(function (line) {
@@ -1034,6 +1239,74 @@
       clearInterval(spinTimer); spinTimer = null;
     }
   }
+  var npcSimTimer = null;
+  function stopNpcSim() { if (npcSimTimer) { clearInterval(npcSimTimer); npcSimTimer = null; } }
+  /* オフラインNPCのパチンコ観戦シミュレーション（オンラインでは使わない） */
+  function startNpcPachiSim(info) {
+    stopNpcSim();
+    var ballsN = 800 + Math.floor(Math.random() * 2400);
+    var games = info.stats.games;
+    var tick = function () {
+      if (!spectating || spectating.info.id !== info.id) { stopNpcSim(); return; }
+      games += 1 + Math.floor(Math.random() * 3);
+      ballsN = Math.max(0, ballsN + Math.floor((Math.random() - 0.46) * 90));
+      var reach = Math.random() < 0.22;
+      var jackpot = Math.random() < 0.03;
+      var d = function () { return String(1 + Math.floor(Math.random() * 9)); };
+      var sym = jackpot ? ['7', '7', '7'] : reach ? [d(), d(), ''] : [d(), d(), d()];
+      if (reach && !jackpot) sym[2] = sym[0];
+      spectating.state = sanitizeSlotState({
+        kind: 'pachinko', unit: info.id, ev: jackpot ? 'bonus' : reach ? 'reach' : 'idle',
+        phase: jackpot ? 'jackpot' : 'playing', sym: sym,
+        spin: [!jackpot, !jackpot, !jackpot],
+        balls: ballsN, hold: Math.floor(Math.random() * 5),
+        reach: reach, jackpot: jackpot, round: jackpot ? 1 + Math.floor(Math.random() * 10) : null,
+        games: games, diff: ballsN - 2000,
+        lcd: jackpot ? '🌈 大当たり！' : reach ? '🔥 リーチ！' : '🩵 パチンコ',
+        mode: jackpot ? '大当たり' : '通常',
+        note: jackpot ? '🌈 大当たり！' : reach ? '🔥 リーチ！' : '',
+      }, info.id, info.model);
+      spectating.status = 'live';
+      spectating.lastAt = Date.now();
+      var line = spectating.state.note;
+      if (line && spectating.feed[0] !== line) spectating.feed.unshift(line);
+      renderSpectate();
+    };
+    tick();
+    npcSimTimer = setInterval(tick, 1100);
+  }
+  /* オフラインNPCのスロット観戦シミュレーション */
+  function startNpcSlotSim(info) {
+    stopNpcSim();
+    var credit = 120 + Math.floor(Math.random() * 300);
+    var games = info.stats.games;
+    var tick = function () {
+      if (!spectating || spectating.info.id !== info.id) { stopNpcSim(); return; }
+      games += 1;
+      var bonus = Math.random() < 0.04;
+      var win = bonus ? 0 : (Math.random() < 0.3 ? [2, 3, 5, 8, 15][Math.floor(Math.random() * 5)] : 0);
+      credit = Math.max(0, credit - 3 + win);
+      var syms = info.model === 'majosaba' ? ['🐱', '⭐', '🌙', '🐾', '✨'] : ['🍇', '🍒', '🔔', '7', 'BAR'];
+      var pick = function () { return syms[Math.floor(Math.random() * syms.length)]; };
+      spectating.state = sanitizeSlotState({
+        unit: info.id, ev: bonus ? 'bonus' : win ? 'payout' : 'stop',
+        phase: bonus ? 'bonus' : 'playing',
+        sym: bonus ? ['7', '7', '7'] : [pick(), pick(), pick()],
+        spin: [false, false, false], credit: credit, win: win, bet: 3,
+        lamp: bonus, games: games, diff: credit - 200,
+        lcd: bonus ? '🌈 ボーナス！' : (info.name || 'スロット'),
+        mode: bonus ? 'ボーナス' : '通常',
+        note: bonus ? '🌈 ボーナス！' : win ? '🎉 ' + win + '枚払い出し' : '',
+      }, info.id, info.model);
+      spectating.status = 'live';
+      spectating.lastAt = Date.now();
+      var line = spectating.state.note;
+      if (line && spectating.feed[0] !== line) spectating.feed.unshift(line);
+      renderSpectate();
+    };
+    tick();
+    npcSimTimer = setInterval(tick, 1300);
+  }
   function openSpectate(unitId) {
     var info = unitsInfo().filter(function (i) { return i.id === unitId; })[0];
     if (!info) return;
@@ -1041,14 +1314,22 @@
     hooks.closeSheets(null);
     if (ov) ov.classList.remove('show');
     spectating = { info: info, status: 'waiting', state: null, feed: [], lastAt: 0 };
-    var n = net();
-    if (n && n.spectate) n.spectate(machineIdForUnit(unitId));
+    var seatInfo = unitSeat(unitId);
+    if (seatInfo.npc && info.kind === 'pachinko') {
+      startNpcPachiSim(info);
+    } else if (seatInfo.npc) {
+      startNpcSlotSim(info);
+    } else {
+      var n = net();
+      if (n && n.spectate) n.spectate(machineIdForUnit(unitId));
+    }
     hooks.sfx('open');
     specWrap.classList.add('show');
     renderSpectate();
   }
   function closeSpectate() {
     if (!spectating) return;
+    stopNpcSim();
     spectating = null;
     if (spinTimer) { clearInterval(spinTimer); spinTimer = null; }
     var n = net();
@@ -1068,7 +1349,9 @@
     spectating.state = st;
     spectating.lastAt = Date.now();
     if (spectating.status !== 'vacant') spectating.status = 'live';
-    var line = st.note || (st.ev === 'payout' && st.win > 0 ? '🎉 ' + st.win + '枚払い出し'
+    var line = st.note || (st.jackpot ? '🌈 大当たり！' + (st.round != null ? ' ' + st.round + 'R' : '')
+      : st.reach ? '🔥 リーチ！'
+      : st.ev === 'payout' && st.win > 0 ? '🎉 ' + st.win + '枚払い出し'
       : st.ev === 'bonus' ? '🌈 ボーナス！'
       : st.ev === 'at' ? '⭐ AT突入！' : '');
     if (line && spectating.feed[0] !== line) spectating.feed.unshift(line);
@@ -1123,7 +1406,7 @@
   }
   function onSeatChange(ev) {
     /* 台一覧を開いている間は着席状況を静かに追随させる */
-    if (view === 'corner' && ev && unitIdFromMachine(ev.machineId)) openCorner(true);
+    if (view === 'corner' && ev && unitIdFromMachine(ev.machineId)) openCorner(cornerZone, true);
     if (!spectating || !ev || ev.machineId !== machineIdForUnit(spectating.info.id)) return;
     var seatInfo = unitSeat(spectating.info.id);
     if (!seatInfo.occupied && !seatInfo.mine) spectating.status = 'vacant';
@@ -1201,15 +1484,16 @@
           forwardMyState(next, true);
         }
       }
-      else if (d.type === 'pwslot-medals') refreshAllBalances();
+      else if (d.type === 'pwslot-medals' || d.type === 'pwslot-balls') refreshAllBalances();
       else if (d.type === 'pwslot-state' && playingUnit) {
         if (d.unit && d.unit !== playingUnit.id) return;
         var raw = Object.assign({}, d.state || {}, { ev: d.ev || (d.state && d.state.ev) });
         var st = sanitizeSlotState(raw, playingUnit.id, playingUnit.model);
         if (!st) return;
         if (!st.strip && lastMyState && lastMyState.strip) st.strip = lastMyState.strip;
-        var immediate = ['bet', 'lever', 'stop', 'payout', 'bonus', 'at', 'snapshot']
-          .indexOf(st.ev) >= 0;
+        var immediate = ['bet', 'lever', 'stop', 'payout', 'bonus', 'at', 'snapshot',
+          'reach', 'jackpot', 'round', 'hold', 'shoot']
+          .indexOf(st.ev) >= 0 || st.jackpot || !!st.reach;
         forwardMyState(st, immediate);
       }
     });
@@ -1221,8 +1505,7 @@
        同じ席にほかの人が座れない排他。切断保持中も観戦導線） */
     var seat0 = unitSeat(unitId);
     if (seat0.occupied) {
-      if (seat0.npc) { hooks.spectateSlot(); return; } /* オフラインNPC観戦 */
-      openSpectate(unitId);
+      openSpectate(unitId); /* 実プレイヤー／オフラインNPC観戦 */
       return;
     }
     ensureFrame();
@@ -1247,15 +1530,17 @@
     hooks.onSeatUnit(info);
     var q = new URLSearchParams({
       arcade: '1',
+      from: 'arcade',
       unit: info.id,
       no: String(info.no),
       row: String(info.row || ''),
       name: info.name,
       model: info.model || 'luminous',
-      setting: String(info.setting),
       base: [info.base.games, info.base.big, info.base.reg, info.base.diff,
              info.base.cur, info.base.grape, info.base.cherry].join(',')
     });
+    /* パチンコは設定なし。スロットだけ setting を渡す */
+    if (info.kind !== 'pachinko') q.set('setting', String(info.setting));
     frameEl.title = info.name + ' ' + info.no + '番台 遊戯画面';
     /* 先に表示してから読み込む（非表示のまま初期化すると
        本体側のキャンバスサイズが0になる） */
@@ -1298,6 +1583,13 @@
     cashOut: cashOut,
     /* メダル単価（20コイン=1メダル） */
     COINS_PER_MEDAL: COINS_PER_MEDAL,
+    balls: balls,
+    buyBalls: buyBalls,
+    cashOutBalls: cashOutBalls,
+    COINS_PER_BALL: COINS_PER_BALL,
+    BALLS_PER_MEDAL: BALLS_PER_MEDAL,
+    counters: COUNTERS,
+    cornerZone: function () { return cornerZone; },
     openCorner: openCorner,
     openUnit: openUnit,
     openCounter: openCounter,
@@ -1328,6 +1620,7 @@
       glyphFor: glyphFor,
     },
     onMedalsChange: function (cb) { if (typeof cb === 'function') medalListeners.push(cb); },
+    onBallsChange: function (cb) { if (typeof cb === 'function') ballListeners.push(cb); },
     /* 3Dフロア表示用: 座っている台とペカり中の台 */
     seatUnit: function () { return playingUnit ? playingUnit.id : null; },
     lampUnit: function () { return playingUnit && lampOn ? playingUnit.id : null; },

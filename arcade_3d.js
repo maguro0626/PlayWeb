@@ -1,7 +1,8 @@
 /* ============================================================
    ゲーセン フロア 3D描画（Three.js r128）
-   ・ワールド座標は2D版と共通（x: 0..3840, y: 0..2480 → 3Dの x,z。
-     左1280はパチ屋棟（1列5台×10列）、右2560がゲーセン）
+   ・ワールド座標は2D版と共通（x: 0..5280, y: 0..2480 → 3Dの x,z。
+     左1280=パチンコゾーン、連絡通路160、1440..2720=スロットゾーン、
+     右2560がゲーセン。各ゾーン1列5台×10列）
    ・筐体・キャラ・装飾を立体化し、斜め上から追うパースカメラ
    ・読み込み失敗時は arcade.html 側が Pixi/Canvas2D にフォールバック
    API: PWArcade3D.init(opts) / .frame(state) / .resize() /
@@ -13,8 +14,8 @@
   'use strict';
   var T = null; // THREE
   var renderer = null, scene = null, camera = null;
-  var W = 3840, H = 2480; // init で opts.world から上書きされる
-  var OX = 1280; // パチ屋棟の幅（ゲーセン側オフセット）
+  var W = 5280, H = 2480; // init で opts.world から上書きされる
+  var OX = 2720; // ゲーセン側オフセット（パチンコ1280+通路160+スロット1280）
   var cabMap = {};       // machineId -> {group, lamp, lampGlow, ring, screenMat, chair, bounce, baseY}
   var avatarMap = {};    // id -> avatar object
   var catObj = null;
@@ -88,17 +89,22 @@
 
   /* ── 床テクスチャ（市松＋カーペット＋レーンを1枚に焼く） ── */
   function buildFloor(corners) {
-    /* 床テクスチャはワールド比（3840×2480）に合わせ 2048×1328。
+    /* 床テクスチャはワールド比（5280×2480）に合わせ 2048×962。
        比を崩すとカーペット柄が縦に潰れる */
-    var TH = 1328;
+    var TH = 962;
     var doorY = (opts.pachiya && opts.pachiya.doorY) || 1240;
     var tex = canvasTex(2048, TH, function (g) {
       var sx = 2048 / W, sy = TH / H;
       g.fillStyle = '#141b42'; g.fillRect(0, 0, 2048, TH);
-      /* パチ屋棟: 赤〜金の暖色カーペット（ゲーセンの青紫と明確に変える） */
+      /* ゾーン色分け: パチンコ=深い青、通路=中立、スロット=赤〜金 */
+      var bp = g.createLinearGradient(0, 0, 0, TH);
+      bp.addColorStop(0, '#0c3a5e'); bp.addColorStop(1, '#062238');
+      g.fillStyle = bp; g.fillRect(0, 0, 1280 * sx, TH);
+      g.fillStyle = '#1e293b'; g.fillRect(1280 * sx, 0, 160 * sx, TH);
+      g.fillStyle = 'rgba(56,189,248,.55)'; g.fillRect(1352 * sx, 0, 16 * sx, TH);
       var pg = g.createLinearGradient(0, 0, 0, TH);
       pg.addColorStop(0, '#5b1214'); pg.addColorStop(1, '#38090c');
-      g.fillStyle = pg; g.fillRect(0, 0, OX * sx, TH);
+      g.fillStyle = pg; g.fillRect(1440 * sx, 0, 1280 * sx, TH);
       g.strokeStyle = 'rgba(251,191,36,.20)'; g.lineWidth = 2;
       for (var ppx = 64; ppx < OX; ppx += 128) for (var ppy = 64; ppy < H; ppy += 128) {
         g.beginPath();
@@ -111,7 +117,7 @@
         for (var gy = ((gx / 128) % 2) * 128; gy < H; gy += 256)
           g.fillRect(gx * sx, gy * sy, 128 * sx, 128 * sy);
       corners.forEach(function (c) {
-        if (c.key === 'slot') return; // パチ屋全域は上のカーペットで表現
+        if (c.key === 'slot' || c.key === 'pachinko') return; // ゾーン全域は上のカーペットで表現
         g.fillStyle = c.color + '3d';
         g.strokeStyle = c.color;
         g.lineWidth = 3;
@@ -238,7 +244,7 @@
         g.textAlign = 'center'; g.textBaseline = 'middle';
         g.fillText(label, 256, 50);
       });
-      if (c.key === 'entrance' || c.key === 'slot') return; // パチ屋看板は出入口アーチに
+      if (c.key === 'entrance' || c.key === 'slot' || c.key === 'pachinko') return; // ゾーン看板は出入口アーチに
       var sign = new T.Mesh(
         new T.PlaneGeometry(380, 62),
         new T.MeshBasicMaterial({ map: tex, transparent: true, side: T.DoubleSide })
@@ -510,8 +516,11 @@
       g.strokeStyle = 'rgba(103,232,249,.65)'; g.lineWidth = 2;
       g.beginPath(); g.roundRect(14, 96, 228, 74, 9); g.stroke();
       g.font = '800 15px sans-serif'; g.fillStyle = '#67e8f9';
-      g.fillText('総回転 ' + st.games.toLocaleString() + 'G', 128, 114);
-      if (u.model === 'majosaba') {
+      g.fillText('総回転 ' + st.games.toLocaleString() + (u.kind === 'pachinko' ? '回' : 'G'), 128, 114);
+      if (u.kind === 'pachinko') {
+        g.fillStyle = '#f9a8d4'; g.font = '900 16px sans-serif';
+        g.fillText('大当たり ' + st.big + '回', 128, 140);
+      } else if (u.model === 'majosaba') {
         g.fillStyle = '#f9a8d4'; g.font = '900 16px sans-serif';
         g.fillText('🐱 アニメスロット', 128, 140);
       } else {
@@ -522,7 +531,29 @@
       }
       g.fillStyle = st.diff >= 0 ? '#4ade80' : '#f87171';
       g.font = '900 17px sans-serif';
-      g.fillText('差枚 ' + (st.diff >= 0 ? '+' : '') + st.diff.toLocaleString(), 128, 162);
+      g.fillText((u.kind === 'pachinko' ? '差玉 ' : '差枚 ') + (st.diff >= 0 ? '+' : '') + st.diff.toLocaleString(), 128, 162);
+      if (u.kind === 'pachinko') {
+        /* パチンコ盤面: 液晶図柄＋釘の点描＋保留ランプ（リールと混同しない） */
+        g.fillStyle = '#082f49';
+        g.beginPath(); g.roundRect(18, 182, 220, 150, 12); g.fill();
+        g.fillStyle = 'rgba(186,230,253,.8)';
+        for (var py2 = 196; py2 < 322; py2 += 18)
+          for (var px2 = 34 + ((py2 / 18 | 0) % 2) * 9; px2 < 226; px2 += 18) {
+            g.beginPath(); g.arc(px2, py2, 2.2, 0, 7); g.fill();
+          }
+        g.fillStyle = '#0ea5e9';
+        g.beginPath(); g.roundRect(58, 202, 140, 82, 10); g.fill();
+        g.fillStyle = '#fff'; g.font = '900 40px sans-serif';
+        g.fillText('7 7 7', 128, 244);
+        g.fillStyle = '#f472b6'; g.font = '900 15px sans-serif';
+        g.fillText('🩵 パチンコ', 128, 306);
+        for (var hi = 0; hi < 4; hi++) {
+          g.fillStyle = hi < 2 ? '#facc15' : 'rgba(255,255,255,.25)';
+          g.beginPath(); g.arc(92 + hi * 24, 322, 6, 0, 7); g.fill();
+        }
+        g.strokeStyle = model.color; g.lineWidth = 4;
+        g.beginPath(); g.roundRect(18, 182, 220, 150, 12); g.stroke();
+      } else {
       // リール窓（3列×3段）
       g.fillStyle = u.model === 'majosaba' ? '#fdf2f8' : '#f8fafc';
       g.beginPath(); g.roundRect(18, 182, 220, 150, 12); g.fill();
@@ -543,6 +574,7 @@
       }
       g.strokeStyle = model.color; g.lineWidth = 4;
       g.beginPath(); g.roundRect(18, 182, 220, 150, 12); g.stroke();
+      }
       // 下部パネル（ボタン3つ）
       g.fillStyle = 'rgba(0,0,0,.5)';
       g.beginPath(); g.roundRect(18, 344, 220, 66, 12); g.fill();
@@ -641,57 +673,62 @@
     var p = opts.pachiya || { wallX: OX, doorY: 1240, doorHalf: 110 };
     var wallX = p.wallX, doorY = p.doorY, dh = p.doorHalf;
     var WH = 300;
-    var wallMatP = mat(0x3a1418, { emissive: 0x180608 });
-    var trimMatP = mat(0xf59e0b, { emissive: 0x7a4a00 });
-    /* 間仕切り壁（出入口の上下2枚） */
-    [[0, doorY - dh], [doorY + dh, H]].forEach(function (seg) {
-      var len = seg[1] - seg[0];
-      if (len <= 0) return;
-      var wall = new T.Mesh(new T.BoxGeometry(36, WH, len), wallMatP);
-      wall.position.set(wx(wallX), WH / 2, wz(seg[0] + len / 2));
-      scene.add(wall);
-      var trim = new T.Mesh(new T.BoxGeometry(40, 6, len), trimMatP);
-      trim.position.set(wx(wallX), WH - 8, wz(seg[0] + len / 2));
-      scene.add(trim);
-    });
-    /* 出入口アーチ: 柱2本＋梁＋看板（両面）＋自動ドア風ガラス */
-    [-1, 1].forEach(function (s) {
-      var pillar = new T.Mesh(new T.BoxGeometry(44, WH, 44), mat(0x7f1d1d, { emissive: 0x2a0606 }));
-      pillar.position.set(wx(wallX), WH / 2, wz(doorY + s * dh));
-      scene.add(pillar);
-      var cap = new T.Mesh(new T.BoxGeometry(52, 12, 52), trimMatP);
-      cap.position.set(wx(wallX), WH - 4, wz(doorY + s * dh));
-      scene.add(cap);
-    });
-    var beam = new T.Mesh(new T.BoxGeometry(48, 56, dh * 2 + 44), mat(0x991b1b, { emissive: 0x330606 }));
-    beam.position.set(wx(wallX), WH - 28, wz(doorY));
-    scene.add(beam);
-    var signTex = canvasTex(768, 128, function (g) {
-      g.fillStyle = '#2a0606'; g.beginPath(); g.roundRect(2, 2, 764, 124, 20); g.fill();
-      g.strokeStyle = '#f59e0b'; g.lineWidth = 6;
-      g.beginPath(); g.roundRect(6, 6, 756, 116, 17); g.stroke();
-      g.fillStyle = '#fde68a';
-      for (var i = 0; i < 22; i++) { g.beginPath(); g.arc(30 + i * 33.6, 20, 5, 0, 7); g.fill(); }
-      g.fillStyle = '#fff7ed'; g.font = '900 58px sans-serif';
-      g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText('🎰 ルミナスセブン', 384, 74);
-    });
-    [1, -1].forEach(function (s) {
-      var sign = new T.Mesh(new T.PlaneGeometry(360, 60),
-        new T.MeshBasicMaterial({ map: signTex, transparent: true, side: T.DoubleSide }));
-      sign.rotation.y = Math.PI / 2;
-      sign.position.set(wx(wallX) + s * 30, WH - 28, wz(doorY));
-      scene.add(sign);
-    });
-    var doorGlow = glowSprite(0xf59e0b, 520, 0.28);
-    doorGlow.position.set(wx(wallX), WH - 40, wz(doorY));
-    scene.add(doorGlow);
-    /* 自動ドア風ガラス（開口の両脇に寄せた半透明パネル） */
-    [-1, 1].forEach(function (s) {
-      var glass = new T.Mesh(new T.BoxGeometry(6, 210, dh - 18),
-        mat(0xbae6fd, { transparent: true, opacity: 0.22, depthWrite: false }));
-      glass.position.set(wx(wallX), 105, wz(doorY + s * (dh - (dh - 18) / 2)));
-      scene.add(glass);
+    /* 境界壁3枚（パチンコ|通路|スロット|ゲーセン）＋出入口アーチ。
+       パチンコ側は青、スロット側は赤金で色分けする。 */
+    [[1280, 0x0c2a4a, 0x38bdf8, 0x075985, '🩵 パチンコ', '#082f49', '#38bdf8'],
+     [1440, 0x3a1418, 0xf59e0b, 0x991b1b, '🎰 スロット', '#2a0606', '#f59e0b'],
+     [2720, 0x3a1418, 0xf59e0b, 0x991b1b, '🎰 ルミナスセブン', '#2a0606', '#f59e0b']]
+    .forEach(function (bd) {
+      var bx = bd[0];
+      var wallMatP = mat(bd[1], { emissive: 0x0a0a12 });
+      var trimMatP = mat(bd[2], { emissive: shade('#' + bd[2].toString(16).padStart(6, '0'), 0.45) });
+      [[0, doorY - dh], [doorY + dh, H]].forEach(function (seg) {
+        var len = seg[1] - seg[0];
+        if (len <= 0) return;
+        var wall = new T.Mesh(new T.BoxGeometry(36, WH, len), wallMatP);
+        wall.position.set(wx(bx), WH / 2, wz(seg[0] + len / 2));
+        scene.add(wall);
+        var trim = new T.Mesh(new T.BoxGeometry(40, 6, len), trimMatP);
+        trim.position.set(wx(bx), WH - 8, wz(seg[0] + len / 2));
+        scene.add(trim);
+      });
+      [-1, 1].forEach(function (s) {
+        var pillar = new T.Mesh(new T.BoxGeometry(44, WH, 44), mat(bd[3], { emissive: 0x1a0606 }));
+        pillar.position.set(wx(bx), WH / 2, wz(doorY + s * dh));
+        scene.add(pillar);
+        var cap = new T.Mesh(new T.BoxGeometry(52, 12, 52), trimMatP);
+        cap.position.set(wx(bx), WH - 4, wz(doorY + s * dh));
+        scene.add(cap);
+      });
+      var beam = new T.Mesh(new T.BoxGeometry(48, 56, dh * 2 + 44), mat(bd[3], { emissive: 0x220606 }));
+      beam.position.set(wx(bx), WH - 28, wz(doorY));
+      scene.add(beam);
+      var signTex = canvasTex(768, 128, function (g) {
+        g.fillStyle = bd[5]; g.beginPath(); g.roundRect(2, 2, 764, 124, 20); g.fill();
+        g.strokeStyle = bd[6]; g.lineWidth = 6;
+        g.beginPath(); g.roundRect(6, 6, 756, 116, 17); g.stroke();
+        g.fillStyle = '#fde68a';
+        for (var i = 0; i < 22; i++) { g.beginPath(); g.arc(30 + i * 33.6, 20, 5, 0, 7); g.fill(); }
+        g.fillStyle = '#fff7ed'; g.font = '900 58px sans-serif';
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText(bd[4], 384, 74);
+      });
+      [1, -1].forEach(function (s) {
+        var sign = new T.Mesh(new T.PlaneGeometry(360, 60),
+          new T.MeshBasicMaterial({ map: signTex, transparent: true, side: T.DoubleSide }));
+        sign.rotation.y = Math.PI / 2;
+        sign.position.set(wx(bx) + s * 30, WH - 28, wz(doorY));
+        scene.add(sign);
+      });
+      var doorGlow = glowSprite(bd[2], 520, 0.28);
+      doorGlow.position.set(wx(bx), WH - 40, wz(doorY));
+      scene.add(doorGlow);
+      [-1, 1].forEach(function (s) {
+        var glass = new T.Mesh(new T.BoxGeometry(6, 210, dh - 18),
+          mat(0xbae6fd, { transparent: true, opacity: 0.22, depthWrite: false }));
+        glass.position.set(wx(bx), 105, wz(doorY + s * (dh - (dh - 18) / 2)));
+        scene.add(glass);
+      });
     });
     /* ゲーセン側の誘導サイン（入口ロビーから見える位置） */
     var guideTex = canvasTex(640, 112, function (g) {
@@ -700,7 +737,7 @@
       g.beginPath(); g.roundRect(5, 5, 630, 102, 15); g.stroke();
       g.fillStyle = '#fff7ed'; g.font = '900 46px sans-serif';
       g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText('← 🎰 パチ屋 ルミナスセブン', 320, 58);
+      g.fillText('← スロット→パチンコゾーン', 320, 58);
     });
     var guide = new T.Mesh(new T.PlaneGeometry(320, 56),
       new T.MeshBasicMaterial({ map: guideTex, transparent: true, side: T.DoubleSide }));
@@ -719,12 +756,13 @@
     var capGeo = new T.BoxGeometry(36, 196, 100);
     var daizaGeo = new T.BoxGeometry(96, 16, 84);
     var frameMat = mat(0x2a1215, { emissive: 0x120608 });
+    var frameMatPachi = mat(0x0c2a4a, { emissive: 0x06182c });
     var lightStrips = [];
     islands.forEach(function (is) {
       var reserved = is.kind === 'reserved';
       var model = (opts.models || {})[is.model] || { color: '#f59e0b', name: '' };
       var rowColor = is.color || model.color || '#f59e0b';
-      var frame = new T.Mesh(frameGeo, frameMat);
+      var frame = new T.Mesh(frameGeo, is.zone === 'pachinko' ? frameMatPachi : frameMat);
       frame.position.set(wx(is.cx), 11, wz(is.cy));
       scene.add(frame);
       var frameTrim = new T.Mesh(new T.BoxGeometry(804, 5, 12),
@@ -733,25 +771,25 @@
       scene.add(frameTrim);
       /* 東端の列番号看板柱（当たり判定と一致: x900・36×100） */
       var cap = new T.Mesh(capGeo, mat(reserved ? 0x2a1215 : hexInt(model.deep || '#2a1052'), { emissive: 0x14081f }));
-      cap.position.set(wx(900), 98, wz(is.cy));
+      cap.position.set(wx(is.zoneX + 900), 98, wz(is.cy));
       scene.add(cap);
       var capTrim = new T.Mesh(new T.BoxGeometry(40, 8, 104),
         mat(shade(rowColor, 0.28), { emissive: shade(rowColor, 0.18) }));
-      capTrim.position.set(wx(900), 198, wz(is.cy));
+      capTrim.position.set(wx(is.zoneX + 900), 198, wz(is.cy));
       scene.add(capTrim);
       var capSign = labelSprite(is.row + '列目', 40, '#ffffff', 'rgba(20,8,8,.92)');
-      capSign.position.set(wx(900), 150, wz(is.cy + 58));
+      capSign.position.set(wx(is.zoneX + 900), 150, wz(is.cy + 58));
       scene.add(capSign);
       if (reserved) {
         /* 空き列: 偽台は置かず、台が入る台座5つ＋色帯で空きと分かる。
            台座は低く歩ける（判定なし）ので死んだ空間にならない。 */
         for (var dc = 0; dc < 5; dc++) {
           var daiza = new T.Mesh(daizaGeo, mat(0x1f2937, { emissive: 0x0b1120 }));
-          daiza.position.set(wx(150 + dc * 165), 30, wz(is.cy));
+          daiza.position.set(wx(is.zoneX + 150 + dc * 165), 30, wz(is.cy));
           scene.add(daiza);
           var daizaTrim = new T.Mesh(new T.BoxGeometry(100, 4, 10),
             mat(hexInt(rowColor), { emissive: shade(rowColor, 0.3), transparent: true, opacity: 0.85 }));
-          daizaTrim.position.set(wx(150 + dc * 165), 39, wz(is.cy + 38));
+          daizaTrim.position.set(wx(is.zoneX + 150 + dc * 165), 39, wz(is.cy + 38));
           scene.add(daizaTrim);
         }
         var emptyLb = labelSprite('空き ― 近日導入', 36, '#fde68a', 'rgba(40,16,4,.92)');
@@ -799,13 +837,16 @@
       if (inst.computeBoundingSphere) inst.computeBoundingSphere();
       scene.add(inst);
     }
-    /* 西壁ポスター（機種・近日導入の告知） */
-    [['🎰', 'ルミナスセブン'], ['🐱', 'まじょさば'], ['🎰', '新台 近日導入']].forEach(function (po, i) {
+    /* 西壁ポスター（各ゾーン） */
+    [[26, [['🩵', 'パチンコ'], ['🎯', '大当たり'], ['🩵', '新台 近日導入']], '#075985', '#082f49', '#38bdf8'],
+     [1466, [['🎰', 'ルミナスセブン'], ['🐱', 'まじょさば'], ['🎰', '新台 近日導入']], '#7f1d1d', '#2a0606', '#f59e0b']]
+    .forEach(function (zone) {
+    zone[1].forEach(function (po, i) {
       var tex = canvasTex(256, 340, function (g) {
         var gr = g.createLinearGradient(0, 0, 0, 340);
-        gr.addColorStop(0, '#7f1d1d'); gr.addColorStop(1, '#2a0606');
+        gr.addColorStop(0, zone[2]); gr.addColorStop(1, zone[3]);
         g.fillStyle = gr; g.fillRect(0, 0, 256, 340);
-        g.strokeStyle = '#f59e0b'; g.lineWidth = 6; g.strokeRect(8, 8, 240, 324);
+        g.strokeStyle = zone[4]; g.lineWidth = 6; g.strokeRect(8, 8, 240, 324);
         g.font = '110px sans-serif'; g.textAlign = 'center';
         g.fillText(po[0], 128, 150);
         g.fillStyle = '#fff7ed'; g.font = '900 34px sans-serif';
@@ -816,8 +857,9 @@
       var poster = new T.Mesh(new T.PlaneGeometry(150, 200),
         new T.MeshBasicMaterial({ map: tex, transparent: true }));
       poster.rotation.y = Math.PI / 2;
-      poster.position.set(wx(26), 190, wz(400 + i * 760));
+      poster.position.set(wx(zone[0]), 190, wz(400 + i * 760));
       scene.add(poster);
+    });
     });
   }
 
@@ -875,10 +917,12 @@
       lb.position.y = 162; g.add(lb);
       g.add(blobShadow(48, 36, 0.5));
     });
-    // カウンター（景品交換所）: パチ屋内・赤金
-    (function () {
-      var g = grp(d.prize.x, d.prize.y);
-      var counter = new T.Mesh(new T.BoxGeometry(200, 92, 76), mat(0x7f1d1d, { emissive: 0x2a0606 }));
+    // カウンター（各ゾーン）
+    [[d.prize, 0x7f1d1d, 'カウンター（景品交換所）'],
+     [d.prizePachi, 0x075985, 'パチンコカウンター']].forEach(function (cfg) {
+      if (!cfg[0]) return;
+      var g = grp(cfg[0].x, cfg[0].y);
+      var counter = new T.Mesh(new T.BoxGeometry(200, 92, 76), mat(cfg[1], { emissive: 0x1a0606 }));
       counter.position.y = 46; g.add(counter);
       var trim = new T.Mesh(new T.BoxGeometry(204, 8, 80), mat(0xf59e0b, { emissive: 0x7a4a00 }));
       trim.position.y = 94; g.add(trim);
@@ -890,10 +934,10 @@
         sp.position.set(-78 + i * 52, 118, 0);
         g.add(sp);
       });
-      var lb = labelSprite('カウンター（景品交換所）', 32, '#fde68a', 'rgba(40,8,8,.9)');
+      var lb = labelSprite(cfg[2], 32, '#fde68a', 'rgba(40,8,8,.9)');
       lb.position.y = 176; g.add(lb);
       g.add(blobShadow(130, 56, 0.5));
-    })();
+    });
     // 入口ロビーの案内板
     if (d.guideBoard) (function () {
       var g = grp(d.guideBoard.x, d.guideBoard.y);
@@ -902,7 +946,7 @@
       var frame = new T.Mesh(new T.BoxGeometry(240, 10, 18), mat(0x38bdf8, { emissive: 0x0e5a80 }));
       frame.position.y = 182; g.add(frame);
       var t1 = labelSprite('🗺️ フロア案内', 38, '#e0f2fe', null); t1.position.set(0, 148, 12); g.add(t1);
-      var t2 = labelSprite('🎰 パチ屋は左の出入口から', 30, '#bae6fd', null); t2.position.set(0, 104, 12); g.add(t2);
+      var t2 = labelSprite('左へ スロット→パチンコ', 30, '#bae6fd', null); t2.position.set(0, 104, 12); g.add(t2);
       var t3 = labelSprite('タップで一覧・マップ', 28, '#bae6fd', null); t3.position.set(0, 66, 12); g.add(t3);
       [-92, 92].forEach(function (dx) {
         var leg = new T.Mesh(new T.BoxGeometry(12, 36, 12), mat(0x1e3a5f));
@@ -910,27 +954,30 @@
       });
       g.add(blobShadow(140, 40, 0.45));
     })();
-    // パチ屋の自販機・休憩スペース
-    if (d.pachiyaVending) (function () {
-      var g = grp(d.pachiyaVending.x, d.pachiyaVending.y);
-      var body = new T.Mesh(new T.BoxGeometry(72, 150, 56), mat(0x991b1b, { emissive: 0x330606 }));
-      body.position.y = 75; g.add(body);
-      var win = new T.Mesh(new T.BoxGeometry(52, 84, 4), mat(0xfff7ed, { emissive: 0x8a7a5a }));
-      win.position.set(0, 96, 29); g.add(win);
-      var lb = labelSprite('🥤 自販機', 30, '#fecaca', 'rgba(40,8,8,.9)');
-      lb.position.y = 176; g.add(lb);
-      g.add(blobShadow(56, 40, 0.5));
-    })();
-    if (d.pachiyaRest) (function () {
-      var g = grp(d.pachiyaRest.x, d.pachiyaRest.y);
-      var sofa = new T.Mesh(new T.BoxGeometry(170, 42, 64), mat(0x7f1d1d, { emissive: 0x240505 }));
-      sofa.position.y = 34; g.add(sofa);
-      var back = new T.Mesh(new T.BoxGeometry(170, 58, 16), mat(0x991b1b, { emissive: 0x2a0606 }));
-      back.position.set(0, 76, -26); g.add(back);
-      var lb = labelSprite('🪑 休憩スペース', 30, '#fecaca', 'rgba(40,8,8,.9)');
-      lb.position.y = 140; g.add(lb);
-      g.add(blobShadow(110, 48, 0.45));
-    })();
+    // 各ゾーンの自販機・休憩スペース
+    [[d.pachiyaVending, d.pachiyaRest, 0x991b1b, 0x7f1d1d],
+     [d.pachiVending, d.pachiRest, 0x0369a1, 0x075985]].forEach(function (cfg) {
+      if (cfg[0]) (function () {
+        var g = grp(cfg[0].x, cfg[0].y);
+        var body = new T.Mesh(new T.BoxGeometry(72, 150, 56), mat(cfg[2], { emissive: 0x220606 }));
+        body.position.y = 75; g.add(body);
+        var win = new T.Mesh(new T.BoxGeometry(52, 84, 4), mat(0xfff7ed, { emissive: 0x8a7a5a }));
+        win.position.set(0, 96, 29); g.add(win);
+        var lb = labelSprite('🥤 自販機', 30, '#fecaca', 'rgba(40,8,8,.9)');
+        lb.position.y = 176; g.add(lb);
+        g.add(blobShadow(56, 40, 0.5));
+      })();
+      if (cfg[1]) (function () {
+        var g = grp(cfg[1].x, cfg[1].y);
+        var sofa = new T.Mesh(new T.BoxGeometry(170, 42, 64), mat(cfg[3], { emissive: 0x180505 }));
+        sofa.position.y = 34; g.add(sofa);
+        var back = new T.Mesh(new T.BoxGeometry(170, 58, 16), mat(cfg[2], { emissive: 0x1a0606 }));
+        back.position.set(0, 76, -26); g.add(back);
+        var lb = labelSprite('🪑 休憩スペース', 30, '#fecaca', 'rgba(40,8,8,.9)');
+        lb.position.y = 140; g.add(lb);
+        g.add(blobShadow(110, 48, 0.45));
+      })();
+    });
     // ランキングボード
     (function () {
       var g = grp(d.rankBoard.x, d.rankBoard.y);
@@ -3156,6 +3203,7 @@
     T = THREE;
     opts = o || {};
     W = opts.world.w; H = opts.world.h;
+    if (opts.ox) OX = opts.ox;
     var canvas = document.createElement('canvas');
     canvas.id = 'cv3D';
     canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;';
@@ -3187,8 +3235,8 @@
     /* 実ライトは6灯まで（モバイル性能）。ゲーセン=青〜紫、パチ屋=赤〜金の暖色 */
     [
       [OX + 1275, 1250, 0x22d3ee, 0.85, 1050],
-      [480, 1240, 0xffb36b, 0.95, 1700],
-      [OX + 1275, 880, 0xa78bfa, 0.8, 1000],
+      [640, 1240, 0x7dd3fc, 0.95, 1700],   /* パチンコゾーン（青） */
+      [2080, 1240, 0xffb36b, 0.95, 1700],  /* スロットゾーン（暖色） */
       [OX + 2130, 980, 0xf87171, 0.7, 950],
       [OX + 430, 320, 0x2dd4bf, 0.65, 950],
       [OX + 2130, 320, 0xf472b6, 0.65, 950],
@@ -3201,7 +3249,7 @@
     buildWalls(opts.corners);
     buildPachiya();
     /* スロットは代表エントリの筐体を置かず、パチ屋の島に実台を並べる */
-    opts.machines.forEach(function (m) { if (m.id !== 'slot') buildCabinet(m, m.x, m.y, false); });
+    opts.machines.forEach(function (m) { if (m.id !== 'slot' && m.id !== 'pachinko') buildCabinet(m, m.x, m.y, false); });
     (opts.slotUnits || []).forEach(function (u) { buildSlotUnit(u); });
     buildDecor(opts.decor);
     catObj = buildCat();

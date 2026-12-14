@@ -284,8 +284,25 @@
        上のフィルタで遮断）。オフラインでは同じ3人がクライアント
        側シミュレーションで歩き回り、台に座って遊ぶ。
        観戦（実プレイシミュレーション）とNPC対戦申込がそのまま使える。 */
-    /* タロウはパチ屋棟に常駐（1列目ジャグラーで遊ぶ）、
-       ハナコ/ジロウはゲーセン側。壁を越える目標は持たせない。 */
+    /* タロウはスロット/パチンコ両ゾーンを連絡通路経由で回り実台に座る。
+       ハナコ/ジロウはゲーセン側。オンラインではNPC自体が出ない。 */
+    var OX = (window.PW_ARCADE_OX || 2720);
+    var WORLDW = ((window.PW_ARCADE_WORLD || {}).w || 5280);
+    function zoneOfX(x) { return x < 1280 ? 0 : x < 1440 ? 1 : x < OX ? 2 : 3; }
+    /* 境界壁を越える移動は出入口（y=1240）経由のウェイポイント列にする */
+    function routePoints(fx, fy, tx, ty) {
+      var bounds = [1280, 1440, OX];
+      var pts = [];
+      var dir = tx > fx ? 1 : -1;
+      var crossed = bounds.filter(function (b) { return dir > 0 ? (fx < b && tx >= b) : (fx > b && tx <= b); });
+      if (dir < 0) crossed.reverse();
+      crossed.forEach(function (b) {
+        pts.push([b - dir * 90, 1240]);
+        pts.push([b + dir * 80, 1240]);
+      });
+      pts.push([tx, ty]);
+      return pts;
+    }
     var LOCAL_NPCS = [
       { id: 'npc-1', name: 'タロウ', avatar: { hair: 1, body: 5, style: 1 }, speed: 300, sitMin: 18000, sitMax: 42000, pachiya: true },
       { id: 'npc-2', name: 'ハナコ', avatar: { hair: 3, body: 6, style: 2 }, speed: 260, sitMin: 22000, sitMax: 52000 },
@@ -296,10 +313,10 @@
       stopLocal();
       LOCAL_NPCS.forEach(function (def, i) {
         var p = { id: def.id, name: def.name, avatar: def.avatar, npc: true,
-                  x: def.pachiya ? 480 : 1280 + 1100 + (i - 1) * 180,
-                  y: def.pachiya ? 290 : 1180, state: 'idle', machineId: null };
+                  x: def.pachiya ? 2420 : OX + 1100 + (i - 1) * 180,
+                  y: def.pachiya ? 1240 : 1180, state: 'idle', machineId: null };
         players[def.id] = p;
-        npcState[def.id] = { def: def, phase: 'idle', until: Date.now() + 1500 + i * 2500, tx: p.x, ty: p.y, machineId: null };
+        npcState[def.id] = { def: def, phase: 'idle', until: Date.now() + 1500 + i * 2500, tx: p.x, ty: p.y, machineId: null, path: [] };
       });
       simTimer = setInterval(tickLocalNpcs, 700);
       emit('snapshot', snapshot());
@@ -342,7 +359,7 @@
         var vl = Math.hypot(vx, vy) || 1;
         p.x += vx / vl * stepLen;
         p.y += vy / vl * stepLen;
-        p.x = Math.max(40, Math.min(3800, p.x));
+        p.x = Math.max(40, Math.min(WORLDW - 40, p.x));
         p.y = Math.max(64, Math.min(((window.PW_ARCADE_WORLD || {}).h || 2480) - 30, p.y));
         if (COL) COL.resolve(p, 26);
         if (Math.hypot(tx - p.x, ty - p.y) < 6) break;
@@ -354,26 +371,27 @@
         var p = players[def.id], st = npcState[def.id];
         if (!p || !st) return;
         if (st.phase === 'walk') {
-          var dx = st.tx - p.x, dy = st.ty - p.y, d = Math.hypot(dx, dy);
-          var step = def.speed * 0.7;
-          if (d <= step) {
-            p.x = st.tx; p.y = st.ty;
+          var arrive = function () {
+            if (st.path && st.path.length) {
+              var nxt = st.path.shift();
+              st.tx = nxt[0]; st.ty = nxt[1]; p.state = 'walk';
+              return;
+            }
             if (st.machineId) {
               st.phase = 'sit'; p.state = 'sit'; p.machineId = st.machineId;
               updateSeat(st.machineId, def.id, true);
               st.until = now + def.sitMin + Math.random() * (def.sitMax - def.sitMin);
             } else { st.phase = 'idle'; p.state = 'idle'; st.until = now + 2000 + Math.random() * 4000; }
+          };
+          var dx = st.tx - p.x, dy = st.ty - p.y, d = Math.hypot(dx, dy);
+          var step = def.speed * 0.7;
+          if (d <= step) {
+            p.x = st.tx; p.y = st.ty;
+            arrive();
           } else {
             npcStep(p, st.tx, st.ty, step);
             p.state = 'walk';
-            if (Math.hypot(st.tx - p.x, st.ty - p.y) <= 26) {
-              // 押し戻しで届かない場合も到着扱い（引っかかり防止）
-              if (st.machineId) {
-                st.phase = 'sit'; p.state = 'sit'; p.machineId = st.machineId;
-                updateSeat(st.machineId, def.id, true);
-                st.until = now + def.sitMin + Math.random() * (def.sitMax - def.sitMin);
-              } else { st.phase = 'idle'; p.state = 'idle'; st.until = now + 2000 + Math.random() * 4000; }
-            }
+            if (Math.hypot(st.tx - p.x, st.ty - p.y) <= 26) arrive();
           }
           emit('pos', { id: p.id, name: p.name, avatar: p.avatar, npc: true, x: Math.round(p.x), y: Math.round(p.y), state: p.state, machineId: p.machineId });
         } else if (now >= st.until) {
@@ -383,23 +401,43 @@
             st.until = now + 1500 + Math.random() * 3000;
             emit('pos', { id: p.id, name: p.name, avatar: p.avatar, npc: true, x: Math.round(p.x), y: Math.round(p.y), state: 'idle', machineId: null });
           } else {
-            // 次の行き先: 7割は台、3割は徘徊（タロウはパチ屋内、他はゲーセン内）
-            var pool = machines.filter(function (mm) {
-              return def.pachiya ? mm.id === 'slot' : mm.id !== 'slot';
-            });
-            if (Math.random() < 0.72 && pool.length) {
-              var m = pool[(Math.random() * pool.length) | 0];
-              // スロット列の椅子位置は +84（列ピッチ230で次列まで余裕）
-              st.machineId = m.id; st.tx = m.x; st.ty = m.y + (m.id === 'slot' ? 84 : 98);
+            // 次の行き先: 7割は台、3割は徘徊
+            var destX = null, destY = null;
+            if (def.pachiya) {
+              /* タロウ: スロット20台＋パチンコ10台の実台から選ぶ。
+                 席は slot:<unitId> で排他され、観戦導線に乗る */
+              var units = window.PW_ARCADE_SLOT_UNITS || [];
+              if (Math.random() < 0.78 && units.length) {
+                var u = units[(Math.random() * units.length) | 0];
+                st.machineId = 'slot:' + u.id; destX = u.x; destY = u.y + 84;
+              } else {
+                st.machineId = null;
+                var COL2 = window.PW_ARCADE_COLLIDE, tries2 = 0;
+                do {
+                  var zx = Math.random() < 0.5 ? 0 : 1440; // パチンコ or スロット
+                  destX = zx + 120 + Math.random() * 1020;
+                  destY = 160 + Math.random() * 2220;
+                } while (COL2 && COL2.blocked(destX, destY, 40) && ++tries2 < 12);
+              }
             } else {
-              st.machineId = null;
-              var COL = window.PW_ARCADE_COLLIDE, tries = 0;
-              do {
-                // タロウはパチ屋内（列の通路・東通路）、他はゲーセン内
-                if (def.pachiya) { st.tx = 120 + Math.random() * 1020; st.ty = 160 + Math.random() * 2220; }
-                else { st.tx = 1280 + 200 + Math.random() * 2160; st.ty = 300 + Math.random() * 1250; }
-              } while (COL && COL.blocked(st.tx, st.ty, 40) && ++tries < 12);
+              var pool = machines.filter(function (mm) {
+                return mm.id !== 'slot' && mm.id !== 'pachinko';
+              });
+              if (Math.random() < 0.72 && pool.length) {
+                var m = pool[(Math.random() * pool.length) | 0];
+                st.machineId = m.id; destX = m.x; destY = m.y + 98;
+              } else {
+                st.machineId = null;
+                var COL = window.PW_ARCADE_COLLIDE, tries = 0;
+                do {
+                  destX = OX + 200 + Math.random() * 2160;
+                  destY = 300 + Math.random() * 1250;
+                } while (COL && COL.blocked(destX, destY, 40) && ++tries < 12);
+              }
             }
+            var pts = routePoints(p.x, p.y, destX, destY);
+            st.tx = pts[0][0]; st.ty = pts[0][1];
+            st.path = pts.slice(1);
             st.phase = 'walk';
           }
         }
@@ -419,7 +457,7 @@
       on: on,
       connect: function (opts) {
         me = { id: 'me', name: opts.name || 'ゲスト', avatar: opts.avatar || { hair: 0, body: 1, style: 0 },
-               x: 1280 + 1275, y: 1300, state: 'idle', machineId: null, npc: false };
+               x: OX + 1275, y: 1300, state: 'idle', machineId: null, npc: false };
         players.me = me;
         if (opts.mode) mode = (opts.mode === 'ws' && WORKER_URL) ? 'ws' : 'local';
         if (mode === 'ws') { wantConnected = true; return connectWS().then(function () { emit('snapshot', snapshot()); return api; }); }

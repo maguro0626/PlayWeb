@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v235';
+const CACHE_NAME = 'game-platform-cache-v236';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -39,13 +39,16 @@ const urlsToCache = [
   'icon-192.png',
 ];
 const CORE_SET = new Set(urlsToCache.map(u => new URL(u, self.location.href).pathname));
+/* 任意キャッシュ: 失敗してもインストールを止めない（本体未配置でも安全） */
+const optionalToCache = ['pachinko.html'];
 
 // インストール時にコアだけを事前キャッシュする
 self.addEventListener('install', event => {
   // 新バージョンは待たずに即有効化する（ポータルの更新ボタンと連動）
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(urlsToCache))
+    caches.open(CACHE_NAME).then(cache => cache.addAll(urlsToCache)
+      .then(() => Promise.allSettled(optionalToCache.map(u => cache.add(u)))))
   );
 });
 

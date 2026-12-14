@@ -51,7 +51,7 @@ return typeof machineId === "string" && machineId.startsWith("slot:");
 }
 
 // NPC（常駐の遊び相手）。台の座標は arcade_data.js のレジストリと合わせる。
-const ENTRANCE = { x: 1280 + 1275, y: 1300 }; // v228: 左1280はパチ屋棟、ゲーセンは+1280
+const ENTRANCE = { x: 2720 + 1275, y: 1300 }; // v236: パチンコ1280+通路160+スロット1280、ゲーセンは+2720
 const NPC_TICK_MS = 700; // NPC 思考・移動の tick 間隔
 const NPC_STAMP_COOLDOWN_MS = 8000; // NPC スタンプの最低間隔
 // 個性パラメータ:
@@ -122,10 +122,11 @@ const NPC_MACHINES = [
 { id: "snake", corner: "action", x: 1840, y: 1120, mode: "vs", seats: 2 },
 { id: "mofusen", corner: "action", x: 2060, y: 1120, mode: "vs", seats: 2 },
 { id: "knockback", corner: "action", x: 2280, y: 1120, mode: "vs", seats: 2 },
-{ id: "slot", corner: "slot", x: 450, y: 372, mode: "both", seats: 2 },
+{ id: "slot", corner: "slot", x: 1920, y: 206, mode: "both", seats: 2 },
+{ id: "pachinko", corner: "pachinko", x: 480, y: 206, mode: "both", seats: 2 },
 ];
-// v228 移行: スロット代表（パチ屋島A南列中央）以外はゲーセン側へ +1280
-for (const m of NPC_MACHINES) if (m.id !== "slot") m.x += 1280;
+// v236 移行: ゾーン代表以外はゲーセン側へ +2720
+for (const m of NPC_MACHINES) if (m.id !== "slot" && m.id !== "pachinko") m.x += 2720;
 const NPC_MACHINE_BY_ID = Object.fromEntries(NPC_MACHINES.map((m) => [m.id, m]));
 const NPC_SLOT_GLYPHS = ["🍇", "🔔", "🍒", "🟥7", "🟦7", "BAR", "🔁", "🐱"];
 // 台ごとの戦績記録スコアの現実的な範囲 [下限, 上限]（控えめに設定し、ヌシを毎回奪わない）
@@ -254,9 +255,9 @@ this.npcs = new Map();
 for (const def of NPC_DEFS) {
 this.npcs.set(def.id, {
 id: def.id, name: def.name, avatar: def.avatar, p: def.p,
-// タロウはパチ屋島A前から開始（slot好みで棟内に留まりやすい）
-x: def.id === "npc-1" ? 450 : ENTRANCE.x + (this.npcs.size - 1) * 90,
-y: def.id === "npc-1" ? 470 : ENTRANCE.y, icon: "idle",
+// タロウはスロットゾーン東通路から開始
+x: def.id === "npc-1" ? 2420 : ENTRANCE.x + (this.npcs.size - 1) * 90,
+y: def.id === "npc-1" ? 1240 : ENTRANCE.y, icon: "idle",
 machineId: null, spectating: null, npc: true,
 state: "idle", path: [], goalAction: null, targetMachine: null,
 thinkUntil: 0, until: 0, score: 0, credit: 200, sitStartedAt: 0,
@@ -909,14 +910,21 @@ return; // 返事は1体だけ
 }
 
 // --- 経路探索（筐体を突っ切らない簡易グリッドA*） ---------------------------
-// ワールド 3840x1440 を 40px セルに切り、筐体矩形（膨張あり）を障害物にする。
-// パチ屋の間仕切り壁（出入口 y970..1190 のみ通過可）・島・カウンターも障害物。
+// ワールド 5280x2480 を 40px セルに切り、筐体矩形（膨張あり）を障害物にする。
+// 境界壁3枚（出入口 y1130..1350 のみ通過可）・両ゾーンの列・カウンターも障害物。
 npcPointBlocked(x, y, pad) {
-if (Math.abs(x - 1280) < 34 + pad && (y < 970 - pad || y > 1190 + pad)) return true;
-for (const is of [{ cx: 450, cy: 330 }, { cx: 450, cy: 660 }, { cx: 450, cy: 960 }]) {
-if (Math.abs(x - is.cx) < 282 + pad && Math.abs(y - is.cy) < 96 + pad) return true;
+for (const wallX of [1280, 1440, 2720]) {
+if (Math.abs(x - wallX) < 34 + pad && (y < 1130 - pad || y > 1350 + pad)) return true;
 }
-if (Math.abs(x - 1075) < 118 + pad && Math.abs(y - 1252) < 62 + pad) return true;
+for (const cx of [480, 1920]) {
+for (let row = 0; row < 10; row++) {
+const cy = 206 + row * 230;
+if (Math.abs(x - cx) < 400 + pad && Math.abs(y - cy) < 58 + pad) return true;
+}
+}
+for (const cx of [1100, 2540]) {
+if (Math.abs(x - cx) < 100 + pad && Math.abs(y - 1471) < 40 + pad) return true;
+}
 return false;
 }
 npcCellBlocked(cx, cy) {
@@ -945,7 +953,7 @@ return true;
 
 /** (sx,sy) から (gx,gy) へのウェイポイント列を返す。失敗時は直線。 */
 npcFindPath(sx, sy, gx, gy) {
-const COLS = 96, ROWS = 36; // 3840x1440 / 40px
+const COLS = 132, ROWS = 62; // 5280x2480 / 40px
 const clampCell = (v, max) => Math.max(0, Math.min(max - 1, v));
 const start = { cx: clampCell(Math.floor(sx / 40), COLS), cy: clampCell(Math.floor(sy / 40), ROWS) };
 const goal = { cx: clampCell(Math.floor(gx / 40), COLS), cy: clampCell(Math.floor(gy / 40), ROWS) };
@@ -1099,7 +1107,7 @@ if (players.length && Math.random() < npc.p.social * 0.2) {
 const p = this.npcPick(players).att;
 const gx = (p.x ?? ENTRANCE.x) + (Math.random() * 160 - 80);
 const gy = (p.y ?? ENTRANCE.y) + 70 + Math.random() * 40;
-this.npcWalkTo(npc, Math.max(60, Math.min(2500, gx)), Math.max(80, Math.min(1380, gy)), "visit", null);
+this.npcWalkTo(npc, Math.max(60, Math.min(5220, gx)), Math.max(80, Math.min(2420, gy)), "visit", null);
 return;
 }
 
