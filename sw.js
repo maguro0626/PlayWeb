@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v238';
+const CACHE_NAME = 'game-platform-cache-v239';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -40,7 +40,9 @@ const urlsToCache = [
 ];
 const CORE_SET = new Set(urlsToCache.map(u => new URL(u, self.location.href).pathname));
 /* 任意キャッシュ: 失敗してもインストールを止めない（本体未配置でも安全） */
-const optionalToCache = ['pachinko.html'];
+const optionalToCache = ['pachinko.html', 'pachinko3d.js',
+  'lib/three185/examples/jsm/environments/RoomEnvironment.js',
+  'lib/three185/examples/jsm/geometries/RoundedBoxGeometry.js'];
 
 // インストール時にコアだけを事前キャッシュする
 self.addEventListener('install', event => {
