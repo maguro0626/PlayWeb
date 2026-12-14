@@ -20,39 +20,51 @@ seats 対戦/協力の席数（solo は 1）
 spectate 観戦可否（操作・状態の中継で再現する方式）
 
 
-ワールドは 3840×2480。左 1280×2480 全体が独立したパチ屋
-「ルミナスセブン」棟、右 2560×2480 がゲーセン（v232でパチ屋
-10列化に合わせて縦を 1440→1740 へ増築。v233で列間隔を広げる
-ため縦を 1740→2480 へ再増築。ゲーセン側の台配置は旧座標の
-まま、南側は休憩プロムナードとして拡張）。
-ゲーセン側の座標は旧ワールド（2560×1440）の相対配置のまま
-OX=1280 を足して移行する（下の変換コード参照）。
+ワールドは 5280×2480。左端 1280×2480 が独立したスロット棟
+「ルミナスセブン」、右 4000×2480 がゲーセン。
+v241（2026-12-14 本人決定）: パチンコ『P 星屑ラグーン』と
+パチンコゾーン＋連絡通路（計1440幅）を廃止し、空いた分を
+ゲーセンへ編入した（ゲーセン幅 2560→4000）。スロットは
+左端のまま 1列5台×10列（列ピッチ230・全列南向き）。
+1〜2列目=ルミナスセブン（10台）、3〜4列目=まじょさば（10台）、
+5〜10列目=空き列（各機種2列ずつ）。
+ゲーセン側の台配置は旧ワールド（2560×1440）の相対配置のまま
+OX=1280 を足して移行する（下の変換コード参照）。東側
+x3800〜5280 は拡張プロムナード、南中央 x2680〜3880／
+y1580〜2340 は PrayCraft 専用コーナー用に確保済み
+（PW_ARCADE_PRAYCRAFT。筐体2台はデータ登録で追加する）。
 境界 x=1280 に間仕切り壁＋出入口（中心 y=1240、幅220。
 5列目と6列目の間の通路中心に合わせた）。
-パチ屋は 1列5台×10列（列ピッチ230・全列南向き）。
-1〜2列目=ルミナスセブン（10台）、3〜4列目=まじょさば（10台）、
-5〜10列目=空き列（2026-12-13 各機種2列ずつに変更）。
 列・機種は PW_ARCADE_ROWS / PW_ARCADE_SLOT_MODELS への
 データ登録だけで増やせる（台は列定義から自動生成。
 空き列は kind を 'slot' にして model を指定するだけ）。
 ============================================================ */
-window.PW_ARCADE_OX = 2720; // ゲーセン側の旧座標→新座標オフセット
+window.PW_ARCADE_OX = 1280; // ゲーセン側の旧座標→新座標オフセット
 window.PW_ARCADE_WORLD = { w: 5280, h: 2480};
-/* v236 ゾーン分離: パチンコ x0〜1280／連絡通路 x1280〜1440／
-スロット x1440〜2720／ゲーセン x2720〜5280。各ゾーン1280×2480、
-1列5台×10列。既存 slot/majo は同id継続で座標だけ +1440。
-境界壁 x=1280/1440/2720、出入口は全て y1240 幅220。 */
+/* v241: スロット x0〜1280（左端）／ゲーセン x1280〜5280。
+既存 slot/majo は同id継続で座標だけ -1440（セッション・
+クレジット・設定配置は id キーなので不変）。
+境界壁 x=1280、出入口 y1240 幅220。 */
 window.PW_ARCADE_ZONES = [
-{ key: 'pachinko', name: 'パチンコゾーン', icon: '🩵', x: 0, w: 1280,
-  wallX: 1280, doorY: 1240, doorHalf: 110, color: '#0ea5e9', deep: '#082f49' },
-{ key: 'slot', name: 'スロットゾーン', icon: '🎰', x: 1440, w: 1280,
-  wallX: 2720, doorY: 1240, doorHalf: 110, color: '#b91c1c', deep: '#450a0a' },
+{ key: 'slot', name: 'スロットゾーン', icon: '🎰', x: 0, w: 1280,
+  wallX: 1280, doorY: 1240, doorHalf: 110, color: '#b91c1c', deep: '#450a0a' },
 ];
-window.PW_ARCADE_PACHINKO_ZONE = window.PW_ARCADE_ZONES[0];
 /* 旧名互換: PACHIYA はスロットゾーンを指す */
 window.PW_ARCADE_PACHIYA = {
-x: 1440, w: 1280, wallX: 2720, doorY: 1240, doorHalf: 110,
+x: 0, w: 1280, wallX: 1280, doorY: 1240, doorHalf: 110,
 name: 'ルミナスセブン',
+};
+/* PrayCraft 専用コーナー（確保済み空きスペース。実装は別担当）。
+ゲーセン中央 x=3280 を中心に、筐体2台（サバイバル／
+クリエイティブ）＋周辺の歩行・観戦スペースを確保する。
+台を置くときは PW_ARCADE_MACHINES へ cabinets の座標で
+1件ずつ登録するだけで、フロア・一覧・戦績・観戦に乗る。 */
+window.PW_ARCADE_PRAYCRAFT = {
+corner: { x: 2680, y: 1580, w: 1200, h: 760 },
+cabinets: [
+{ id: 'praycraft-survival', mode: 'survival', x: 3060, y: 1900 },
+{ id: 'praycraft-creative', mode: 'creative', x: 3500, y: 1900 },
+],
 };
 
 window.PW_ARCADE_CORNERS = [
@@ -63,8 +75,9 @@ window.PW_ARCADE_CORNERS = [
 { key: 'rhythm', name: '音ゲー・音楽', icon: '🎵', x: 870, y: 660, w: 810, h: 470, color: '#7c3aed'},
 { key: 'action', name: 'アクションコーナー', icon: '🕹️', x: 1710, y: 660, w: 810, h: 750, color: '#b91c1c'},
 { key: 'slot', name: 'スロットゾーン', icon: '🎰', x: 30, y: 1110, w: 810, h: 300, color: '#b45309'},
-{ key: 'pachinko', name: 'パチンコゾーン', icon: '🩵', x: 30, y: 1110, w: 810, h: 300, color: '#0ea5e9'},
 { key: 'entrance', name: '入口ロビー', icon: '✨', x: 870, y: 1160, w: 810, h: 250, color: '#0369a1'},
+/* PrayCraft 専用コーナー（絶対座標。OX変換の対象外。下の変換参照） */
+{ key: 'praycraft', name: 'PrayCraftコーナー', icon: '⛏️', x: 2680, y: 1580, w: 1200, h: 760, color: '#65a30d'},
 ];
 
 window.PW_ARCADE_MACHINES = [
@@ -99,21 +112,20 @@ window.PW_ARCADE_MACHINES = [
 /* ── スロット（パチ屋棟の実台は PW_ARCADE_SLOT_UNITS。
 このレジストリ件は一覧・戦績・観戦のための代表エントリ。
 座標は1列目中央台（slot3）＝オフラインNPCが座る位置の基準） ── */
-{ id: 'slot', title: 'スロットゾーン ルミナスセブン', emoji: '🎰', grad: 'linear-gradient(135deg,#f59e0b,#ef4444 55%,#7c3aed)', path: 'slot.html', corner: 'slot', x: 1920, y: 206, mode: 'both', seats: 2, spectate: true},
-{ id: 'pachinko', title: 'パチンコゾーン', emoji: '🩵', grad: 'linear-gradient(135deg,#0ea5e9,#2563eb 55%,#7c3aed)', path: 'pachinko.html', corner: 'pachinko', x: 480, y: 206, mode: 'both', seats: 2, spectate: true},
+{ id: 'slot', title: 'スロットゾーン ルミナスセブン', emoji: '🎰', grad: 'linear-gradient(135deg,#f59e0b,#ef4444 55%,#7c3aed)', path: 'slot.html', corner: 'slot', x: 480, y: 206, mode: 'both', seats: 2, spectate: true},
 ];
 
-/* ── ゲーセン側を +OX へ移行（パチ屋棟を左に増築） ──────────
-スロット代表エントリだけはパチ屋内の座標を直接持つ。
+/* ── ゲーセン側を +OX へ移行（スロット棟が左端） ─────────────
+スロット代表エントリと PrayCraft コーナーは絶対座標を直接持つ。
 まったりコーナーは旧スロットコーナー跡地（下段）まで広げて
 休憩・案内ロビーとして使う。 */
 (function () {
 var OX = window.PW_ARCADE_OX;
 window.PW_ARCADE_CORNERS.forEach(function (c) {
 if (c.key === 'slot') {
-c.x = 1456; c.y = 16; c.w = 1248; c.h = 2448; c.color = '#b91c1c';
-} else if (c.key === 'pachinko') {
-c.x = 16; c.y = 16; c.w = 1248; c.h = 2448; c.color = '#0369a1';
+c.x = 16; c.y = 16; c.w = 1248; c.h = 2448; c.color = '#b91c1c';
+} else if (c.key === 'praycraft') {
+/* 絶対座標のまま（ゲーセン中央の確保スペース） */
 } else {
 c.x += OX;
 /* v232/v233: 縦増築分（南プロムナード）までコーナー床を拡張。
@@ -124,7 +136,7 @@ if (c.key === 'entrance') c.h = 1290;
 }
 });
 window.PW_ARCADE_MACHINES.forEach(function (m) {
-if (m.id!== 'slot' && m.id!== 'pachinko') m.x += OX;
+if (m.id!== 'slot') m.x += OX;
 });
 })();
 
@@ -152,12 +164,6 @@ page: 'majosaba_slot.html', idPrefix: 'majo', emoji: '🐱',
 color: '#ec4899', deep: '#2e1065', accent: '#fbbf24',
 shell: 0x2e1065, crown: 0x6d28d9, strip: 0xec4899, hue: 0,
 },
-pachinko: {
-key: 'pachinko', name: 'パチンコ', genre: 'パチンコ', kind: 'pachinko', zone: 'pachinko',
-page: 'pachinko.html', idPrefix: 'pachi', emoji: '🩵',
-color: '#0ea5e9', deep: '#082f49', accent: '#f472b6',
-shell: 0x082f49, crown: 0x0369a1, strip: 0x38bdf8, hue: 0,
-},
 midnight: {
 key: 'midnight', name: 'ミッドナイトセブン', genre: 'ジャグラー系',
 page: 'slot.html', idPrefix: 'slotM', emoji: '⭐',
@@ -183,14 +189,10 @@ window.PW_ARCADE_ROWS = (function () {
 3〜4列目まじょさば10台、5〜10列目空き）。台idは機種内通し番号で
 slot1〜10 / majo1〜10。既存 slot1〜5・majo1〜5 は同id・同列のまま
 継続するのでセッション/クレジットは移行不要で保持される。 */
-/* v236: ゾーンごとに10列。スロット列id row1〜10 は従来通り、
-パチンコ列は prow1〜10。台id slot1〜10/majo1〜10/pachi1〜10。 */
+/* v241: スロット10列のみ（左端 zoneX=0）。列id row1〜10、
+台id slot1〜10/majo1〜10 は従来通り同id継続。 */
 var zoneDefs = [
-{ zone: 'pachinko', zoneX: 0, idPrefix: 'prow', defs: [
-{ kind: 'pachinko', model: 'pachinko' },
-{ kind: 'pachinko', model: 'pachinko' },
-] },
-{ zone: 'slot', zoneX: 1440, idPrefix: 'row', defs: [
+{ zone: 'slot', zoneX: 0, idPrefix: 'row', defs: [
 { kind: 'slot', model: 'luminous' },
 { kind: 'slot', model: 'luminous' },
 { kind: 'slot', model: 'majosaba' },
@@ -207,7 +209,7 @@ rows.push({
 id: z.idPrefix + (i + 1), row: i + 1, kind: d.kind, model: d.model,
 zone: z.zone, zoneX: z.zoneX,
 cx: z.zoneX + 480, cy: 206 + i * 230, cols: 5,
-color: model ? model.color : emptyColors[(i + (z.zone === 'pachinko' ? 2 : 0)) % emptyColors.length],
+color: model ? model.color : emptyColors[i % emptyColors.length],
 label: (i + 1) + '列目 ' + (model ? model.name : '空き（近日導入）'),
 });
 }
@@ -227,7 +229,7 @@ window.PW_ARCADE_SLOT_UNITS = (function () {
 var units = [];
 var perModel = {};
 window.PW_ARCADE_ROWS.forEach(function (row) {
-if (row.kind!== 'slot' && row.kind!== 'pachinko') return;
+if (row.kind!== 'slot') return;
 var model = window.PW_ARCADE_SLOT_MODELS[row.model];
 for (var col = 0; col < row.cols; col++) {
 perModel[row.model] = (perModel[row.model] || 0) + 1;
@@ -248,16 +250,12 @@ y: row.cy,
 });
 return units;
 })();
-/* カウンター（景品交換所）: 各ゾーン東通路・出入口の南側。
-スロット=メダル購入/換金/景品、パチンコ=玉購入/換金/景品。
-景品カタログは共通（価格はメダル建て据え置き、玉払いは
-1メダル=5玉換算＝同価値。arcade_slot.js）。 */
+/* カウンター（景品交換所）: スロット棟東通路・出入口の南側。
+メダル購入/換金/景品交換（arcade_slot.js）。 */
 window.PW_ARCADE_COUNTERS = {
-pachinko: { x: 1100, y: 1471 },
-slot: { x: 2540, y: 1471 },
+slot: { x: 1100, y: 1471 },
 };
 window.PW_ARCADE_SLOT_COUNTER = window.PW_ARCADE_COUNTERS.slot;
-window.PW_ARCADE_PACHINKO_COUNTER = window.PW_ARCADE_COUNTERS.pachinko;
 
 /* ── 屋台・ミニゲーム要素（arcade_fun.js） ──────────────────
 筐体レジストリとは別枠の「その場で遊ぶ」要素。
@@ -272,7 +270,7 @@ window.PW_ARCADE_FUN_SPOTS = [
 (function () {
 var OX = window.PW_ARCADE_OX;
 window.PW_ARCADE_FUN_SPOTS.forEach(function (s) { s.x += OX;});
-var spots = [[120, 560], [2440, 560], [2440, 1080], [856, 560], [1275, 90]];
+var spots = [[120, 560], [2440, 560], [2440, 1080], [856, 560], [1275, 90], [3400, 1080]];
 var d = new Date();
 var seed = d.getFullYear() * 372 + (d.getMonth() + 1) * 31 + d.getDate();
 var p = spots[seed % spots.length];
@@ -309,7 +307,7 @@ boxes.push({ x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2, id:
 }
 // 筐体本体（3D: 152×92）。椅子（y+98）は着席位置なので除外
 // スロットは代表エントリではなく実台（複数台）に判定を付ける
-window.PW_ARCADE_MACHINES.forEach(function (m) { if (m.id!== 'slot' && m.id!== 'pachinko') box(m.x, m.y, 152, 92, m.id);});
+window.PW_ARCADE_MACHINES.forEach(function (m) { if (m.id!== 'slot') box(m.x, m.y, 152, 92, m.id);});
 (window.PW_ARCADE_SLOT_UNITS || []).forEach(function (u) { box(u.x, u.y, 96, 84, u.id);});
 // 列の東端キャップ（列番号看板柱 x900）。空き列の台座は低い
 // プラットフォームとして歩ける（死んだ空間にしない）ため判定なし。
@@ -317,22 +315,22 @@ window.PW_ARCADE_MACHINES.forEach(function (m) { if (m.id!== 'slot' && m.id!== '
 window.PW_ARCADE_ROWS.forEach(function (row) {
 box(row.zoneX + 900, row.cy, 36, 100, row.id + 'CapR');
 });
-// 間仕切り壁 x=1280/1440/2720（出入口 y1130〜1350 だけ通れる）
-[1280, 1440, 2720].forEach(function (wallX) {
+// 間仕切り壁 x=1280（出入口 y1130〜1350 だけ通れる）
+[1280].forEach(function (wallX) {
 var doorTop = 1240 - 110, doorBot = 1240 + 110;
 box(wallX, doorTop / 2, 44, doorTop, 'zoneWallN' + wallX);
 box(wallX, (doorBot + window.PW_ARCADE_WORLD.h) / 2, 44, window.PW_ARCADE_WORLD.h - doorBot, 'zoneWallS' + wallX);
 });
-// 各ゾーン内装飾: カウンター・自販機・休憩スペース・植栽
+// スロット棟内装飾: カウンター・自販機・休憩スペース・植栽
 Object.keys(window.PW_ARCADE_COUNTERS).forEach(function (z) {
 var counter = window.PW_ARCADE_COUNTERS[z];
 box(counter.x, counter.y, 210, 84, 'prize_' + z);
 });
-[0, 1440].forEach(function (zx) {
-box(zx + 1090, 321, 86, 62, 'zoneVending' + zx);
-box(zx + 1090, 551, 120, 60, 'zoneRest' + zx);
-[[70, 90], [70, 2400], [1190, 90], [1190, 2400], [1190, 781]].forEach(function (p) { box(zx + p[0], p[1], 40, 40, 'plant');});
-});
+box(1090, 321, 86, 62, 'zoneVending');
+box(1090, 551, 120, 60, 'zoneRest');
+[[70, 90], [70, 2400], [1190, 90], [1190, 2400], [1190, 781]].forEach(function (p) { box(p[0], p[1], 40, 40, 'plant');});
+// 拡張プロムナード（東側）の植栽
+[[3920, 90], [5180, 90], [3920, 2400], [5180, 2400]].forEach(function (p) { box(p[0], p[1], 40, 40, 'plant');});
 // 装飾（arcade.html の DECOR と一致させること。旧座標+OX）
 [[70, 90], [2490, 90], [70, 2400], [2490, 2400], [856, 90], [1704, 90], [856, 2400], [1704, 2400]]
 .forEach(function (p) { box(p[0] + OX, p[1], 40, 40, 'plant');});

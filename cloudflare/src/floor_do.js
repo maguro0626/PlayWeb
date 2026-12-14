@@ -49,9 +49,16 @@ const SLOT_SEAT_HOLD_MS = 60 * 1000;
 function isSlotUnitMachine(machineId) {
 return typeof machineId === "string" && machineId.startsWith("slot:");
 }
+// v241 パチンコ廃止: 旧クライアント（キャッシュ残り）が廃止台
+// （代表 "pachinko" / 実台 "slot:pachiN"）へ着席・観戦しようとしても
+// 受け付けない。状態・フレーム中継は着席必須なのでここで止まる。
+function isRetiredPachinkoMachine(machineId) {
+return machineId === "pachinko" ||
+(typeof machineId === "string" && /^slot:pachi\d+$/.test(machineId));
+}
 
 // NPC（常駐の遊び相手）。台の座標は arcade_data.js のレジストリと合わせる。
-const ENTRANCE = { x: 2720 + 1275, y: 1300 }; // v236: パチンコ1280+通路160+スロット1280、ゲーセンは+2720
+const ENTRANCE = { x: 1280 + 1275, y: 1300 }; // v241: 左端スロット1280、ゲーセンは+1280（パチンコ廃止）
 const NPC_TICK_MS = 700; // NPC 思考・移動の tick 間隔
 const NPC_STAMP_COOLDOWN_MS = 8000; // NPC スタンプの最低間隔
 // 個性パラメータ:
@@ -122,11 +129,10 @@ const NPC_MACHINES = [
 { id: "snake", corner: "action", x: 1840, y: 1120, mode: "vs", seats: 2 },
 { id: "mofusen", corner: "action", x: 2060, y: 1120, mode: "vs", seats: 2 },
 { id: "knockback", corner: "action", x: 2280, y: 1120, mode: "vs", seats: 2 },
-{ id: "slot", corner: "slot", x: 1920, y: 206, mode: "both", seats: 2 },
-{ id: "pachinko", corner: "pachinko", x: 480, y: 206, mode: "both", seats: 2 },
+{ id: "slot", corner: "slot", x: 480, y: 206, mode: "both", seats: 2 },
 ];
-// v236 移行: ゾーン代表以外はゲーセン側へ +2720
-for (const m of NPC_MACHINES) if (m.id !== "slot" && m.id !== "pachinko") m.x += 2720;
+// v241 移行: スロット代表以外はゲーセン側へ +1280
+for (const m of NPC_MACHINES) if (m.id !== "slot") m.x += 1280;
 const NPC_MACHINE_BY_ID = Object.fromEntries(NPC_MACHINES.map((m) => [m.id, m]));
 const NPC_SLOT_GLYPHS = ["🍇", "🔔", "🍒", "🟥7", "🟦7", "BAR", "🔁", "🐱"];
 // 台ごとの戦績記録スコアの現実的な範囲 [下限, 上限]（控えめに設定し、ヌシを毎回奪わない）
@@ -256,7 +262,7 @@ for (const def of NPC_DEFS) {
 this.npcs.set(def.id, {
 id: def.id, name: def.name, avatar: def.avatar, p: def.p,
 // タロウはスロットゾーン東通路から開始
-x: def.id === "npc-1" ? 2420 : ENTRANCE.x + (this.npcs.size - 1) * 90,
+x: def.id === "npc-1" ? 980 : ENTRANCE.x + (this.npcs.size - 1) * 90,
 y: def.id === "npc-1" ? 1240 : ENTRANCE.y, icon: "idle",
 machineId: null, spectating: null, npc: true,
 state: "idle", path: [], goalAction: null, targetMachine: null,
@@ -311,6 +317,7 @@ kind TEXT NOT NULL DEFAULT 'join'
 const saved = await this.ctx.storage.get("machines_v1");
 if (saved && typeof saved === "object") {
 for (const [machineId, m] of Object.entries(saved)) {
+if (isRetiredPachinkoMachine(machineId)) continue; // v241 廃止台は復元しない
 // NPC は再起動で入口に戻るため、残った NPC の席・観戦枠は幽霊になるので落とす
 const isNpcId = (id) => typeof id === "string" && id.startsWith("npc-");
 const seats = (Array.isArray(m.seats)? m.seats: []).map((s) => (isNpcId(s)? null: s));
@@ -725,7 +732,7 @@ if (p) this.send(p.ws, { t: "spec_count", machineId, n });
 
 handleSit(ws, att, msg) {
 const machineId = clampStr(String(msg.machineId?? ""), MACHINE_ID_MAX_LEN);
-if (!machineId) return;
+if (!machineId || isRetiredPachinkoMachine(machineId)) return;
 
 // 既に別の台に座っている/観戦している場合は先に抜ける。
 // 再接続直後（attachment の machineId は未復元だが席に自分のIDが
@@ -782,7 +789,7 @@ if (wasMachine) this.firePendingMatch(wasMachine);
 
 handleSpectate(ws, att, msg) {
 const machineId = clampStr(String(msg.machineId?? ""), MACHINE_ID_MAX_LEN);
-if (!machineId) return;
+if (!machineId || isRetiredPachinkoMachine(machineId)) return;
 
 // spectate: false で観戦終了
 if (msg.on === false) {
@@ -911,18 +918,18 @@ return; // 返事は1体だけ
 
 // --- 経路探索（筐体を突っ切らない簡易グリッドA*） ---------------------------
 // ワールド 5280x2480 を 40px セルに切り、筐体矩形（膨張あり）を障害物にする。
-// 境界壁3枚（出入口 y1130..1350 のみ通過可）・両ゾーンの列・カウンターも障害物。
+// 境界壁（出入口 y1130..1350 のみ通過可）・スロット列・カウンターも障害物。
 npcPointBlocked(x, y, pad) {
-for (const wallX of [1280, 1440, 2720]) {
+for (const wallX of [1280]) {
 if (Math.abs(x - wallX) < 34 + pad && (y < 1130 - pad || y > 1350 + pad)) return true;
 }
-for (const cx of [480, 1920]) {
+for (const cx of [480]) {
 for (let row = 0; row < 10; row++) {
 const cy = 206 + row * 230;
 if (Math.abs(x - cx) < 400 + pad && Math.abs(y - cy) < 58 + pad) return true;
 }
 }
-for (const cx of [1100, 2540]) {
+for (const cx of [1100]) {
 if (Math.abs(x - cx) < 100 + pad && Math.abs(y - 1471) < 40 + pad) return true;
 }
 return false;

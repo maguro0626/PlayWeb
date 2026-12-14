@@ -284,14 +284,13 @@
        上のフィルタで遮断）。オフラインでは同じ3人がクライアント
        側シミュレーションで歩き回り、台に座って遊ぶ。
        観戦（実プレイシミュレーション）とNPC対戦申込がそのまま使える。 */
-    /* タロウはスロット/パチンコ両ゾーンを連絡通路経由で回り実台に座る。
+    /* タロウはスロット棟（左端）の実台に座る。
        ハナコ/ジロウはゲーセン側。オンラインではNPC自体が出ない。 */
-    var OX = (window.PW_ARCADE_OX || 2720);
+    var OX = (window.PW_ARCADE_OX || 1280);
     var WORLDW = ((window.PW_ARCADE_WORLD || {}).w || 5280);
-    function zoneOfX(x) { return x < 1280 ? 0 : x < 1440 ? 1 : x < OX ? 2 : 3; }
-    /* 境界壁を越える移動は出入口（y=1240）経由のウェイポイント列にする */
+    /* 境界壁（x=1280）を越える移動は出入口（y=1240）経由にする */
     function routePoints(fx, fy, tx, ty) {
-      var bounds = [1280, 1440, OX];
+      var bounds = [OX];
       var pts = [];
       var dir = tx > fx ? 1 : -1;
       var crossed = bounds.filter(function (b) { return dir > 0 ? (fx < b && tx >= b) : (fx > b && tx <= b); });
@@ -313,7 +312,7 @@
       stopLocal();
       LOCAL_NPCS.forEach(function (def, i) {
         var p = { id: def.id, name: def.name, avatar: def.avatar, npc: true,
-                  x: def.pachiya ? 2420 : OX + 1100 + (i - 1) * 180,
+                  x: def.pachiya ? 980 : OX + 1100 + (i - 1) * 180,
                   y: def.pachiya ? 1240 : 1180, state: 'idle', machineId: null };
         players[def.id] = p;
         npcState[def.id] = { def: def, phase: 'idle', until: Date.now() + 1500 + i * 2500, tx: p.x, ty: p.y, machineId: null, path: [] };
@@ -404,7 +403,7 @@
             // 次の行き先: 7割は台、3割は徘徊
             var destX = null, destY = null;
             if (def.pachiya) {
-              /* タロウ: スロット20台＋パチンコ10台の実台から選ぶ。
+              /* タロウ: スロット20台の実台から選ぶ。
                  席は slot:<unitId> で排他され、観戦導線に乗る */
               var units = window.PW_ARCADE_SLOT_UNITS || [];
               if (Math.random() < 0.78 && units.length) {
@@ -414,14 +413,13 @@
                 st.machineId = null;
                 var COL2 = window.PW_ARCADE_COLLIDE, tries2 = 0;
                 do {
-                  var zx = Math.random() < 0.5 ? 0 : 1440; // パチンコ or スロット
-                  destX = zx + 120 + Math.random() * 1020;
+                  destX = 120 + Math.random() * 1020;
                   destY = 160 + Math.random() * 2220;
                 } while (COL2 && COL2.blocked(destX, destY, 40) && ++tries2 < 12);
               }
             } else {
               var pool = machines.filter(function (mm) {
-                return mm.id !== 'slot' && mm.id !== 'pachinko';
+                return mm.id !== 'slot';
               });
               if (Math.random() < 0.72 && pool.length) {
                 var m = pool[(Math.random() * pool.length) | 0];
@@ -430,7 +428,7 @@
                 st.machineId = null;
                 var COL = window.PW_ARCADE_COLLIDE, tries = 0;
                 do {
-                  destX = OX + 200 + Math.random() * 2160;
+                  destX = OX + 200 + Math.random() * 3560;
                   destY = 300 + Math.random() * 1250;
                 } while (COL && COL.blocked(destX, destY, 40) && ++tries < 12);
               }
