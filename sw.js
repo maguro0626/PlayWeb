@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v243';
+const CACHE_NAME = 'game-platform-cache-v247';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -16,6 +16,10 @@ const urlsToCache = [
   'arcade_data.js',
   'arcade_net.js',
   'arcade_live.js',
+  'pw_session.js',
+  'pw_turn.js',
+  'pw_realtime.js',
+  'pw_rhythm.js',
   'arcade_sound.js',
   'arcade_gacha.js',
   'arcade_slot.js',
@@ -67,6 +71,12 @@ function isAssetRequest(url) {
   return /\.(png|jpe?g|gif|webp|svg|mp3|wav|ogg|ico)$/i.test(url.pathname);
 }
 
+/* push上限対策でHTMLから切り出したゲーム本体JS（v247）。
+   事前キャッシュには入れない（コア約0.5MB方針を維持）が、HTMLと同様に
+   HTTPキャッシュ再検証＋更新時の実行時キャッシュ破棄の対象にする。
+   これをしないと、新しいHTML＋古い本体JSの組み合わせで動く恐れがある。 */
+const GAME_BODY_JS = /\/(survivors_main[12]|taiko_(data|3d|main)|starrhythm_(data|main)|rpg_(main|3d|view))\.js$/i;
+
 // 通信の処理
 self.addEventListener('fetch', event => {
   const req = event.request;
@@ -104,7 +114,8 @@ self.addEventListener('fetch', event => {
   // 取得できたら実行時キャッシュに控えを残す。オフライン時は控えを返す。
   // HTMLは HTTP キャッシュを再検証させて取りに行く（GitHub Pages の
   // max-age=600 のせいで「ネット優先」でも古い控えが返ることがあったため）。
-  const isHtml = req.mode === 'navigate' || /\.html$/i.test(url.pathname);
+  const isHtml = req.mode === 'navigate' || /\.html$/i.test(url.pathname)
+    || GAME_BODY_JS.test(url.pathname);
   event.respondWith(
     fetch(req, isHtml ? { cache: 'no-cache' } : undefined).then(res => {
       if (res && res.ok) {
@@ -122,9 +133,10 @@ self.addEventListener('fetch', event => {
 });
 
 // 古いキャッシュのお掃除（実行時キャッシュは残す）
-// ＋ 新バージョンが有効化されたら、実行時キャッシュ内のゲームHTMLだけを
-// 破棄する。これで「ホームの更新ボタンで更新が見つかった」あとは、
-// 次にゲームを開いた時に必ず新しいゲームが落ちてくるようになる。
+// ＋ 新バージョンが有効化されたら、実行時キャッシュ内のゲームHTMLと
+// 切り出し済みゲーム本体JS（GAME_BODY_JS）だけを破棄する。これで
+// 「ホームの更新ボタンで更新が見つかった」あとは、次にゲームを開いた時に
+// 必ず新しいゲームが落ちてくるようになる。
 // 画像・音声パート等の資産は消さない（再ダウンロードさせないため）。
 self.addEventListener('activate', event => {
   event.waitUntil(
@@ -136,7 +148,8 @@ self.addEventListener('activate', event => {
     }).then(() =>
       caches.open(RUNTIME_CACHE).then(cache =>
         cache.keys().then(reqs => Promise.all(
-          reqs.filter(r => /\.html$/i.test(new URL(r.url).pathname))
+          reqs.filter(r => { const p = new URL(r.url).pathname;
+            return /\.html$/i.test(p) || GAME_BODY_JS.test(p); })
             .map(r => cache.delete(r))
         ))
       )

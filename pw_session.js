@@ -1,0 +1,313 @@
+/* ============================================================
+   PlayWeb 共通セッションSDK (pw_session.js / v244)
+   GameSessionDO (1対戦=1インスタンス) への接続を全ゲーム共通化する。
+   募集→参加→開始バリア→同期→観戦→再戦→切断再接続 をここで担い、
+   ゲーム側はアダプタ(入力送信/状態描画)だけ書く。使い方は
+   ~/workspace/.qa/multi_sdk_guide.md 参照。
+
+   var s = PWSession.join({ game:'tetris', machineId:'tetris',
+     onStart:function(ev){}, onAction:function(ev){},
+     onSnapshot:function(ev){}, onEvent:function(ev){},
+     onState:function(ev){}, onPresence:function(ev){},
+     onFinished:function(ev){}, onStatus:function(text){} });
+   s.ready(); s.action({i:12}); s.snapshot({cells:[...],score:0});
+   s.event('garbage',{n:2}); s.finish({score:0}); s.rematch();
+   s.setSpectateAllowed(false);
+   URLに pw_room が無ければ null を返す(ソロ/CPUは従来通り)。
+   pw_role=spectator なら観戦購読になる。
+   ============================================================ */
+(function () {
+  'use strict';
+  var WORKER_URL = (typeof window !== 'undefined' && window.PW_ARCADE_WORKER_URL) ||
+    'wss://playweb-arcade.hapushilu.workers.dev';
+
+  function clientId() {
+    try {
+      var id = localStorage.getItem('pw_arcade_client_id');
+      if (!id) {
+        id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+          : 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem('pw_arcade_client_id', id);
+      }
+      return id;
+    } catch (e) { return 'c-anon'; }
+  }
+  function myName() {
+    try {
+      var sess = JSON.parse(sessionStorage.getItem('pw_arcade_session') || 'null');
+      if (sess && sess.name) return sess.name;
+    } catch (e) {}
+    try {
+      if (window.PWAccount && PWAccount.user) {
+        var u = PWAccount.user();
+        if (u && (u.username || u.name)) return u.username || u.name;
+      }
+    } catch (e) {}
+    return 'ゲスト';
+  }
+  function getToken() {
+    try {
+      if (window.PWAccount && PWAccount.getIdToken) return PWAccount.getIdToken();
+    } catch (e) {}
+    return Promise.resolve(null);
+  }
+
+  /* 状態チップ: 接続状態・席・観戦者数・観戦ON/OFF・再戦を画面に見せる。
+     導線が画面に見えない=未完成、という本人指摘への共通対策。 */
+  function mountChip(api, opts) {
+    if (opts.chip === false) return null;
+    var old = document.getElementById('pwSessionChip');
+    if (old) old.remove();
+    var box = document.createElement('div');
+    box.id = 'pwSessionChip';
+    box.style.cssText = 'position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 54px);transform:translateX(-50%);z-index:9998;display:flex;gap:8px;align-items:center;background:rgba(16,18,34,.92);color:#fff;border:1px solid rgba(255,211,77,.7);border-radius:999px;padding:7px 12px;font-size:13px;font-weight:700;max-width:94vw;box-shadow:0 8px 24px rgba(0,0,0,.4)';
+    var label = document.createElement('span');
+    label.id = 'pwSessionStatus';
+    label.textContent = '接続中…';
+    var spec = document.createElement('button');
+    spec.type = 'button';
+    spec.id = 'pwSessionSpecBtn';
+    spec.style.cssText = 'min-height:36px;border-radius:999px;border:1px solid #888;background:transparent;color:#fff;padding:0 12px;font-weight:700;cursor:pointer';
+    spec.textContent = '👀 0人 観戦OK';
+    spec.onclick = function () { api.setSpectateAllowed(!api.specAllowed); };
+    var rematch = document.createElement('button');
+    rematch.type = 'button';
+    rematch.id = 'pwSessionRematchBtn';
+    rematch.style.cssText = 'display:none;min-height:36px;border-radius:999px;border:0;background:#ffd34d;color:#222;padding:0 14px;font-weight:800;cursor:pointer';
+    rematch.textContent = '↻ 再戦';
+    rematch.onclick = function () { api.rematch(); rematch.textContent = '再戦を申し込み中…'; };
+    box.appendChild(label); box.appendChild(spec); box.appendChild(rematch);
+    document.body.appendChild(box);
+    return { label: label, spec: spec, rematch: rematch };
+  }
+
+  function join(opts) {
+    opts = opts || {};
+    var params = new URLSearchParams(location.search);
+    var room = opts.room || params.get('pw_room');
+    if (!room) return null;
+    var role = opts.role || params.get('pw_role') || 'guest';
+    var spectator = role === 'spectator' || params.get('pw_spectate') === '1';
+    var game = opts.game || params.get('pw_machine') || 'generic';
+
+    var api = {
+      room: room, role: role, game: game, spectator: spectator,
+      seat: -1, phase: 'connecting', round: 1, seq: 0, hostSeat: 0, capacity: 2,
+      spectators: 0, specAllowed: true, connected: false,
+      serverOffset: 0, // サーバー時刻 - ローカル時刻(welcome/start/presenceで更新)
+      _ws: null, _tries: 0, _closed: false, _queue: [],
+      _lastPong: Date.now(), _pingTimer: null,
+    };
+    var chip = null;
+    function status(text) {
+      if (chip) chip.label.textContent = text;
+      if (opts.onStatus) try { opts.onStatus(text, api); } catch (e) {}
+    }
+    function refreshChip() {
+      if (!chip) return;
+      chip.spec.textContent = '👀 ' + api.spectators + '人 ' + (api.specAllowed ? '観戦OK' : '観戦OFF');
+      chip.spec.style.display = spectator ? 'none' : '';
+      chip.rematch.style.display = (!spectator && api.phase === 'finished') ? '' : 'none';
+      if (api.phase !== 'finished') chip.rematch.textContent = '↻ 再戦';
+    }
+    chip = mountChip(api, opts);
+    refreshChip();
+
+    function send(obj) {
+      if (api._ws && api._ws.readyState === 1) {
+        try { api._ws.send(JSON.stringify(obj)); return true; } catch (e) {}
+      }
+      if (obj.t !== 'snapshot') api._queue.push(obj); // スナップショットは最新だけでよい
+      return false;
+    }
+    api.ready = function () { send({ t: 'ready' }); };
+    api.action = function (data) { send({ t: 'action', data: data || {} }); };
+    api.snapshot = function (data) { send({ t: 'snapshot', data: data || {} }); };
+    api.event = function (kind, data) { send({ t: 'event', kind: kind, data: data || {} }); };
+    api.finish = function (data) {
+      send({ t: 'finish', data: data || {} });
+      if (window.PWLive && PWLive.finish) try { PWLive.finish(); } catch (e) {}
+    };
+    api.rematch = function () { send({ t: 'rematch' }); };
+    api.setSpectateAllowed = function (on) {
+      api.specAllowed = !!on;
+      send({ t: 'spec_allow', on: !!on });
+      if (window.PWLive && PWLive.setSpectateAllowed) try { PWLive.setSpectateAllowed(!!on); } catch (e) {}
+      refreshChip();
+    };
+    api.leave = function () { send({ t: 'leave' }); api.close(); };
+    api.close = function () {
+      api._closed = true;
+      if (api._pingTimer) clearInterval(api._pingTimer);
+      try { if (api._ws) api._ws.close(); } catch (e) {}
+    };
+
+    api.serverNow = function () { return Date.now() + api.serverOffset; };
+    function handle(msg) {
+      if (msg.seq && msg.seq > api.seq) api.seq = msg.seq;
+      if (typeof msg.serverNow === 'number')
+        api.serverOffset = msg.serverNow - Date.now();
+      switch (msg.t) {
+        case 'pong': api._lastPong = Date.now(); return;
+        case 'welcome': {
+          api.seat = msg.seat; api.phase = msg.phase; api.round = msg.round;
+          if (typeof msg.hostSeat === 'number') api.hostSeat = msg.hostSeat;
+          if (msg.capacity) api.capacity = msg.capacity;
+          api.spectators = msg.spectators || 0;
+          api.specAllowed = !msg.specOff;
+          status(spectator ? '👀 観戦中' :
+            msg.phase === 'playing' ? '対戦中（再接続しました）' : '相手の参加を待っています…');
+          refreshChip();
+          if (opts.onWelcome) opts.onWelcome(msg, api);
+          // ログ再送分を順に適用
+          (msg.log || []).forEach(function (e) {
+            handle({ t: e.kind === 'start' ? 'start' : 'event', seq: e.seq,
+                     from: e.from, kind: e.kind, data: e.data, replay: true });
+          });
+          if (!spectator && opts.autoReady !== false) api.ready();
+          return;
+        }
+        case 'promoted': {
+          spectator = false; api.spectator = false; api.seat = msg.seat;
+          status('乱入成立！次のゲームから参加します');
+          refreshChip();
+          if (opts.onPromoted) opts.onPromoted(msg, api);
+          api.ready();
+          return;
+        }
+        case 'queued':
+          status('⚔️ ' + (msg.reason || '乱入予約しました'));
+          if (opts.onQueued) opts.onQueued(msg, api);
+          return;
+        case 'rotated': {
+          spectator = true; api.spectator = true; api.seat = -1;
+          status('👀 ' + (msg.reason || '観戦に回ります'));
+          refreshChip();
+          if (opts.onRotated) opts.onRotated(msg, api);
+          return;
+        }
+        case 'host_migrated': {
+          api.hostSeat = msg.hostSeat;
+          status(msg.hostSeat === api.seat ? 'ホストを引き継ぎました' : 'ホストが交代しました');
+          if (opts.onHostMigrated) opts.onHostMigrated(msg, api);
+          return;
+        }
+        case 'presence': {
+          api.phase = msg.phase; api.round = msg.round;
+          if (typeof msg.hostSeat === 'number') api.hostSeat = msg.hostSeat;
+          if (msg.capacity) api.capacity = msg.capacity;
+          api.spectators = msg.spectators || 0;
+          api.specAllowed = !msg.specOff;
+          var seats = msg.seats || [];
+          var held = seats.some(function (s) { return s && s.held; });
+          if (held && api.phase === 'playing') status('相手の再接続を待っています…（60秒保持）');
+          else if (api.phase === 'waiting') {
+            var filled = seats.filter(Boolean).length;
+            var cap = msg.capacity || 2;
+            status(cap > 2
+              ? 'ロビー ' + filled + '/' + cap + '人（ホストが開始できます）'
+              : filled >= 2 ? '開始の準備中…' : '相手の参加を待っています…');
+          } else if (api.phase === 'playing') status(spectator ? '👀 観戦中' : '対戦中');
+          refreshChip();
+          if (opts.onPresence) opts.onPresence(msg, api);
+          return;
+        }
+        case 'start': {
+          api.phase = 'playing'; api.round = msg.round;
+          status(spectator ? '👀 観戦中' : '対戦開始！');
+          refreshChip();
+          var wait = Math.max(0, (msg.startAt || 0) - Date.now());
+          setTimeout(function () { if (opts.onStart) opts.onStart(msg, api); }, Math.min(wait, 1500));
+          return;
+        }
+        case 'action': if (opts.onAction) opts.onAction(msg, api); return;
+        case 'state': if (opts.onState) opts.onState(msg, api); return;
+        case 'snapshot': if (opts.onSnapshot) opts.onSnapshot(msg, api); return;
+        case 'event': if (opts.onEvent) opts.onEvent(msg, api); return;
+        case 'rejected':
+          status('⚠️ ' + (msg.reason || '操作を受け付けられませんでした'));
+          if (opts.onRejected) opts.onRejected(msg, api);
+          return;
+        case 'finished': {
+          api.phase = 'finished';
+          status(msg.reason === 'disconnect' ? '相手が戻らなかったため終了しました'
+            : msg.reason === 'leave' ? '相手が退出しました' : '対戦終了');
+          refreshChip();
+          if (window.PWLive && PWLive.finish) try { PWLive.finish(); } catch (e) {}
+          if (opts.onFinished) opts.onFinished(msg, api);
+          return;
+        }
+        case 'rematch_vote':
+          status('再戦の申し込み ' + msg.votes + '/' + msg.need);
+          return;
+        case 'barrier_timeout':
+          api.phase = 'waiting';
+          status('⚠️ ' + (msg.reason || '相手が来ませんでした'));
+          if (opts.onBarrierTimeout) opts.onBarrierTimeout(msg, api);
+          return;
+        case 'spec_off':
+          api.specAllowed = msg.on !== false;
+          if (spectator && !api.specAllowed) status('観戦OFFになりました');
+          refreshChip();
+          return;
+        case 'spec_count':
+          api.spectators = msg.n | 0; refreshChip(); return;
+        case 'error':
+          status('⚠️ ' + (msg.reason || '接続できませんでした'));
+          return;
+      }
+    }
+
+    function connect() {
+      if (api._closed) return;
+      var url = WORKER_URL.replace(/\/?$/, '') + '/ws/session?id=' + encodeURIComponent(room);
+      var ws;
+      try { ws = new WebSocket(url); } catch (e) { return schedule(); }
+      api._ws = ws;
+      ws.onopen = function () {
+        api.connected = true; api._tries = 0; api._lastPong = Date.now();
+        getToken().then(function (token) {
+          try {
+            ws.send(JSON.stringify({
+              t: 'hello', game: game, machineId: opts.machineId || game,
+              role: role, spectate: spectator, name: myName(),
+              clientId: clientId(), token: token || undefined,
+              lastSeq: api.seq || 0,
+            }));
+          } catch (e) {}
+          var q = api._queue; api._queue = [];
+          q.forEach(function (o) { send(o); });
+        });
+        if (api._pingTimer) clearInterval(api._pingTimer);
+        api._pingTimer = setInterval(function () {
+          // ハートビート: pongが2回分来なければ半開きとみなし再接続
+          if (Date.now() - api._lastPong > 45000) { try { ws.close(); } catch (e) {} return; }
+          try { ws.send(JSON.stringify({ t: 'ping', ts: Date.now() })); } catch (e) {}
+        }, 20000);
+      };
+      ws.onmessage = function (ev) {
+        var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        api._lastPong = Date.now();
+        handle(msg);
+      };
+      ws.onclose = function () {
+        api.connected = false;
+        if (api._pingTimer) clearInterval(api._pingTimer);
+        if (!api._closed) { status('接続が切れました。再接続しています…'); schedule(); }
+      };
+      ws.onerror = function () { try { ws.close(); } catch (e) {} };
+    }
+    function schedule() {
+      if (api._closed) return;
+      api._tries++;
+      // バックオフ+ジッタ(再接続雪崩防止)
+      var base = Math.min(1000 * Math.pow(2, api._tries - 1), 8000);
+      setTimeout(connect, base * (0.5 + Math.random()));
+    }
+    window.addEventListener('pagehide', function () { api._closed = true; });
+    connect();
+    return api;
+  }
+
+  window.PWSession = { join: join };
+})();

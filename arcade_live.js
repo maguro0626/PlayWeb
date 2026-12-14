@@ -76,7 +76,8 @@
   var stub = {
     active: false,
     state: function () {}, result: function () {}, finish: function () {},
-    mount: function () {},
+    mount: function () {}, setSpectateAllowed: function () {},
+    spectateAllowed: function () { return true; }, specCount: 0,
   };
   window.PWLive = stub;
 
@@ -109,7 +110,8 @@
     ws.onopen = function () {
       open = true; tries = 0;
       send({ t: 'join', id: clientId(), name: sess.name || 'ゲスト', avatar: sess.avatar || { hair: 0, body: 1, style: 0 }, x: 0, y: 0 });
-      send({ t: 'sit', machineId: sess.machineId, recruiting: !!sess.recruiting });
+      send({ t: 'sit', machineId: sess.machineId, recruiting: !!sess.recruiting,
+             session: new URLSearchParams(location.search).get('pw_room') || undefined });
       if (pendingFinish) { pendingFinish = false; api.finish(); }
     };
     ws.onclose = function () { open = false; stopCapture(); schedule(); };
@@ -129,7 +131,32 @@
         setTimeout(function () { if (specN > 0 && open) startCapture(); }, 5100);
         return;
       }
-      if (msg.t === 'match_go' || msg.t === 'match_cancelled') {
+      if (msg.t === 'match_go') {
+        try { window.dispatchEvent(new CustomEvent('pw-match', { detail: msg })); } catch (e) {}
+        /* F1修正(v244): 募集ホストはゲームページで待っている。match_goを
+           CustomEvent発火だけで終わらせるとリスナーが無く対戦が始まらない
+           (監査で全ゲーム不成立を確認)。pw_room付きで再読込して対戦へ移る。
+           既に同じ部屋にいる場合だけ何もしない。 */
+        var curRoom = new URLSearchParams(location.search).get('pw_room');
+        if (msg.session && curRoom !== msg.session) {
+          showToastLive('⚔️ ' + (msg.name || '相手') + ' さんが参加しました！対戦を開始します');
+          try {
+            var s2 = JSON.parse(sessionStorage.getItem('pw_arcade_session') || 'null') || {};
+            s2.machineId = msg.machineId || sess.machineId;
+            s2.recruiting = false; s2.ts = Date.now();
+            sessionStorage.setItem('pw_arcade_session', JSON.stringify(s2));
+          } catch (e) {}
+          var u = new URL(location.href);
+          u.searchParams.set('pw_room', msg.session);
+          u.searchParams.set('pw_role', msg.role || 'host');
+          u.searchParams.set('pw_machine', msg.machineId || sess.machineId);
+          u.searchParams.delete('pw_npc');
+          setTimeout(function () { location.href = u.toString(); }, 650);
+        }
+        return;
+      }
+      if (msg.t === 'match_cancelled') {
+        showToastLive('対戦はキャンセルになりました');
         try { window.dispatchEvent(new CustomEvent('pw-match', { detail: msg })); } catch (e) {}
       }
     };
@@ -145,6 +172,39 @@
     stopCapture();
     try { if (ws) ws.close(); } catch (e) {}
   });
+
+  function showToastLive(text) {
+    var old = document.getElementById('pwLiveToast');
+    if (old) old.remove();
+    var box = document.createElement('div');
+    box.id = 'pwLiveToast';
+    box.style.cssText = 'position:fixed;left:50%;bottom:76px;transform:translateX(-50%);z-index:9999;background:rgba(20,22,38,.97);color:#fff;border:1px solid #ffd34d;border-radius:14px;padding:12px 16px;font-size:15px;font-weight:700;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5)';
+    box.textContent = text;
+    document.body.appendChild(box);
+    setTimeout(function () { if (box.parentNode) box.remove(); }, 3500);
+  }
+
+  /* 観戦チップ共通UI(F5修正): 観戦者数+ON/OFFを全ゲームに出す。
+     pw_session.js のチップがある対戦中は二重表示を避けて隠す。 */
+  var specAllowed = true, chipEl = null, chipBtn = null;
+  function mountSpecChip() {
+    if (document.getElementById('pwLiveSpecChip')) return;
+    chipEl = document.createElement('div');
+    chipEl.id = 'pwLiveSpecChip';
+    chipEl.style.cssText = 'position:fixed;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);z-index:9997';
+    chipBtn = document.createElement('button');
+    chipBtn.type = 'button';
+    chipBtn.style.cssText = 'min-height:40px;border-radius:999px;border:1px solid rgba(255,211,77,.7);background:rgba(16,18,34,.92);color:#fff;padding:0 14px;font-size:13px;font-weight:700;cursor:pointer';
+    chipBtn.onclick = function () { api.setSpectateAllowed(!specAllowed); };
+    chipEl.appendChild(chipBtn);
+    document.body.appendChild(chipEl);
+    refreshSpecChip();
+  }
+  function refreshSpecChip() {
+    if (!chipBtn) return;
+    chipBtn.textContent = '👀 ' + specN + '人 ' + (specAllowed ? '観戦OK' : '観戦OFF');
+    if (chipEl) chipEl.style.display = document.getElementById('pwSessionChip') ? 'none' : '';
+  }
 
   function showReqToast(msg) {
     var old = document.getElementById('pwLiveReq');
@@ -195,6 +255,15 @@
     breakout:   [[]],
   };
   var BOARD_GAMES = { minesweeper: 1, reversi: 1, shogi: 1, majan: 1, daihugou: 1, hanahuda: 1, uno: 1, caring: 1 };
+  /* v246: GameSessionDO移行済み。セッション対戦中は状態投影が観戦の正で、
+     Canvasフレーム中継はフォールバックへ降格(ソロ観戦時のみ使う)。 */
+  var SESSION_GAMES = { reversi: 1, tetris: 1, shogi: 1, majan: 1, uno: 1, daihugou: 1, hanahuda: 1,
+    suica: 1, blockblast: 1, minesweeper: 1, breakout: 1, jump: 1, snake: 1, mofusen: 1,
+    knockback: 1, survivors: 1, rpg: 1, caring: 1, bandstudio: 1,
+    taiko: 1, starrhythm: 1 }; /* v247: 音ゲーも譜面再現観戦が正 */
+  function inSession() {
+    try { return !!new URLSearchParams(location.search).get('pw_room'); } catch (e) { return false; }
+  }
 
   var mountOpts = null;      // PWLive.mount() の登録内容
   var specN = 0;             // 実プレイヤー観戦者数
@@ -216,13 +285,20 @@
   }
 
   function setSpecCount(n) {
+    var was = specN;
     specN = n;
     api.specCount = n;
-    if (n > 0) startCapture(); else stopCapture();
+    refreshSpecChip();
+    if (n > 0) {
+      startCapture();
+      /* 途中参加者へ強制1枚/1状態(F2暫定): 静止画面でも真っ黒にしない */
+      if (n > was) { lastFrameHash = ''; lastBoardJson = ''; captureFrame(); pollBoard(); }
+    } else stopCapture();
   }
 
   function startCapture() {
     if (gameId() === 'asmr') return;
+    if (SESSION_GAMES[gameId()] && inSession()) return; /* 状態投影観戦が正 */
     if (isFrameGame() && !frameTimer) {
       lastFrameHash = '';
       var fps = (mountOpts && mountOpts.fps) || (FAST_FPS[gameId()] ? 7 : 4);
@@ -307,8 +383,20 @@
     return s.length + ':' + h;
   }
 
+  var captureQueued = false;
   function captureFrame() {
-    if (!open || specN <= 0) return;
+    /* F2暫定修正: WebGL(Pixi)はpreserveDrawingBuffer無効だと合成後に
+       描画バッファが消え、captureStream経由が真っ暗になる(監査実測)。
+       ゲームのrAF描画直後(同一フレーム内)に直接drawImageすれば掴める。 */
+    if (captureQueued) return;
+    captureQueued = true;
+    requestAnimationFrame(function () {
+      captureQueued = false;
+      captureFrameNow();
+    });
+  }
+  function captureFrameNow() {
+    if (!open || specN <= 0 || !specAllowed) return;
     if (Date.now() < deniedUntil) return;
     var canvases = visibleCanvases();
     if (!canvases.length) return;
@@ -336,13 +424,19 @@
     ctx.fillRect(0, 0, offCanvas.width, offCanvas.height);
     var drew = 0;
     canvases.forEach(function (c, i) {
+      var r = rects[i];
+      /* まず直接drawImage(rAF直後ならWebGLでも掴める)。失敗時のみ
+         captureStream+video経路へフォールバックする。 */
+      try {
+        ctx.drawImage(c, (r.left - minX) * scale, (r.top - minY) * scale, r.width * scale, r.height * scale);
+        drew++;
+        return;
+      } catch (e) {}
       var entry = videoFor(c);
       if (!entry) return;
-      /* captureStream(0) は requestFrame で最新フレームを押し出す */
       try { if (entry.track && entry.track.requestFrame) entry.track.requestFrame(); } catch (e) {}
       var v = entry.video;
       if (v.readyState < 2 || !v.videoWidth) return;
-      var r = rects[i];
       try {
         ctx.drawImage(v, (r.left - minX) * scale, (r.top - minY) * scale, r.width * scale, r.height * scale);
         drew++;
@@ -635,7 +729,26 @@
       mountOpts = opts || {};
       if (specN > 0) { stopCapture(); startCapture(); }
     },
+    /* 観戦ON/OFF共通配線(F5)。DOのspec_allowへ送り、キャプチャも止める */
+    setSpectateAllowed: function (on) {
+      specAllowed = !!on;
+      send({ t: 'spec_allow', machineId: sess.machineId, on: !!on });
+      if (!on) stopCapture();
+      else if (specN > 0) { lastFrameHash = ''; lastBoardJson = ''; startCapture(); }
+      refreshSpecChip();
+    },
+    spectateAllowed: function () { return specAllowed; },
   };
   window.PWLive = api;
+  /* 全ゲーム終了通知の共通配線(F3): ゲーム側が pw:game-finished を
+     発火するか PWLive.finish/result を呼べば乱入キューが発火する。
+     pw_session.js 経由の終了もここへ集約される。 */
+  window.addEventListener('pw:game-finished', function (ev) {
+    var d = (ev && ev.detail) || {};
+    if (typeof d.score === 'number') api.result(d.score, d.note);
+    else api.finish();
+  });
+  if (document.body) mountSpecChip();
+  else document.addEventListener('DOMContentLoaded', mountSpecChip);
   connect();
 })();

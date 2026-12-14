@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
@@ -118,6 +119,11 @@
   #onlineStatus .err{color:#fda4af}
   #netBanner{position:absolute;left:10px;right:10px;top:14px;z-index:6;background:rgba(80,10,25,.92);border:1px solid rgba(253,164,175,.5);color:#ffe4e6;font-size:13px;font-weight:700;line-height:1.6;text-align:center;padding:10px 12px;border-radius:10px;display:none;box-shadow:0 14px 34px rgba(0,0,0,.5)}
   #oppBoard{max-width:100%;height:auto;background:#0a0c1d;border-radius:6px}
+  /* 対戦中は相手盤面を必ず画面内に収める(v244。監査で900x600時に画面外だった)。
+     NEXTを縮め、相手盤は高さ基準で収める。 */
+  .side.right:has(#oppBox:not([style*="none"])) #next{height:min(120px,22dvh);width:auto;display:block;margin:0 auto}
+  .side.right:has(#oppBox:not([style*="none"])) .lvrail{display:none}
+  .side.right:has(#oppBox:not([style*="none"])) #oppBoard{height:min(200px,36dvh);width:auto;display:block;margin:0 auto}
   #pendInfo{text-align:center;font-size:11px;color:#fda4af;min-height:15px;font-weight:800}
   kbd{background:var(--cab2);border:1px solid var(--edge);border-bottom-width:3px;border-radius:5px;padding:1px 6px;font-family:inherit;font-size:11px;font-weight:700;color:var(--ink)}
   @media (prefers-reduced-motion: reduce){
@@ -1757,6 +1763,8 @@ $('joinBtn').onclick = () => joinRoom();
   var m = window.PW_MATCH;
   if(!m || window.PWSolo) return;
   if(m.npc){ var sb = document.getElementById('startBtn'); if(sb) sb.click(); return; }
+  /* v244: ゲーセン対戦はGameSessionDO(下部アダプタ)へ移行。PeerJS経路は使わない */
+  return;
   var code = window.PW_MATCH_CODE;
   if(!code) return;
   $('vsBtn').click();
@@ -1787,6 +1795,11 @@ $('copyCodeBtn').onclick = () => {
   } else fallback();
 };
 $('vsRematchBtn').onclick = () => {
+  if(window.__pwSession){
+    __pwSession.rematch();
+    $('vsResultText').innerHTML = '再戦を申し込みました。相手の応答を待っています…';
+    return;
+  }
   if(!conn || !conn.open){
     $('vsResultText').innerHTML = '相手との接続がありません。再接続を待つか、退出してください。';
     return;
@@ -2981,6 +2994,87 @@ requestAnimationFrame(loop);
     get ready(){ return ready; },
     setMode: tt3SetMode
   };
+})();
+</script>
+<script>
+/* v244 GameSessionDOアダプタ: 盤面デルタ投影(500ms)+攻撃イベント即時。
+   相手盤面は画面内の「あいて」枠へ、観戦は両盤面の投影で再現する。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWSession) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function applyBoard(data){
+    if (!data || !Array.isArray(data.cells)) return;
+    handleOnlineData({ t: 'board', cells: data.cells, score: data.score, lines: data.lines });
+  }
+  function applyMain(data){
+    if (!data || !Array.isArray(data.cells) || data.cells.length !== ROWS * COLS) return;
+    for (var i = 0; i < ROWS * COLS; i++) grid[(i / COLS) | 0][i % COLS] = data.cells[i] || null;
+    score = data.score || 0; lines = data.lines || 0;
+    draw(); updateStats();
+  }
+  var sess = PWSession.join({ game: 'tetris', machineId: 'tetris',
+    onWelcome: function(msg){
+      vsActive = true; isHost = msg.seat === 0;
+      $('startOv').classList.add('hidden');
+      $('onlineOv').classList.remove('hidden');
+      $('oppBox').style.display = '';
+      setOnlineStatus(spectator ? '👀 観戦中です。両者の盤面がリアルタイムで見えます。'
+        : msg.phase === 'playing' ? '再接続しました。対戦を続けます。' : '相手の参加を待っています…');
+      var bySeat = msg.snapBySeat || {};
+      if (spectator){ applyMain(bySeat[0]); applyBoard(bySeat[1]); }
+      else applyBoard(bySeat[msg.seat === 0 ? 1 : 0]);
+      if (!spectator && msg.phase === 'playing' && !battleStarted) startBattle();
+    },
+    onStart: function(){
+      vsActive = true;
+      if (spectator){
+        $('startOv').classList.add('hidden'); $('onlineOv').classList.add('hidden');
+        $('oppBox').style.display = '';
+        grid = emptyGrid(); draw(); drawOpp();
+        return;
+      }
+      startBattle();
+      setOnlineStatus('対戦中です。');
+    },
+    onSnapshot: function(msg){
+      if (spectator){ if (msg.from === 0) applyMain(msg.data); else applyBoard(msg.data); }
+      else if (msg.from !== sess.seat) applyBoard(msg.data);
+    },
+    onEvent: function(msg){
+      if (msg.kind === 'garbage') handleOnlineData({ t: 'garbage', n: (msg.data || {}).n });
+      else if (msg.kind === 'topout' && !spectator) handleOnlineData({ t: 'topout' });
+    },
+    onFinished: function(msg){
+      if (window.PWLive) PWLive.finish();
+      if (!spectator && msg.from !== undefined && msg.from !== sess.seat && battleStarted && !vsFinished) vsWin();
+    },
+  });
+  if (!sess) return;
+  window.__pwSession = sess;
+  /* 送信経路をPeerJSからセッションDOへ差し替える */
+  sendOnline = function(obj){
+    if (!obj || spectator) return;
+    if (obj.t === 'board') sess.snapshot({ cells: obj.cells, score: obj.score, lines: obj.lines });
+    else if (obj.t === 'garbage') sess.event('garbage', { n: obj.n });
+    else if (obj.t === 'topout'){ sess.event('topout', {}); sess.finish({ score: score }); }
+    else if (obj.t === 'rematch') sess.rematch();
+    else if (obj.t === 'leave') sess.leave();
+    /* hello/start/ping は開始バリアとSDKハートビートが担う */
+  };
+  /* 落下中ピース含め500msごとに盤面投影(相手・観戦者へリアルタイム反映) */
+  setInterval(function(){
+    if (spectator || !battleStarted || vsFinished || state !== 'playing') return;
+    var cells = [];
+    for (var r = 0; r < ROWS; r++) for (var c = 0; c < COLS; c++) cells.push(grid[r][c] || '');
+    if (cur && cur.shape){
+      for (var y = 0; y < cur.shape.length; y++) for (var x = 0; x < cur.shape[y].length; x++){
+        if (!cur.shape[y][x]) continue;
+        var gy = cur.y + y, gx = cur.x + x;
+        if (gy >= 0 && gy < ROWS && gx >= 0 && gx < COLS) cells[gy * COLS + gx] = cur.type;
+      }
+    }
+    sess.snapshot({ cells: cells, score: score, lines: lines });
+  }, 500);
 })();
 </script>
 <script>window.PW_GAME='tetris';window.PW_JOIN_CFG={openers:[{click:'#vsBtn'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>

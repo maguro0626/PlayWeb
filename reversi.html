@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
 <script src="match.js"></script>
 <script src="lib/tex_data.js"></script>
 <script src="lib/three_loader.js"></script>
@@ -2549,7 +2550,10 @@ function init(){
     playClick();
     if (mode === 'online'){
       els.modal.classList.add('hidden');
-      if (!fsMatch){
+      if (window.__pwSession){
+        __pwSession.rematch();
+        showToast('もう一局を申し込みました。相手の応答を待っています…');
+      } else if (!fsMatch){
         showToast('対局に接続していないため、もう一局できません');
       } else if (isHost){
         hostRematch('新しい対局を開始しました');
@@ -2627,6 +2631,8 @@ function init(){
 function pwArcadeAutoConnect(){
   const m = window.PW_MATCH;
   if (!m) return;
+  /* v244: ゲーセン対戦はGameSessionDO(下部アダプタ)へ移行。Firestore経路は使わない */
+  if (!m.npc) return;
   if (m.npc){
     if (mode !== 'cpu') setMode('cpu'); else newGame();
     showToast('🤖 ' + m.npc + ' とCPU対戦を開始します');
@@ -3547,6 +3553,54 @@ else init();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
+})();
+</script>
+<script>
+/* v244 GameSessionDOアダプタ: DO権威(合法手検証)+観戦は状態投影。
+   着手は楽観表示し、DOの権威状態で全員が同期する。不正手は矯正される。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWSession) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function applySnap(snap){
+    if (!snap || !Array.isArray(snap.board)) return;
+    applyDocState({ board: snap.board, turn: snap.turn, log: snap.log || [], lastMove: snap.lastMove || null });
+  }
+  function setup(msg){
+    mode = 'online';
+    isHost = msg.seat === 0;
+    myColor = spectator ? BLACK : (msg.seat === 0 ? BLACK : WHITE);
+    onlineActive = !spectator && msg.phase === 'playing';
+    if (els.onlinePanel) els.onlinePanel.classList.remove('hidden');
+    if (els.cpuSettings) els.cpuSettings.style.display = 'none';
+    if (els.modeOnline) els.modeOnline.classList.add('on');
+    if (els.modeCpu) els.modeCpu.classList.remove('on');
+    setOnlineStatus(spectator ? '👀 観戦中です。盤面はリアルタイムで追随します。'
+      : 'あなたは<strong>' + (myColor === BLACK ? '黒（先手）' : '白（後手）') + '</strong>です。');
+    render();
+  }
+  var sess = PWSession.join({ game: 'reversi', machineId: 'reversi',
+    onWelcome: function(msg){ setup(msg); if (msg.snapshot) applySnap(msg.snapshot); },
+    onStart: function(msg){
+      setup({ seat: sess.seat, phase: 'playing' });
+      gameOver = false;
+      if (els.modal) els.modal.classList.add('hidden');
+      if (msg.snapshot) applySnap(msg.snapshot); else newGame();
+      showToast(spectator ? '👀 観戦開始' : '対戦開始！');
+    },
+    onState: function(msg){ applySnap(msg.snapshot); },
+    onRejected: function(msg){ if (msg.snapshot) applySnap(msg.snapshot); showToast(msg.reason || 'その手は打てません'); },
+    onFinished: function(){ if (window.PWLive) PWLive.finish(); },
+  });
+  if (!sess) return;
+  window.__pwSession = sess;
+  /* 送信経路をFirestoreからセッションDOへ差し替える */
+  sendOnline = function(obj){
+    if (!obj || spectator) return;
+    if (obj.t === 'move') sess.action({ i: obj.i });
+    else if (obj.t === 'rematch') sess.rematch();
+    else if (obj.t === 'resign') sess.finish({});
+    /* state/ping/hello/sync はDO権威のため不要 */
+  };
 })();
 </script>
 <script>window.PW_GAME='reversi';window.PW_JOIN_CFG={openers:[{click:'#modeOnline'}]};</script>

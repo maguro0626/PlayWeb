@@ -256,20 +256,11 @@ this.lastStampAt = new Map();
 this.pendingReqs = new Map();
 // 乱入キュー: machineId -> {hostId, challengerId, session}
 this.pendingMatches = new Map();
-// NPC（常駐の遊び相手）: id -> NPC状態。実プレイヤーがいる間だけ alarm で動く
+// オンラインNPCはサーバー側でも完全停止 (v244 / 本人指示「オンラインNPCなし」)。
+// 以前はクライアントで隠すだけで alarm 700ms 毎に動き、席占有・台状態書換え・
+// 無料枠超過(約12.3万req/日)を起こしていた。NPCはオフライン時のクライアント
+// 側のみ。ここでは空のままにし、npc系メソッドは全て no-op になる。
 this.npcs = new Map();
-for (const def of NPC_DEFS) {
-this.npcs.set(def.id, {
-id: def.id, name: def.name, avatar: def.avatar, p: def.p,
-// タロウはスロットゾーン東通路から開始
-x: def.id === "npc-1" ? 980 : ENTRANCE.x + (this.npcs.size - 1) * 90,
-y: def.id === "npc-1" ? 1240 : ENTRANCE.y, icon: "idle",
-machineId: null, spectating: null, npc: true,
-state: "idle", path: [], goalAction: null, targetMachine: null,
-thinkUntil: 0, until: 0, score: 0, credit: 200, sitStartedAt: 0,
-lastMachine: null, best: {}, pendingStamp: null, queueNoted: false,
-});
-}
 // NPC の対戦受諾待ち: challengerId -> {machineId, session, at}
 this.npcAccepts = new Map();
 // 入室挨拶の全体クールダウンと保留（連投防止）
@@ -587,6 +578,7 @@ machinesSnapshot() {
 const out = {};
 for (const [machineId, m] of this.machines.entries()) {
 out[machineId] = { seats: [...m.seats], status: m.status, spectators: [...m.spectators], specOff: !!m.specOff,
+session: m.session || null,
 held: !!(m.hold && m.hold.until > Date.now()), hold: m.hold || null };
 }
 return out;
@@ -614,6 +606,7 @@ seats: [...m.seats],
 status: m.status,
 spectators: [...m.spectators],
 specOff: !!m.specOff,
+session: m.session || null,
 held: !!(m.hold && m.hold.until > Date.now()),
 });
 }
@@ -684,6 +677,7 @@ if (vacant) {
 this.frameStreams.delete(machineId);
 this.lastGameState.delete(machineId);
 m.specOff = false;
+m.session = null;
 }
 this.broadcastSeat(machineId);
 // 観戦者数・着席者が変わった台は着席者へ spec_count を知らせ直す。
@@ -769,7 +763,16 @@ m.seats[seatIdx] = att.id;
 }
 }
 // 対戦相手を募集したい場合は sit に recruiting: true を付ける
-m.status = msg.recruiting? "recruiting": "playing";
+// 4人台ロビー(v245): セッション成立後も定員までは募集状態を保ち、
+// 3・4人目が同じセッションへ参加できる。開始通知(game_state started)で
+// playing へ切り替わる。
+const sitDef = NPC_MACHINE_BY_ID[machineId];
+const lobbyOpen = sitDef && sitDef.seats > 2 && m.status === "recruiting" &&
+  (m.session || (typeof msg.session === "string" && msg.session)) &&
+  m.seats.filter(Boolean).length < sitDef.seats;
+m.status = (msg.recruiting || lobbyOpen) ? "recruiting" : "playing";
+// 対戦ページ遷移で一時的に空席になりsession公示が消えるため、着席時に再公示する
+if (typeof msg.session === "string" && msg.session) m.session = clampStr(msg.session, 128);
 
 const next = {...att, machineId, spectating: null, icon: "playing"};
 ws.serializeAttachment(next);
@@ -853,22 +856,17 @@ this.broadcast({ t: "pos", ...publicPlayer(next) }, ws);
 
 // --- NPC（常駐の遊び相手） -------------------------------------------------
 
-/** 実プレイヤーがいる間だけ NPC を動かす alarm を維持する。 */
+/** オンラインNPC停止に伴い定期alarmは張らない。旧alarmが残っていれば消す。
+* 席保持の期限切れはメッセージ受信時の sweepSeatHolds で処理する。 */
 ensureAlarm() {
 void (async () => {
-try {
-const cur = await this.ctx.storage.getAlarm();
-if (cur === null) await this.ctx.storage.setAlarm(Date.now() + 800);
-} catch { /* DO が落ちる時は次回 join で張り直す */ }
+try { if (this.ctx.storage.deleteAlarm) await this.ctx.storage.deleteAlarm(); } catch { /* ignore */ }
 })();
 }
 
 async alarm() {
 this.sweepSeatHolds();
-this.npcTick();
-if (this.listPlayers().length > 0) {
-await this.ctx.storage.setAlarm(Date.now() + NPC_TICK_MS);
-}
+// NPC tick・再alarmはしない(無料枠保護)。旧デプロイの残りalarmもここで終わる。
 }
 
 /** NPC スタンプ送信（個性ごとのクールダウン付き。force は対戦受諾など優先時）。 */
@@ -1383,6 +1381,12 @@ if (!machineId) return;
 // 状態を送れるのはその台に着席している本人だけ（なりすまし中継防止）
 const m = this.machines.get(machineId);
 if (!m || att.machineId !== machineId || !m.seats.includes(att.id)) return;
+// 4人台ロビーの開始通知: 募集状態を対戦中へ切り替える
+if (msg.payload && msg.payload.started === true && m.status === "recruiting") {
+m.status = "playing";
+this.broadcastSeat(machineId);
+void this.persistMachines();
+}
 if (m.specOff) return; // プレイヤーが観戦OFFにしている間は中継しない
 const now = Date.now();
 const last = this.lastStateAt.get(att.id) ?? 0;
@@ -1483,10 +1487,26 @@ if (npc) { this.handleNpcMatchReq(ws, att, npc, machineId, !!msg.queue); return;
 const target = this.findSocket(toId);
 if (!target) { this.send(ws, { t: "match_error", machineId, reason: "相手がフロアにいません" }); return; }
 // 募集して座っている相手への参加は即成立（申込の往復なしで対戦開始）
+// 4人台(v245): 最初の参加でセッションを作り、定員まで同じセッションへ
+// ロビー参加できる。開始はホストの開始ボタン(CPU補充)か定員到達。
 const m = this.machines.get(machineId);
 if (!msg.queue && m && m.status === "recruiting" && m.seats.includes(toId)) {
+const def = NPC_MACHINE_BY_ID[machineId];
+const capacity = def ? def.seats : 2;
+if (capacity > 2 && m.session) {
+const occupied = m.seats.filter(Boolean).length;
+if (occupied >= capacity) {
+this.send(ws, { t: "match_error", machineId, reason: "満席です。観戦か乱入予約をどうぞ" });
+return;
+}
+if (occupied + 1 >= capacity) m.status = "playing";
+this.broadcastSeat(machineId);
+this.send(ws, { t: "match_go", machineId, session: m.session, role: "guest", name: target.att.name });
+return;
+}
 const session = crypto.randomUUID();
-m.status = "playing";
+m.status = capacity > 2 ? "recruiting" : "playing";
+m.session = session; // 観戦者がGameSessionDOへ直接購読できるよう公示
 this.broadcastSeat(machineId);
 this.send(ws, { t: "match_go", machineId, session, role: "guest", name: target.att.name });
 this.send(target.ws, { t: "match_go", machineId, session, role: "host", name: att.name });
@@ -1518,6 +1538,9 @@ if (challenger) this.send(challenger.ws, { t: "match_wait", machineId: req.machi
 this.send(ws, { t: "match_queued", machineId: req.machineId, name: challenger ? challenger.att.name : "" });
 return;
 }
+{ const m2 = this.getOrCreateMachine(req.machineId); m2.session = session;
+const def2 = NPC_MACHINE_BY_ID[req.machineId];
+m2.status = def2 && def2.seats > 2 ? "recruiting" : "playing"; this.broadcastSeat(req.machineId); }
 if (challenger) this.send(challenger.ws, { t: "match_go", machineId: req.machineId, session, role: "guest", name: att.name });
 this.send(ws, { t: "match_go", machineId: req.machineId, session, role: "host", name: challenger ? challenger.att.name : "" });
 }
@@ -1531,6 +1554,7 @@ const hostNpc = this.npcs.get(pm.hostId) || null;
 const host = hostNpc ? null : this.findSocket(pm.hostId);
 const challenger = this.findSocket(pm.challengerId);
 if ((host || hostNpc) && challenger) {
+{ const m3 = this.getOrCreateMachine(machineId); m3.session = pm.session; m3.status = "playing"; this.broadcastSeat(machineId); }
 this.send(challenger.ws, { t: "match_go", machineId, session: pm.session, role: "guest", name: hostNpc ? hostNpc.name : host.att.name });
 if (host) this.send(host.ws, { t: "match_go", machineId, session: pm.session, role: "host", name: challenger.att.name });
 } else if (challenger) {

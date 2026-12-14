@@ -20,8 +20,9 @@
 
 import { FloorDO } from "./floor_do.js";
 import { PrayCraftDO } from "./praycraft_do.js";
+import { GameSessionDO } from "./game_session_do.js";
 
-export { FloorDO, PrayCraftDO };
+export { FloorDO, PrayCraftDO, GameSessionDO };
 
 function parseFloor(url) {
   const raw = url.searchParams.get("floor");
@@ -54,8 +55,12 @@ export default {
       return Response.json({
         ok: true,
         service: "playweb-arcade",
-        version: 2,
+        version: 6,
         praycraft: true,
+        session: true,
+        turnGames: true,
+        realtimeGames: true,
+        rhythmGames: true,
         time: new Date().toISOString(),
       });
     }
@@ -74,7 +79,7 @@ export default {
       });
     }
 
-    if (url.pathname !== "/ws" && url.pathname !== "/" && url.pathname !== "/ws/praycraft") {
+    if (url.pathname !== "/ws" && url.pathname !== "/" && url.pathname !== "/ws/praycraft" && url.pathname !== "/ws/session") {
       return new Response("Not Found", { status: 404 });
     }
 
@@ -95,6 +100,17 @@ export default {
       const world = url.searchParams.get("world") === "creative" ? "creative" : "survival";
       const id = env.PRAYCRAFT.idFromName(`praycraft-${world}`);
       return env.PRAYCRAFT.get(id).fetch(request);
+    }
+
+    // GameSessionDO: 1対戦=1インスタンス (?id=<sessionUUID>)
+    if (url.pathname === "/ws/session") {
+      if (!env.SESSION) {
+        return new Response("SESSION binding is not configured", { status: 500 });
+      }
+      const sid = (url.searchParams.get("id") || "").slice(0, 128);
+      if (!sid) return new Response("session id required", { status: 400 });
+      const id = env.SESSION.idFromName(`session-${sid}`);
+      return env.SESSION.get(id).fetch(request);
     }
 
     if (!env.FLOOR) {

@@ -101,7 +101,7 @@ window.PW_ARCADE_MACHINES = [
 /* ── 音ゲー・音楽 ── */
 { id: 'taiko', title: '太鼓の超人', emoji: '🥁', grad: 'linear-gradient(135deg,#e63946,#f59e0b)', path: 'taiko.html', corner: 'rhythm', x: 1000, y: 840, mode: 'both', seats: 2, spectate: true},
 { id: 'starrhythm', title: 'スターリズム', emoji: '⭐', grad: 'linear-gradient(135deg,#ff5d8f,#7c5cff)', path: 'starrhythm.html', corner: 'rhythm', x: 1275, y: 840, mode: 'both', seats: 2, spectate: true},
-{ id: 'bandstudio', title: 'みんなのバンドスタジオ', emoji: '🎸', grad: 'linear-gradient(135deg,#f43f5e,#f59e0b 55%,#0ea5e9)', path: 'bandstudio.html', corner: 'rhythm', x: 1550, y: 840, mode: 'coop', seats: 4, spectate: true},
+{ id: 'bandstudio', title: 'みんなのバンドスタジオ', emoji: '🎸', grad: 'linear-gradient(135deg,#f43f5e,#f59e0b 55%,#0ea5e9)', path: 'bandstudio.html', corner: 'rhythm', x: 1550, y: 840, mode: 'coop', seats: 2, spectate: true},
 /* ── アクション ── */
 { id: 'survivors', title: 'まじょねこサバイバーズ', emoji: '🐱', grad: 'linear-gradient(135deg,#312e81,#7c3aed 55%,#f59e0b)', path: 'survivors.html', corner: 'action', x: 1840, y: 830, mode: 'coop', seats: 2, spectate: true},
 { id: 'breakout', title: 'ブロック崩し', emoji: '🧆', grad: 'linear-gradient(135deg,#6366f1,#7e22ce)', path: 'blockzushi.html', corner: 'action', x: 2060, y: 830, mode: 'both', seats: 2, spectate: true},

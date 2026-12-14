@@ -198,7 +198,7 @@
               var occ = convOccupants(m.seats);
               seats[mid] = { status: seatStatus(m.status, occ), occupants: occ,
                              spectators: (m.spectators || []).filter(function (id) { return !isNpcId(id); }).length,
-                             specOff: !!m.specOff, held: !!m.held };
+                             specOff: !!m.specOff, held: !!m.held, session: m.session || null };
             });
             emit('conn', { live: true });
             emit('snapshot', snapshot());
@@ -221,7 +221,8 @@
             seat2.spectators = (msg.spectators || []).filter(function (id) { return !isNpcId(id); }).length;
             seat2.specOff = !!msg.specOff;
             seat2.held = !!msg.held;
-            emit('seat', { machineId: msg.machineId, status: st2, occupants: occ2.slice(), spectators: seat2.spectators, specOff: seat2.specOff, held: seat2.held });
+            seat2.session = msg.session || null;
+            emit('seat', { machineId: msg.machineId, status: st2, occupants: occ2.slice(), spectators: seat2.spectators, specOff: seat2.specOff, held: seat2.held, session: seat2.session });
           }
           else if (msg.t === 'stamp') { if (msg.id !== myServerId && !isNpcId(msg.id)) emit('stamp', { id: msg.id, stamp: msg.stamp }); }
           else if (msg.t === 'spectate') { if (!isNpcId(msg.from)) emit('spectate', msg); }

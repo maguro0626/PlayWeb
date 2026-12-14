@@ -2442,16 +2442,20 @@ function openPanel(m) {
     panelAction = 'sit';
     sitBtn.textContent = '🪑 座る（プレイ）';
     rb.style.display = 'none';
-  } else if (realOcc && recruiting) {
+  } else if (realOcc && recruiting && seat.occupants.length < m.seats) {
     panelAction = 'join'; panelTarget = realOcc;
-    sitBtn.textContent = '⚔️ 参加する';
+    sitBtn.textContent = m.seats > 2 ? '⚔️ ロビーに参加する（' + seat.occupants.length + '/' + m.seats + '人）' : '⚔️ 参加する';
     rb.style.display = 'none';
   } else if (realOcc) {
     panelAction = 'spectate';
     sitBtn.textContent = '👀 観戦する';
     rb.style.display = '';
     rb.textContent = '⚔️ 次のゲームから乱入予約';
-    rb.dataset.act = 'queue'; panelTarget = realOcc;
+    // ターン制移行済みゲームはセッションへ直接入り、観戦しながら
+    // 次ゲームの席を予約する(v245)。それ以外は従来の乱入キュー。
+    rb.dataset.act = (['shogi','majan','uno','daihugou','hanahuda'].includes(m.id) && seat.session)
+      ? 'intrudeSession' : 'queue';
+    panelTarget = realOcc;
   } else if (npcOcc) {
     panelAction = 'join'; panelTarget = npcOcc;
     sitBtn.textContent = '⚔️ NPCと対戦';
@@ -2542,6 +2546,20 @@ document.getElementById('recruitBtn').onclick = () => {
   const m = panelMachine; if (!m) return;
   const act = document.getElementById('recruitBtn').dataset.act;
   if (act === 'queue') { joinMachine(m, panelTarget, true); return; }
+  if (act === 'intrudeSession') {
+    if (arcadeMode === 'ws' && isGuest()) { sfx('error'); if (acct) acct.openModal(); return; }
+    const seatInfo = net.seats()[m.id] || {};
+    if (!seatInfo.session) { joinMachine(m, panelTarget, true); return; }
+    try {
+      sessionStorage.setItem('pw_arcade_session', JSON.stringify({
+        machineId: m.id, name: myName(), avatar: savedAvatar,
+        floor: net.snapshot().floor, recruiting: false, ts: Date.now(),
+      }));
+    } catch (e) {}
+    location.href = m.path + '?pw_room=' + encodeURIComponent(seatInfo.session) +
+      '&pw_role=guest&pw_machine=' + encodeURIComponent(m.id);
+    return;
+  }
   if (act === 'sitGuest') { location.href = m.path + '?solo=1'; return; }
   sitMachine(m);
 };
@@ -2556,6 +2574,23 @@ function spectateMachine(m) {
   // ゲームページへ観戦ロールで直接入る。
   if (m.id.startsWith('praycraft-')) {
     location.href = m.path + '?world=' + m.id.slice('praycraft-'.length) + '&spectate=1';
+    return;
+  }
+  // GameSessionDO移行済みゲームは状態投影のセッション観戦へ直接入る(v244)。
+  // 途中参加でもスナップショットで即追随し、フレーム中継の真っ暗問題を回避。
+  var seatInfo = (net.seats()[m.id] || {});
+  if (['reversi', 'tetris', 'shogi', 'majan', 'uno', 'daihugou', 'hanahuda',
+       'suica', 'blockblast', 'minesweeper', 'breakout', 'jump', 'snake', 'mofusen',
+       'knockback', 'survivors', 'rpg', 'caring', 'bandstudio',
+       'taiko', 'starrhythm'].includes(m.id) && seatInfo.session) {
+    try {
+      sessionStorage.setItem('pw_arcade_session', JSON.stringify({
+        machineId: m.id, name: myName(), avatar: savedAvatar,
+        floor: net.snapshot().floor, recruiting: false, ts: Date.now(),
+      }));
+    } catch (e) {}
+    location.href = m.path + '?pw_room=' + encodeURIComponent(seatInfo.session) +
+      '&pw_role=spectator&pw_machine=' + encodeURIComponent(m.id);
     return;
   }
   specMachine = m; net.spectate(m.id);
