@@ -7,6 +7,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="pw_currency.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
@@ -4417,6 +4419,7 @@ function guestJoin(codeRaw) {
   var m = window.PW_MATCH;
   if (!m || window.PWSolo) return;
   if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  return; /* v246: ゲーセン対戦はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE || m.code;
   if (!code) return;
   var tries = 0;
@@ -4612,6 +4615,56 @@ function init() {
   };
   mfApplyView();
 }
+/* v246 GameSessionDOアダプタ(第3波): ホスト権威+スナップショット10Hz。
+   観戦はゲスト描画で再現。開始バリア+helloで自動開始。
+   本体がIIFE内のためアダプタもここに置く。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    NET.role = spectator ? 'guest' : (sess.seat === sess.hostSeat ? 'host' : 'guest');
+    NET.conn = { open: true, send: function(o){ netSend(o); }, close: function(){} };
+    if (spectator){
+      if (!battle || uiMode !== 'vs-guest'){
+        battle = createBattle({ mode: 'vs' });
+        buildUnitBar();
+        uiMode = 'vs-guest'; paused = false; battleDone = false; NET.inGame = true;
+        guestPrev = [];
+        showBattle(); startLoop();
+      }
+      showMsg('👀 観戦中', 1500);
+    } else {
+      showScr('lobbyScr');
+      setLobbyStatus(NET.role === 'host' ? '相手の参加を待っています…' : '接続しました。まもなく対戦開始…');
+    }
+  }
+  PWRealtime.attach({
+    game: 'mofusen', machineId: 'mofusen',
+    setSend: function(f){ netSend = f; },
+    handle: function(msg){ handleNetData(msg); },
+    hello: function(){ return { t: 'hello', lv: save.unitLv, owned: save.gacha }; },
+    snapshotTypes: ['snap'],
+    panel: false,
+    finishedCheck: function(){ return battleDone; },
+    score: function(){ return battle ? battle.kills[0] : 0; },
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && NET.role === 'host' && !NET.inGame)
+        startVersusHost();
+    },
+    onStart: function(sess){ setup(sess); },
+    onHostMigrated: function(sess){
+      if (sess.seat === sess.hostSeat){
+        NET.role = 'host';
+        showMsg('ホストを引き継ぎました', 1800);
+        if (NET.snapTimer) clearInterval(NET.snapTimer);
+        NET.snapTimer = setInterval(sendSnapshot, 100);
+        sendSnapshot();
+      } else NET.role = 'guest';
+    },
+    onSpectator: function(sess){ setup(sess); },
+  });
+})();
 /* テスト・検証用フック */
 window.__mofu = {
   UNITS: UNITS, ENEMIES: ENEMIES, STAGES: STAGES, UNIT_BY_ID: UNIT_BY_ID,

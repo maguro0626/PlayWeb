@@ -7,6 +7,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
@@ -2977,6 +2979,7 @@ $('joinBtn').onclick = () => { initAudio(); guestJoin($('joinCode').value); };
   var m = window.PW_MATCH;
   if(!m || window.PWSolo) return;
   if(m.npc){ var sb = document.getElementById('soloBtn'); if(sb) sb.click(); return; }
+  return; /* v246: ゲーセン対戦はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE;
   if(!code) return;
   showScr('lobbyScr');
@@ -3113,6 +3116,62 @@ window.__pwSnakeAward=function(s){
   }catch(e){ return 0; }
 };
 window.__pwSnakeSkins={pool:SKINS,applySkin:applySkin,tick:tick};
+})();
+</script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): ホスト権威+スナップショット約9Hz+
+   ゲスト補間(既存)。観戦はゲスト描画で再現。開始バリアで自動開始。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    NET.role = spectator ? 'guest' : (sess.seat === sess.hostSeat ? 'host' : 'guest');
+    NET.conn = { open: true, send: function(o){ sendNet(o); }, close: function(){} };
+    NET.active = true;
+    if (spectator){
+      NET.inGame = true; mode = 'guest';
+      guestView = guestView || { snakes: [], orbs: [], topList: [], myRank: '-', myId: 0, time: 0 };
+      enterMatchUI();
+      $('netStatus').textContent = '👀 観戦中';
+    } else {
+      showScr('lobbyScr');
+      setLobbyStatus(NET.role === 'host' ? '相手の参加を待っています…' : '接続しました！まもなく対戦開始…');
+    }
+  }
+  PWRealtime.attach({
+    game: 'snake', machineId: 'snake',
+    setSend: function(f){ sendNet = f; },
+    handle: function(msg){ handleNetData(msg); },
+    hello: function(){ return { t: 'hello', name: myName() }; },
+    snapshotTypes: ['state'],
+    panel: false,
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && NET.role === 'host' && !NET.inGame)
+        startMatch(false); /* ホスト再接続: 新ワールドで再開しゲストへ同期 */
+    },
+    onStart: function(sess){
+      setup(sess);
+      if (!spectator && NET.role === 'host') startMatch(sess.round > 1);
+    },
+    onPresence: function(sess, msg){
+      var seats = msg.seats || [];
+      var held = seats.some(function(s){ return s && s.held; });
+      if (held && NET.role === 'host' && NET.guestSnake && NET.guestSnake.alive && !NET.guestSnake.ai){
+        NET.guestSnake.ai = { aggro: 0.3, think: 0, wx: 0, wy: 0, wanderPh: Math.random() * 6.28 };
+        NET.guestSnake.isGuest = false;
+        $('netStatus').textContent = '⚠ 相手が切断中… AIが操作しています（再接続待ち）';
+      }
+    },
+    onHostMigrated: function(sess){
+      if (sess.seat === sess.hostSeat){
+        NET.role = 'host';
+        $('netStatus').textContent = 'ホストを引き継ぎました（新ワールドで再開）';
+        startMatch(true);
+      } else NET.role = 'guest';
+    },
+    onSpectator: function(sess){ setup(sess); },
+  });
 })();
 </script>
 </body>

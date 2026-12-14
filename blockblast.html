@@ -7,6 +7,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="pw_currency.js"></script>
 <style>
   :root{ --bg:#17100a; --walnut:#2b1c10; --walnut2:#3d2817; --line:rgba(232,196,138,.22); --txt:#f7ecd8; --sub:#c9b18c; --acc:#e8a83e; --brass:#c9963c; }
@@ -2037,6 +2039,7 @@ $('joinBtn').addEventListener('click', ()=>{ sfx.click(); joinRoom(); });
   var m = window.PW_MATCH;
   if(!m || window.PWSolo) return;
   if(m.npc){ var sb = document.getElementById('endlessBtn'); if(sb) sb.click(); return; }
+  return; /* v246: ゲーセン対戦はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE;
   if(!code) return;
   $('onlineBtn').click();
@@ -3237,6 +3240,68 @@ if(window.PWCurrency){
     });
   });
 } else if(bar) bar.style.display = 'none';
+})();
+</script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): 共有シード+盤面投影。
+   相手ミニ盤面は既存UI、観戦は両者投影パネルで再現する。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    isHost = !spectator && sess.seat === sess.hostSeat;
+    conn = { open: true, send: function(o){ netSend(o); }, close: function(){} };
+    mode = 'online';
+    ['modeOv','onlineOv'].forEach(function(id){ var e = $(id); if (e) e.classList.add('hidden'); });
+    $('oppBar').classList.add('show');
+    setOppStatus(spectator ? '👀 観戦中' : isHost ? '相手の参加を待っています…' : 'ホストの開始を待っています…');
+  }
+  PWRealtime.attach({
+    game: 'blockblast', machineId: 'blockblast',
+    setSend: function(f){ netSend = f; },
+    handle: function(msg){
+      if (spectator && msg.t === 'board') return; /* 観戦は投影パネルが正 */
+      handleBattleData(msg);
+    },
+    hello: function(){ return { t: 'hello' }; },
+    snapshotTypes: ['board'],
+    proj: function(){
+      return { score: score || 0, lines: linesTotal || 0,
+        cells: board ? flatCells() : [], count: board ? flatCells().filter(Boolean).length : 0 };
+    },
+    projDraw: function(g, w, h, d){
+      var s = Math.min(w, h - 26) / 9;
+      (d.cells || []).forEach(function(v, i){
+        if (!v) return;
+        g.fillStyle = (COLORS[v] && COLORS[v].base) || '#facc15';
+        g.fillRect((i % 9) * s + 1, 24 + ((i / 9) | 0) * s + 1, s - 2, s - 2);
+      });
+    },
+    projText: function(d){ return 'スコア ' + d.score + '／ブロック ' + d.count + '個'; },
+    finishedCheck: function(){ return battleActive && myOver && oppOver; },
+    score: function(){ return score; },
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && !battleActive){
+        /* 再接続復元: 自分の投影から盤面を戻す */
+        var mine = (msg.snapBySeat || {})[sess.seat];
+        startBattle(12345, false);
+        if (mine && mine.p && Array.isArray(mine.p.cells)){
+          for (var y = 0; y < 9; y++) for (var x = 0; x < 9; x++)
+            board[y][x] = mine.p.cells[y * 9 + x] || 0;
+          score = mine.p.score || 0; linesTotal = mine.p.lines || 0;
+          updateHUD();
+        }
+      }
+    },
+    onStart: function(sess){
+      setup(sess);
+      if (!spectator && isHost && sess.round > 1)
+        startBattle((Math.random() * 0xffffffff) >>> 0, true);
+    },
+    onHostMigrated: function(sess){ isHost = sess.seat === sess.hostSeat; },
+    onSpectator: function(sess){ setup(sess); },
+  });
 })();
 </script>
 </body>

@@ -7,6 +7,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="pw_currency.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
@@ -2652,6 +2654,7 @@ $('joinBtn').addEventListener('click', () => joinRoom());
   var m = window.PW_MATCH;
   if(!m || window.PWSolo) return;
   if(m.npc){ var sb = document.getElementById('startBtn'); if(sb) sb.click(); return; }
+  return; /* v246: ゲーセン対戦はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE;
   if(!code) return;
   setMode('online');
@@ -3903,6 +3906,57 @@ if(window.PWCurrency){
     });
   });
 } else if(bar) bar.style.display = 'none';
+})();
+</script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): 各自ローカル+スコア/盤面投影5Hz。
+   相手のブロック盤面は投影パネル、観戦は両者パネルで再現する。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    isHost = !spectator && sess.seat === sess.hostSeat;
+    conn = { open: true, send: function(o){ sendOnline(o); }, close: function(){} };
+    setMode('online');
+    setOnlineStatus(spectator ? '👀 観戦中です。両者の盤面が見えます。'
+      : isHost ? '相手の参加を待っています…' : 'ホストの開始を待っています…');
+    if (spectator){ hideOv(); $('raceBar').classList.remove('hidden-util'); }
+  }
+  PWRealtime.attach({
+    game: 'breakout', machineId: 'breakout',
+    setSend: function(f){ sendOnline = f; },
+    handle: function(msg){ handleOnlineData(msg); },
+    hello: function(){ return { t: 'hello' }; },
+    snapshotTypes: [],
+    proj: function(){
+      return { score: score, broken: blocksDestroyed, vw: VW || 400, vh: VH || 560,
+        blocks: blocks.filter(function(b){ return b.alive !== false && !b.dead; })
+          .slice(0, 160).map(function(b){ return [Math.round(b.x), Math.round(b.y), Math.round(b.w), Math.round(b.h)]; }),
+        ball: balls && balls[0] ? [Math.round(balls[0].x), Math.round(balls[0].y)] : null,
+        paddle: paddle ? Math.round(paddle.x) : 0 };
+    },
+    projDraw: function(g, w, h, d){
+      var sx = w / (d.vw || 400), sy = (h - 26) / (d.vh || 560);
+      g.fillStyle = '#818cf8';
+      (d.blocks || []).forEach(function(b){ g.fillRect(b[0] * sx, 24 + b[1] * sy, Math.max(2, b[2] * sx), Math.max(2, b[3] * sy)); });
+      if (d.ball){ g.fillStyle = '#fff'; g.beginPath(); g.arc(d.ball[0] * sx, 24 + d.ball[1] * sy, 4, 0, Math.PI * 2); g.fill(); }
+      g.fillStyle = '#facc15';
+      g.fillRect(d.paddle * sx - 18, h - 8, 36, 5);
+    },
+    projText: function(d){ return 'スコア ' + d.score + '／破壊 ' + d.broken + '個'; },
+    finishedCheck: function(){ return racePhase === 'finished'; },
+    score: function(){ return score; },
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && racePhase !== 'racing') beginRace(Date.now());
+    },
+    onStart: function(sess){
+      setup(sess);
+      if (!spectator && isHost && sess.round > 1) hostStartRace();
+    },
+    onHostMigrated: function(sess){ isHost = sess.seat === sess.hostSeat; },
+    onSpectator: function(sess){ setup(sess); },
+  });
 })();
 </script>
 </body>

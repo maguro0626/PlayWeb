@@ -7,6 +7,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
@@ -2587,6 +2589,7 @@ $("joinBtn").addEventListener("click", ()=>{ sfxClick(); audio(); joinRoom(); })
   var m = window.PW_MATCH;
   if(!m || window.PWSolo) return;
   if(m.npc){ var sb = document.getElementById('startBtn'); if(sb) sb.click(); return; }
+  return; /* v246: ゲーセン対戦はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE;
   if(!code) return;
   setMode("online");
@@ -3729,5 +3732,58 @@ function buildScene(THREE){
 </script>
 <script>window.PW_GAME='suica';window.PW_JOIN_CFG={openers:[{click:'#modeOnlineBtn'}],input:'#joinCode',joinBtn:'#joinBtn',hostBtn:'#hostBtn'};</script>
 <script src="friends.js"></script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): 各自ローカル+スコア/盤面投影5Hz。
+   相手の果物盤面は投影パネル、観戦は両者パネルで再現する。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    isHost = !spectator && sess.seat === sess.hostSeat;
+    conn = { open: true, send: function(o){ sendOnline(o); }, close: function(){} };
+    setMode('online');
+    setOnlineStatus(spectator ? '👀 観戦中です。両者の盤面が見えます。'
+      : isHost ? '相手の参加を待っています…' : 'ホストの開始を待っています…');
+    if (spectator){
+      $('startOverlay').classList.remove('show');
+      $('raceBar').classList.add('show');
+    }
+  }
+  PWRealtime.attach({
+    game: 'suica', machineId: 'suica',
+    setSend: function(f){ sendOnline = f; },
+    handle: function(msg){ handleOnlineData(msg); },
+    hello: function(){ return { t: 'hello' }; },
+    snapshotTypes: [],
+    proj: function(){
+      return { score: score, best: maxTierEver, count: fruits.length,
+        fruits: fruits.slice(0, 90).map(function(f){ return [Math.round(f.x), Math.round(f.y), f.tier, Math.round(f.r)]; }) };
+    },
+    projDraw: function(g, w, h, d){
+      (d.fruits || []).forEach(function(f){
+        g.fillStyle = ['#f87171','#fb923c','#facc15','#a3e635','#4ade80','#2dd4bf','#38bdf8','#818cf8','#e879f9','#f472b6','#22c55e'][f[2] % 11];
+        g.beginPath();
+        g.arc(f[0] / 440 * w, 24 + f[1] / 660 * (h - 28), Math.max(3, f[3] / 440 * w), 0, Math.PI * 2);
+        g.fill();
+      });
+    },
+    projText: function(d){ return 'スコア ' + d.score + '／果物 ' + d.count + '個'; },
+    finishedCheck: function(){ return racePhase === 'finished'; },
+    score: function(){ return score; },
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && racePhase !== 'racing'){
+        beginRaceCountdown(Date.now()); /* 再接続復元(終了時刻はsyncで補正) */
+      }
+    },
+    onStart: function(sess){
+      setup(sess);
+      if (!spectator && isHost && sess.round > 1) hostStartRace(); /* 再戦は新レース */
+    },
+    onHostMigrated: function(sess){ isHost = sess.seat === sess.hostSeat; },
+    onSpectator: function(sess){ setup(sess); },
+  });
+})();
+</script>
 </body>
 </html>

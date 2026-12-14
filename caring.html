@@ -13,6 +13,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="pw_currency.js"></script>
 <script>
 /* 2D/3D表示切替（表示層のみ。育成状態・セーブ・マルチには触れない）
@@ -3727,6 +3729,7 @@ function joinRoom(codeArg) {
   var m = window.PW_MATCH;
   if (!m || window.PWSolo) return;
   if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  return; /* v246: ゲーセン協力はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE || m.code;
   if (!code) return;
   var tries = 0;
@@ -6252,6 +6255,61 @@ setInterval(function(){try{if(typeof G==='undefined')return;
       gameId: 'caring', title: '部屋テーマスキンガチャ', pool: SKINS, price: 100,
       onEquip: function (id) { applySkin(id); }
     });
+  });
+})();
+</script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): ホスト権威の共同育成。
+   途中参加・再接続・観戦は全状態スナップショットで追随する。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    caIsHost = !spectator && sess.seat === sess.hostSeat;
+    netMode = caIsHost ? 'host' : 'guest';
+    caConn = { open: true, send: function(o){ sendOnline(o); }, close: function(){} };
+    onlineClosing = false;
+    setNetStatus(spectator ? '👀 観戦中です。'
+      : caIsHost ? '相手の参加を待っています…' : '接続しました！共同育成の開始を待っています…');
+  }
+  PWRealtime.attach({
+    game: 'caring', machineId: 'caring',
+    setSend: function(f){ sendOnline = f; },
+    handle: function(msg){ handleCaData(msg); },
+    hello: function(){ return { t: 'hello', name: myNetName('プレイヤー2') }; },
+    snapshotTypes: ['state'],
+    proj: function(){
+      return { stage: G ? G.stage : '', tick: tickCount,
+        alive: G ? !!G.isAlive : false,
+        hunger: G ? Math.round(G.hunger || 0) : 0,
+        happy: G ? Math.round(G.happiness || G.happy || 0) : 0 };
+    },
+    projDraw: function(g, w, h, d){
+      g.fillStyle = '#f9a8d4';
+      g.beginPath(); g.arc(w / 2, h / 2 + 10, 26, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#fff'; g.font = 'bold 18px sans-serif';
+      g.fillText(String(d.stage || ''), 8, h - 8);
+    },
+    projText: function(d){ return '段階 ' + d.stage + '／おなか ' + d.hunger; },
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && caIsHost && !coPlaying) startCoOpHost();
+      if (caIsHost) broadcastCoState();
+    },
+    onStart: function(sess){
+      setup(sess);
+      if (caIsHost){
+        if (!coPlaying) startCoOpHost();
+        broadcastCoState();
+        setInterval(function(){ if (netMode === 'host' && coPlaying) broadcastCoState(); }, 2000);
+      }
+    },
+    onHostMigrated: function(sess){
+      caIsHost = sess.seat === sess.hostSeat;
+      netMode = caIsHost ? 'host' : 'guest';
+      if (caIsHost) broadcastCoState();
+    },
+    onSpectator: function(sess){ setup(sess); },
   });
 })();
 </script>

@@ -7,6 +7,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="pw_currency.js"></script>
 <script type="importmap">
 {"imports":{"three":"./lib/three185/three.module.min.js"}}
@@ -3319,6 +3321,7 @@ function guestJoin(code) {
   var m = window.PW_MATCH;
   if (!m || window.PWSolo) return;
   if (m.npc) { try { document.getElementById('ladderBtn').click(); } catch (e) {} /* CPUラダー画面へ */ return; }
+  return; /* v246: ゲーセン対戦はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE || m.code;
   if (!code) return;
   var tries = 0;
@@ -5872,6 +5875,53 @@ window.__kb3dDraw = function (snap) {
       } catch (e) {}
     };
   }
+})();
+</script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): ホスト権威+スナップショット10Hz+
+   ゲスト補間(既存)。観戦はゲスト描画で再現。開始バリアで自動開始。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  var sendObj = null;
+  function setup(sess){
+    NET.role = spectator ? 'guest' : (sess.seat === sess.hostSeat ? 'host' : 'guest');
+    NET.conn = { open: true,
+      send: function(o){ if (sendObj) sendObj(o); }, close: function(){} };
+    if (spectator){
+      if (!G) startGuestMatch([0, 1], 0);
+      netStatus('👀 観戦中');
+    } else {
+      showOv('onlineOv');
+      netStatus(NET.role === 'host' ? '相手の参加を待っています…' : '接続しました。まもなく対戦開始…');
+    }
+  }
+  PWRealtime.attach({
+    game: 'knockback', machineId: 'knockback',
+    setSend: function(f){ sendObj = f; },
+    handle: function(msg){ handleNetData(msg, NET.role === 'host'); },
+    hello: function(){ return { t: 'hello', char: selCharNet }; },
+    snapshotTypes: ['snap'],
+    panel: false,
+    finishedCheck: function(){ return !!(G && G.over); },
+    score: function(){ return G ? G.f[0].stocks : 0; },
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && NET.role === 'host' && !NET.inGame)
+        startNetMatch();
+    },
+    onStart: function(sess){ setup(sess); },
+    onHostMigrated: function(sess){
+      if (sess.seat === sess.hostSeat){
+        NET.role = 'host'; mode = 'host'; NET.inGame = true;
+        netStatus('ホストを引き継ぎました');
+        if (NET.snapTimer) clearInterval(NET.snapTimer);
+        NET.snapTimer = setInterval(sendSnapshot, 100);
+        sendSnapshot();
+      } else { NET.role = 'guest'; mode = 'guest'; }
+    },
+    onSpectator: function(sess){ setup(sess); },
+  });
 })();
 </script>
 </body>

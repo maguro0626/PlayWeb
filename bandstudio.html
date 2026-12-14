@@ -9,6 +9,8 @@
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="pw_currency.js"></script>
 <style>
 :root{
@@ -3524,6 +3526,7 @@ function ensJoin(codeArg){
   var m = window.PW_MATCH;
   if (!m || window.PWSolo) return;
   if (m.npc) { /* CPU対戦/協力NPCが無いのでソロ画面のまま */ return; }
+  return; /* v246: ゲーセン協力はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE || m.code;
   if (!code) return;
   var tries = 0;
@@ -5399,6 +5402,70 @@ window.BS2={SONGS,INSTS,KITS,INST_MAP,CHORDS,CHORD_TYPES,playTone,playDrum,playC
       } catch (e) {}
     };
   }
+})();
+</script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): 合奏協力。曲・パート・開始時刻・
+   結果をDO中継し、演奏は各自ローカル(時計同期)。観戦は投影パネル。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    ens.isHost = !spectator && sess.seat === sess.hostSeat;
+    ens.conn = { open: true, send: function(o){ ensSend(o); }, close: function(){} };
+    try { ensInit(); showScr('ens'); } catch (e) {}
+    if (ens.isHost && !ens.song){
+      var sel = document.getElementById('ensSongSel');
+      ens.song = allSongs().find(function(s){ return sel && s.id === sel.value; }) || allSongs()[0];
+    }
+    ensSetState(spectator ? '👀 観戦中です。'
+      : ens.isHost ? '相手の参加を待っています…' : '接続しました！曲の受信を待っています…');
+    renderEnsParts();
+  }
+  PWRealtime.attach({
+    game: 'bandstudio', machineId: 'bandstudio',
+    setSend: function(f){ ensSend = f; },
+    handle: function(d){
+      if (!d || !d.t) return;
+      if (d.t === 'song'){ ens.song = d.song; ens.remotePart = d.hostPart;
+        ensSetState('曲が届きました: ' + d.song.title); renderEnsParts(); }
+      else if (d.t === 'mypart'){ ens.remotePart = d.part; renderEnsParts(); }
+      else if (d.t === 'hello'){ if (ens.isHost) ensSend({ t: 'song', song: ens.song, hostPart: ens.myPart }); }
+      else if (d.t === 'start'){
+        if (spectator){ ensSetState('👀 合奏中'); return; }
+        var delay = Math.max(.3, (d.at - Date.now()) / 1000);
+        ens.started = true;
+        startPlay(ens.song, ens.myPart, 'pro',
+          { mode: 'ensemble', remotePart: ens.remotePart, delay: delay, onEnd: ensFinish });
+      }
+      else if (d.t === 'result'){ ens.remoteScore = d.score; ensShowResult(); }
+    },
+    hello: function(){ return { t: 'hello' }; },
+    snapshotTypes: [],
+    proj: function(){
+      return { song: ens.song ? ens.song.title : '', myScore: ens.myScore,
+        remoteScore: ens.remoteScore, started: !!ens.started,
+        score: ens.myScore || 0 };
+    },
+    projDraw: function(g, w, h, d){
+      g.fillStyle = '#f472b6';
+      g.beginPath(); g.arc(w / 2, h / 2 + 8, 24, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#fff'; g.font = 'bold 20px sans-serif';
+      g.fillText('♪', w / 2 - 7, h / 2 + 16);
+    },
+    projText: function(d){
+      return (d.song || '曲未定') + '／スコア ' + (d.myScore == null ? '演奏中' : d.myScore);
+    },
+    finishedCheck: function(){ return ens.myScore != null && ens.remoteScore != null; },
+    score: function(){ return ens.myScore || 0; },
+    onWelcome: function(sess){ setup(sess); },
+    onStart: function(sess){
+      setup(sess);
+      if (ens.isHost) ensSend({ t: 'song', song: ens.song, hostPart: ens.myPart });
+    },
+    onHostMigrated: function(sess){ ens.isHost = sess.seat === sess.hostSeat; renderEnsParts(); },
+    onSpectator: function(sess){ setup(sess); },
+  });
 })();
 </script>
 </body>

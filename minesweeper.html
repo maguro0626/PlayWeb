@@ -7,6 +7,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="pw_currency.js"></script>
 <style>
   :root{ --bg:#0b0e1a; --panel:rgba(255,255,255,.05); --line:rgba(255,255,255,.1); --txt:#eef0ff; --sub:#98a0c3; }
@@ -1755,6 +1757,7 @@ $('joinBtn').onclick=()=>joinRoom();
   var m = window.PW_MATCH;
   if(!m || window.PWSolo) return;
   if(m.npc){ var sb = document.getElementById('__none__'); if(sb) sb.click(); return; }
+  return; /* v246: ゲーセン対戦はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE;
   if(!code) return;
   var ob=document.querySelector('button[data-m="online"]'); if(ob) ob.click();
@@ -3114,6 +3117,75 @@ window.__pwMsAward=function(cleared){
   }catch(e){ return 0; }
 };
 window.__pwMsSkins={pool:SKINS,applySkin:applySkin};
+})();
+</script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): 共有シードの同盤面レース。
+   投影は開いたマス・旗・数字だけ(地雷位置は送らない)。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    isHost = !spectator && sess.seat === sess.hostSeat;
+    conn = { open: true, send: function(o){ sendOnline(o); }, close: function(){} };
+    connOpen = true; netMode = 'online';
+    var ob = document.querySelector('button[data-m="online"]');
+    if (ob) ob.classList.add('on');
+    setOnlineStatus(spectator ? '👀 観戦中です。両者の進捗が見えます。'
+      : isHost ? '相手の参加を待っています…' : 'ホストの開始を待っています…');
+  }
+  PWRealtime.attach({
+    game: 'minesweeper', machineId: 'minesweeper',
+    setSend: function(f){ sendOnline = f; },
+    handle: function(msg){ handleOnlineData(msg); },
+    hello: function(){ return { t: 'hello' }; },
+    snapshotTypes: [],
+    proj: function(){
+      return { pct: currentPct(), opened: opened, flags: flags, w: W || 9, h: H || 9,
+        cells: (cells || []).map(function(c){ return c.open ? (1 + Math.min(8, c.n)) : (c.flag ? 10 : 0); }) };
+    },
+    projDraw: function(g, w, h, d){
+      var cw = d.w || 9, ch = d.h || 9;
+      var s = Math.min(w / cw, (h - 26) / ch);
+      (d.cells || []).forEach(function(v, i){
+        var x = (i % cw) * s, y = 24 + ((i / cw) | 0) * s;
+        g.fillStyle = v === 10 ? '#f43f5e' : v > 0 ? 'rgba(125,211,252,.75)' : 'rgba(255,255,255,.14)';
+        g.fillRect(x + 1, y + 1, s - 2, s - 2);
+      });
+    },
+    projText: function(d){ return '進捗 ' + d.pct + '%（' + d.opened + 'マス）'; },
+    finishedCheck: function(){ return raceResolved; },
+    score: function(){ return currentPct(); },
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && !raceActive){
+        /* 再接続復元: 同じシード盤面で再開し、開いたマスを投影から戻す */
+        var mine = (msg.snapBySeat || {})[sess.seat];
+        startRace(raceSeed || 1, diff);
+        if (mine && mine.p && Array.isArray(mine.p.cells)){
+          mine.p.cells.forEach(function(v, i){
+            if (!cells[i]) return;
+            if (v > 0 && v < 10){ cells[i].open = true; cells[i].el.classList.add('open');
+              cells[i].el.textContent = cells[i].n ? String(cells[i].n) : ''; }
+            if (v === 10){ cells[i].flag = true; cells[i].el.textContent = '🚩'; }
+          });
+          opened = mine.p.opened || opened; flags = mine.p.flags || flags;
+          started = true; firstClickDone = true;
+          updateMyProg();
+        }
+      }
+    },
+    onStart: function(sess){
+      setup(sess);
+      if (!spectator && isHost && sess.round > 1){
+        raceSeed = (Math.random() * 0x7fffffff) | 0;
+        startRace(raceSeed, diff);
+        sendOnline({ t: 'start', seed: raceSeed, difficulty: diff });
+      }
+    },
+    onHostMigrated: function(sess){ isHost = sess.seat === sess.hostSeat; },
+    onSpectator: function(sess){ setup(sess); },
+  });
 })();
 </script>
 </body>

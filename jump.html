@@ -7,6 +7,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
 <script src="arcade_live.js"></script>
+<script src="pw_session.js"></script>
+<script src="pw_realtime.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js"></script>
@@ -5086,6 +5088,7 @@ try {
   var m = window.PW_MATCH;
   if(!m || window.PWSolo) return;
   if(m.npc){ var sb = document.getElementById('__none__'); if(sb) sb.click(); return; }
+  return; /* v246: ゲーセン対戦はGameSessionDO(末尾アダプタ)へ移行 */
   var code = window.PW_MATCH_CODE;
   if(!code) return;
   netMode = 'online'; buildMenu();
@@ -5102,5 +5105,71 @@ try {
 </script>
 <script>window.PW_GAME='jump';window.PW_JOIN_CFG={openers:[{click:'.mode-tab[data-mode="online"]'}],input:'#join-code',joinBtn:'#btn-join',hostBtn:'#btn-host'};</script>
 <script src="friends.js"></script>
+<script>
+/* v246 GameSessionDOアダプタ(第3波): ゴールレース。開始バリア成立で
+   ホストが自動開始(従来はメニュー止まり)。相手位置はゴースト+投影。 */
+(function(){
+  if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
+  var spectator = window.PW_MATCH.role === 'spectator';
+  function setup(sess){
+    netRole = spectator ? 'guest' : (sess.seat === sess.hostSeat ? 'host' : 'guest');
+    conn = { open: true, send: function(o){ sendNet(o); }, close: function(){} };
+    netMode = 'online';
+    try { buildMenu(); } catch (e) {}
+    setOnlineStatus(spectator ? '👀 観戦中です。両者の進捗が見えます。'
+      : netRole === 'host' ? '相手の参加を待っています…' : 'ホストの開始を待っています…');
+  }
+  PWRealtime.attach({
+    game: 'jump', machineId: 'jump',
+    setSend: function(f){ sendNet = f; },
+    handle: function(msg){
+      if (spectator) return; /* 観戦は投影パネルで再現 */
+      handleNetData(msg);
+      if (msg.t === 'hello' && netRole === 'host' && !raceActive){
+        if (!selectedStageId) selectedStageId = 1;
+        setTimeout(function(){ if (!raceActive) hostStartRace(); }, 400);
+      }
+    },
+    hello: function(){ return { t: 'hello' }; },
+    snapshotTypes: [],
+    proj: function(){
+      return { pct: Math.round(myPct() * 100), coins: coinCount,
+        wx: Math.round(scrollX + PLAYER_X), y: player ? Math.round(player.y) : 0,
+        stage: raceStage || selectedStageId };
+    },
+    projDraw: function(g, w, h, d){
+      g.fillStyle = 'rgba(255,255,255,.2)';
+      g.fillRect(8, h - 22, w - 16, 8);
+      g.fillStyle = '#4ade80';
+      g.fillRect(8, h - 22, (w - 16) * Math.min(1, d.pct / 100), 8);
+      g.fillStyle = '#fff';
+      g.beginPath(); g.arc(8 + (w - 16) * Math.min(1, d.pct / 100), h - 34, 7, 0, Math.PI * 2); g.fill();
+    },
+    projText: function(d){ return '進捗 ' + d.pct + '%／🪙' + d.coins; },
+    finishedCheck: function(){ return raceFinished; },
+    score: function(){ return Math.round(myPct() * 100); },
+    onWelcome: function(sess, msg){
+      setup(sess);
+      if (!spectator && msg.phase === 'playing' && !raceActive && netRole === 'guest'){
+        /* 再接続復元: レース画面へ戻る(進捗はprogで追随) */
+        beginRaceCountdown(selectedStageId || 1, Date.now());
+      }
+    },
+    onStart: function(sess){
+      setup(sess);
+      if (!spectator && netRole === 'host' && sess.round > 1){
+        guestReady = true;
+        raceFinished = false; raceActive = false;
+        setTimeout(function(){ hostStartRace(); }, 300);
+      }
+    },
+    onHostMigrated: function(sess){
+      netRole = sess.seat === sess.hostSeat ? 'host' : 'guest';
+      if (netRole === 'host') guestReady = true;
+    },
+    onSpectator: function(sess){ setup(sess); },
+  });
+})();
+</script>
 </body>
 </html>
