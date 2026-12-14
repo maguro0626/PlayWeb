@@ -1879,6 +1879,7 @@ var audioEndedFlag = false;
 var audioPlayTimer = null;
 var audioNeedTap = false;    /* 自動再生ブロック時のタップ再試行フラグ */
 var audioPrimed = false;
+var audioGen = 0;            /* 再生所有者の世代。prime の非同期完了が後から始まったプレビュー／演奏を止めないための判定用 */
 function ensureAudioEl() {
   if (audioEl) return audioEl;
   audioEl = document.createElement('audio');
@@ -2112,24 +2113,36 @@ function showToast(msg, ms) {
    以後のプログラム再生を許可させる（音量0で実行するので聞こえない） */
 function primeAudioEl() {
   if (playing || preview || !audioEl || !audioEl.src || audioPrimed) return; /* プレビュー再生中は要素を止めない */
+  var gen = audioGen, src = audioEl.src;
+  /* prime の play() 完了は非同期で、その間に選曲プレビューや演奏が始まっている
+     ことがある。世代・src が変わっていたら要素の所有者は移っているので、
+     後から pause／音量上書きをして曲を止めない（「曲が聞こえない」対策） */
+  var settle = function (ok) {
+    if (gen !== audioGen || !audioEl || audioEl.src !== src || playing || preview) return;
+    if (ok) { try { audioEl.pause(); audioEl.currentTime = 0; } catch (e) {} audioPrimed = true; }
+    audioEl.volume = musicVol();
+  };
   try {
     audioEl.volume = 0;
     var p = audioEl.play();
-    if (p && p.then) p.then(function () { try { audioEl.pause(); audioEl.currentTime = 0; } catch (e) {} audioEl.volume = musicVol(); audioPrimed = true; }).catch(function () { audioEl.volume = musicVol(); });
-    else { audioEl.pause(); audioEl.volume = musicVol(); audioPrimed = true; }
-  } catch (e) { try { audioEl.volume = musicVol(); } catch (e2) {} }
+    if (p && p.then) p.then(function () { settle(true); }).catch(function () { settle(false); });
+    else settle(true);
+  } catch (e) { settle(false); }
 }
 document.addEventListener('pointerdown', function () {
+  ensureAudio(); /* ユーザー操作のタイミングで AudioContext を起こしておく（iOS 対策） */
   primeAudioEl();
   if (previewNeedTap && preview && preview.kind === 'audio' && audioEl) {
     /* 自動再生がブロックされたサビプレビューを、ユーザー操作のタイミングで再試行する */
     previewNeedTap = false;
+    audioEl.volume = musicVol() * PREVIEW_VOL;
     try { audioEl.currentTime = preview.start + 0.02; } catch (e) {}
     var pp = null;
     try { pp = audioEl.play(); } catch (e) {}
     if (pp && pp.catch) pp.catch(function () { previewNeedTap = true; });
   }
   if (audioNeedTap && playing && curAudioActive && audioEl) {
+    audioEl.volume = musicVol();
     var p = audioEl.play();
     if (p && p.catch) p.catch(function () {});
   }
@@ -2138,23 +2151,37 @@ document.addEventListener('pointerdown', function () {
 function setupAudioPlayback(song) {
   var el = ensureAudioEl();
   stopAudioEl();
+  audioGen++; /* prime の遅延完了がこの演奏を止めないように世代を進める */
   curAudioActive = true;
   audioEndedFlag = false;
   audioStartedFlag = false;
-  el.src = audioURLs[song.id];
+  /* プレビューで読み込み済みの同じ曲なら src を貼り直さない。貼り直すと
+     再デコードが走って readyState が落ち、カウントダウン後も数秒鳴らない／
+     端末によっては鳴り出さないことがある（「曲が聞こえない」対策） */
+  if (el.src !== audioURLs[song.id]) el.src = audioURLs[song.id];
   try { el.currentTime = playStartOffset; } catch (e) {} /* 練習モードはサビ位置へシークして開始 */
   el.muted = muted;
+  el.volume = musicVol(); /* prime 等で 0 のまま残っていても演奏音量に戻す */
   audioPrimed = false;
   var delayMs = Math.max(0, (startCtx - AC.currentTime) * 1000);
   audioPlayTimer = setTimeout(function () {
     audioPlayTimer = null;
     if (!playing || !curSong || curSong.id !== song.id) return;
     if (!el.play) return;
+    el.volume = musicVol();
     var p = el.play();
     if (p && p.catch) p.catch(function () {
       audioNeedTap = true;
       showToast('音が出ないときは画面をタップしてね', 3200);
     });
+    /* 拒否されなくても止まったまま（自動再生制限・読み込み遅延）の場合は
+       タップ再試行を有効にして案内する */
+    setTimeout(function () {
+      if (playing && curSong && curSong.id === song.id && curAudioActive && !paused && el.paused && !el.ended) {
+        audioNeedTap = true;
+        showToast('音が出ないときは画面をタップしてね', 3200);
+      }
+    }, 800);
   }, delayMs);
 }
 function stopAudioEl() {
@@ -2191,8 +2218,9 @@ function startPreview(song) {
     preview = { songId: song.id, kind: 'audio', start: r.start, end: r.end, timer: null, song: song };
     var begin = function () {
       if (!preview || preview.songId !== song.id || playing) return;
+      audioGen++; /* prime の遅延完了がこのプレビューを止めないように世代を進める */
       var el = ensureAudioEl();
-      el.src = audioURLs[song.id];
+      if (el.src !== audioURLs[song.id]) el.src = audioURLs[song.id]; /* 読み込み済みなら貼り直さない */
       el.muted = muted;
       el.volume = musicVol() * PREVIEW_VOL;
       try { el.currentTime = preview.start + 0.02; } catch (e) {}
