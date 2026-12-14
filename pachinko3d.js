@@ -856,7 +856,7 @@ export function buildPachinko3D(B){
   function sizeBloom(w,h,pr){
     const pw=Math.max(2,Math.round(w*pr)), ph=Math.max(2,Math.round(h*pr));
     if(rtScene) rtScene.dispose(); if(rtA) rtA.dispose(); if(rtB) rtB.dispose();
-    rtScene=makeRT(pw,ph,4);
+    rtScene=makeRT(pw,ph,0); /* MSAA付きRTは重く発射が止まるため使わない */
     rtA=makeRT(Math.max(2,pw>>1),Math.max(2,ph>>1),0);
     rtB=makeRT(Math.max(2,pw>>1),Math.max(2,ph>>1),0);
   }
@@ -964,17 +964,34 @@ export function buildPachinko3D(B){
     const halos=!bloomOn;
     [haloPearl,haloPush,haloL,haloR].forEach(h=>{ h.visible=halos; });
     if(!bloomOn) renderer.toneMapping=THREE.ACESFilmicToneMapping;
+    /* 最低品質では影を切って描画負荷を落とす（玉の発射を止めない） */
+    const shadows=qualityLevel<2;
+    if(renderer.shadowMap.enabled!==shadows){
+      renderer.shadowMap.enabled=shadows;
+      scene.traverse(o=>{ if(o.material) o.material.needsUpdate=true; });
+    }
   }
 
   let lastRender=0, lastTex=0, lastLcd=0, lastGaugeS=-1, lastStopLabel='', jackpotBurstAt=0;
+  let qualityWindowStart=0, qualityWindowFrames=0;
   function render(now){
-    const dt=lastRender?clamp((now-lastRender)/1000,0.001,0.05):0.016;
+    const rawMs=lastRender?Math.max(1,now-lastRender):16;
+    const dt=clamp(rawMs/1000,0.001,0.05);
     lastRender=now;
-    frameEma=frameEma*0.94+(dt*1000)*0.06;
+    frameEma=frameEma*0.8+rawMs*0.2;
     fpsShown=Math.round(1000/Math.max(1,frameEma));
-    if(++frameCount===90&&frameEma>26&&qualityLevel<2){
-      qualityLevel++; frameCount=0; applyQuality();
-      if(qualityLevel===2) resize(stageW,stageH,Math.min(pixelRatio,1.3));
+    frameCount++;
+    /* 品質フォールバックは実時間で判定する。重い端末では
+       90フレーム待たず、1.2秒窓の平均fpsで即座に落とす。 */
+    if(!qualityWindowStart) qualityWindowStart=now;
+    qualityWindowFrames++;
+    if(now-qualityWindowStart>=1200){
+      const avgFps=qualityWindowFrames*1000/(now-qualityWindowStart);
+      if(avgFps<28&&qualityLevel<2){
+        qualityLevel=avgFps<14?2:qualityLevel+1;
+        applyQuality(); resize(stageW,stageH,pixelRatio);
+      }
+      qualityWindowStart=now; qualityWindowFrames=0;
     }
     const L=B.layout();
     /* グループ/カメラの補間（向き変更で滑らかに組み替わる） */
@@ -1090,7 +1107,11 @@ export function buildPachinko3D(B){
       if(gauge.instanceColor) gauge.instanceColor.needsUpdate=true;
     }
     zoneRingMat.emissive.set(G.zoneKey==='left'?0x2ee6c8:G.zoneKey==='right'?0xff4fa0:0xffffff);
-    zoneRingMat.emissiveIntensity=G.zoneKey?1.9+Math.sin(now/160)*0.5:0.0;
+    /* 持玉があるのに打ち出していない時はハンドルを脈動させて操作を促す */
+    const needLaunch=G.balls>0&&G.strength<=0.03;
+    if(needLaunch) zoneRingMat.emissive.set(0xffc400);
+    zoneRingMat.emissiveIntensity=G.zoneKey?1.9+Math.sin(now/160)*0.5
+      :needLaunch?1.4+Math.sin(now/180)*0.9:0.0;
     /* 盤面部品アニメ */
     WINDMILLS.forEach((wm,i)=>{ windmillMeshes[i].rotation.z=-wm.ang; });
     warpRing.scale.setScalar(1+Math.sin(now/300)*0.06);
@@ -1157,7 +1178,8 @@ export function buildPachinko3D(B){
   function resize(w,h,dpr){
     stageW=w; stageH=h;
     pixelRatio=Math.min(2.5,dpr||1);
-    const pr=qualityLevel>=2?Math.min(pixelRatio,1.3):Math.min(pixelRatio,2);
+    const pr=qualityLevel>=2?Math.min(pixelRatio,1)
+      :qualityLevel===1?Math.min(pixelRatio,1.25):Math.min(pixelRatio,1.5);
     renderer.setPixelRatio(pr);
     renderer.setSize(w,h,false);
     try{ sizeBloom(w,h,pr); }catch(e){ bloomFailed=true; }

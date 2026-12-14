@@ -2112,9 +2112,11 @@ stageEl.addEventListener('pointerdown',e=>{
   AU.init(); AU.bgmStart();
   const id=hitAt(e.clientX,e.clientY);
   if(id==='handle'){
+    /* 止まっているハンドルに触れたら左打ち適正から開始（即座に反応） */
+    if(G.strength<=0.03) setStrength(0.36);
     const c=handleCenterScreen();
-    drag={id:e.pointerId,cx:c.x,cy:c.y,x:e.clientX,y:e.clientY,
-      angle0:Math.atan2(e.clientY-c.y,e.clientX-c.x),u0:curveU(G.strength)};
+    drag={id:e.pointerId,cx:c.x,cy:c.y,x:e.clientX,y:e.clientY,t0:performance.now(),moved:0,
+      lastAngle:Math.atan2(e.clientY-c.y,e.clientX-c.x),rotAccum:0,u0:curveU(G.strength)};
     G.launching=false; /* 調整中は発射停止 */
     try{ stageEl.setPointerCapture(e.pointerId); }catch(err){}
   } else if(id==='lend') lendAction();
@@ -2127,16 +2129,22 @@ stageEl.addEventListener('pointerdown',e=>{
 stageEl.addEventListener('pointermove',e=>{
   if(drag && e.pointerId===drag.id){
     const dx=e.clientX-drag.cx, dy=e.clientY-drag.cy;
-    const r=Math.hypot(dx,dy);
-    let u;
-    if(r>26){
-      let da=Math.atan2(dy,dx)-drag.angle0;
+    drag.moved=Math.max(drag.moved,Math.hypot(e.clientX-drag.x,e.clientY-drag.y));
+    /* 回転ジェスチャと直線ドラッグ（右/下で強く、左/上で弱く）の
+       どちらでも調整できる。変化量の大きい方を採用する。 */
+    /* 角度は増分で積算する（反対側を跨いだ時に±180度で反転しない） */
+    if(Math.hypot(dx,dy)>18){
+      const ang=Math.atan2(dy,dx);
+      let da=ang-drag.lastAngle;
       while(da>Math.PI)da-=Math.PI*2;
       while(da<-Math.PI)da+=Math.PI*2;
-      u=drag.u0+da/4.189; /* 240度で全域 */
-    } else {
-      u=drag.u0+((e.clientX-drag.x)-(e.clientY-drag.y))/460;
+      if(Math.abs(da)<1.2) drag.rotAccum+=da; /* 中心跨ぎの反転は無視 */
+      drag.lastAngle=ang;
     }
+    const rotDelta=drag.rotAccum/4.189; /* 240度で全域 */
+    const linDelta=((e.clientX-drag.x)+(e.clientY-drag.y))/280;
+    const delta=Math.abs(linDelta)>Math.abs(rotDelta)?linDelta:rotDelta;
+    let u=drag.u0+delta;
     let s=curveS(u);
     if(Math.abs(s-0.36)<0.009) s=0.36;
     if(Math.abs(s-0.82)<0.009) s=0.82;
@@ -2158,7 +2166,12 @@ stageEl.addEventListener('pointermove',e=>{
   }
 });
 ['pointerup','pointercancel'].forEach(ev=>stageEl.addEventListener(ev,e=>{
-  if(drag&&e.pointerId===drag.id){ drag=null; G.launching=G.strength>0.03; }
+  if(drag&&e.pointerId===drag.id){
+    /* ハンドルをタップしただけでも左打ち適正で打ち出せるようにする */
+    if(ev==='pointerup'&&drag.moved<8&&G.strength<=0.03)
+      setStrength(0.36);
+    drag=null; G.launching=G.strength>0.03;
+  }
   if(parallaxDrag&&e.pointerId===parallaxDrag.id) parallaxDrag=null;
 }));
 stageEl.addEventListener('wheel',e=>{
@@ -2257,10 +2270,16 @@ window.addEventListener('message',e=>{
 });
 
 /* ---------- メインループ ---------- */
-let lastT=performance.now();
+let lastT=performance.now(), gameAcc=0;
 function frame(now){
-  const dt=clamp((now-lastT)/1000,0,0.05); lastT=now;
-  updateGame(dt);
+  /* ゲーム時間は実時間に同期する。描画が重くfpsが落ちても
+     発射間隔・物理・演出がスローモーションにならないよう、
+     実経過時間を固定ステップで消化する（最大2秒分）。 */
+  const dt=clamp((now-lastT)/1000,0,2); lastT=now;
+  gameAcc+=dt;
+  let steps=0;
+  while(gameAcc>=1/60 && steps<120){ updateGame(1/60); gameAcc-=1/60; steps++; }
+  if(steps>=120) gameAcc=0;
   if(viewMode==='3d' && threeReady && window.__PACHI3D) __PACHI3D.render(now);
   else render2D(now);
   requestAnimationFrame(frame);
