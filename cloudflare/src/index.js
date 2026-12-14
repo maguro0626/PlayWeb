@@ -19,8 +19,9 @@
 //   同一オリジンのプリフライトだけ最小限応答する。
 
 import { FloorDO } from "./floor_do.js";
+import { PrayCraftDO } from "./praycraft_do.js";
 
-export { FloorDO };
+export { FloorDO, PrayCraftDO };
 
 function parseFloor(url) {
   const raw = url.searchParams.get("floor");
@@ -53,7 +54,8 @@ export default {
       return Response.json({
         ok: true,
         service: "playweb-arcade",
-        version: 1,
+        version: 2,
+        praycraft: true,
         time: new Date().toISOString(),
       });
     }
@@ -72,7 +74,7 @@ export default {
       });
     }
 
-    if (url.pathname !== "/ws" && url.pathname !== "/") {
+    if (url.pathname !== "/ws" && url.pathname !== "/" && url.pathname !== "/ws/praycraft") {
       return new Response("Not Found", { status: 404 });
     }
 
@@ -83,6 +85,16 @@ export default {
         status: 426,
         headers: { Upgrade: "websocket" },
       });
+    }
+
+    // PrayCraft: ワールドは survival / creative の2インスタンス固定
+    if (url.pathname === "/ws/praycraft") {
+      if (!env.PRAYCRAFT) {
+        return new Response("PRAYCRAFT binding is not configured", { status: 500 });
+      }
+      const world = url.searchParams.get("world") === "creative" ? "creative" : "survival";
+      const id = env.PRAYCRAFT.idFromName(`praycraft-${world}`);
+      return env.PRAYCRAFT.get(id).fetch(request);
     }
 
     if (!env.FLOOR) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v241';
+const CACHE_NAME = 'game-platform-cache-v242';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -34,6 +34,10 @@ const urlsToCache = [
   'lib/three.min.js.b64.3',
   'friends.js',
   'account.js',
+  'praycraft.html',
+  'praycraft.js',
+  'praycraft_core.js',
+  'praycraft_worker.js',
   'match.js',
   'manifest.json',
   'icon-192.png',

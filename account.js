@@ -3374,6 +3374,17 @@
     validateUsername: validateUsername,
     usernameToEmail: usernameToEmail,
     user: function () { return me ? { uid: me.uid, username: me.username } : null; },
+    /* PrayCraft 等、Worker 側で uid を検証するゲーム用。
+       ログイン中なら Firebase ID トークン (Promise<string>)、それ以外は null。 */
+    getIdToken: function () {
+      try {
+        if (fb && fb.auth && fb.auth.currentUser) return fb.auth.currentUser.getIdToken();
+        if (window.firebase && window.firebase.auth && window.firebase.auth().currentUser) {
+          return window.firebase.auth().currentUser.getIdToken();
+        }
+      } catch (e) {}
+      return Promise.resolve(null);
+    },
     cloudActive: cloudActive,
     sdkState: function () { return sdkState; },
     /* ゲスト制限: gateState は pending | member | guest | sdk-down */

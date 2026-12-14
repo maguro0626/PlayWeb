@@ -140,6 +140,14 @@ if (m.id!== 'slot') m.x += OX;
 });
 })();
 
+/* ── PrayCraft（絶対座標。OX変換の対象外なので変換後に登録） ──
+path にクエリを付けると起動時の ?pw_room= 付加と衝突するため、
+ワールド判定は台id（pw_machine）／?world= で行う。 */
+window.PW_ARCADE_MACHINES.push(
+{ id: 'praycraft-survival', title: 'PrayCraft サバイバル', emoji: '⛏️', grad: 'linear-gradient(135deg,#65a30d,#166534 55%,#0ea5e9)', path: 'praycraft.html', corner: 'praycraft', x: 3060, y: 1900, mode: 'coop', seats: 4, spectate: true},
+{ id: 'praycraft-creative', title: 'PrayCraft クリエイティブ', emoji: '🧱', grad: 'linear-gradient(135deg,#f59e0b,#65a30d 55%,#0ea5e9)', path: 'praycraft.html', corner: 'praycraft', x: 3500, y: 1900, mode: 'coop', seats: 4, spectate: true}
+);
+
 /* ── パチ屋の機種レジストリ ──────────────────────────────────
 機種を増やすときはここに1件足し、空き列の model に指定するだけ。
 color: 列・台の主色 / deep: 筐体の深色 / accent: 発光色 /
