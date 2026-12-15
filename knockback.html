@@ -3394,7 +3394,16 @@ function handleNetData(d, isHost) {
   if (!d || !d.t) return;
   if (d.t === 'ping') return;
   if (isHost) {
-    if (d.t === 'hello') { NET.guestChar = clamp(d.char | 0, 0, CHARS.length - 1); startNetMatch(); }
+    if (d.t === 'hello') {
+      // 再接続では現在の対戦を維持し、ゲストへキャラと最新の状態を送り直す。
+      if (NET.inGame && G && !G.over) {
+        NET.conn.send({ t: 'start', chars: [selCharNet, NET.guestChar], stage: selStageNet });
+        sendSnapshot();
+      } else {
+        NET.guestChar = clamp(d.char | 0, 0, CHARS.length - 1);
+        startNetMatch();
+      }
+    }
     else if (d.t === 'input') { if (d.raw) NET.guestRaw = d.raw; }
     else if (d.t === 'rematch') { if (G && G.over) startNetMatch(); }
   } else {
@@ -5906,6 +5915,11 @@ window.__kb3dDraw = function (snap) {
     finishedCheck: function(){ return !!(G && G.over); },
     score: function(){ return G ? G.f[0].stocks : 0; },
     onWelcome: function(sess, msg){
+      // 切断前の試合がこのタブに残っていれば、ロビーでゲーム画面を覆わない。
+      if (!spectator && NET.inGame && msg.phase !== 'waiting') {
+        NET.role = sess.seat === sess.hostSeat ? 'host' : 'guest';
+        return;
+      }
       setup(sess);
       if (!spectator && msg.phase === 'playing' && NET.role === 'host' && !NET.inGame)
         startNetMatch();

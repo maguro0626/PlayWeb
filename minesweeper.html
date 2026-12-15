@@ -1152,10 +1152,14 @@ window.addEventListener('beforeunload', ()=>saveGame());
    レース中は保存しない。勝敗が付いたらセーブは消す。経過秒は保存時点の値で止め、
    復元時にタイマーをその続きから再開する（閉じている間は進まない）。 */
 const SAVE_KEY='ms_save_v1';
-function clearSave(){ try{ localStorage.removeItem(SAVE_KEY); }catch(e){} }
+function clearSave(){
+  if(netMode!=='solo' || raceActive) return;
+  try{ localStorage.removeItem(SAVE_KEY); }catch(e){}
+}
 function saveGame(){
+  if(raceActive || netMode!=='solo') return;
   if(over){ clearSave(); return; }
-  if(raceActive || netMode!=='solo' || !firstClickDone) return;
+  if(!firstClickDone) return;
   try{
     const bits=k=>cells.map(c=>c[k]?'1':'0').join('');
     localStorage.setItem(SAVE_KEY, JSON.stringify({ v:1, diff, mines:bits('mine'), open:bits('open'), flag:bits('flag'), seconds:timerElapsedSec(), started:!!started }));
@@ -1353,7 +1357,8 @@ const PEER_OPTS = { config: { iceServers: [
   { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
 ] } };
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; /* I,O,0,1 を除外 */
-let netMode='solo'; // 'solo' | 'online'
+// フロアから対戦・観戦に入った時はソロ盤面の読み書きを開始しない。
+let netMode=window.PW_MATCH && !window.PW_MATCH.npc ? 'online' : 'solo';
 let peer=null, conn=null, isHost=false, roomCode='', onlineClosing=false, connOpen=false;
 let raceActive=false, raceResolved=false, raceSeed=0, raceT0=0;
 let myResult=null, oppResult=null, myClearMs=0, oppClearMs=0; // 'clear' | 'boom' | null
@@ -1413,7 +1418,7 @@ function sendMyStanding(){
 function fmtMs(ms){ return (ms/1000).toFixed(1)+'秒'; }
 
 function startRace(seed, d){
-  clearSave(); // レース盤面は途中セーブ対象外。ソロの旧セーブもここで破棄する
+  netMode='online';
   raceSeed=seed;
   if(DIFFS[d]){ diff=d; document.querySelectorAll('#diffSeg button').forEach(x=>x.classList.toggle('on', x.dataset.d===diff)); }
   raceActive=true; raceResolved=false; myResult=null; oppResult=null; myClearMs=0; oppClearMs=0; raceT0=0;
@@ -1716,8 +1721,7 @@ function leaveOnline(){
   $('resultModal').classList.remove('show');
   document.querySelectorAll('#modeSeg button').forEach(x=>x.classList.toggle('on', x.dataset.m==='solo'));
   setOnlineStatus('');
-  clearSave();
-  init();
+  if(!restoreGame()) init();
 }
 function copyRoomCode(){
   if(!roomCode) return;
@@ -1775,6 +1779,11 @@ $('leaveBtn').onclick=leaveOnline;
 $('copyCodeBtn').onclick=copyRoomCode;
 $('modalLeaveBtn').onclick=leaveOnline;
 $('rematchBtn').onclick=()=>{
+  if (window.__pwSession) {
+    window.__pwSession.rematch();
+    document.getElementById('rematchBtn').textContent = '再戦を申し込みました';
+    return;
+  }
   if(raceActive) return;
   if(isHost){
     raceSeed=(Math.random()*0x7fffffff)|0;
@@ -1787,7 +1796,7 @@ $('rematchBtn').onclick=()=>{
     $('rematchNote').textContent='ホストの開始を待っています…';
   }
 };
-if(!restoreGame()) init();
+if(netMode!=='solo' || !restoreGame()) init();
 </script>
 <script>
 window.PW_GAME='minesweeper';
@@ -3129,8 +3138,9 @@ window.__pwMsSkins={pool:SKINS,applySkin:applySkin};
     isHost = !spectator && sess.seat === sess.hostSeat;
     conn = { open: true, send: function(o){ sendOnline(o); }, close: function(){} };
     connOpen = true; netMode = 'online';
-    var ob = document.querySelector('button[data-m="online"]');
-    if (ob) ob.classList.add('on');
+    document.querySelectorAll('#modeSeg button').forEach(function(b) {
+      b.classList.toggle('on', b.dataset.m === 'online');
+    });
     setOnlineStatus(spectator ? '👀 観戦中です。両者の進捗が見えます。'
       : isHost ? '相手の参加を待っています…' : 'ホストの開始を待っています…');
   }

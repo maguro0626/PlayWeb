@@ -276,6 +276,7 @@
         case 'spec_off':
           api.specAllowed = msg.on !== false;
           if (spectator) status(api.specAllowed ? '観戦中' : '観戦OFF');
+          if (opts.onSpectateChange) opts.onSpectateChange(api.specAllowed, api);
           refreshChip();
           return;
         case 'spec_count':
@@ -315,6 +316,7 @@
         });
         if (api._pingTimer) clearInterval(api._pingTimer);
         api._pingTimer = setInterval(function () {
+          if (api._closed || api._ws !== ws || ws.readyState !== WebSocket.OPEN) return;
           // ハートビート: pongが2回分来なければ半開きとみなし再接続
           if (Date.now() - api._lastPong > 45000) { try { ws.close(); } catch (e) {} return; }
           try { ws.send('ping'); } catch (e) {}

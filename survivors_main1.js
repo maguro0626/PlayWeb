@@ -3607,7 +3607,7 @@ function showEndScreen(clearedRun, isNew, gain){
   if (NET.role === 'guest') { // ゲストは再戦・継続を選べない（ホストが決める）
     $('endBtns').style.display = 'none'; $('clearBtns').style.display = 'none';
     $('guestEndBtns').style.display = 'block';
-    $('guestEndNote').textContent = clearedRun ? 'エンドレスで続けるかはホストが選びます' : '再戦はホストが選びます';
+    $('guestEndNote').textContent = window.__pwSession && !clearedRun ? '画面上の「再戦」からもう一度遊べます' : clearedRun ? 'エンドレスで続けるかはホストが選びます' : '再戦はホストが選びます';
   } else {
     $('guestEndBtns').style.display = 'none';
   }
@@ -3626,6 +3626,11 @@ function showEndScreen(clearedRun, isNew, gain){
 }
 $('startBtn').onclick = startGame;
 $('retryBtn').onclick = () => {
+  if (coopMode && window.__pwSession) {
+    window.__pwSession.rematch();
+    $('endMsg').textContent = '再戦を申し込みました。相方の参加を待っています。';
+    return;
+  }
   $('endScr').classList.remove('show');
   if (coopMode && NET.role === 'host') startCoopGame(); else startGame();
 };

@@ -1,5 +1,5 @@
-/* Both games retain their own filters, chart source and scoring. Only the
-   solo browser uses the shelf; the online lobby keeps the original controls. */
+/* Both games retain their own filters, chart source and scoring. Solo and online
+   selection use the same shelf and keep the existing control handlers. */
 document.addEventListener('DOMContentLoaded', () => {
   const el = id => document.getElementById(id);
   const wrap = el('wrapEl');
@@ -22,8 +22,22 @@ document.addEventListener('DOMContentLoaded', () => {
     node.setAttribute('aria-hidden','true');
   }
   wrap.classList.add(taiko ? 'matsuri' : 'orbit');
+  const session = !!(window.PW_MATCH && !window.PW_MATCH.npc);
+  if (session) {
+    const actions = document.createElement('div');
+    actions.id = 'matchActions';
+    const card = el('onlinePane').querySelector('.card');
+    const back = card.querySelector('button:not([id])');
+    actions.append(el('vsStartBtn'), el('leaveBtn'), back);
+    card.append(actions);
+    el('onlineStatus').setAttribute('role', 'status');
+    el('vsStartBtn').textContent = '対戦スタート';
+  }
   const sync = () => {
-    const active = !wrap.matches('.playing,.ingame') && el('onlinePane').classList.contains('hidden');
+    const online = !el('onlinePane').classList.contains('hidden');
+    const active = !wrap.matches('.playing,.ingame') && (!online || session);
+    if (wrap.classList.contains('matchShelf') !== (online && session && active))
+      wrap.classList.toggle('matchShelf', online && session && active);
     if (active !== wrap.classList.contains('shelf')) wrap.classList.toggle('shelf',active);
   };
   const modeWatch = new MutationObserver(sync);
