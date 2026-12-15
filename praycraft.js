@@ -434,7 +434,7 @@ const player = {
   pos: new THREE.Vector3(WORLD_W / 2, 80, WORLD_W / 2),
   vel: new THREE.Vector3(),
   yaw: 0, pitch: 0, onGround: false, fly: CREATIVE, inWater: false, headInWater: false,
-  hp: 20, hunger: 20, air: 10, fallStart: null, invulnUntil: 0,
+  hp: 20, hunger: 20, xp: 0, air: 10, fallStart: null, invulnUntil: 0,
   inv: new Array(36).fill(null), armor: new Array(4).fill(null),
   hotbarSel: 0, respawn: null, swingAt: 0, stepAcc: 0, hungerAcc: 0, regenAcc: 0,
 };
@@ -916,7 +916,7 @@ function handleNetMessage(msg) {
 function playerSaveData() {
   return {
     pos: [player.pos.x, player.pos.y, player.pos.z], yaw: player.yaw, pitch: player.pitch,
-    hp: player.hp, hunger: player.hunger, inv: player.inv, armor: player.armor,
+    hp: player.hp, hunger: player.hunger, xp: player.xp, inv: player.inv, armor: player.armor,
     respawn: player.respawn, fly: player.fly,
   };
 }
@@ -927,6 +927,7 @@ function applySave(save) {
     player.yaw = save.yaw || 0; player.pitch = save.pitch || 0;
     player.hp = CREATIVE ? 20 : (save.hp ?? 20);
     player.hunger = save.hunger ?? 20;
+    player.xp = Number.isSafeInteger(save.xp) && save.xp > 0 ? save.xp : 0;
     if (Array.isArray(save.inv)) player.inv = save.inv.slice(0, 36).concat(new Array(36).fill(null)).slice(0, 36);
     if (Array.isArray(save.armor)) player.armor = save.armor.slice(0, 4);
     player.respawn = save.respawn || null;
@@ -1266,6 +1267,7 @@ function updateMining(dt) {
   const tool = held && ITEMS[held.id] && ITEMS[held.id].tool;
   let speed = 1;
   if (tool && def.tool === tool.kind) speed = tool.speed;
+  if(!CREATIVE && def.tool==='pick' && tool?.kind==='pick')speed *= 1+miningBonus()/100;
   const canDrop = !def.tier || (tool && tool.kind === def.tool && tool.tier >= def.tier);
   const mineTime = CREATIVE ? 0.02 : def.hard / speed * (canDrop ? 1 : 2.2);
   mineState.progress += dt / Math.max(0.05, mineTime);
@@ -1289,6 +1291,7 @@ function breakBlock(target, canDrop) {
   spawnParticles(target.x + 0.5, target.y + 0.5, target.z + 0.5, def.tiles[1], 18);
   editBlock(target.x, target.y, target.z, 0);
   if (!CREATIVE && canDrop && def.drop !== 0) {
+    gainXp(oreXp[target.id]);
     const dropId = def.drop === -1 ? target.id : def.drop;
     if (ITEMS[dropId]) spawnDropRequest(dropId, 1, target.x + 0.5, target.y + 0.5, target.z + 0.5);
   }
@@ -2199,7 +2202,40 @@ function renderHotbar() {
   const held = heldItem();
   $('heldName').textContent = held ? ITEMS[held.id].name : '';
 }
+// 累積XPだけを保存。次のレベルまで12,20,28,…。死亡や再入場でも失わない。
+function levelOf(xp) { return Math.max(1, Math.floor(Math.sqrt(xp/4+1))); }
+function miningBonus() { return Math.min(25,(levelOf(player.xp)-1)*2); }
+const oreXp = { [BLK.COAL_ORE]:2, [BLK.IRON_ORE]:4, [BLK.GOLD_ORE]:7, [BLK.GEM_ORE]:12 };
+function renderXp() {
+  const meter=$('xpMeter');
+  meter.hidden=CREATIVE || G.role!=='player';
+  if(meter.hidden)return;
+  const level=levelOf(player.xp), current=player.xp-4*(level*level-1), need=8*level+4;
+  $('xpLevel').textContent='Lv.'+level;
+  $('xpValue').textContent=current+'/'+need+' XP';
+  $('xpFill').style.width=(100*current/need)+'%';
+  $('xpTrack').setAttribute('aria-valuenow',current);
+  $('xpTrack').setAttribute('aria-valuemax',need);
+}
+function gainXp(points) {
+  if (!points || CREATIVE || G.role!=='player' || G.dead) return;
+  const old=levelOf(player.xp);
+  player.xp+=points;
+  renderXp();
+  const pop=$('xpGain');
+  pop.textContent='+'+points+' XP';
+  if(pop.animate) {
+    for(const a of pop.getAnimations())a.cancel();
+    pop.animate([{opacity:0,transform:'translateY(5px)'},{opacity:1,offset:.18,transform:'translateY(-5px)'},{opacity:1,offset:.72},{opacity:0,transform:'translateY(-25px)'}],
+      {duration:1050,easing:'ease-out'});
+  }
+  if(levelOf(player.xp)>old){
+    toast('◆ Lv.'+levelOf(player.xp)+'　採掘速度 +'+miningBonus()+'%',2600);
+    [523.25,659.25,783.99,1046.50].forEach((hz,i)=>setTimeout(()=>Sound.tone(hz,.27,'sine',.16),i*75));
+  }
+}
 function renderVitals() {
+  renderXp();
   if (CREATIVE || G.role === 'spectator') { $('hearts').textContent = ''; $('hunger').textContent = ''; return; }
   let hearts = '', hunger = '';
   for (let i = 0; i < 10; i++) {
@@ -2303,6 +2339,7 @@ function takeCraftResult(all) {
     panelState.cursor.n += out.n;
   } else if (!panelState.cursor) panelState.cursor = out;
   else addItem(out.id, out.n, out.dur);
+  gainXp(times);
   Sound.pickup();
   renderPanel(); renderHotbar();
 }
@@ -2849,6 +2886,7 @@ function toggleMenu(force) {
   if (menuOpen) {
     document.exitPointerLock && document.exitPointerLock();
     $('menuInfo').textContent = `${CREATIVE ? 'クリエイティブ' : 'サバイバル'} / ${G.role === 'spectator' ? '観戦中' : 'プレイ中'}${LOCAL_MODE ? '（ローカル）' : ''}`;
+    if (!CREATIVE && G.role==='player') $('menuInfo').textContent += ' ／ 鉱石の採掘・クラフトで経験値を獲得。ツルハシの採掘速度 +'+miningBonus()+'%';
     $('btnRestore').style.display = CREATIVE && !LOCAL_MODE && G.role === 'player' ? '' : 'none';
     $('selDist').value = String(settings.dist);
     $('rngSens').value = Math.round(settings.sens * 100);

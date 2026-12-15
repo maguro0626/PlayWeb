@@ -52,6 +52,7 @@ const urlsToCache = [
 ];
 /* 任意キャッシュ: 失敗してもインストールを止めない（本体未配置でも安全） */
 const optionalToCache = [
+  'bandstage.svg',
   'lib/summon-aurora.webp', 'lib/cover-leads.webp', 'lib/cover-songs.webp',
   'lib/three185/three.core.min.js', 'lib/three185/three.module.min.js',
   'lib/three185/examples/jsm/environments/RoomEnvironment.js',
