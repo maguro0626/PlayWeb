@@ -48,7 +48,7 @@ async function check(game) {
     c.welcome = await c.wait('welcome');
     return c;
   };
-  const h = await join('host','A');
+  let h = await join('host','A');
   let g = await join('guest','B');
   const s = await join('spectator','C');
   assert.equal(s.welcome.specOff,false);
@@ -71,6 +71,18 @@ async function check(game) {
     h.send({t:'action', data:game==='shogi'?{kind:'move',from:[6,4],to:[5,4]}:{i:19}});
     const played = await g.wait('state');
     assert.deepEqual((await s.wait('state')).snapshot.board,played.snapshot.board);
+  }
+  if (game==='snake') {
+    // 観戦用の部分情報からワールドを作り直さない。5秒を過ぎても元のホストを保持。
+    h.close();
+    await sleep(5600);
+    assert.ok(!g.messages.some(m=>m.t==='host_migrated'));
+    h=await join('host','A');
+    assert.equal(h.welcome.seat,0);
+    assert.equal(h.welcome.hostSeat,0);
+    assert.equal(h.welcome.phase,'playing');
+    assert.equal(h.welcome.snapBySeat[0].score,123);
+    console.log('PASS snake retained host after 5.6 s');
   }
   h.send({t:'spec_allow',on:false});
   await s.wait('spec_off',m=>!m.on);

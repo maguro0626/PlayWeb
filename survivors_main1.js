@@ -3455,6 +3455,7 @@ function syncDrawerPause(){
    従来仕様どおり中断時は付与しない（awardShards は呼ばない）。
    タイトル滞在中（ラン無し）やロビーから呼ばれた場合は何もしない */
 function settleAbortedRun(){
+  if (window.__pwSession?.spectator) return false;
   if (S.state === 'title') return false;
   recordRunStats(false);
   if (S.time >= 1 || S.kills > 0) saveBest(false);

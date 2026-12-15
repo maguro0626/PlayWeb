@@ -2004,6 +2004,7 @@ function startTick() {
   tickTimer = setInterval(gameTick, TICK_MS);
 }
 function gameTick() {
+  if (window.__pwSession?.phase === 'finished' && coPlaying) return;
   if (netMode === 'guest') return; /* ゲストはホストの状態が正 */
   if (!G.isAlive) return;
   tickCount++;
@@ -3746,6 +3747,7 @@ function joinRoom(codeArg) {
   else window.addEventListener('load', kick);
 })();
 function leaveOnline() {
+  if (window.__pwSession) { document.getElementById('pwEndRound')?.click(); return; }
   if (netMode === 'host') sendOnline({t:'event', kind:'end'});
   if (netMode === 'guest') sendOnline({t:'bye'});
   endCoOp('オンラインを終了しました。ソロ育成に戻ります。');
@@ -6264,6 +6266,7 @@ setInterval(function(){try{if(typeof G==='undefined')return;
 (function(){
   if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
   var spectator = window.PW_MATCH.role === 'spectator';
+  var coSync = null;
   function setup(sess){
     caIsHost = !spectator && sess.seat === sess.hostSeat;
     netMode = caIsHost ? 'host' : 'guest';
@@ -6278,30 +6281,30 @@ setInterval(function(){try{if(typeof G==='undefined')return;
     handle: function(msg){ handleCaData(msg); },
     hello: function(){ return { t: 'hello', name: myNetName('プレイヤー2') }; },
     snapshotTypes: ['state'],
-    proj: function(){
-      return { stage: G ? G.stage : '', tick: tickCount,
-        alive: G ? !!G.isAlive : false,
-        hunger: G ? Math.round(G.hunger || 0) : 0,
-        happy: G ? Math.round(G.happiness || G.happy || 0) : 0 };
+    panel: false,
+    endRound: {
+      title: '共同育成を終了しました',
+      confirm: '2人の共同育成を終了しますか？ ソロの育成はそのまま残り、再戦は新しいたまごから始まります。',
+      summary: function(){
+        clearInterval(coSync);
+        coSync = null;
+        if (!spectator && coPlaying && window.PWFriends && PWFriends.recordMatch)
+          PWFriends.recordMatch('coop', { cleared: !!coReachedFinal });
+        return G ? G.age + '日目　おなか ' + G.hunger + '　ごきげん ' + G.happy : '';
+      }
     },
-    projDraw: function(g, w, h, d){
-      g.fillStyle = '#f9a8d4';
-      g.beginPath(); g.arc(w / 2, h / 2 + 10, 26, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#fff'; g.font = 'bold 18px sans-serif';
-      g.fillText(String(d.stage || ''), 8, h - 8);
-    },
-    projText: function(d){ return '段階 ' + d.stage + '／おなか ' + d.hunger; },
     onWelcome: function(sess, msg){
       setup(sess);
       if (!spectator && msg.phase === 'playing' && caIsHost && !coPlaying) startCoOpHost();
-      if (caIsHost) broadcastCoState();
+      if (caIsHost && msg.phase === 'playing') broadcastCoState();
     },
     onStart: function(sess){
       setup(sess);
       if (caIsHost){
-        if (!coPlaying) startCoOpHost();
+        if (!coPlaying || sess.round > 1) startCoOpHost();
         broadcastCoState();
-        setInterval(function(){ if (netMode === 'host' && coPlaying) broadcastCoState(); }, 2000);
+        clearInterval(coSync);
+        coSync = setInterval(function(){ if (netMode === 'host' && coPlaying) broadcastCoState(); }, 2000);
       }
     },
     onHostMigrated: function(sess){

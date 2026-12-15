@@ -2859,7 +2859,7 @@ function guestOnData(msg) {
     NET.myId = msg.yourId; NET.hostId = msg.hostId;
     if (!NET.inGame || msg.fresh) {
       /* fresh=再戦：前の対戦を記録してから表示状態をまっさらにして入り直す */
-      if (NET.inGame) recordMyMatch();
+      if (NET.inGame && !window.__pwSession?.spectator) recordMyMatch();
       NET.inGame = true; NET.recorded = false; NET.rematchWanted = false;
       guestView = { snakes: [], orbs: [], topList: [], myRank: '-', myId: NET.myId, time: 0 };
       playerSnake = null;
@@ -2971,6 +2971,11 @@ window.PW_SNAKE_NET = {
   onRespawnRequest() { if (NET.role === 'guest' && NET.inGame) sendNet({ t: 'respawn' }); },
   onRematchAction() {
     if (!NET.inGame) return;
+    if (window.__pwSession) {
+      if (__pwSession.phase === 'finished') __pwSession.rematch();
+      else document.getElementById('pwEndRound')?.click();
+      return;
+    }
     if (NET.role === 'host') startRematch();
     else if (NET.role === 'guest') {
       /* ゲストはホスト権威なので申し込みだけ送り、ホストの開始を待つ */
@@ -3163,6 +3168,21 @@ window.__pwSnakeSkins={pool:SKINS,applySkin:applySkin,tick:tick};
   }
   PWRealtime.attach({
     game: 'snake', machineId: 'snake',
+    endRound: {
+      title: '対戦終了',
+      confirm: '2人の対戦をここで終了しますか？ 終了後、2人が再戦を選ぶと新しいワールドで遊べます。',
+      summary: function(){
+        paused = true;
+        clearInterval(NET.inputTimer);
+        clearInterval(NET.snapTimer);
+        if (!spectator) recordMyMatch();
+        var lead = NET.role === 'host' && S ? S.snakes.filter(function(s){ return s.alive; })
+          .sort(function(a,b){ return b.mass-a.mass; })[0] : null;
+        var top = guestView && guestView.topList[0];
+        return lead ? '1位　' + lead.name + '　長さ ' + Math.floor(lead.mass)
+          : top ? '1位　' + top.n + '　長さ ' + top.m : 'おつかれさまでした';
+      }
+    },
     setSend: function(f){ sendNet = f; },
     handle: function(msg){ handleNetData(msg); },
     hello: function(){ return { t: 'hello', name: myName() }; },

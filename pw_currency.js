@@ -230,6 +230,8 @@
   /* token: 結果ごとに一意な文字列（例 gameId+':'+開始時刻）。
      同一tokenの再呼び出しは加算せず0を返す。省略時は自動生成。 */
   function earnFromScore(gameId, score, token) {
+    // 観戦側にも同じ結果イベントが届く。記録用トークンを作る前に除外。
+    if (window.__pwSession && window.__pwSession.spectator) return 0;
     var coins = scoreToCoins(gameId, score);
     if (coins <= 0) return 0;
     token = token || (gameId + ':' + Date.now() + ':' + Math.random().toString(36).slice(2, 8));

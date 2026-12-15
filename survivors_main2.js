@@ -5053,7 +5053,7 @@ function guestOnData(msg){
     renderEnemyMap.clear(); renderProjMap.clear();
     resetPlayer(P, CHARS[msg.hostChar] ? msg.hostChar : 'nowa', null);
     resetPlayer(P2, meta.char, meta.upgrades);
-    dexWeapon(P2.weapons[0].id);
+    if (!window.__pwSession?.spectator) dexWeapon(P2.weapons[0].id);
     P.level = 1; P.xp = 0; P.xpNext = xpForLevel(1);
     enemies = []; projs = []; gems = []; parts = []; texts = []; clouds = []; fx = []; pickups = []; eshots = [];
     S.time = 0; S.kills = 0; S.cleared = false; S.endless = false; S.timeCountedAt = 0;
@@ -5110,6 +5110,12 @@ function guestOnData(msg){
   } else if (msg.t === 'event') {
     guestOnEvent(msg);
   } else if (msg.t === 'end') {
+    if (window.__pwSession?.spectator) {
+      showEndScreen(!!msg.cleared, false, 0);
+      $('endShards').textContent = $('endCoins').textContent = '';
+      $('guestEndNote').textContent = '観戦中';
+      return;
+    }
     const isNew = saveBest(!!msg.cleared);
     const gain = awardShards(!!msg.cleared);
     recordRunStats(!!msg.cleared);
@@ -5131,10 +5137,10 @@ function applySnapshot(snap){
   /* ゲスト側の実績統計: スナップショットの差分で概算する */
   if (applySnapshot._lk === undefined) { applySnapshot._lk = S.kills; applySnapshot._lg = S.gemsCollected; }
   const dk = S.kills - applySnapshot._lk, dg = Math.floor(S.gemsCollected) - Math.floor(applySnapshot._lg);
-  if (dk > 0) { meta.stats.kills += dk; addDailyProg('kills', dk); metaDirty = true; }
-  if (dg > 0) { meta.stats.gems += dg; addDailyProg('gems', dg); metaDirty = true; sfx.pickup(); /* 第14弾: ゲスト側のジェム取得音 */ }
+  if (!window.__pwSession?.spectator && dk > 0) { meta.stats.kills += dk; addDailyProg('kills', dk); metaDirty = true; }
+  if (!window.__pwSession?.spectator && dg > 0) { meta.stats.gems += dg; addDailyProg('gems', dg); metaDirty = true; sfx.pickup(); /* 第14弾: ゲスト側のジェム取得音 */ }
   applySnapshot._lk = S.kills; applySnapshot._lg = S.gemsCollected;
-  checkDailyMarks();
+  if (!window.__pwSession?.spectator) checkDailyMarks();
   S.guestBoss = snap.boss || null;
   $('bossWrap').style.display = snap.boss ? 'block' : 'none';
   if (snap.boss) $('bossName').textContent = snap.boss.mini ? '👹 ' + stageDef().miniName : '👑 ' + stageDef().bossName;

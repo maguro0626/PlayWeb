@@ -2345,6 +2345,12 @@ function ovHandleData(msg){
   if (msg.t==='ping') return;
   if (msg.t==='hello'){
     if (!ovIsHost) return;
+    // 再戦時にゲストの開始通知が先行しても、前の結果を再送しない。
+    if (window.__pwSession && __pwSession.round>1 && ovB?.phase==='over' &&
+        __pwSession.phase==='playing' && ovB.sessionRound!==__pwSession.round) {
+      ovBackToSelect();
+      return;
+    }
     if (ovPhase==='battle' && ovB){
       /* 再接続: 現在の全状態を送って再開 */
       clearTimeout(ovDcTimer);
@@ -2355,6 +2361,11 @@ function ovHandleData(msg){
       if (curScreen==='sc-battle') ovUpdateMenu();
       return;
     }
+    if (ovPhase==='select' && window.__pwSession){
+      ovSend({t:'select',resume:true});
+      if (ovHostTeam) ovSend({t:'teamReady'});
+      return;
+    }
     /* ロビー/編成フェーズ: 編成からやり直す */
     ovGuestTeam=null; ovOppTeamReady=false; ovConfirmed=false; ovHostTeam=null; ovSel=[];
     ovDisarmTimer();
@@ -2363,7 +2374,13 @@ function ovHandleData(msg){
     return;
   }
   if (msg.t==='select'){
-    if (ovIsHost) return;
+    if (ovIsHost || (msg.resume && ovPhase==='select')) return;
+    if (ovB && ovB.phase==='over'){
+      ovB=ovView=ovMyPick=ovOppPick=ovLocalSwitchPick=null;
+      ovSel=[]; ovOppTeamReady=false;
+      ovEl('ov-result').classList.add('hidden');
+      ovEl('ov-result').classList.remove('flex');
+    }
     ovDisarmTimer();
     ovReconnecting=false;
     clearTimeout(ovRetryTimer);
@@ -2503,7 +2520,7 @@ function ovConfirmTeam(){
 function ovStartBattle(){
   ovMatchRecorded=false;
   const mk=sp=>makeMon(sp, OV_LV);
-  ovB={ turn:1, phase:'pick', needSwitch:[false,false], picked:[false,false], winner:null, reason:'',
+  ovB={ sessionRound:window.__pwSession?.round, turn:1, phase:'pick', needSwitch:[false,false], picked:[false,false], winner:null, reason:'',
     sides:[ {team:ovHostTeam.map(mk), active:0}, {team:ovGuestTeam.map(mk), active:0} ] };
   ovPhase='battle';
   ovMyPick=null; ovOppPick=null; ovSwitchPicks=null; ovLocalSwitchPick=null; ovView=null;
@@ -2612,6 +2629,7 @@ function ovUpdateMenu(){
   main.classList.add('hidden'); moves.classList.add('hidden'); sw.classList.add('hidden');
   status.textContent='';
   if (!ovB) return;
+  if (window.__pwSession?.spectator){ status.textContent='観戦中 ・ ターン '+ovB.turn; return; }
   if (ovReconnecting){ status.textContent='接続が切れました。再接続を試みています…'; return; }
   if (ovPlaying) return;
   if (ovB.phase==='over'){ status.textContent='対戦終了'; return; }
@@ -2851,6 +2869,14 @@ function ovShowResult(){
   if (!ovB) return;
   const r=ovEl('ov-result');
   const win = ovB.winner===ovMySide, draw = ovB.winner===-1;
+  if (window.__pwSession?.spectator){
+    ovEl('ov-result-emoji').textContent='🏁';
+    ovEl('ov-result-title').textContent=draw?'引き分け':(ovB.winner===0?'ホスト':'ゲスト')+'の勝利！';
+    ovEl('ov-result-msg').textContent=ovB.turn+'ターンで決着しました。';
+    r.querySelector('button').style.display='none';
+    r.classList.remove('hidden'); r.classList.add('flex');
+    return;
+  }
   /* フレンド戦績（friends.js）へ記録: ホスト/ゲスト共通の結果表示地点。
      オンライン対戦の通常決着（全滅）のみ記録し、切断による終了は記録しない */
   if (!ovMatchRecorded && !(ovB.reason && ovB.reason.indexOf('接続')>=0)){
@@ -2874,6 +2900,11 @@ function ovShowResultCustom(title, msg){
   r.classList.remove('hidden'); r.classList.add('flex');
 }
 function ovRematch(){
+  if (window.__pwSession){
+    __pwSession.rematch();
+    ovEl('ov-result-msg').textContent='再戦を申し込みました。相手の返事を待っています。';
+    return;
+  }
   const r=ovEl('ov-result');
   r.classList.add('hidden'); r.classList.remove('flex');
   if (ovIsHost) ovBackToSelect();

@@ -82,7 +82,7 @@ const isObj = v => v && typeof v === "object" && !Array.isArray(v);
 // vs=対戦中の新規参加は乱入キュー(次のゲームから)。
 const REALTIME = {
   suica: { cap: 2 }, blockblast: { cap: 2 }, minesweeper: { cap: 2 },
-  breakout: { cap: 2 }, jump: { cap: 2 }, snake: { cap: 2 },
+  breakout: { cap: 2 }, jump: { cap: 2 }, snake: { cap: 2, fixedHost: true },
   mofusen: { cap: 2 }, knockback: { cap: 2 },
   survivors: { cap: 2, coop: true }, rpg: { cap: 2 },
   caring: { cap: 2, coop: true }, bandstudio: { cap: 2, coop: true },
@@ -336,7 +336,7 @@ export class GameSessionDO {
     if (this.migrateAt && this.migrateAt <= now) {
       this.migrateAt = 0;
       const host = this.seats[this.hostSeat];
-      if (this.phase === "playing" && REALTIME[this.game] && (!host || !host.connected)) {
+      if (this.phase === "playing" && REALTIME[this.game] && !REALTIME[this.game].fixedHost && (!host || !host.connected)) {
         const nextSeat = this.seats.findIndex((s, i) => s && s.connected && i !== this.hostSeat);
         if (nextSeat >= 0) {
           const prev = this.hostSeat;
@@ -357,7 +357,7 @@ export class GameSessionDO {
           this.seats[i] = null; changed = true;
           this.broadcastTurnState(i);
           this.cpuLoop();
-        } else if (this.phase === "playing" && REALTIME[this.game] &&
+        } else if (this.phase === "playing" && REALTIME[this.game] && !REALTIME[this.game].fixedHost &&
                    this.seats.some((s2, j) => s2 && s2.connected && j !== i)) {
           // リアルタイム系で相手が残っている場合は対戦を終わらせず席だけ空ける
           // (ホスト移譲済み/協力の途中参加で補充できる)。乱入キューがあれば昇格。
@@ -815,8 +815,9 @@ export class GameSessionDO {
       // 切断=即離席にせず60秒保持。相手・観戦者へ再接続待ち表示
       this.seats[att.seat].connected = false;
       this.seats[att.seat].holdUntil = Date.now() + SEAT_HOLD_MS;
-      // ホスト権威系のホスト切断: 5秒戻らなければ次席へ移譲(音ゲーは選曲ホスト固定)
-      if (this.phase === "playing" && REALTIME[this.game] && !REALTIME[this.game].rhythm && att.seat === this.hostSeat)
+      // 部分的な観戦用データから新ワールドを作らせず、スネークも席保持期限まで復帰を待つ。
+      if (this.phase === "playing" && REALTIME[this.game] && !REALTIME[this.game].rhythm &&
+          !REALTIME[this.game].fixedHost && att.seat === this.hostSeat)
         this.migrateAt = Date.now() + HOST_MIGRATE_MS;
       this.broadcast(this.presence());
       await this.persist(); await this.scheduleAlarm();
