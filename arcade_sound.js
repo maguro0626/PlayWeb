@@ -141,23 +141,23 @@
   /* ============================================================
      BGM: 草沢聖愛 店内BGM（シャッフル再生）
      部品ファイル audio/bgm/<id>.p00.js, p01.js, ... を順に読み、
-     読み込み失敗（404）で打ち切って結合する実行時プローブ方式。
+     曲ごとに登録した部品数を読み終えてから結合する。
      次曲は再生中に先読み（プリフェッチ）しておく。
      ============================================================ */
   var TRACKS = [
-    { id: 'torikago',      title: '犠牲' },
-    { id: 'sora',          title: 'constipation' },
-    { id: 'trick',         title: 'トリックオアートリート' },
-    { id: 'kenka',         title: '喧嘩' },
-    { id: 'suiuta',        title: 'すいちゃんのうた' },
-    { id: 'nyaan',         title: 'にゃーん' },
-    { id: 'lovezaru',      title: 'Love斬る' },
-    { id: 'obari',         title: 'オバリ♡' },
-    { id: 'yamanobori',    title: '山登りの詩' },
-    { id: 'yumenohanashi', title: 'ゆめのはなし' },
-    { id: 'oppaiko',       title: 'おっぱい子ちゃん' },
-    { id: 'shinryaku',     title: '地球侵略' },
-    { id: 'itokimitoboku', title: 'Iとキミと僕' }
+    { id: 'torikago', parts: 3,      title: '犠牲' },
+    { id: 'sora', parts: 3,          title: 'constipation' },
+    { id: 'trick', parts: 2,         title: 'トリックオアートリート' },
+    { id: 'kenka', parts: 3,         title: '喧嘩' },
+    { id: 'suiuta', parts: 4,        title: 'すいちゃんのうた' },
+    { id: 'nyaan', parts: 2,         title: 'にゃーん' },
+    { id: 'lovezaru', parts: 2,      title: 'Love斬る' },
+    { id: 'obari', parts: 2,         title: 'オバリ♡' },
+    { id: 'yamanobori', parts: 2,    title: '山登りの詩' },
+    { id: 'yumenohanashi', parts: 2, title: 'ゆめのはなし' },
+    { id: 'oppaiko', parts: 3,       title: 'おっぱい子ちゃん' },
+    { id: 'shinryaku', parts: 2,     title: '地球侵略' },
+    { id: 'itokimitoboku', parts: 2, title: 'Iとキミと僕' }
   ];
 
   var bgmWanted = false;   /* startBgm 済み（init前・無効化中も記憶） */
@@ -232,28 +232,20 @@
     });
   }
 
-  /* 曲の部品を順に読み込んで AudioBuffer にする。
-     p00 が読めなければ曲自体が無いものとして失敗。
-     p01 以降の失敗は「部品の終わり」とみなす。 */
+  /* Complete sets only. A failed download must not become a truncated song. */
   function loadTrackBuffer(track) {
     var idx = 0;
     function step() {
-      var name = track.id + '.p' + (idx < 10 ? '0' + idx : '' + idx) + '.js';
-      return loadScript(BGM_BASE + name).then(function () {
-        idx++;
-        if (idx > 16) throw new Error('too many parts: ' + track.id);
-        return step();
-      }, function (err) {
-        if (idx === 0) throw err; /* 先頭部品なし＝曲なし */
-        return null;              /* ここまでが全パート */
-      });
+      if (idx === track.parts) return;
+      var name = track.id + '.p' + String(idx++).padStart(2, '0') + '.js';
+      return loadScript(BGM_BASE + name).then(step);
     }
     return step().then(function () {
       var parts = (window.PW_BGM_PARTS || {})[track.id] || [];
-      var b64 = parts.filter(function (p) { return typeof p === 'string'; }).join('');
-      if (window.PW_BGM_PARTS) delete window.PW_BGM_PARTS[track.id]; /* メモリ解放 */
-      if (!b64) throw new Error('empty track: ' + track.id);
-      return decodeAudio(base64ToArrayBuffer(b64));
+      if (parts.filter(Boolean).length !== track.parts) throw new Error('incomplete track: ' + track.id);
+      return decodeAudio(base64ToArrayBuffer(parts.join('')));
+    }).finally(function () {
+      if (window.PW_BGM_PARTS) delete window.PW_BGM_PARTS[track.id];
     });
   }
 

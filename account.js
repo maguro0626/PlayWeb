@@ -2204,7 +2204,7 @@
     reaction: 'はんしゃテスト', mash: 'れんだバトル', numguess: 'かずあて',
     janken: 'じゃんけんバトル', calc: 'けいさんダッシュ', memory: 'しんけいすいじゃく',
     mole: 'もぐらパニック', simon: 'いろメモリ', timing: 'タイミングストップ',
-    dice: 'ダイスレース', taiko: '太鼓の超人', snake: 'スネークアリーナ',
+    arcade:'ゲーセン', dice: 'ダイスレース', taiko: '太鼓の超人', snake: 'スネークアリーナ',
     starrhythm: 'スターリズム', mofusen: 'にゃんこ小戦争', knockback: 'ふっとばしアリーナ', asmr: 'ASMR工房', bandstudio: 'みんなのバンドスタジオ', slot: 'スロットホール'
   };
   function pageTitle() {

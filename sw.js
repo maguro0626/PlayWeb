@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v247';
+const CACHE_NAME = 'game-platform-cache-v248';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -13,6 +13,7 @@ const RUNTIME_CACHE = 'game-platform-runtime-v1';
 const urlsToCache = [
   'index.html',
   'arcade.html',
+  'lib/arcade-night.webp',
   'arcade_data.js',
   'arcade_net.js',
   'arcade_live.js',
