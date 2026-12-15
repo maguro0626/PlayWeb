@@ -2367,6 +2367,24 @@ SvPixi.prototype._drawRadar = function(now){
       }
     }
     g.globalAlpha = 1;
+    if (pal.aurora) {
+      // Seamless luminous bands reflected in the ice, baked once per stage.
+      g.globalCompositeOperation = 'screen';
+      for (let k = 0; k < 3; k++) {
+        g.strokeStyle = ['#38ffce','#51cfff','#c28bff'][k];
+        for (let line = 0; line < 15; line++) {
+          g.globalAlpha = .14 * (1 - line / 15);
+          g.lineWidth = line ? 2.5 : 5;
+          g.beginPath();
+          for (let u = 0; u <= 512; u += 2) {
+            const a = u / 512 * TAU;
+            const v = 114 + 135 * k + 38 * Math.sin(a + k) + 15 * Math.cos(3 * a) - line * (2 + Math.sin(2 * a));
+            g.lineTo(u, v);
+          }
+          g.stroke();
+        }
+      }
+    }
     var tex = new T.CanvasTexture(c);
     tex.wrapS = tex.wrapT = T.RepeatWrapping; tex.repeat.set(14, 14);
     tex.anisotropy = 4;
@@ -2898,6 +2916,9 @@ SvPixi.prototype._drawRadar = function(now){
     sakura: { fol:[1.25,.82,1.05], rock:[1.02,.94,1.0], items:[
       ['tree_default_fall',.34,94],['flower_redA',.16,120],['plant_bushLarge',.16,120],
       ['stone_largeA',.12,100],['sign',.1,120],['flower_purpleA',.12,120]] },
+    aurora: { fol:[.54,1.26,1.36], rock:[.75,1.08,1.35], items:[
+      ['statue_obelisk',.24,112],['stone_largeA',.24,98],['tree_small',.16,86],
+      ['flower_purpleA',.16,120],['plant_bush',.2,100]] },
     tenku:  { fol:[1.12,.95,1.22], rock:[1.05,.98,1.1], items:[
       ['statue_obelisk',.24,112],['tree_small',.2,90],['flower_yellowA',.16,120],
       ['stone_largeA',.16,100],['plant_bush',.12,120],['flower_purpleA',.12,120]] }
@@ -3619,14 +3640,16 @@ SvPixi.prototype._drawRadar = function(now){
 })();
 
 /* ── メインループ ── */
-let lastT = performance.now();
+let lastT = performance.now(), simDebt = 0;
+const SIM_STEP = 1 / 60;
+document.addEventListener('visibilitychange', () => { lastT = performance.now(); simDebt = 0; });
 function frame(now){
   requestAnimationFrame(frame);
   let dt = (now - lastT) / 1000; lastT = now;
   /* 軽量化: プレイ中だけ FPS を実測して自動品質に渡す（dt はクランプ前の生値） */
   if (S.state === 'play' || (NET.role === 'guest' && NET.inGame)) qSample(now, dt);
   else { qFrames = 0; qWindowT = 0; qUpStreak = 0; }
-  if (dt > .05) dt = .05;
+  dt = document.hidden ? 0 : Math.min(1, Math.max(0, dt));
   /* 音声ウォッチドッグ（約1秒ごと）。止まった AudioContext の resume と、無い/閉じた場合の
      再生成を試す（疑わしいコンテキストの作り直しはジェスチャ側の ensureAudio(true) が担当）。
      第18弾: 従来は AC が null だとウォッチドッグが何もせず、復旧トリガーが消える経路があった */
@@ -3636,9 +3659,22 @@ function frame(now){
   if (JUICE.hitstopT > 0) { JUICE.hitstopT -= dt; jdt = 0; }
   else if (JUICE.slowT > 0) { JUICE.slowT -= dt; jdt = dt * .35; }
   JUICE.tick(dt);
-  if (NET.role === 'guest' && NET.inGame) guestFrame(jdt);
-  else if (S.state === 'play') update(jdt);
-  else { for (const f of fx) f.ttl -= dt; fx = fx.filter(f => f.ttl > 0); stepParts(dt); }
+  if (NET.role === 'guest' && NET.inGame) {
+    simDebt = 0;
+    guestFrame(jdt);
+  } else if (S.state === 'play') {
+    simDebt += jdt;
+    while (simDebt >= SIM_STEP && S.state === 'play') {
+      simDebt -= SIM_STEP;
+      update(SIM_STEP);
+      if (JUICE.hitstopT > 0) { simDebt = 0; break; }
+    }
+    if (S.state !== 'play') simDebt = 0;
+  } else {
+    simDebt = 0;
+    for (const f of fx) f.ttl -= dt;
+    fx = fx.filter(f => f.ttl > 0); stepParts(dt);
+  }
   draw();
 }
 requestAnimationFrame(frame);
@@ -4188,7 +4224,7 @@ function updateShardUI(){
   const s = meta.shards;
   const ts = $('topShards'); if (ts) ts.textContent = `⭐ ${s.toLocaleString()}`;
   const fmt = `⭐ ほしのかけら： ${s.toLocaleString()}`;
-  for (const id of ['shopShardBox', 'gachaShardBox', 'achShardBox']) { const el = $(id); if (el) el.textContent = fmt; }
+  for (const id of ['shopShardBox', 'achShardBox']) { const el = $(id); if (el) el.textContent = fmt; }
 }
 function renderTitleMeta(){
   if (S.state === 'title') { P.char = meta.char; S.stage = STAGES[meta.stageSel] ? meta.stageSel : 'grass'; }
@@ -4263,10 +4299,13 @@ for (const b of document.querySelectorAll('#charFilters .fBtn[data-s]')) {
 }
 $('charOwnedBtn').onclick = () => { initAudio(); charOwnedOnly = !charOwnedOnly; renderChars(); };
 /* ── キャラガチャ（第3弾＋第5弾改定、第16弾で確率・UR天井を変更）: キャラの入手はガチャのみ。
-   確率 UR 0.05% / SSR 2% / SR 17.5% / R 80.45%。天井は SSR 90連・UR 1000連の二重管理。
-   価格は単発⭐1,000／10連⭐10,000（本人が「その倍で」と確定）。被りは限界突破（最大5凸） ── */
-const GACHA_COST1 = 1000, GACHA_COST10 = 10000, GACHA_PITY_MAX = 90, GACHA_PITY_UR = 1000;
-const GACHA_REFUND = { R: 200, SR: 600, SSR: 2000, UR: 5000 };
+   確率 UR 0.1% / SSR 2% / SR 17.5% / R 80.4%。天井は SSR 90連・UR 500連の二重管理。
+   キャラと衣装の抽選は共通コイン。被りは限界突破（最大5凸） ── */
+// Cache transitions can briefly pair this game with the old shard-priced module.
+const GACHA_COST1 = 1000;
+const GACHA_COST10 = GACHA_COST1 * 10;
+const GACHA_PITY_MAX = 90, GACHA_PITY_UR = 500;
+const GACHA_REFUND = { R: 20, SR: 60, SSR: 200, UR: 500 }; // 5凸後のかけら返還
 const GACHA_POOLS = { R: [], SR: [], SSR: [], UR: [] };
 for (const id in CHARS) {
   const r = CHARS[id].rarity;
@@ -4284,7 +4323,7 @@ const APOLOGY_END = Date.parse('2026-11-20T23:59:59+09:00');
 const APOLOGY_ACCOUNT_CUTOFF = Date.parse('2026-11-20T00:00:00+09:00');
 const APOLOGY_SHARDS = 500000;      /* 詫び石の受け取り総額（増額後） */
 const APOLOGY_SHARDS_V70 = 50000;   /* v70 公開時の旧額（旧フラグのみの人の受け取り済み額） */
-const GACHA_RATES = { UR: .0005, SSR: .02, SR: .175, R: .8045 };   /* 通常: UR 0.05% / SSR 2% / SR 17.5% / R 80.45% */
+const GACHA_RATES = { UR: .001, SSR: .02, SR: .175, R: .804 };   /* 通常: UR 0.1% / SSR 2% / SR 17.5% / R 80.4% */
 const GACHA_RATES_UP = { UR: .005, SSR: .04, SR: .175, R: .78 };   /* 補填期間中: UR 0.5% / SSR 4% / SR 17.5% / R 78% */
 const GACHA_PITY_SSR_UP = 30, GACHA_PITY_UR_UP = 100;              /* 補填期間中の天井: SSR 30連 / UR 100連 */
 function apologyActive(now){ return (typeof now === 'number' ? now : Date.now()) < APOLOGY_END; }
@@ -4382,18 +4421,44 @@ function resolveGachaChar(rarity){
   return { id, rarity, kind: 'refund', refund, lb };
 }
 function gachaDraw(count){
-  const cost = count >= 10 ? GACHA_COST10 : GACHA_COST1 * count;
-  if (meta.shards < cost) return null;
-  meta.shards -= cost;
-  meta.stats.shardsSpent += cost;
-  const rarities = [];
-  for (let i = 0; i < count; i++) rarities.push(rollGachaRarity());
-  if (count >= 10 && !rarities.some(r => r !== 'R')) rarities[rarities.length - 1] = 'SR'; // 10連はSR以上1体確定
-  const results = rarities.map(r => resolveGachaChar(r));
-  saveMeta();
-  updateShardUI(); // 第11弾: 抽選・返還の直後に上部バーまで即時同期
-  return results;
+  if (count !== 1 && count !== 10) return null;
+  const wallet = window.PWCurrency;
+  const cost = GACHA_COST1 * count;
+  if (!wallet || !wallet.canAfford(cost)) return null;
+  const before = {
+    gachaPity: meta.gachaPity, gachaPityUR: meta.gachaPityUR, shards: meta.shards,
+    unlocked: meta.unlocked.slice(), lb: { ...meta.lb }, stats: { ...meta.stats }
+  };
+  if (!wallet.spend(cost, 'まじょねこ キャラガチャ')) {
+    showToast('コイン残高を確認できませんでした');
+    return null;
+  }
+  try {
+    const rarities = Array.from({ length: count }, () => rollGachaRarity());
+    if (count === 10 && rarities.every(r => r === 'R')) rarities[9] = 'SR';
+    const results = rarities.map(resolveGachaChar);
+    if (!saveMeta()) throw new Error('キャラの保存に失敗しました');
+    return results;
+  } catch (error) {
+    Object.assign(meta, before);
+    wallet.earn(cost, 'キャラガチャ 保存失敗の返金');
+    showToast('保存できませんでした。コイン残高をご確認ください');
+    return null;
+  } finally {
+    updateShardUI();
+    updateSummonBalance();
+  }
 }
+function updateSummonBalance(){
+  const balance = window.PWCurrency?.balance();
+  const ok = Number.isFinite(balance);
+  $('gachaCoinBox').textContent = ok ? '🪙 共通コイン ' + balance.toLocaleString() : '残高を確認できません';
+  $('gacha1Btn').disabled = !ok || balance < GACHA_COST1;
+  $('gacha10Btn').disabled = !ok || balance < GACHA_COST10;
+  $('gachaNeed').textContent = ok && balance < GACHA_COST1
+    ? 'あと' + (GACHA_COST1 - balance).toLocaleString() + 'コインで1回引けます' : '';
+}
+window.PWCurrency?.onChange(updateSummonBalance);
 let gachaLastResults = [];
 function renderGacha(){
   updateShardUI();
@@ -4413,8 +4478,9 @@ function renderGacha(){
   }
   const pl = gachaPityLeft();
   $('gachaPity').textContent = `🎯 SSR天井まで あと ${pl.ssr} 連 ／ UR天井まで あと ${pl.ur} 連（あと○連＝その連数以内に必ず確定が出る）`;
-  $('gacha1Btn').disabled = meta.shards < GACHA_COST1;
-  $('gacha10Btn').disabled = meta.shards < GACHA_COST10;
+  $('gacha1Btn').textContent = '1回引く 🪙' + GACHA_COST1.toLocaleString();
+  $('gacha10Btn').textContent = '10連 🪙' + GACHA_COST10.toLocaleString();
+  updateSummonBalance();
   const wrap = $('gachaResults'); wrap.innerHTML = '';
   for (const r of gachaLastResults) {
     const ch = CHARS[r.id];
@@ -4441,7 +4507,13 @@ function showUrGachaFx(results){
   const urs = (results || []).filter(r => r.rarity === 'UR');
   if (!urs.length) return;
   urFxActive = true; urFxCount++;
-  drawCharIcon($('urFxCanvas'), urs[0].id);
+  // Character icons use a 104-unit drawing space even on the high-DPI reveal.
+  const portrait = $('urFxCanvas');
+  const ink = portrait.getContext('2d');
+  ink.save();
+  ink.scale(portrait.width / 104, portrait.height / 104);
+  drawCharIcon(portrait, urs[0].id);
+  ink.restore();
   $('urFxName').textContent = urs.map(r => CHARS[r.id].name).join(' ＆ ');
   const parts = $('urFxParts'); parts.innerHTML = '';
   for (let i = 0; i < 26; i++) {
@@ -4473,7 +4545,7 @@ function renderRebirth(){
   let cond;
   if (lv >= INHERIT_MAX) cond = '継承Lvは上限（20）に達しています。これ以上は転生できません。';
   else if (meta.rebirthReady) cond = '✅ 転生できます（転生権あり）。転生は条件を達成するたびに1回だけ。転生すると権利は消費され、次の転生には条件の再達成が必要です。';
-  else cond = `🔒 次の転生には条件の再達成が必要です： いずれかのステージを「ヘル」でクリア、または全${STAGE_ORDER.length}ステージを「ノーマル」でクリアすると、転生権が1回分もらえます（前回の転生以降のクリアが対象）。`;
+  else cond = `🔒 次の転生には条件の再達成が必要です： いずれかのステージを「ヘル」でクリア、または最初の${REBIRTH_STAGES.length}ステージを「ノーマル」でクリアすると、転生権が1回分もらえます（前回の転生以降のクリアが対象）。`;
   $('rebirthDetail').innerHTML =
     `${cond}<br>` +
     `<span class="lose">【失うもの】パワーアップの強化段階 すべて（現在 ${upStages} 段階・星の加護ふくむ）／ 所持ほしのかけら ⭐${meta.shards} → 0</span><br>` +

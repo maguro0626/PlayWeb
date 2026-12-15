@@ -115,6 +115,7 @@
     var sess = PWSession.join({
       game: opts.game, machineId: opts.machineId || opts.game,
       onWelcome: function (msg) {
+        spectator = msg.spectator;
         var bySeat = msg.snapBySeat || {};
         Object.keys(bySeat).forEach(function (k) {
           var d = bySeat[k];

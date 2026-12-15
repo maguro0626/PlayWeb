@@ -917,7 +917,7 @@ let isHost = false, roomCode = '', onlineActive = false;
 /* 現在の手番をこの端末のプレイヤーが打てるかどうか */
 function isLocalTurn(){
   if (mode === 'local') return true;
-  if (mode === 'online') return onlineActive && turn === myColor;
+  if (mode === 'online') return onlineActive && !window.__pwSession?.spectator && turn === myColor;
   return turn === human;
 }
 
@@ -1155,8 +1155,8 @@ function render(){
     els.blackWho.textContent = '1P';
     els.whiteWho.textContent = '2P';
   } else if (mode === 'online'){
-    els.blackWho.textContent = myColor === BLACK ? 'あなた' : '相手';
-    els.whiteWho.textContent = myColor === WHITE ? 'あなた' : '相手';
+    els.blackWho.textContent = window.__pwSession?.spectator ? '先手' : myColor === BLACK ? 'あなた' : '相手';
+    els.whiteWho.textContent = window.__pwSession?.spectator ? '後手' : myColor === WHITE ? 'あなた' : '相手';
   } else {
     els.blackWho.textContent = human === BLACK ? 'あなた' : 'CPU';
     els.whiteWho.textContent = human === WHITE ? 'あなた' : 'CPU';
@@ -1170,7 +1170,8 @@ function render(){
   else if (thinking){ msg = 'CPUが考え中…'; thinkingCls = true; }
   else if (mode === 'local') msg = `${colorName(turn)}（${turn === BLACK ? '1P' : '2P'}）の番です`;
   else if (mode === 'online'){
-    if (!onlineActive) msg = 'オンライン対戦の接続待ちです';
+    if (window.__pwSession?.spectator) msg = colorName(turn) + 'の手番です';
+    else if (!onlineActive) msg = 'オンライン対戦の接続待ちです';
     else if (turn === myColor) msg = `あなたの番です（${colorName(myColor)}）`;
     else msg = '相手の手番です';
   }
@@ -3579,8 +3580,9 @@ else init();
     render();
   }
   var sess = PWSession.join({ game: 'reversi', machineId: 'reversi',
-    onWelcome: function(msg){ setup(msg); if (msg.snapshot) applySnap(msg.snapshot); },
+    onWelcome: function(msg){ spectator = msg.spectator; setup(msg); if (msg.snapshot) applySnap(msg.snapshot); },
     onStart: function(msg){
+      spectator = sess.spectator;
       setup({ seat: sess.seat, phase: 'playing' });
       gameOver = false;
       if (els.modal) els.modal.classList.add('hidden');
@@ -3588,8 +3590,9 @@ else init();
       showToast(spectator ? '👀 観戦開始' : '対戦開始！');
     },
     onState: function(msg){ applySnap(msg.snapshot); },
+    onRotated: function(){ spectator = true; onlineActive = false; render(); },
     onRejected: function(msg){ if (msg.snapshot) applySnap(msg.snapshot); showToast(msg.reason || 'その手は打てません'); },
-    onFinished: function(){ if (window.PWLive) PWLive.finish(); },
+    onFinished: function(){ onlineActive = false; gameOver = true; render(); if (window.PWLive) PWLive.finish(); },
   });
   if (!sess) return;
   window.__pwSession = sess;

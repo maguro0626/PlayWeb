@@ -231,6 +231,10 @@ cv.addEventListener('touchend', joyEnd); cv.addEventListener('touchcancel', joyE
 
 /* ── 定義 ── */
 const WEAPONS = {
+  compass: { name: '極光の羅針盤', icon: '🧭', desc: '狙った敵を起点に星を放射。次の斉射で隙間を埋める', lv: [
+    { dmg: 10, cd: 1.16, count: 4, pierce: 0 }, { dmg: 13, cd: 1.10, count: 5, pierce: 0 },
+    { dmg: 16, cd: 1.02, count: 6, pierce: 1 }, { dmg: 20, cd: .96, count: 7, pierce: 1 },
+    { dmg: 25, cd: .90, count: 8, pierce: 2 } ] },
   star:    { name: 'スターボルト', icon: '⭐', desc: '最寄りの敵へ星の弾を自動発射', lv: [
     { dmg: 12, cd: .85, count: 1, pierce: 0 }, { dmg: 17, cd: .82, count: 1, pierce: 0 },
     { dmg: 21, cd: .78, count: 2, pierce: 0 }, { dmg: 27, cd: .72, count: 2, pierce: 0 },
@@ -520,6 +524,7 @@ const CHARS = {
   cocoa: { name: 'ココア', desc: '茶猫：HP・攻撃が高い・遅い', cost: 150, rarity: 'R', hp: 40,  atk: 1.15, spd: .92,  mag: 1,   xp: 1,   proj: 0, crit: 0,   start: 'orbit',   body: '#6b4226', belly: '#8a5a33', earIn: '#ffb37c', hat: '#b3541e', band: '#ffe9a8', cape: '#7a2e2e' },
   sora:  { name: 'ソラ',   desc: '青猫：弾数+1・経験値◎・攻撃低め', cost: 200, rarity: 'R', hp: 0, atk: .9,   spd: 1,    mag: 1,   xp: 1.2, proj: 1, crit: 0,   start: 'star',    body: '#2b4a7a', belly: '#3a63a0', earIn: '#9fd8ff', hat: '#274b8f', band: '#8be9ff', cape: '#1e6f5c' },
   moca:  { name: 'モカ',   desc: 'ミルクティー猫：磁石◎・俊足・初期武器はリーフ', cost: 300, rarity: 'R', hp: -10, atk: 1,    spd: 1.06, mag: 1.55, xp: 1.05, proj: 0, crit: 0,   start: 'leaf',    body: '#d9b98c', belly: '#efdcbb', earIn: '#c98a5a', hat: '#8a6d3b', band: '#fff3c9', cape: '#5d8a4a' },
+  polaris: { name: 'ポラリス', desc: '極地の案内猫：極光の羅針盤で全方位を守る・移動速度+8%', cost: 650, rarity: 'SR', hp: 5, atk: 1, spd: 1.08, mag: 1.13, xp: 1, proj: 0, crit: .02, start: 'compass', body: '#344384', belly: '#d6fff7', earIn: '#ed9dfa', hat: '#1e697b', band: '#9affe6', cape: '#7450cb' },
   hikari:{ name: 'ヒカリ', desc: '金猫：攻撃◎・落雷スタート・少し遅い', cost: 350, rarity: 'SR', hp: 10,  atk: 1.22, spd: .95,  mag: 1,   xp: 1,   proj: 0, crit: .03, start: 'bolt',    body: '#e8b93c', belly: '#f7dd8a', earIn: '#ff9d5c', hat: '#c22f4e', band: '#fff7cc', cape: '#8f1d3a' },
   yami:  { name: 'ヤミ',   desc: '闇猫：クリティカル◎・雷スタート・HP低め', cost: 400, rarity: 'SR', hp: -25, atk: 1.05, spd: 1.04, mag: .9,  xp: 1,   proj: 0, crit: .1,  start: 'thunder', body: '#241430', belly: '#3a2150', earIn: '#b06cff', hat: '#12081f', band: '#b06cff', cape: '#2c1052' },
   rin:   { name: 'リン',   desc: '銀猫：最速・アイスランス開始・磁石狭め', cost: 450, rarity: 'SR', hp: -10, atk: 1,    spd: 1.17, mag: .85, xp: 1.1, proj: 0, crit: .04, start: 'ice',     body: '#aebdd0', belly: '#d7e3f2', earIn: '#7fd4ff', hat: '#3d5a80', band: '#c9f2ff', cape: '#274b8f' },
@@ -608,8 +613,9 @@ const ACHIEVEMENTS = {
   clearsnow:  { name: '吹雪の勇者', desc: 'ゆきの雪原をクリア', reward: 600, target: 1, get: () => meta.stageClears.includes('snow') ? 1 : 0 },
   clearvoid:  { name: '虚空の覇者', desc: 'ほしくずの虚空をクリア', reward: 800, target: 1, get: () => meta.stageClears.includes('void') ? 1 : 0 },
   clearsakura:{ name: '桜の覇者', desc: '桜の宵宮をクリア', reward: 1000, target: 1, get: () => meta.stageClears.includes('sakura') ? 1 : 0 },
+  clearaurora: { name: '極夜の水先案内人', desc: '極光の星海をクリア', reward: 1500, target: 1, get: () => meta.stageClears.includes('aurora') ? 1 : 0 },
   cleartenku: { name: '天宮の覇者', desc: '星屑の天宮をクリア', reward: 1200, target: 1, get: () => meta.stageClears.includes('tenku') ? 1 : 0 },
-  clearall:   { name: '全ステージ制覇', desc: '全8ステージをクリア', reward: 1500, target: 8, get: () => meta.stageClears.length },
+  clearall:   { name: '八つの軌跡', desc: '8ステージをクリア', reward: 1500, target: 8, get: () => meta.stageClears.length },
   evofirst:   { name: '進化の目覚め', desc: '武器を初めて進化させる', reward: 300, target: 1, get: () => meta.stats.evos },
   evo10:      { name: '進化マスター', desc: '武器を10回進化させる', reward: 1000, target: 10, get: () => meta.stats.evos },
   level20:    { name: 'レベル20到達', desc: '1ランでレベル20に到達', reward: 300, target: 20, get: () => meta.stats.bestLevel },
@@ -773,7 +779,9 @@ function selectTitle(id){
 }
 
 /* ── ステージ定義（出現テーブルは [敵, 重み] の時間帯別3フェーズ） ── */
-const STAGE_ORDER = ['grass', 'beach', 'bamboo', 'volcano', 'snow', 'void', 'sakura', 'tenku'];
+const STAGE_ORDER = ['grass', 'beach', 'bamboo', 'volcano', 'snow', 'void', 'sakura', 'tenku', 'aurora'];
+// Keep the original eight-stage rebirth requirement for existing progress.
+const REBIRTH_STAGES = STAGE_ORDER.slice(0, 8);
 const STAGES = {
   grass:   { name: '星空の草原', icon: '🌌', desc: '月夜の草原。はじまりの場所', mul: 1, shard: 1,
              bossName: 'よるのぬし', miniName: 'かげのきりさき', bossArt: 'owl',
@@ -824,7 +832,13 @@ const STAGES = {
              pal: { top: '#170f33', mid: '#38235f', bot: '#1d1436', deco: 'void', decoCol: 'rgba(255,217,77,.45)', flower1: '#ffe9a8', flower2: '#c9a6ff', patch: 'rgba(255,217,77,.07)', sky: 'planet', skyCol: '#ffd94d' },
              pool: [ [['tenbit', 1]],
                      [['tenbit', .45], ['starbit', .3], ['wraith', .25]],
-                     [['tenbit', .26], ['starbit', .22], ['wraith', .2], ['armor', .14], ['meteor', .1], ['golem', .08]] ] }
+                     [['tenbit', .26], ['starbit', .22], ['wraith', .2], ['armor', .14], ['meteor', .1], ['golem', .08]] ] },
+  aurora:  { name: '極光の星海', icon: '🌌', desc: '凍った海に星が降る。氷狐の突進と流星をすり抜けよう', mul: 5.45, shard: 5.3,
+             bossName: '極夜の白翼', miniName: '凍星の番人', bossArt: 'owl',
+             pal: { top: '#081633', mid: '#17415a', bot: '#0c2342', deco: 'snow', decoCol: 'rgba(64,224,213,.36)', flower1: '#95ffeb', flower2: '#bcacff', patch: 'rgba(70,195,206,.1)', sky: 'planet', skyCol: '#59ffe1', aurora: true },
+             pool: [ [['icefox', .46], ['starbit', .54]],
+                     [['icefox', .32], ['wraith', .23], ['jelly', .22], ['meteor', .23]],
+                     [['icefox', .2], ['tenbit', .17], ['armor', .14], ['meteor', .2], ['wraith', .16], ['snowman', .13]] ] }
 };
 function stageDef(){ return STAGES[S.stage] || STAGES.grass; }
 function stageUnlocked(id){
@@ -895,7 +909,7 @@ function inheritDmgMul(){ return 1 + .03 * Math.max(0, Math.min(INHERIT_MAX, met
 function inheritShardMul(){ return 1 + .05 * Math.max(0, Math.min(INHERIT_MAX, meta.inherit | 0)); }
 function rebirthEligible(){
   const hellAny = STAGE_ORDER.some(s => diffCleared(s, 'hell'));
-  const allNormal = STAGE_ORDER.every(s => meta.stageClears.includes(s));
+  const allNormal = REBIRTH_STAGES.every(s => meta.stageClears.includes(s));
   return hellAny || allNormal;
 }
 /* 第18弾: 転生は「条件を新たに達成するたびに1回だけ」。クリア記録（保持される）ではなく
@@ -925,32 +939,17 @@ function loadMeta(){
   if (!m || typeof m !== 'object') m = {};
   const st = (m.stats && typeof m.stats === 'object') ? m.stats : {};
   const dy = (m.daily && typeof m.daily === 'object') ? m.daily : {};
-  /* ── 第19弾: 継承Lvの全員リセット移行（一度だけ・移行フラグ prestigeResetV1 で管理）。
-     難易度の大強化に合わせ、継承Lv2以上のプレイヤーは Lv1 にリセットし、
-     失ったレベル数（旧Lv−1）× ⭐10,000 を補填する。Lv0〜1は無変化（引き上げもしない）。
-     移行直後は転生権1回分ありの扱いとし、再達成進捗はリセット（doRebirth の消費時と同じ状態）。
-     適用と同時にフラグ付きで書き戻すため、再読み込みで二重補填が起きることはない。
-     補填があった場合は prestigeResetNotice に金額を残し、タイトルで一度だけお知らせを出す ── */
-  if (!m.prestigeResetV1) {
-    m.prestigeResetV1 = true;
-    const oldInherit = Math.max(0, Math.min(INHERIT_MAX, m.inherit | 0));
-    if (oldInherit >= 2) {
-      const comp = (oldInherit - 1) * 10000;
-      m.inherit = 1;
-      m.shards = Math.max(0, m.shards | 0) + comp;
-      m.rebirthReady = true; m.rbHell = false; m.rbStages = [];
-      m.prestigeResetNotice = comp;
-    }
-    try { localStorage.setItem(META_KEY, JSON.stringify(m)); } catch (e) {}
-  }
+  // Preserve inherited levels, currency and the player's existing rebirth progress.
+  // prestigeResetV1 stays true in the normalized save for older clients.
+  const nonnegative = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
   /* 第18弾: 転生権（rebirthReady）の移行判定。旧セーブにはフィールドが無いため、
      現在のクリア記録で条件を満たしていれば「1回分は転生できる」状態で開始する */
   const migDc = (m.diffClears && typeof m.diffClears === 'object') ? m.diffClears : {};
   const migSc = Array.isArray(m.stageClears) ? m.stageClears.filter(s => STAGES[s]) : [];
   const migReady = STAGE_ORDER.some(s => Array.isArray(migDc[s]) && migDc[s].includes('hell'))
-    || STAGE_ORDER.every(s => migSc.includes(s));
+    || REBIRTH_STAGES.every(s => migSc.includes(s));
   const out = {
-    shards: Math.max(0, m.shards | 0),
+    shards: nonnegative(m.shards),
     upgrades: (m.upgrades && typeof m.upgrades === 'object') ? m.upgrades : {},
     unlocked: Array.isArray(m.unlocked) && m.unlocked.length ? m.unlocked : ['nowa'],
     char: CHARS[m.char] ? m.char : 'nowa',
@@ -982,8 +981,8 @@ function loadMeta(){
     stats: {
       kills: st.kills | 0, gems: st.gems | 0, evos: st.evos | 0, bossKills: st.bossKills | 0,
       clears: st.clears | 0, coopClears: st.coopClears | 0, endlessBest: st.endlessBest | 0,
-      bestLevel: st.bestLevel | 0, shardsEarned: st.shardsEarned | 0, runs: st.runs | 0,
-      playTime: st.playTime | 0, shardsSpent: st.shardsSpent | 0
+      bestLevel: st.bestLevel | 0, shardsEarned: nonnegative(st.shardsEarned), runs: st.runs | 0,
+      playTime: st.playTime | 0, shardsSpent: nonnegative(st.shardsSpent)
     },
     /* 第3弾拡張: 限界突破（キャラid→凸数）とガチャ天井カウンタ（SSRが出てからの連数） */
     lb: (m.lb && typeof m.lb === 'object') ? m.lb : {},
@@ -1023,7 +1022,7 @@ function loadMeta(){
   }
   return out;
 }
-function saveMeta(){ try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (e) {} }
+function saveMeta(){ try { localStorage.setItem(META_KEY, JSON.stringify(meta)); return true; } catch (e) { return false; } }
 let metaDirty = false;
 if (!meta.unlocked.includes(meta.char)) meta.char = 'nowa';
 const ENEMY_TYPES = {
@@ -2006,7 +2005,23 @@ function fireWeapon(p, w, dt){
   }
   p.cds[w.id] = (p.cds[w.id] || 0) - dt;
   if (p.cds[w.id] > 0) return;
-  if (w.id === 'star' || w.id === 'galaxy') {
+  if (w.id === 'compass') {
+    const target = nearestEnemy(p.x, p.y, 610);
+    if (!target) { p.cds[w.id] = .1; return; }
+    p.cds[w.id] = st.cd * cdMul(p);
+    const n = st.count + projBonus(p);
+    // Keep a centre shot aimed at the threat, interleave the next volley.
+    const base = Math.atan2(target.y - p.y, target.x - p.x);
+    const offset = w.halfStep ? Math.PI / n : 0;
+    w.halfStep = !w.halfStep;
+    for (let i = 0; i < n; i++) {
+      const a = base + i * TAU / n + (i ? offset : 0);
+      projs.push({ pid: ++S.pidSeq, own: p, type: 'star', x: p.x, y: p.y,
+        vx: Math.cos(a) * 560, vy: Math.sin(a) * 560, dmg: st.dmg * dm,
+        pierce: st.pierce, ttl: 1.12, hitSet: new Set() });
+    }
+    sfx.shoot();
+  } else if (w.id === 'star' || w.id === 'galaxy') {
     const isGal = w.id === 'galaxy';
     const tgt = nearestEnemy(p.x, p.y, 640);
     if (!tgt) { p.cds[w.id] = .12; return; }
@@ -3272,7 +3287,7 @@ function openPassiveDetail(id){
    数値は現在のLv・パッシブ・キャラ補正・一時バフ込みの実効値で計算する。
    ソロでは開いている間だけゲームを止める（state='wdetail'）。
    協力中はゲームを止めず、閉じるまで表示し続ける（自分の画面だけ止めると同期がずれるため） ── */
-const WD_PROJ_IDS = { star: 1, galaxy: 1, comet: 1, meteor: 1, arrow: 1, moonbow: 1, fan: 1, galefan: 1, nova: 1, supernova: 1, urbarrage: 1, urstorm: 1, missile: 1, starfleet: 1, holyfeather: 1, seraphim: 1, kagura: 1, yaoyorozu: 1 };
+const WD_PROJ_IDS = { compass: 1, star: 1, galaxy: 1, comet: 1, meteor: 1, arrow: 1, moonbow: 1, fan: 1, galefan: 1, nova: 1, supernova: 1, urbarrage: 1, urstorm: 1, missile: 1, starfleet: 1, holyfeather: 1, seraphim: 1, kagura: 1, yaoyorozu: 1 };
 const WD_FIXED_CD = { leaf: 1.5, typhoon: 1.5, scythe: 1.9, moonreaper: 1.9 };
 let wDetailId = null, wDetailPaused = false;
 function weaponDetailRows(p, w){
@@ -3494,7 +3509,7 @@ function saveBest(clearedRun){
        新たに満たした時点で、転生権を1回分だけ付与する（累積のクリア記録では再付与しない） */
     if (DIFF_ORDER.indexOf(S.difficulty) >= DIFF_ORDER.indexOf('hell') && !meta.rbHell) { meta.rbHell = true; dirty = true; }
     if (!meta.rbStages.includes(S.stage)) { meta.rbStages.push(S.stage); dirty = true; }
-    if (!meta.rebirthReady && (meta.rbHell || STAGE_ORDER.every(s => meta.rbStages.includes(s)))) { meta.rebirthReady = true; dirty = true; }
+    if (!meta.rebirthReady && (meta.rbHell || REBIRTH_STAGES.every(s => meta.rbStages.includes(s)))) { meta.rebirthReady = true; dirty = true; }
     if (dirty) saveMeta();
   }
   return isNew;

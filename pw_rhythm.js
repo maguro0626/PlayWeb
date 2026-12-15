@@ -324,6 +324,7 @@
     var sess = PWSession.join({
       game: opts.game, machineId: opts.machineId || opts.game,
       onWelcome: function (msg) {
+      spectator = msg.spectator;
         setHost(msg.seat === (msg.hostSeat || 0));
         opts.setConn({ open: true });
         var bySeat = msg.snapBySeat || {};

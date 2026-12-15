@@ -2744,9 +2744,65 @@ function updatePeers(dt) {
 const SKY_DAY = new THREE.Color(0x87ceeb);
 const SKY_NIGHT = new THREE.Color(0x0b1026);
 const SKY_SUNSET = new THREE.Color(0xf2a65a);
+// Weather follows the shared world clock and seed. No new save fields,
+// per-client randomness, network messages or background timers.
+const rain = (() => {
+  const count = IS_TOUCH ? 330 : 650;
+  const geo = new THREE.BufferGeometry();
+  const coords = new THREE.BufferAttribute(new Float32Array(count * 6), 3);
+  geo.setAttribute('position', coords.setUsage(THREE.DynamicDrawUsage));
+  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+    color: 0xc0edff, transparent: true, depthWrite: false, opacity: 0
+  }));
+  lines.visible = false;
+  lines.frustumCulled = false;
+  scene.add(lines);
+  const stormSky = new THREE.Color(0x567393);
+  const roof = new Map();
+  let expires = 0;
+  function surface(x,z) {
+    x = Math.floor(x); z = Math.floor(z);
+    if (x < 0 || z < 0 || x >= WORLD_W || z >= WORLD_W) return WORLD_H;
+    const index = z * WORLD_W + x;
+    if (roof.has(index)) return roof.get(index);
+    const chunk = G.chunks.get(chunkKey(x >> 4, z >> 4));
+    if (!chunk || !chunk.data) return WORLD_H;
+    const offset = (x & 15) + (z & 15) * 16;
+    let y = WORLD_H;
+    while (y > 0 && !chunk.data[offset + (y - 1) * 256]) y--;
+    roof.set(index, y);
+    return y;
+  }
+  return (ticks, sky, light) => {
+    const phase = (ticks + Math.floor(hash2(G.seed, 91, 37) * 12000)) % 12000;
+    const amount = THREE.MathUtils.smoothstep(phase, 250, 650) *
+      (1 - THREE.MathUtils.smoothstep(phase, 2650, 3150));
+    lines.visible = amount > .01 && !player.headInWater;
+    if (!lines.visible) return 0;
+    sky.lerp(stormSky, amount * .65 * light);
+    const now = performance.now();
+    if (now > expires) { expires = now + 180; roof.clear(); }
+    const {x,y,z} = camera.position;
+    const side = 18, range = 14;
+    let n = 0;
+    for (let i = 0; i < count * amount; i++) {
+      const px = x - side/2 + THREE.MathUtils.euclideanModulo(hash2(G.seed,i,11)*side - x,side);
+      const pz = z - side/2 + THREE.MathUtils.euclideanModulo(hash2(G.seed,i,12)*side - z,side);
+      const py = y - 6 + THREE.MathUtils.euclideanModulo(hash2(G.seed,i,13)*range - y - now*.015,range);
+      const floor = surface(px,pz);
+      if (py <= floor || (px-x)**2 + (pz-z)**2 < .9) continue;
+      coords.setXYZ(n++,px,py,pz);
+      coords.setXYZ(n++,px,Math.max(floor,py-.30),pz);
+    }
+    coords.needsUpdate = true;
+    geo.setDrawRange(0,n);
+    lines.material.opacity = .27 + light * .23;
+    return amount;
+  };
+})();
+
 function updateSky() {
   const t = G.time; // 0-24000, 6000=noon, 18000=midnight
-  const angle = (t / 24000) * Math.PI * 2 - Math.PI / 2;
   // dayFactor: 1 at noon, ~0.22 at midnight (sky light floor)
   const sunH = Math.sin((t - 6000) / 24000 * Math.PI * 2 + Math.PI / 2);
   const dayF = THREE.MathUtils.clamp(0.22 + (sunH * 0.5 + 0.5) * 0.95, 0.22, 1);
@@ -2754,17 +2810,20 @@ function updateSky() {
   const sunsetAmt = Math.max(0, 1 - Math.abs(sunH) * 3.2);
   const sky = SKY_NIGHT.clone().lerp(SKY_DAY, THREE.MathUtils.clamp(sunH * 0.5 + 0.62, 0, 1));
   sky.lerp(SKY_SUNSET, sunsetAmt * 0.45);
+  const wet = rain(t, sky, dayF);
+  G.stats.rain = wet;
+  chunkUniforms.dayFactor.value *= 1 - wet * .16;
   if (player.headInWater) sky.set(0x14407a);
   scene.background.copy(sky);
   scene.fog.color.copy(sky);
   chunkUniforms.fogColor.value.copy(sky);
-  const fogFar = settings.dist * 16 - 6;
+  const fogFar = (settings.dist * 16 - 6) * (1 - wet * .28);
   scene.fog.near = fogFar * 0.45;
   scene.fog.far = fogFar;
   chunkUniforms.fogNear.value = fogFar * 0.45;
   chunkUniforms.fogFar.value = fogFar;
   const cam = camera.position;
-  const sunAngle = ((t - 6000) / 24000) * Math.PI * 2;
+  const sunAngle = (t / 24000) * Math.PI * 2;
   sunMesh.position.set(cam.x + Math.cos(sunAngle) * 340, cam.y + Math.sin(sunAngle) * 340, cam.z - 60);
   sunMesh.lookAt(cam);
   moonMesh.position.set(cam.x - Math.cos(sunAngle) * 340, cam.y - Math.sin(sunAngle) * 340, cam.z - 60);
@@ -2773,12 +2832,12 @@ function updateSky() {
   stars.material.opacity = THREE.MathUtils.clamp(0.9 - dayF, 0, 0.9);
   cloudGroup.position.set(cam.x - (performance.now() / 900 % 560) + 280, 0, cam.z);
   cloudGroup.children.forEach(c => c.material.opacity = 0.16 + dayF * 0.4);
-  sunLight.intensity = 0.25 + dayF * 0.75;
+  sunLight.intensity = (0.25 + dayF * 0.75) * (1 - wet * .50);
   const clock = $('clockLine');
   if (clock) {
     const hours = Math.floor(((t + 6000) % 24000) / 1000);
     const mins = Math.floor((((t + 6000) % 24000) % 1000) / 1000 * 60);
-    const icon = t < 12000 ? '☀️' : t < 13500 ? '🌇' : t < 22500 ? '🌙' : '🌅';
+    const icon = wet > .15 ? '🌧️' : t < 12000 ? '☀️' : t < 13500 ? '🌇' : t < 22500 ? '🌙' : '🌅';
     clock.textContent = `${icon} ${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}　📍${Math.floor(player.pos.x)}, ${Math.floor(player.pos.y)}, ${Math.floor(player.pos.z)}`;
   }
 }
@@ -2846,10 +2905,13 @@ function setupUI() {
 let lastFrame = performance.now();
 let posTimer = 0, pumpTimer = 0, ambientTimer = 6, padTimer = 14;
 let fpsCount = 0, fpsAt = performance.now();
+let motionTime = 0;
+document.addEventListener('visibilitychange', () => { lastFrame = performance.now(); motionTime = 0; });
 function frame() {
   requestAnimationFrame(frame);
   const now = performance.now();
-  let dt = Math.min(0.05, (now - lastFrame) / 1000);
+  const elapsed = Math.max(0, Math.min(1, (now - lastFrame) / 1000));
+  const dt = Math.min(.05, elapsed);
   lastFrame = now;
   fpsCount++;
   if (now - fpsAt > 1000) {
@@ -2860,7 +2922,7 @@ function frame() {
   }
   if (!G.started) { renderer.render(scene, camera); return; }
   // world clock: 20 ticks/sec while playing (server is the source on join)
-  if (G.role === 'player' || LOCAL_MODE) G.time = (G.time + dt * 20) % 24000;
+  G.time = (G.time + elapsed * 20) % 24000;
   pollKeys();
   if (followTarget && G.role === 'spectator') {
     const p = G.peers.get(followTarget);
@@ -2870,11 +2932,10 @@ function frame() {
     }
   } else {
     // fixed-step physics substeps for stability
-    let remaining = dt;
-    while (remaining > 0) {
-      const step = Math.min(remaining, 1 / 60);
-      updatePlayer(step);
-      remaining -= step;
+    motionTime += elapsed;
+    while (motionTime >= 1 / 60) {
+      updatePlayer(1 / 60);
+      motionTime -= 1 / 60;
     }
   }
   updateMining(dt);
@@ -2919,8 +2980,6 @@ function frame() {
 
 // ---------------- orientation / resize ----------------
 function checkOrientation() {
-  const portrait = innerHeight > innerWidth;
-  $('rotate').style.display = portrait ? 'flex' : 'none';
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);

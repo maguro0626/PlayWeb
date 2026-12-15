@@ -54,6 +54,8 @@ export function projectTurn(st, viewer) {
       delete p.options; delete p.decisions; delete p.cpuDecisions;
     }
     delete out.uraInd; delete out.furitenTiles;
+    // 結果の表示には翻・符・役・点数だけを使う。終局時にも手牌を漏らさない。
+    if (out.result && viewer !== out.result.winner) delete out.result.hand;
     out.myFuriten = viewer >= 0 ? !!st.furiten[viewer] : false;
     if (viewer !== st.turn) out.drawn = null; // ツモ牌は本人だけ
   }
@@ -68,6 +70,9 @@ export function projectTurn(st, viewer) {
 // action 適用。戻り値 {ok,error}
 export function actTurn(st, seat, action) {
   if (!st || st.phase !== 'play') return { ok: false, error: '対局中ではありません' };
+  if (st.players[seat]?.cpu && !(st.game === 'majan' && action?.kind === 'next')) {
+    return { ok: false, error: 'この局はCPUが代打中です' };
+  }
   if (action && action.kind === 'resign') {
     if (st.game === 'shogi' || st.game === 'hanahuda') {
       finish(st, 1 - seat, st.players[seat].name + ' の投了。' + st.players[1 - seat].name + ' の勝ち');

@@ -1,10 +1,13 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
+<link rel="icon" href="icon-192.png">
+<style>html,body{overscroll-behavior:none;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}</style>
+<script>document.addEventListener("contextmenu",e=>{if(!e.target.closest("input,textarea,select,[contenteditable]"))e.preventDefault();});</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>S まじょねこサバイバーズ 星降る夜のラッシュ</title>
-<script src="lib/three_loader.js"></script>
+<script src="pw_render.js"></script>
 <style>
 :root{
   --night:#141033; --night2:#241457; --ink:#fff7e8; --muted:#c9c2ee;
@@ -248,7 +251,7 @@ header button{flex:1 1 0; min-width:0; min-height:50px; padding:4px 2px; font-si
 body.view2d #glWrap{display:none;}
 body.view2d #cv2d{display:block;}
 body.view3d #cv2d{display:none;}
-@media (max-width:360px){
+@media (max-width:389px){
   header{gap:3px;}
   header button{font-size:11px; padding:4px 1px;}
   #viewBtn{flex-basis:80px; font-size:10px;} #dataBtn{flex-basis:70px;}
@@ -1473,7 +1476,7 @@ function updateUI(){
     replay:!!S.freeNext,
     bonusText:inAT?'AT BONUS':inCZ?'CZ':omen?'CHANCE':'BONUS',
     bonusLit:inAT||inCZ,bonusHot:omen,
-    leverOk:!spinning&&(betCount>=3||S.freeNext||autoMode),
+    leverOk:!spinning&&(betCount>=3||S.freeNext||(autoMode&&!manualRound())),
     stopOk:[0,1,2].map(i=>spinning&&reels[i].spinning&&!reels[i].stopping),
     auto:autoMode,
     pushHot:(S.phase==='omen'||S.phase==='czPrep'||S.phase==='czBattle'),
@@ -1528,6 +1531,8 @@ function roleTarget(result){
   return{replay:'P',bell:'E',small:'S',weakCherry:'C',strongCherry:'C',
     melon:'M',chance:'N',lose:null}[result.role];
 }
+// In AT/bonus auto may assist stopping, never place a bet or start another game.
+function manualRound(){return ['at','bonus','atsume'].includes(S.phase);}
 function doLever(){
   AU.init();AU.bgmStart();
   if(spinning)return;
@@ -1536,7 +1541,7 @@ function doLever(){
      伝え、遊戯中メッセージは出さない）。オート時はオートが明示的にベット
      操作を行ってからレバーを引く（残高から毎G3枚引かれる）。 */
   if(betCount<3&&!S.freeNext){
-    if(autoMode){
+    if(autoMode&&!manualRound()){
       if(!doBet(3-betCount)){autoMode=false;updateUI();return;}
     }else{
       AU.noise(0.07,0.12,420);
@@ -1624,8 +1629,8 @@ function finishGame(){
   else if(has('revive'))specSend('at','夜明けに抗え！ +100G');
   else if(res.payout>0)specSend('payout',res.payout+'枚払い出し');
   else specSend('idle',res.role==='replay'?'リプレイ':'');
-  if(autoMode){
-    autoTimer=setTimeout(()=>{if(autoMode&&!spinning)doLever();},520);
+  if(autoMode && !manualRound() && !['at','bonus','atsume'].includes(res.phaseBefore)){
+    autoTimer=setTimeout(()=>{if(autoMode&&!spinning&&!manualRound())doLever();},520);
   }
 }
 function handleEvents(res){
@@ -1718,7 +1723,7 @@ function openSheet(kind){
 function toggleAuto(){
   AU.init();AU.bgmStart();
   autoMode=!autoMode;updateUI();
-  if(autoMode&&!spinning)doLever();
+  if(autoMode&&!spinning&&!manualRound())doLever();
   if(!autoMode)clearTimeout(autoTimer);
 }
 function pushAction(){
@@ -1828,7 +1833,7 @@ else if(credit+walletGet()<3)showInsufficient();
 </script>
 <script>
 /* ================================================================
-   3D筐体レイヤー（Three.js r128・lib/three_loader.js 経由）
+   3D筐体レイヤー（Three.js r185・pw_render.js 経由）
    - 台の見た目は S Re:ゼロから始める異世界生活A6 の筐体設計
      （上部大液晶→直下リール窓→PUSH/LEDサブデッキ→下部キャラパネル、
      左右で色の違う発光モールディング）を参考にし、絵柄・名称・色は
@@ -1851,7 +1856,7 @@ function makeTex(w,h,draw,scale){
   const s=scale||1,c=cv(Math.round(w*s),Math.round(h*s)),g=c.getContext('2d');
   g.setTransform(s,0,0,s,0,0);draw(g,w,h);
   const t=new T.CanvasTexture(c);t.anisotropy=4;
-  if(T.sRGBEncoding!==undefined)t.encoding=T.sRGBEncoding;
+  t.colorSpace=T.SRGBColorSpace;
   return{tex:t,canvas:c,ctx:g,redraw(){g.setTransform(s,0,0,s,0,0);draw(g,w,h);t.needsUpdate=true;}};
 }
 function seededRnd(seed){let s=seed>>>0||1;return()=>{s=(s*16807)%2147483647;return s/2147483647;};}
@@ -1863,7 +1868,7 @@ function procTex(key,size,draw,rx,ry){
   draw(g,size,seededRnd(key.length*7919+size));
   const t=new T.CanvasTexture(c);
   t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rx,ry);t.anisotropy=1;
-  if(T.sRGBEncoding!==undefined)t.encoding=T.sRGBEncoding;
+  t.colorSpace=T.SRGBColorSpace;
   PROC[ck]=t;return t;
 }
 function resinMap(rx,ry){return procTex('resin',256,(g,s,rnd)=>{
@@ -1936,7 +1941,7 @@ function applyEnv(scene){
         face('#3a2a5e','#1c1236','#0d0722',[[64,38,58,'rgba(255,182,46,0.8)']])
       ]);
       ENV_TEX.needsUpdate=true;
-      if(T.sRGBEncoding!==undefined)ENV_TEX.encoding=T.sRGBEncoding;
+      ENV_TEX.colorSpace=T.SRGBColorSpace;
     }catch(e){ENV_TEX=null;}
   }
   if(ENV_TEX)scene.environment=ENV_TEX;
@@ -2364,7 +2369,7 @@ function buildCabinet(THREE){
   lcdBack.position.set(0,0,-8);lcdGrp.add(lcdBack);
   const lcdTex=new THREE.CanvasTexture(lcd);
   lcdTex.anisotropy=4;
-  if(THREE.sRGBEncoding!==undefined)lcdTex.encoding=THREE.sRGBEncoding;
+  lcdTex.colorSpace=THREE.SRGBColorSpace;
   const lcdMesh=new THREE.Mesh(new THREE.PlaneGeometry(LCD_W,LCD_H),
     new THREE.MeshBasicMaterial({map:lcdTex,toneMapped:false}));
   lcdMesh.position.set(0,0,4);lcdGrp.add(lcdMesh);
@@ -2896,17 +2901,9 @@ function mainLoop3(ts){
   if(!document.body.classList.contains('view3d'))return;
   resize3d3();
   syncMachine3(ts,dt);
-  R3.render(M3.scene,M3.camera);
-  qual3.frames++;qual3.acc+=dtReal;
-  if(qual3.acc>=2.5){
-    qual3.fps=qual3.frames/qual3.acc;
-    qual3.frames=0;qual3.acc=0;
-    if(qual3.fps<24&&qual3.level<2){
-      qual3.level++;
-      R3.setPixelRatio(qual3.level===1?1.25:1);
-      M3._w=0;
-    }
-  }
+  R3.pw.render(M3.scene,M3.camera);
+  qual3.fps=R3.pw.stats.fps;
+  qual3.level=R3.pw.stats.level;
 }
 function pickAct3(clientX,clientY){
   if(!M3||!R3)return null;
@@ -2915,6 +2912,12 @@ function pickAct3(clientX,clientY){
   const ny=-((clientY-rect.top)/rect.height)*2+1;
   const rc=new T.Raycaster();
   rc.setFromCamera({x:nx,y:ny},M3.camera);
+  const v=new T.Vector3();
+  for(const m of M3.hitMeshes){
+    m.getWorldPosition(v).project(M3.camera);
+    if(Math.abs(clientX-rect.left-(1+v.x)*rect.width/2)<=22 &&
+       Math.abs(clientY-rect.top-(1-v.y)*rect.height/2)<=22)return m.userData.act;
+  }
   const hits=rc.intersectObjects(M3.hitMeshes,false);
   return hits.length?hits[0].object.userData.act:null;
 }
@@ -2930,12 +2933,14 @@ function start(THREE){
     R3=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
   }catch(e){showNoGl();return;}
   R3.setPixelRatio(Math.min(window.devicePixelRatio||1,1.75));
-  if(THREE.sRGBEncoding!==undefined)R3.outputEncoding=THREE.sRGBEncoding;
+  R3.outputColorSpace=THREE.SRGBColorSpace;
   if(THREE.ACESFilmicToneMapping!==undefined){
     R3.toneMapping=THREE.ACESFilmicToneMapping;R3.toneMappingExposure=1.12;
   }
   $('glWrap').appendChild(R3.domElement);
+  R3.pw=PWRender(R3);
   M3=buildCabinet(THREE);
+  R3.pw.lightCabinet(M3.scene);
   GL_OK=true;
   applyView();
   resize3d3();
@@ -3328,7 +3333,7 @@ function buildCabinetLegacyUnused(THREE){
   lcdBack.position.set(0,LCD_Y,-8);cab.add(lcdBack);
   const lcdTex=new THREE.CanvasTexture(lcd);
   lcdTex.anisotropy=4;
-  if(THREE.sRGBEncoding!==undefined)lcdTex.encoding=THREE.sRGBEncoding;
+  lcdTex.colorSpace=THREE.SRGBColorSpace;
   const lcdMesh=new THREE.Mesh(new THREE.PlaneGeometry(LCD_W,LCD_H),
     new THREE.MeshBasicMaterial({map:lcdTex,toneMapped:false}));
   lcdMesh.position.set(0,LCD_Y,4);cab.add(lcdMesh);
@@ -3688,7 +3693,7 @@ function startLegacyUnused(THREE){
     R3=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
   }catch(e){showNoGl();return;}
   R3.setPixelRatio(Math.min(window.devicePixelRatio||1,1.75)); /* 発熱対策（ルミナスと同じ上限） */
-  if(THREE.sRGBEncoding!==undefined)R3.outputEncoding=THREE.sRGBEncoding;
+  R3.outputColorSpace=THREE.SRGBColorSpace;
   if(THREE.ACESFilmicToneMapping!==undefined){
     R3.toneMapping=THREE.ACESFilmicToneMapping;R3.toneMappingExposure=1.12;
   }

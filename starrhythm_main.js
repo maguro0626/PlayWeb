@@ -412,7 +412,7 @@ function buildAudioChart(song, diffKey) {
   }
   var counts = { tap: 0, long: 0, flick: 0 };
   var totalWeight = 0;
-  notes.forEach(function (n) { counts[n.type]++; n.weight = n.type === 'long' ? 2 : 1; totalWeight += n.weight; });
+  notes.forEach(function (n) { counts[n.type]++; n.weight = 1; totalWeight += n.weight; });
   return { notes: notes, counts: counts, totalWeight: Math.max(1, totalWeight), data: data };
 }
 /* 判定：dt秒ずれ → 'PERFECT'|'GREAT'|'GOOD'|null */
@@ -1422,6 +1422,7 @@ function renderSongList() {
   var bst = best ? '<div class="bst"><div class="sc">' + best.s.toLocaleString() + '</div><span class="rk">' + best.r + 'ランク</span>'
       + (best.ap ? '<br><span class="rk ap">ALL PERFECT</span>' : (best.fc ? '<br><span class="rk fc">FULL COMBO</span>' : '')) + '</div>'
     : '<div class="bst"><span class="none">この難易度は<br>未プレイ</span></div>';
+  $('songDetail').dataset.track = selSong;
   $('songDetail').innerHTML = '<div class="dRow"><div class="jacketBig ' + s.jk + '">' + s.emo + '</div>'
     + '<div class="dInfo"><div class="dTitle">' + s.title + '</div>'
     + '<div class="dArtist">♪ ' + s.artist + '</div>'
@@ -5357,7 +5358,7 @@ function buildFromSteps(song, diff, arr) {
   }
   var counts = { tap: 0, long: 0, flick: 0 };
   var totalWeight = 0;
-  notes.forEach(function (n) { counts[n.type]++; n.weight = n.type === 'long' ? 2 : 1; totalWeight += n.weight; });
+  notes.forEach(function (n) { counts[n.type]++; n.weight = 1; totalWeight += n.weight; });
   return { notes: notes, counts: counts, totalWeight: Math.max(1, totalWeight), data: data };
 }
 function resolvePlayChart(song, diff) {

@@ -200,8 +200,19 @@ export class GameSessionDO {
           this.log = Array.isArray(saved.log) ? saved.log.slice(-LOG_KEEP) : [];
           this.rev = saved.rev || null; this.specOff = !!saved.specOff;
           this.turn = saved.turn || null; this.queued = Array.isArray(saved.queued) ? saved.queued : [];
-          this.hostSeat = saved.hostSeat | 0; this.migrateAt = 0;
-          for (const s of this.seats) s.connected = false;
+          this.hostSeat = saved.hostSeat | 0;
+          this.migrateAt = saved.migrateAt || 0;
+          this.barrierDeadline = saved.barrierDeadline || 0;
+          this.hostStart = !!saved.hostStart;
+          // Hibernation keeps sockets alive. Rebuild volatile membership from attachments.
+          for (const s of this.seats) if (s) s.connected = false;
+          for (const { att } of this.listSockets()) {
+            if (att.spectator) this.spectators.set(att.id, { name: att.name });
+            else if (this.seats[att.seat]?.id === att.id) {
+              this.seats[att.seat].connected = true;
+              this.seats[att.seat].holdUntil = 0;
+            }
+          }
         }
       } catch { /* 復元失敗時は新規 */ }
     });
@@ -215,6 +226,7 @@ export class GameSessionDO {
         snapshot: this.snapshot, snapBySeat: this.snapBySeat,
         log: this.log.slice(-LOG_KEEP), rev: this.rev, specOff: this.specOff,
         turn: this.turn, queued: this.queued, hostSeat: this.hostSeat,
+        migrateAt: this.migrateAt, barrierDeadline: this.barrierDeadline, hostStart: this.hostStart,
       });
     } catch { /* 保存失敗で対戦を止めない */ }
   }
@@ -226,7 +238,9 @@ export class GameSessionDO {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ joined: false, id: null, seat: -1, spectator: false });
+    const local = this.env.PW_LOCAL_PLAY === "1" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(request.url).hostname);
+    server.serializeAttachment({ local, joined: false, id: null, seat: -1, spectator: false });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -241,7 +255,12 @@ export class GameSessionDO {
   }
   send(ws, obj) { try { ws.send(JSON.stringify(obj)); } catch { /* ignore */ } }
   broadcast(obj, exceptWs = null) {
-    for (const { ws } of this.listSockets()) if (ws !== exceptWs) this.send(ws, obj);
+    // Only membership/control messages can reach a paused spectator.
+    const control = ["presence", "spec_off", "barrier_timeout"].includes(obj.t);
+    for (const { ws, att } of this.listSockets()) {
+      if (ws === exceptWs || (att.spectator && this.specOff && !control)) continue;
+      this.send(ws, obj);
+    }
   }
   publicSeats() {
     return this.seats.map((s, i) => s ? {
@@ -267,7 +286,7 @@ export class GameSessionDO {
     return this.currentSnapshot();
   }
   broadcastTurnState(fromSeat) {
-    const entry = this.appendLog(fromSeat, "state", this.currentSnapshot());
+    const entry = { seq: ++this.seq };
     for (const p of this.listSockets()) {
       if (p.att.spectator && this.specOff) continue;
       this.send(p.ws, { t: "state", seq: entry.seq, from: fromSeat,
@@ -283,13 +302,15 @@ export class GameSessionDO {
   }
   // CPU補充・代打の手を進める。麻雀の局終了は人間の「次局へ」を待つ。
   cpuLoop() {
-    let guard = 0;
+    let guard = 0, advanced = false;
     while (this.turn && this.phase === "playing" && guard++ < 400) {
       if (this.game === "majan" && this.turn.sub === "handEnd") break;
       if (!cpuPendingTurn(this.turn)) break;
       if (!cpuStepTurn(this.turn)) break;
-      this.broadcastTurnState(this.turn.turn);
+      advanced = true;
     }
+    // 連続するCPU手は同一タスクで完結。人間の判断待ちか終局時に1回だけ配信・保存する。
+    if (advanced) this.broadcastTurnState(this.turn.turn);
   }
 
   async scheduleAlarm() {
@@ -373,7 +394,11 @@ export class GameSessionDO {
     if (msg.t === "ping") { this.send(ws, { t: "pong", ts: msg.ts || Date.now() }); return; }
     let att = null;
     try { att = ws.deserializeAttachment(); } catch { /* ignore */ }
-    if (msg.t === "hello") return this.onHello(ws, msg);
+    if (msg.t === "hello") {
+      if (!att || att.joined || att.joining) return;
+      ws.serializeAttachment({ ...att, joining: true });
+      return this.onHello(ws, msg, att.local);
+    }
     if (!att || !att.joined) return;
     switch (msg.t) {
       case "ready": return this.onReady(ws, att);
@@ -387,19 +412,24 @@ export class GameSessionDO {
     }
   }
 
-  async onHello(ws, msg) {
+  async onHello(ws, msg, local) {
     const game = clampStr(msg.game, 32) || "generic";
-    if (!this.game) { this.game = game; this.machineId = clampStr(msg.machineId, 64) || game; }
     const name = clampStr(msg.name, 24) || "ゲスト";
     // 本人確認: Firebase IDトークンがあれば検証してuidを席に紐付ける。
-    // トークン無し(ゲスト)は観戦のみ。ただし開発/監査用に clientId 席も
-    // 許可する場合は msg.devSeat を明示した時だけ(本番クライアントは
-    // ログイン済みなら必ずトークンを送る。ゲスト封鎖はフロア側でも実施)。
+    // Guest spectators remain read-only. Local play requires an explicit Wrangler binding.
     let uid = null;
     if (msg.token) { try { uid = await verifyIdToken(msg.token); } catch { uid = null; } }
     const clientId = clampStr(msg.clientId, 64);
     const identity = uid ? "uid:" + uid : (clientId ? "cid:" + clientId : null);
     const wantSpectate = msg.spectate === true || msg.role === "spectator";
+    if (ws.readyState !== 1) return;
+    if (!wantSpectate && !uid && !local) {
+      this.send(ws, { t: "error", reason: "参加にはログインが必要です" });
+      ws.close(4001, "login required");
+      return;
+    }
+    if (!this.game) { this.game = game; this.machineId = clampStr(msg.machineId, 64) || game; }
+    if (game !== this.game) { ws.close(4002, "game mismatch"); return; }
     // 乱入: 対戦中/終了後の新規参加者は観戦+次ゲームの席予約になる。
     // 協力系(coop)は空席があれば途中参加OK(スナップショット追随)。
     const existingSeat = identity ? this.seats.findIndex(s => s && s.id === identity) : -1;
@@ -407,20 +437,22 @@ export class GameSessionDO {
     const hasFreeSeat = this.seats.filter(Boolean).length < capacityOf(this.game);
     const intrude = !wantSpectate && identity && existingSeat < 0 &&
       this.phase !== "waiting" && !(isCoop && hasFreeSeat && this.phase === "playing");
-    if (intrude && !this.queued.some(q => q.id === identity))
-      this.queued.push({ id: identity, name });
+
 
     if (wantSpectate || !identity || intrude) {
       if (this.spectators.size >= MAX_SPECTATORS && !this.spectators.has(identity || clientId)) {
         this.send(ws, { t: "error", reason: "観戦が満員です" }); return;
       }
       const sid = identity || clientId || ("spec-" + Math.random().toString(36).slice(2));
+      if (intrude && !this.queued.some(q => q.id === identity))
+        this.queued.push({ id: identity, name });
       this.spectators.set(sid, { name });
       ws.serializeAttachment({ joined: true, id: sid, seat: -1, spectator: true, name, queued: !!intrude });
       this.sendWelcome(ws, -1, true, msg.lastSeq);
       if (intrude) this.send(ws, { t: "queued", reason: "乱入予約しました。次のゲームから参加できます" });
       this.broadcast(this.presence(), ws);
       this.send(ws, { t: "spec_count", n: this.spectators.size });
+      if (intrude) await this.persist();
       return;
     }
 
@@ -434,12 +466,16 @@ export class GameSessionDO {
       if (seatIdx < 0 && this.seats.length < maxSeats) { this.seats.push(null); seatIdx = this.seats.length - 1; }
       if (seatIdx < 0) {
         if (isTurnGame(this.game) || REALTIME[this.game]) { // 満席は乱入キューへ
+          if (this.spectators.size >= MAX_SPECTATORS && !this.spectators.has(identity)) {
+            this.send(ws, { t: "error", reason: "観戦が満員です" }); return;
+          }
           if (!this.queued.some(q => q.id === identity)) this.queued.push({ id: identity, name });
           this.spectators.set(identity, { name });
           ws.serializeAttachment({ joined: true, id: identity, seat: -1, spectator: true, name, queued: true });
           this.sendWelcome(ws, -1, true, msg.lastSeq);
           this.send(ws, { t: "queued", reason: "満席のため乱入予約しました。次のゲームから参加できます" });
           this.broadcast(this.presence(), ws);
+          await this.persist();
           return;
         }
         this.send(ws, { t: "error", reason: "席が満員です。観戦で入ってください" }); return;
@@ -466,8 +502,9 @@ export class GameSessionDO {
 
   sendWelcome(ws, seatIdx, spectator, lastSeq) {
     // 途中参加・再接続: スナップショット即送 + 未受信ログ再送
-    const missed = (typeof lastSeq === "number" && lastSeq > 0)
-      ? this.log.filter(e => e.seq > lastSeq) : [];
+    // The current projected board supersedes old moves. Never replay a hidden interval.
+    const missed = (!spectator && !this.rev && !this.turn && typeof lastSeq === "number" && lastSeq > 0)
+      ? this.log.filter(e => e.seq > lastSeq && e.kind !== "start") : [];
     this.send(ws, {
       t: "welcome", game: this.game, machineId: this.machineId,
       seat: seatIdx, spectator, phase: this.phase, round: this.round,
@@ -517,6 +554,7 @@ export class GameSessionDO {
     this.snapBySeat = {}; this.snapshot = null;
     const seed = (Math.random() * 0xffffffff) >>> 0;
     this.seq++;
+    this.log = [];
     this.log.push({ seq: this.seq, from: -1, kind: "start", data: { round: this.round, seed }, ts: Date.now() });
     for (const p of this.listSockets()) {
       if (p.att.spectator && this.specOff) continue;
@@ -598,7 +636,7 @@ export class GameSessionDO {
       }
     }
     this.rev.turn = next;
-    const entry = this.appendLog(att.seat, "move", { i, snapshot: revState(this.rev) });
+    const entry = { seq: ++this.seq };
     // 全員(着手者含む)へ権威状態。着手者は楽観表示との差分だけ直す
     this.broadcast({ t: "state", seq: entry.seq, from: att.seat, data: { i }, snapshot: revState(this.rev) });
     if (this.phase === "finished")
@@ -664,6 +702,7 @@ export class GameSessionDO {
 
   onRematch(ws, att) {
     if (att.seat < 0 || !this.seats[att.seat]) return;
+    if (this.phase !== "finished") return;
     this.seats[att.seat].rematch = true;
     const filled = this.seats.filter(Boolean);
     this.broadcast({ t: "rematch_vote", from: att.seat,
@@ -672,6 +711,8 @@ export class GameSessionDO {
         (filled.length >= 2 || capacityOf(this.game) > 2)) {
       // 乱入ローテーション: 満席で乱入キューがある場合、ホスト以外の席を
       // 観戦+キュー末尾へ回し、乱入者を次のゲームへ入れる(勝ち残り方式)。
+      const watching = new Set(this.listSockets().filter(p => p.att.spectator).map(p => p.att.id));
+      this.queued = this.queued.filter(q => watching.has(q.id));
       if (this.queued.length && filled.length >= capacityOf(this.game)) {
         const evictIdx = this.seats.findIndex((s, i) => s && i !== this.hostSeat);
         if (evictIdx >= 0) {
@@ -726,11 +767,11 @@ export class GameSessionDO {
     this.broadcast({ t: "spec_off", on: !this.specOff });
     if (!this.specOff) {
       for (const p of this.listSockets()) if (p.att.spectator) {
-        if (isTurnGame(this.game))
+        if (isTurnGame(this.game) || this.game === "reversi")
           this.send(p.ws, { t: "state", seq: this.seq, from: -1, snapshot: this.snapshotFor(-1, true) });
         else
           this.send(p.ws, { t: "snapshot", seq: this.seq, from: -1,
-                            data: this.currentSnapshot(), snapBySeat: this.snapBySeat });
+                            data: null, snapBySeat: this.snapBySeat });
       }
     }
     this.broadcast(this.presence());
@@ -756,19 +797,21 @@ export class GameSessionDO {
     void this.persist();
   }
 
-  async webSocketClose(ws) {
+  async webSocketClose(ws, code) {
+    // Older Workers compatibility dates require the server half of the close handshake.
+    try { ws.close(code === 1000 ? code : 1000, "closed"); } catch {}
     let att = null;
     try { att = ws.deserializeAttachment(); } catch { /* ignore */ }
     if (!att || !att.joined) return;
     // 後継接続がある場合はそちらが正
-    const replaced = this.listSockets().some(p => p.ws !== ws && p.att.id === att.id);
+    const replaced = this.listSockets().some(p => p.ws !== ws && p.att.id === att.id && p.att.spectator === att.spectator);
     if (replaced) return;
     if (att.spectator) {
       this.spectators.delete(att.id);
       this.broadcast(this.presence());
       return;
     }
-    if (att.seat >= 0 && this.seats[att.seat]) {
+    if (att.seat >= 0 && this.seats[att.seat]?.id === att.id) {
       // 切断=即離席にせず60秒保持。相手・観戦者へ再接続待ち表示
       this.seats[att.seat].connected = false;
       this.seats[att.seat].holdUntil = Date.now() + SEAT_HOLD_MS;

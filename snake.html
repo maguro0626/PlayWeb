@@ -11,7 +11,8 @@
 <script src="pw_realtime.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
-<script src="lib/three_loader.js"></script>
+<script type="importmap">{"imports":{"three":"./lib/three185/three.module.min.js"}}</script>
+<script src="pw_render.js"></script>
 <script src="pw_currency.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -205,10 +206,10 @@
     <div class="gameTitle">スネークアリーナ</div>
     <div class="gameSub">広大なアリーナにヘビが蔓延る、生存競争バトル！<br>オーブを食べて長く太く育ち、ライバルの体に頭をぶつけさせて倒そう。<br>自分の頭が他のヘビの体や壁に触れるとアウトだよ。</div>
     <button class="bigBtn" id="soloBtn">▶ ソロプレイ</button>
-    <button class="subBtn" id="mpBtn">🤝 フレンドと対戦</button>
+    <button class="subBtn" id="mpBtn">🌐 オンライン対戦</button>
     <button class="subBtn" id="helpBtn">📖 あそびかた</button>
     <div style="display:flex;justify-content:center;margin-top:12px"><span id="pwPillSlot"></span></div>
-    <button class="subBtn" id="pwGachaBtn" type="button">🎁 スキンガチャ（1回 🪙100）</button>
+    <button class="subBtn" id="pwGachaBtn" type="button">🎁 スキンガチャ（1回 🪙1,000）</button>
     <div class="note center" id="bestBox"></div>
     <div class="note">🌟 大きなオーブは倒れたヘビの残骸。囲い込むように追い込むと大物も仕留められる。<br>🚀 ブースト中は長さを少しずつ落として加速するよ。</div>
   </div>
@@ -277,7 +278,7 @@
     </div>
     <button class="bigBtn" id="retryBtn">🔄 もう一度</button>
     <button class="bigBtn" id="rematchBtn" style="display:none">🔁 最初から再戦</button>
-    <button class="subBtn" id="pwGachaBtn2" type="button">🎁 スキンガチャ（1回 🪙100）</button>
+    <button class="subBtn" id="pwGachaBtn2" type="button">🎁 スキンガチャ（1回 🪙1,000）</button>
     <button class="subBtn" id="overTitleBtn">タイトルへ</button>
   </div>
 </div>
@@ -1892,10 +1893,16 @@ let threeBooting = false, threeFailed = false;
 function bootThree() {
   if (sn3d || threeBooting || threeFailed || !window.PWLoadThree) return;
   threeBooting = true;
-  window.PWLoadThree().then(function () {
+  Promise.all([PWLoadThree(), import('./lib/three185/examples/jsm/environments/RoomEnvironment.js')])
+  .then(function ([T, {RoomEnvironment}]) {
     threeBooting = false;
     try {
       sn3d = new Sn3D($('threeCanvas'));
+      const room = new RoomEnvironment();
+      const pmrem = new T.PMREMGenerator(sn3d.renderer);
+      sn3d.scene.environment = pmrem.fromScene(room, .05, .1, 100, {size:64}).texture;
+      sn3d.scene.environmentIntensity = .26;
+      room.dispose(); pmrem.dispose();
       sn3d.onResize();
     } catch (e) { sn3d = null; threeFailed = true; window.__sn3dError = String(e && e.message || e); }
     applyView(viewMode, false);
@@ -1915,6 +1922,9 @@ function Sn3D(canvas) {
   } catch (e) {}
   this.renderer = new T.WebGLRenderer({ canvas: canvas, antialias: !this.softwareGL, powerPreference: 'high-performance' });
   this.renderer.setPixelRatio(this.softwareGL ? 1 : Math.min(1.75, window.devicePixelRatio || 1));
+  this.pipeline = PWRender(this.renderer);
+  this.renderer.shadowMap.enabled = true;
+  this.renderer.shadowMap.type = T.PCFShadowMap;
   this.scene = new T.Scene();
   this.scene.background = new T.Color(0x04120b);
   this.scene.fog = new T.Fog(0x04120b, 1400, 4200);
@@ -1923,18 +1933,23 @@ function Sn3D(canvas) {
   this.col = new T.Color();
   this.vec = new T.Vector3();
   const sc = this.scene;
-  sc.add(new T.HemisphereLight(0xcfffe2, 0x0a2a18, 0.85));
-  this.sun = new T.DirectionalLight(0xfff2cf, 1.05);
+  sc.add(new T.HemisphereLight(0xcfffe2, 0x0a2a18, 1.45));
+  this.sun = new T.DirectionalLight(0xfff2cf, 2.45);
+  this.sun.castShadow = true;
+  this.sun.shadow.mapSize.set(512,512);
+  Object.assign(this.sun.shadow.camera, {left:-700,right:700,top:700,bottom:-700,near:50,far:2300});
+  this.sun.shadow.camera.updateProjectionMatrix();
+  this.sun.shadow.normalBias = 1.2;
   sc.add(this.sun); sc.add(this.sun.target);
   const rim = new T.DirectionalLight(0x7dffc4, 0.35); rim.position.set(500, 300, 700); sc.add(rim);
-  this.glow = new T.PointLight(0xffe97a, 0.7, 620); sc.add(this.glow);
+  this.glow = new T.PointLight(0xffe97a, 8500, 620); sc.add(this.glow);
   /* 地面：外側の危険地帯＋円形アリーナ＋グリッド */
   const outer = new T.Mesh(new T.CircleGeometry(WORLD_R * 1.9, 48),
     new T.MeshStandardMaterial({ color: 0x2a0710, roughness: 1 }));
   outer.rotation.x = -Math.PI / 2; outer.position.y = -4; sc.add(outer);
   const ground = new T.Mesh(new T.CircleGeometry(WORLD_R, 72),
     new T.MeshStandardMaterial({ color: 0x072a1a, roughness: 0.95 }));
-  ground.rotation.x = -Math.PI / 2; sc.add(ground);
+  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; sc.add(ground);
   const grid = new T.GridHelper(WORLD_R * 2, 50, 0x3ed97e, 0x1d6b44);
   grid.position.y = 1.2;
   grid.material.transparent = true; grid.material.opacity = 0.07;
@@ -2013,7 +2028,8 @@ function Sn3D(canvas) {
   this.fireflies.frustumCulled = false; sc.add(this.fireflies);
   /* 動的インスタンス群 */
   const std = (rough) => new T.MeshStandardMaterial({ roughness: rough, metalness: 0.04 });
-  this.body = this._inst(new T.SphereGeometry(1, 13, 10), std(0.34), 5200);
+  this.body = this._inst(new T.SphereGeometry(1, 13, 10), new T.MeshPhysicalMaterial({ roughness:.38, clearcoat:.72, clearcoatRoughness:.22 }), 5200);
+  this.body.castShadow = true;
   this.shadow = this._inst(new T.CircleGeometry(1, 16),
     new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false }), 2800);
   this.orb = this._inst(new T.SphereGeometry(1, 11, 8),
@@ -2051,7 +2067,6 @@ function Sn3D(canvas) {
     m.setColorAt(0, this.col.setRGB(1, 1, 1));
 }
 Sn3D.prototype.onResize = function () {
-  this.renderer.setPixelRatio(this.softwareGL ? 1 : Math.min(1.75, window.devicePixelRatio || 1));
   this.renderer.setSize(viewW, viewH, false);
   this.renderer.domElement.style.width = viewW + 'px';
   this.renderer.domElement.style.height = viewH + 'px';
@@ -2248,7 +2263,7 @@ Sn3D.prototype.draw = function (dt) {
   }
   this.ghost.count = ng; this.ghost.instanceMatrix.needsUpdate = true;
   if (this.ghost.instanceColor) this.ghost.instanceColor.needsUpdate = true;
-  this.renderer.render(this.scene, this.camera);
+  this.pipeline.render(this.scene, this.camera);
 };
 $('viewBtn').addEventListener('click', function () {
   initAudio(); sfx.click();
@@ -2456,13 +2471,16 @@ function togglePause() {
 }
 
 /* ═══════════════ メインループ ═══════════════ */
-let lastT = performance.now(), hudT = 0;
+const WORLD_STEP = 1 / 60;
+let lastT = performance.now(), hudT = 0, remainder = 0, lastWorld;
+document.addEventListener('visibilitychange', () => { lastT = performance.now(); remainder = 0; });
 function frame(now) {
   requestAnimationFrame(frame);
   if (joy.active && !stickPlaying()) stickEnd();   /* 死亡・ポーズ・画面遷移でスティックを残さない */
   let dt = (now - lastT) / 1000; lastT = now;
-  if (dt > 0.06) dt = 0.06;
-  const dtReal = dt;
+  // Carry fractional steps across frames. Ignore time spent in a background tab.
+  dt = clamp(dt, 0, 1);
+  const dtReal = Math.min(.1, dt);
   if (!paused) {
     /* 01 ヒットストップ／14 スローモーション：シミュレーションの時計だけを止める・遅くする。
        演出（パーティクル等）は実時間で動き続けるので、止まった間も画面は死なない */
@@ -2477,8 +2495,12 @@ function frame(now) {
           playerSnake.targetAng = localTargetAngle();
           playerSnake.boostHeld = localBoost();
         }
-        let rest = dt;
-        while (rest > 0) { const step = Math.min(rest, 1 / 60); stepWorld(S, step); rest -= step; }
+        if (lastWorld !== S) { lastWorld = S; remainder = 0; }
+        remainder += dt;
+        while (remainder >= WORLD_STEP) {
+          stepWorld(S, WORLD_STEP);
+          remainder -= WORLD_STEP;
+        }
         drainKillEvents();
       }
     } else if (mode === 'guest') {

@@ -98,8 +98,29 @@
     '.pwt-hana{width:50px;height:76px;padding:0;overflow:hidden;justify-content:flex-start}',
     '.pwt-hana .band{width:100%;padding:3px 0;font-size:12px;color:#fff;text-align:center}',
     '.pwt-hana .nm{writing-mode:vertical-rl;font-size:14px;margin-top:5px;letter-spacing:.1em}',
-    '@media (max-height:500px){.pwt-head{padding-top:calc(env(safe-area-inset-top,0px) + 88px)}',
-    '.pwt-card{width:44px;height:62px}.pwt-tile.big{width:38px;height:54px}.pwt-shogi{width:min(94vw,58dvh,520px)}}',
+    '.pwt-head{padding-top:calc(env(safe-area-inset-top,0px) + 54px)}',
+    '.pwt-main{justify-content:safe center;overscroll-behavior:contain}.pwt-main>*{flex-shrink:0;max-width:100%;overflow-wrap:anywhere}',
+    '.pwt-shogi{grid-template-rows:repeat(9,minmax(0,1fr))}.pwt-mj-ponds{max-width:100%}',
+    '.pwt-players{flex-wrap:nowrap}.pwt-player{min-width:0;max-width:47%;padding:5px 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}',
+    '.pwt-hand{max-height:33dvh;overflow-y:auto;overscroll-behavior:contain;padding-top:13px;min-height:0}.pwt-hand:empty{padding:0}',
+    '.pwt-actions{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 8px)}.pwt-actions:empty{padding:0}',
+    '.pwt-btn{padding:0 12px;font-size:14px;min-height:42px}',
+    '@media (max-width:430px){.pwt-card{width:clamp(36px,11.55vw,46px);height:clamp(54px,16.7vw,68px)}',
+    '.pwt-tile.big{width:clamp(31px,10.1vw,42px);height:50px}.pwt-player{font-size:12px}.pwt-result{padding:10px}.pwt-result .big{font-size:18px}}',
+    '@media (orientation:portrait) and (max-height:680px){.pwt-head{display:flex;align-items:center;justify-content:space-evenly;padding-top:calc(env(safe-area-inset-top,0px) + 49px)}',
+    '.pwt-title{font-size:15px}.pwt-banner{font-size:12px;min-height:0}.pwt-main{gap:5px}.pwt-komadai{min-height:27px}.pwt-shogi{width:clamp(225px,49dvh,92vw)}',
+    '.pwt-player{padding:2px 4px}.pwt-log{font-size:11px;max-height:30px;overflow:auto}.pwt-pond{min-height:53px;padding:3px}.pwt-tile:not(.big){height:31px;width:23px;font-size:12px}.pwt-pond .who{font-size:11px}',
+    '.pwt-field{gap:5px}.pwt-hana .nm{font-size:12px}.pwt-hana .band{font-size:11px;padding:0}.pwt-btn{padding:0 8px;font-size:13px;min-height:37px}}',
+    '@media (orientation:landscape) and (max-height:540px){',
+    '#pwTurn{display:grid;padding:calc(env(safe-area-inset-top,0px) + 50px) 8px 6px;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);grid-template-rows:auto auto minmax(0,1fr) auto auto;grid-template-areas:"board title" "board seats" "board hand" "board log" "board actions"}',
+    '.pwt-head{grid-area:title;padding:0 4px;display:flex;align-items:center;justify-content:space-evenly;gap:4px}.pwt-title{font-size:15px}.pwt-banner{font-size:12px;min-height:0}',
+    '.pwt-players{grid-area:seats;gap:3px;padding:4px}.pwt-player{padding:3px;font-size:12px}',
+    '.pwt-main{grid-area:board;gap:4px;padding:2px}.pwt-actions{grid-area:actions;gap:5px;padding:2px 3px 6px;max-height:32dvh;overflow:auto}',
+    '.pwt-log{grid-area:log;font-size:11px;line-height:15px;max-height:30px;overflow:auto}.pwt-btn{font-size:13px;min-height:36px;padding:0 9px}',
+    '.pwt-hand{grid-area:hand;align-content:safe center;max-height:none;gap:4px;padding:12px 4px 3px}',
+    '.pwt-card{width:39px;height:56px}.pwt-tile.big{width:33px;height:46px}.pwt-shogi{width:clamp(225px,min(43vw,100dvh - 117px),520px)}',
+    '.pwt-piece{font-size:clamp(14px,4dvh,21px)}.pwt-komadai{font-size:12px;min-height:24px}.pwt-koma{height:26px;min-width:28px;font-size:14px}',
+    '.pwt-lobby,.pwt-result{padding:9px;max-width:100%}.pwt-result .big{font-size:16px}.pwt-hana .nm{font-size:12px}.pwt-hana .band{font-size:11px;padding:0}}',
   ].join('');
   document.head.appendChild(style);
 
@@ -115,6 +136,7 @@
   var sess = PWSession.join({
     game: GAME, machineId: GAME,
     onWelcome: function (msg) {
+      spectator = msg.spectator;
       phase = msg.phase;
       if (msg.snapshot) state = msg.snapshot;
       scheduleRender();
@@ -140,6 +162,7 @@
       if (window.PWLive) PWLive.finish();
     },
     onPromoted: function () { spectator = false; toast('乱入成立！次のゲームから参加します'); },
+    onRotated: function () { spectator = true; state = null; sel = {}; scheduleRender(); },
     onQueued: function (msg) { toast(msg.reason); },
   });
   window.__pwSession = sess;
@@ -227,10 +250,18 @@
     var myTurn = !spectator && state.turn === sess.seat;
     banner.textContent = spectator ? '観戦中：' + state.players[state.turn].name + ' の番'
       : myTurn ? 'あなたの番です' : state.players[state.turn].name + ' の番です…';
+    var delegated = !spectator && state.players[sess.seat] && state.players[sess.seat].cpu;
+    if (delegated) banner.textContent = 'CPU代打中 ・ ' + state.players[state.turn].name + ' の番';
     renderBoard(main, hand, actions, false);
-    if (!spectator) {
-      actions.appendChild(btn('投了', 'sub danger', function () {
-        if (confirm('投了しますか？')) act({ kind: 'resign' });
+    if (delegated) {
+      hand.replaceChildren();
+      Array.from(actions.children).forEach(function (b) {
+        if (b.dataset.testid !== 'pw-next-hand') b.remove();
+      });
+    } else if (!spectator) {
+      var canDelegate = state.players.length > 2;
+      actions.appendChild(btn(canDelegate ? 'CPUに交代' : '投了', 'sub danger', function () {
+        if (confirm(canDelegate ? '今回の対戦をCPUに任せますか？ 次の対戦から操作できます。' : '投了しますか？')) act({ kind: 'resign' });
       }, 'pw-resign'));
     }
   }
@@ -529,7 +560,7 @@
       '局　親: ' + esc(state.players[state.dealer].name) + '　山札' + state.deckCount + '枚</div>'));
     // 取り札（公開情報）
     [1, 0].forEach(function (owner) {
-      var wrap = el('<div style="width:min(96vw,760px)"><div style="font-size:12px;font-weight:800">' +
+      var wrap = el('<div style="width:min(100%,760px)"><div style="font-size:12px;font-weight:800">' +
         esc(state.players[owner].name) + ' の取り札（' + state.captured[owner].length + '枚）</div></div>');
       var row = el('<div class="pwt-tiles"></div>');
       state.captured[owner].forEach(function (card) {
