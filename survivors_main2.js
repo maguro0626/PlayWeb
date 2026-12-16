@@ -216,6 +216,7 @@ function drawPlayer(p, now){
   }
 }
 function draw(){
+  if(S.state==='title'&&document.getElementById('catModel')?.open)return;
   if (window.__sv3d && window.__sv3d.active()) { window.__sv3d.draw(); return; } /* 3D描画層（状態・ロジックは従来どおり） */
   if (svPixi) { svPixi.draw(); return; } /* PixiJS 描画層（フェーズ3移行）。状態・ロジックは従来どおり */
   const now = performance.now();
@@ -1863,6 +1864,28 @@ SvPixi.prototype._drawRadar = function(now){
         rx:rx || 0, ry:ry || 0, rz:rz || 0 });
     }
     var k = {
+      round:function(c,x,y,z,w,h,d){
+        push(new T.SphereGeometry(1,20,14),c,x,y,z,w,h,d);return k;
+      },
+      curve:function(c,pts,r){
+        const path=new T.CatmullRomCurve3(pts.map(v=>new T.Vector3(...v)));
+        push(new T.TubeGeometry(path,10,r,5,false),c,0,0,0);return k;
+      },
+      felt:function(c,y,scale,rings){
+        const pos=[],idx=[],n=36,g=new T.BufferGeometry();
+        rings.forEach(([r,h,offset],j)=>{
+          for(let i=0;i<n;i++){
+            const a=i*Math.PI*2/n;
+            pos.push(Math.cos(a)*r+offset,h+.056*r*Math.sin(2*a-.7),Math.sin(a)*r);
+            if(j>0){
+              const b=j*n+i,d=j*n+(i+1)%n;
+              idx.push(b-n,b,d,d,d-n,b-n);
+            }
+          }
+        });
+        g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setIndex(idx);
+        g.computeVertexNormals();push(g,c,0,y,0,scale,scale,scale);return k;
+      },
       sph:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.SphereGeometry(1,10,8),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
       sphS:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.SphereGeometry(1,8,6),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
       cone:function(c,x,y,z,sx,sy,sz,rx,ry,rz){ push(new T.ConeGeometry(1,1,9),c,x,y,z,sx,sy,sz,rx,ry,rz); return k; },
@@ -2424,18 +2447,26 @@ SvPixi.prototype._drawRadar = function(now){
     scene.add(root);
     return { root:root, inner:inner, ring:ring, ringG:ringG, charKey:'', wandStar:null, wandGlow:null, anim:{}, orbitPool:[] };
   }
+  let fabric;
   function fillPlayerView(v, p){
     var ch = CHARS[p.char] || CHARS.nowa;
     var key = p.char + (isAwakened(p.char) ? '|aw' : '');
     if (v.charKey === key) return;
     v.charKey = key;
-    while (v.inner.children.length) { var o = v.inner.children.pop(); v.inner.remove(o); }
+    if(!fabric)fabric=new T.MeshStandardMaterial({vertexColors:true,roughness:.64,metalness:.02});
+    v.inner.traverse(n=>{
+      if(!n.isMesh)return;
+      n.geometry.dispose();
+      if(n.material!==fabric&&n.material!==vcBasicCache&&n.material!==vcMatCache)n.material.dispose();
+    });
+    v.inner.clear();
+    v.wandStar=null;v.wandGlow=null;
     var awakened = isAwakened(p.char);
     var human = ch.human, skin = '#ffd9c2', hair = '#1c1c26';
     var iris = ch.eye || ch.band || '#ffd94d';
     var anim = {}; v.anim = anim;
     function mesh(k, parent, mat){
-      var m = new T.Mesh(k.build(), mat || vcMat());
+      var m = new T.Mesh(k.build(), mat || fabric);
       (parent || v.inner).add(m); return m;
     }
     function group(x, y, z, parent){
@@ -2444,7 +2475,7 @@ SvPixi.prototype._drawRadar = function(now){
     /* ── 静止部（マント・衣装・頭・帽子）を1メッシュへ ── */
     var k = kit();
     /* マント（2枚重ね＋襟） */
-    k.cone(ch.cape, 0, 21, -11, 16, 38, 9.5, .3);
+    k.cylT(ch.cape,0,20,-10,8.5,15.5,26,.34);
     k.cone(ch.hat, 0, 24, -13.5, 12.5, 30, 7, .38);
     k.torus(ch.band, 0, 33, -3, 10.5, 2.6, 1.15);
     if (human) {
@@ -2484,10 +2515,11 @@ SvPixi.prototype._drawRadar = function(now){
       k.torus('#c25e7e', 0, 38.6, 12.2, 1.9, .5, .3, 0, Math.PI, Math.PI);
     } else {
       /* 猫型: ドレス＋お腹＋頭 */
-      k.cone(ch.cape, 0, 17, 0, 15.5, 32, 13.5);
-      k.torus(ch.band, 0, 7.5, 0, 14.6, 1.8, Math.PI / 2);
+      k.felt(ch.cape,0,1,[[.2,6.6,0],[14.5,6.6,0],[15.6,7.6,0],[15.4,9.2,0],[12.2,18,0],[11.4,25,0],[9.6,30,0],[.5,31,0]]);
+      k.felt(ch.band,0,1,[[15.7,7.5,0],[15.9,8.3,0],[15.55,9.7,0]]);
+      k.felt(ch.hat,0,1,[[12.8,16.7,0],[13,17.5,0],[12.3,19.7,0]]);
       k.sph(ch.body, 0, 24, 1, 12.5, 11.5, 11);
-      k.sph(ch.belly, 0, 19, 8.6, 8.6, 10, 6);
+      k.round(ch.belly, 0, 23.5, 9.2, 7.6, 6.3, 3.8);
       k.torus(ch.band, 0, 27.5, 6.5, 7.5, 1.9, 1.05);
       k.octa('#ffd94d', 0, 26, 12.6, 2.1, 2.9, 1.2);
       if (ch.fluffy) { /* すい: 長毛の裾 */
@@ -2496,37 +2528,142 @@ SvPixi.prototype._drawRadar = function(now){
           k.cone(ch.body, Math.cos(fa) * 13, 8, Math.sin(fa) * 11, 5.2, 15, 5.2, Math.sin(fa) * .3, 0, -Math.cos(fa) * .3);
         }
       }
-      k.sph(ch.body, 0, 41, 1, 14.6, 13.4, 13.2);
-      k.sph(ch.belly, 0, 36.4, 10.6, 7.6, 5.6, 5);
-      k.sph('#ff9db8', 0, 39.2, 15.2, 1.8, 1.25, 1);
-      k.torus('#a85a72', 0, 36.6, 14.8, 2.1, .48, .35, 0, Math.PI, Math.PI);
-      [-1, 1].forEach(function(s){
-        k.sph('#ffffff', s * 5.4, 43.4, 12.4, 3.1, 4.1, 1.6);
-        k.sph(iris, s * 5.4, 43.1, 13.7, 1.85, 2.9, .95);
-        k.sph('#1a1226', s * 5.4, 43.1, 14.3, .75, 1.7, .5);
-        k.sph('#ffffff', s * 4.6, 44.8, 14.4, .65, .65, .35);
-        k.sph('#ffb3c8', s * 9.8, 38.6, 11.2, 3, 1.7, 1.1);
-        for (var wi = 0; wi < 3; wi++)
-          k.cyl('#e8e2f2', s * 13.5, 38.6 - wi * 1.7, 12.5, .22, 10.5, .22, 0, s * .35, s * (1.42 + (wi - 1) * .16));
-      });
-      if (ch.fox) k.sph('#ffd94d', 0, 31.5, 12, 2.7, 2.7, 2.2); /* 神楽鈴 */
+      k.round(ch.body, 0, 41, 1, 15.3, 13.4, 13.3);
+      const velvet=ch.point || ch.belly;
+      k.round(velvet,0,36.1,11.8,8.1,5.5,4.5);
+      k.sph('#ff8798',0,38.5,16.5,1.65,1.1,1);
+      for(const s of [-1,1]){
+        k.curve('#5b2743',[[0,37.9,16.7],[s*.65,36.7,16.6],[s*2.6,36.2,16.1],[s*3.7,37,16]],.38);
+        k.sph('#ff88a2',s*10,38.2,11.1,2.7,1.45,.87,0,.62*s);
+        for(let i=0;i<3;i++){
+          k.curve('#f9dce7',[[s*8.1,37.8-i,12.1],[s*13.4,38-i*1.7,12.5],[s*17.5,39-i*2.5,10.4]],.17);
+        }
+        if(ch.fluffy||ch.fox){
+          for(let i=0;i<3;i++)k.cone(ch.body,s*(13-i),38-i*2.8,4.5,2.3,8.4,3.6,0,0,s*(1.36-i*.31));
+        }
+        if(['chai','mugi','cocoa','kinako','sora','goma'].includes(p.char)){
+          for(let i=0;i<2;i++)k.sph(ch.hat,s*(13.5-i*.7),42-i*2.7,6.8,3.7,.69,1.3,0,s*1.1,s*.15);
+        }
+      }
+      const gaze=kit();
+      for(const s of [-1,1]){
+        const x=s*5.75;
+        gaze.round('#181328',x,0,-.4,4.55,5.4,2.45);
+        gaze.round('#fff4e5',x,-.45,0,4.24,4.8,2.46);
+        gaze.round(iris,x*.96,.12,.8,3.9,4.74,2.48);
+        gaze.round('#231733',x*.96,.5,1.58,2.45,3.77,2.23);
+        gaze.sph('#ffffff',x*.96-1.1,2.3,3.32,1.32,1.36,.72);
+        gaze.sph('#ffe8ac',x*.96+1.12,-1.4,3.2,.68,.68,.47);
+        gaze.curve('#201529',[[x-3.9,1.7,.6],[x-2.5,4.2,.88],[x,5,1],[x+2.5,4.2,.88],[x+3.9,1.7,.6]],.5);
+      }
+      anim.gaze=mesh(gaze);anim.gaze.position.set(0,43.2,13.2);
+      if (ch.fox) k.sph('#ffd94d', 0, 31.5, 12, 2.7, 2.7, 2.2);
     }
-    /* 魔女帽子（人間キャラは小さめの三角帽子） */
+    // The felt brim and crown have different profiles, with an asymmetric fold.
     var hatS = human ? .72 : 1, hatY = human ? 56 : 52.5;
-    k.cyl(ch.hat, 0, hatY, 0, 16.4 * hatS, 2.6, 15.6 * hatS, 0, 0, .06);
-    k.torus(ch.band, 0, hatY - .6, 0, 16 * hatS, 1.15, Math.PI / 2, 0, .06);
-    k.cone(ch.hat, 1, hatY + 11 * hatS, -.8, 10.8 * hatS, 24 * hatS, 10.8 * hatS, -.1, 0, -.08);
-    k.cyl(ch.band, .5, hatY + 3.4 * hatS, -.3, 12.6 * hatS, 4.4, 12.6 * hatS, 0, 0, -.04);
-    k.box('#ffd94d', 0, hatY + 3.4 * hatS, 11.8 * hatS, 4.4, 3.6, 1.4);
-    k.octa(ch.earIn, -13 * hatS, hatY - 3.5, 6 * hatS, 1.7, 2.5, 1.2);
+    const h=hatS;
+    k.felt(ch.hat,hatY,h,[[.1,-1,0],[15.6,-1,0],[18,-.4,0],[18.5,.5,0],[16.7,1.6,0],[11.8,2,0],
+      [11,5,.2],[9,10,0],[7.8,13,-.7],[6.7,14,.2],[5.2,18,1.1],[3.5,21,2.8],[2.5,23,4],[.1,24,5]]);
+    k.felt(ch.band,hatY,h,[[12,1.7,0],[12,2.2,0],[10.6,6.5,.15],[10.3,6.8,.17]]);
+    k.felt(ch.band,hatY,h,[[18,-.65,0],[18.7,.25,0],[18.5,.85,0]]);
+    k.torus('#ffdb77',0,hatY+4.3*h,11.7*h,2.9*h,.72*h,.31);
+    k.octa(ch.earIn,0,hatY+4.3*h,12.4*h,1.9*h,2.55*h,1.8*h);
+    for(let i=-2;i<3;i++){
+      const x=i*3.5;
+      k.octa('#fff2bb',x*h,hatY+(i%2?8:9.65)*h,Math.sqrt(88-x*x)*h,.57*h,1.06*h,.54*h);
+    }
+    // Motifs follow each character's name and nature. Merge with the body
+    // so that ornament count doesn't add a draw per petal or gem.
+    const id=p.char,trim=ch.band||'#ffda72',ribbon=ch.earIn||'#ffb0cb';
+    const tone=ch.eye||trim;
+    const jewel=(x,y,z,size,c)=>{
+      k.octa(c,x,y,z,size,size*1.43,size*.65);
+      k.octa('#fff6cc',x-.27*size,y+.34*size,z+.42*size,.19*size,.39*size,.23*size);
+    };
+    const flower=(x,y,z,r,color)=>{
+      for(let j=0;j<5;j++){
+        const a=j*Math.PI*.4;
+        k.sph(color,x+Math.sin(a)*r*.55,y+Math.cos(a)*r*.55,z,r*.38,r*.59,1.22,0,0,-a);
+      }
+      k.sph('#ffce63',x,y,z+1.19,r*.35,r*.35,1.2);
+    };
+    const bow=(x,y,z,color)=>{
+      for(const s of [-1,1]){
+        k.sph(color,x+s*3.4,y+1,z,4,2.5,1.8,0,0,s*.38);
+        k.box(color,x+s*2.7,y-2.8,z,2.6,6,1,0,0,s*.47);
+      }
+      jewel(x,y,z+1.8,1.75,'#ffe09a');
+    };
+    if(['sakura','hanami','momo','anzu','kaede','mint','ame'].includes(id)){
+      const petals={sakura:'#ff89ba',hanami:'#fff8fa',momo:'#f64491',anzu:'#ff934c',kaede:'#ff6b29',mint:'#7cf6be',ame:'#9dbdfc'};
+      const side=id==='momo'||id==='kaede'?1:-1;
+      for(let i=0;i<3;i++){
+        k.sph('#55b789',side*(13-i),hatY+9+i*1.8,8,1.6,4.3,1,0,0,side*(-.7+i*.32));
+      }
+      flower(side*10.5,hatY+6,10,5.6,petals[id]);
+      flower(side*5.8,hatY+4.3,12.7,3.45,'#ffeabb');
+      if(id==='hanami')flower(10.5,hatY+5.5,9,4.2,petals.sakura);
+    }else if(['luna','yami','yozora','nebula','sumi','devil','tsumugi'].includes(id)){
+      const crescent=id==='luna'||id==='yozora'?'#ffdf73':'#d9a3ff';
+      k.torus(crescent,-8,hatY+10.1,10,4.4,1.52,0,-.24,.98,Math.PI*1.37);
+      jewel(-6.3,hatY+10,11.8,1.78,'#fff0a8');
+      for(let j=0;j<3;j++){
+        const x=11+j*2;
+        k.curve(crescent,[[x,hatY,9],[x+.3,hatY-j-2,10],[x,hatY-4-j*1.1,10]],.2);
+        jewel(x,hatY-4.9-j*1.1,10,1.1,j%2?trim:tone);
+      }
+    }else if(['polaris','rin','yukine','aurora','sui','shio','sora'].includes(id)){
+      const n=id==='polaris'||id==='aurora'?5:3;
+      for(let i=0;i<n;i++){
+        const a=i-(n-1)*.5;
+        jewel(-9+a*2.65,hatY+8.6-Math.abs(a)*1.45,9.8+a*.8,2.9-Math.abs(a)*.61,
+          i%2?'#b0f7ff':id==='aurora'?'#ffadf9':'#52d7fe');
+      }
+      for(const s of [-1,1])for(let i=0;i<3;i++){
+        k.sph(i%2?'#ccdeff':'#fffcf7',s*(4+i*4),28.2+i*.5,12.4-i*1.6,3.5,3.1,2.59);
+      }
+      jewel(0,26.4,16.5,2.85,'#69d4f2');
+    }else if(['sol','celestia','astra','seira','angel','hikari','hotaru','rutile','tamamo'].includes(id)){
+      const n=id==='sol'||id==='celestia'?9:5;
+      for(let i=0;i<n;i++){
+        const a=(i-(n-1)*.5)*.23;
+        k.cone('#ffca44',10*Math.sin(a),hatY+8.5,10*Math.cos(a),1.85,6+3*Math.cos(a*8),1.74,0,0,-a*.6);
+        jewel(11.5*Math.sin(a),hatY+6,11.5*Math.cos(a),.93,tone);
+      }
+      if(id==='hotaru'||id==='seira')for(let i=0;i<4;i++)jewel(-9-i*2,28-i*3,11-i*1.4,1.2,'#fff89c');
+    }else if(['milk','pudding','moca','kinako','cocoa','maro','azuki','kohaku','rua'].includes(id)){
+      bow(id==='milk'||id==='moca'?10:-10,hatY+5,10,id==='milk'?'#e45796':ch.cape);
+      if(!human){
+        for(const s of [-1,1])k.curve('#fff5e4',[[s*3,16,14],[s*6,14.4,13],[s*9.6,16,10]],.55);
+      }
+    }else if(id!=='nowa'&&!human){
+      for(let i=0;i<3;i++){
+        k.sph(i%2?ribbon:trim,-11-i*1.7,hatY+8+i,10-i,1.6,5+i,1.2,0,0,.4+i*.22);
+      }
+      jewel(-9.8,hatY+5,11.5,2.4,'#fbc260');
+    }
+    // Collar brooch, double tails and stitched cape hem.
+    for(const s of [-1,1]){
+      k.sph(ch.band,3.6*s,27.3,13.4,4.3,2.35,1.6,0,0,.26*s);
+      k.box(ch.band,2.65*s,24.7,13.5,2.7,6,.9,0,0,.48*s);
+    }
+    k.octa('#fff3a1',0,27.1,15,2.3,2.65,1.5);
+    if(!human){
+      for(let i=-3;i<=3;i++){
+        let a=i*.375;
+        k.octa(ch.band,Math.sin(a)*14.9,12.5,Math.cos(a)*14.9,.84,1.46,.84);
+      }
+    }
     if (ch.devil) [-1, 1].forEach(function(s){ k.cone('#4a2a6e', s * 12, 56, 0, 3.4, 12, 3.4, 0, 0, s * -.55); });
     mesh(k);
     /* 帽子の先（揺れる） */
-    anim.hatTip = group(2.6, hatY + 21 * hatS, -2.2);
+    anim.hatTip = group(2.6*h, hatY + 20*h, 0);
     var hk = kit();
-    hk.cone(ch.hat, 2.2, 6.5, 0, 6.4 * hatS, 15 * hatS, 6.4 * hatS, -.25, 0, -.62);
-    hk.octa('#ffe94d', 7.6, 12.4, .6, 2.5, 3.6, 2.5);
-    mesh(hk, anim.hatTip, vcBasic());
+    hk.felt(ch.hat,0,h,[[4.1,0,-.6],[3.7,1.5,.36],[3.2,3.6,1.5],[2.4,5.7,3.2],[1.5,7,5],[.1,7.4,8]]);
+    hk.sph('#ffe94d',8*h,7.3*h,0,1.1,1.1,1.1);
+    hk.curve('#ffdc86',[[8*h,7.3*h,0],[10*h,6*h,1],[11*h,4*h,2]],.26);
+    hk.octa(ch.band,11*h,2.45*h,2.1,1.55,2.2,1.6);
+    mesh(hk, anim.hatTip);
     /* 耳（ぴこぴこ） */
     anim.earL = group(-10, human ? 54 : 51, 0); anim.earR = group(10, human ? 54 : 51, 0);
     [-1, 1].forEach(function(s){
@@ -2571,8 +2708,10 @@ SvPixi.prototype._drawRadar = function(now){
       var lk = kit();
       var legCol = human ? (human === 'rua' ? skin : '#23232e') : ch.body;
       lk.cyl(legCol, 0, -5.5, 0, 3.9, 11, 3.9);
-      lk.sph(ch.band, 0, -11.6, 2.6, 4.4, 2.9, 6.4);
-      lk.octa('#ffffff', 0, -10.2, 7.6, 1.3, 1.8, 1);
+      lk.round(ch.hat,0,-10,3.8,4.7,3.9,7.1);
+      lk.cyl(ch.band,0,-7.5,0,4.5,1.7,4.5);
+      lk.round(ch.band,0,-12.6,4,4.8,1.45,7.2);
+      lk.octa('#fff1af',0,-9.2,10.6,1.3,1.6,.94);
       mesh(lk, g);
       return g;
     }
@@ -2607,8 +2746,9 @@ SvPixi.prototype._drawRadar = function(now){
         var wk = kit();
         if (ch.angel) {
           for (var wi = 0; wi < 5; wi++)
-            wk.cone(wi % 2 ? '#f7e7bd' : '#ffffff', s * (7 + wi * 5.2), 8 - wi * 3.4, -2 - wi * 1.4,
-              4.6, 19 - wi * 1.6, 2.2, -.3, 0, s * (1.15 - wi * .17));
+            wk.sph(wi % 2 ? '#fff3db' : '#ffffff',s*(15.4-wi*.83),11-wi*4,-5-wi*.6,
+              3.8,15-wi*1.45,2.4,-.06,0,-s*(.98+wi*.17));
+          for(let w=0;w<3;w++)wk.sph('#fffcf5',s*8,7-w*4,-1,3.2,8.3,2.5,0,0,-s*(.81+w*.22));
         } else {
           wk.fan('#4a2a6e', [[0, 6, 0], [s * 27, 19, -7], [s * 21, 5, -10], [s * 14, 9, -8], [s * 9, 1, -6], [0, -5, -3]]);
           wk.cyl('#2e1a4a', s * 13, 12.5, -3.5, 1.3, 27, 1.3, 0, .25, s * 1.12);
@@ -2622,6 +2762,7 @@ SvPixi.prototype._drawRadar = function(now){
       haloK.torus('#ffd94d', 0, 0, 0, 10.5, 1.5);
       anim.halo = mesh(haloK, v.inner, vcBasic());
       anim.halo.position.set(0, human ? 66 : 72, 0);
+      anim.halo.userData.base=anim.halo.position.y;
       anim.halo.rotation.x = Math.PI / 2.25;
     }
     if (awakened) { /* 覚醒オーラ */
@@ -2871,6 +3012,7 @@ SvPixi.prototype._drawRadar = function(now){
     });
     playerViews = [buildPlayerView(), buildPlayerView()];
     ready = true;
+    if(modelDialog.open)paintFigure();
     applyStage(true); onResize(); applyVisibility();
     loadKenneyDeco();
   }
@@ -3438,13 +3580,17 @@ SvPixi.prototype._drawRadar = function(now){
       }
       if (an.hatTip) an.hatTip.rotation.z = Math.sin(now / (pl.moving ? 150 : 560)) * .13;
       var twitch = Math.sin(now / 880 + i * 2.1) > .965 ? Math.sin(now / 26) * .3 : 0;
+      if(an.gaze){
+        const blink=Math.min(1,Math.abs((now+i*739)%3600-3500)/100);
+        an.gaze.scale.y=.045+.955*blink*blink*(3-2*blink);
+      }
       if (an.earL) an.earL.rotation.z = twitch;
       if (an.earR) an.earR.rotation.z = -twitch * .7;
       if (an.wingL && an.wingR) {
         var flapP = Math.sin(now / (pl.moving ? 150 : 330)) * .3;
         an.wingL.rotation.z = flapP; an.wingR.rotation.z = -flapP;
       }
-      if (an.halo) { an.halo.rotation.z = now / 900; an.halo.position.y += Math.sin(now / 300) * .012; }
+      if (an.halo) { an.halo.rotation.z = now / 900; an.halo.position.y = an.halo.userData.base + Math.sin(now / 300)*.55; }
       if (an.aura) { an.aura.rotation.z = now / 620; an.aura.scale.setScalar(1 + Math.sin(now / 340) * .05); }
       if (S.state === 'title' || !pl.alive) return;
       /* 周回系（orbit/saw/morb/aura）を立体で再現 */
@@ -3624,7 +3770,75 @@ SvPixi.prototype._drawRadar = function(now){
   }
   btn.addEventListener('click', function(){ setView(viewMode === '3d' ? '2d' : '3d'); });
   btn.addEventListener('touchstart', function(e){ e.stopPropagation(); }, { passive:true });
+  // Show exactly the battle model, independently of ownership and formation.
+  let fitting;
+  function portrait(id,yaw,canvas){
+    if(!ready||!CHARS[id])return false;
+    if(!fitting){
+      const root=new T.Scene(),target=new T.WebGLRenderTarget(512,512,{samples:2});
+      target.texture.colorSpace=T.SRGBColorSpace;
+      const cam=new T.OrthographicCamera(-46,46,46,-46,1,500);
+      cam.position.set(0,50,200);cam.lookAt(0,40,0);
+      root.add(new T.HemisphereLight(0xffeddb,0xcabaea,1.4));
+      for(const [c,k,x,y,z] of [[0xfff4e3,2.1,-4,4,6],[0xfda4e4,3.2,3,6,-6],[0x80d6ff,2.2,-6,1,-4]]){
+        const l=new T.DirectionalLight(c,k);l.position.set(x,y,z);root.add(l);
+      }
+      const view={inner:new T.Group(),ring:{material:{color:new T.Color()}}};
+      root.add(view.inner);
+      fitting={root,target,cam,view,raw:new Uint8Array(512*512*4)};
+    }
+    const {root,target,cam,view,raw}=fitting;
+    fillPlayerView(view,{char:id});
+    view.inner.rotation.y=yaw;
+    view.anim.armR.rotation.x=-.33;view.anim.armL.rotation.z=-.2;
+    if(view.wandStar)view.wandStar.rotation.y=.47;
+    root.environment=scene.environment;root.environmentIntensity=.36;
+    const previous=renderer.getRenderTarget(),color=renderer.getClearColor(new T.Color());
+    const alpha=renderer.getClearAlpha();
+    try{
+      renderer.setRenderTarget(target);renderer.setClearColor(0,0);
+      renderer.render(root,cam);
+      renderer.readRenderTargetPixels(target,0,0,512,512,raw);
+      const ctx=canvas.getContext('2d'),img=ctx.createImageData(512,512);
+      for(let y=0;y<512;y++)img.data.set(raw.subarray(y*2048,(y+1)*2048),(511-y)*2048);
+      ctx.putImageData(img,0,0);
+      return true;
+    }finally{
+      renderer.setRenderTarget(previous);renderer.setClearColor(color,alpha);
+    }
+  }
+  const modelDialog=document.getElementById('catModel');
+  const catCanvas=document.getElementById('catCanvas');
+  let yaw=.18,modelId,drag=null,queued=false;
+  function paintFigure(){
+    if(queued)return;
+    queued=true;
+    requestAnimationFrame(()=>{
+      queued=false;
+      if(!modelDialog.open)return;
+      let ok=false;
+      try{ok=portrait(modelId,yaw,catCanvas)}catch(e){console.warn('Character preview',e)}
+      if(!ok){
+        const c=catCanvas.getContext('2d');c.save();c.scale(512/104,512/104);
+        drawCharIcon(catCanvas,modelId);c.restore();
+      }
+      modelDialog.querySelectorAll('[data-turn]').forEach(b=>b.disabled=!ok);
+    });
+  }
+  function inspect(id){
+    modelId=id;yaw=.18;
+    document.getElementById('catModelLabel').textContent=CHARS[id].name;
+    modelDialog.showModal();ensureThree();paintFigure();
+  }
+  for(const b of modelDialog.querySelectorAll('[data-turn]')){
+    b.onclick=()=>{yaw+=Number(b.dataset.turn)*Math.PI/4;paintFigure()};
+  }
+  catCanvas.onpointerdown=e=>{if(e.isPrimary){drag={x:e.clientX,yaw};catCanvas.setPointerCapture(e.pointerId)}};
+  catCanvas.onpointermove=e=>{if(drag&&e.isPrimary){yaw=drag.yaw+(e.clientX-drag.x)*.022;paintFigure()}};
+  catCanvas.onlostpointercapture=()=>{drag=null};
+  document.getElementById('catClose').onclick=()=>modelDialog.close();
   window.__sv3d = {
+    inspect,
     active:function(){ return viewMode === '3d' && ready; },
     draw:draw, onResize:onResize, setView:setView,
     getView:function(){ return viewMode; },
@@ -4164,7 +4378,7 @@ function renderChars(){
   const excl = charExclusiveWeapon(id);
   const abil = charAbilityLines(ch).map(s => `<span>${s}</span>`).join('');
   det.innerHTML =
-    `<div class="cdHead"><canvas width="104" height="104"></canvas><div>` +
+    `<div class="cdHead"><button id="catInspect" type="button" aria-label="キャラを3Dで見る"><canvas width="104" height="104"></canvas><span>3Dで見る</span></button><div>` +
     `<div class="cdName">${ch.name}</div>` +
     `<div class="cdRar" style="color:${rar ? RARITY_COLORS[rar] : '#8A7CA8'}">${rar ? rar + ' レア' : '初期キャラ'}</div>` +
     `<div class="cdRow" style="margin-top:4px">${unlocked ? (meta.char === id ? '✔ <b>出発キャラに選択中</b>' : '所持済み') : '🔒 未所持（ガチャで入手）'}</div>` +
@@ -4181,6 +4395,7 @@ function renderChars(){
       ? (meta.char === id ? '' : `<button class="bigBtn" id="charUseBtn">このキャラで出発する</button>`)
       : `<button class="subBtn" id="charGachaBtn">🎰 ガチャで入手する</button>`);
   drawCharIcon(det.querySelector('canvas'), id);
+  $('catInspect').onclick=()=>window.__sv3d.inspect(id);
   const useBtn = $('charUseBtn');
   if (useBtn) useBtn.onclick = () => { initAudio(); meta.char = id; saveMeta(); renderTitleMeta(); };
   const gBtn = $('charGachaBtn');

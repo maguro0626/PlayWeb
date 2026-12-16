@@ -22,6 +22,7 @@
 <script src="pw_stage.js"></script>
 <script src="arcade_art.js"></script>
 <script src="arcade_hall.js"></script>
+<script src="arcade_avatar.js"></script>
 <script src="arcade_3d.js"></script>
 <script src="arcade_npcplay.js"></script>
 <style>
@@ -305,6 +306,16 @@
   #dressPop .swrow > * { flex:none; }
   #dressPreview { display:flex; justify-content:center; margin-bottom:10px; }
   #dressPreview canvas { border-radius:18px; background:radial-gradient(circle at 50% 30%, #2a3468, #121836); }
+  #dressPreview{position:relative;isolation:isolate}
+  #dressPreview button{display:none}
+  #dressPreview.model{border-radius:16px;background:radial-gradient(ellipse at 52% 40%,#424573,#211d3b 65%,#131323);overflow:hidden}
+  #dressPreview.model canvas{display:block;max-width:100%;max-height:min(32dvh,255px);width:auto;height:auto;background:none;cursor:grab;touch-action:pan-y}
+  #dressPreview.model canvas:active{cursor:grabbing}
+  #dressPreview.model button{position:absolute;display:grid;place-items:center;width:44px;height:44px;color:#cef3ff;background:#101127cc;border:1px solid #c2d0ff42;font:700 24px system-ui;border-radius:50%;cursor:pointer}
+  #dressPreview #turnLeft{left:5px;top:calc(50% - 22px)}
+  #dressPreview #turnRight{right:5px;top:calc(50% - 22px)}
+  #dressPreview.model #dressZoom{right:5px;bottom:5px;width:72px;border-radius:13px;font-size:12px}
+  @media(max-height:480px){#dressPreview.model canvas{max-height:155px}}
   .setRow { display:flex; align-items:center; gap:10px; min-height:50px; padding:4px 2px; }
   .setRow .lb { flex:1; font-size:14.5px; font-weight:800; }
   .setRow .ds { font-size:11.5px; color:var(--muted); font-weight:600; }
@@ -679,7 +690,12 @@
 <!-- 着せ替え -->
 <div class="pop glass" id="dressPop">
   <div class="popHead"><div class="cap">👕 着せ替え</div><button class="popClose" id="dressClose" aria-label="着せ替えを閉じる">✕</button></div>
-  <div id="dressPreview"><canvas id="dressCanvas" width="212" height="164"></canvas></div>
+  <div id="dressPreview">
+    <canvas id="dressCanvas" width="212" height="164" aria-label="着せ替え見本。左右にドラッグして回転"></canvas>
+    <button id="turnLeft" aria-label="左に回す">↶</button>
+    <button id="turnRight" aria-label="右に回す">↷</button>
+    <button id="dressZoom">顔を拡大</button>
+  </div>
   <div class="cap">髪の色</div>
   <div class="swrow" id="hairRow"></div>
   <div class="cap">服の色</div>
@@ -3098,12 +3114,45 @@ function buildAccTitleRows() {
 }
 function buildDress() { buildSwatches('hairRow', AV.hairColors, 'hair'); buildSwatches('bodyRow', AV.bodyColors, 'body'); buildStyleRow(); buildAccTitleRows(); }
 buildDress();
-function drawDressPreview() {
-  const c = document.getElementById('dressCanvas');
-  const g = c.getContext('2d');
-  g.clearRect(0, 0, c.width, c.height);
-  drawAvatarShape(g, 106, 152, 1.3, { avatar: savedAvatar, face: 1, state: 'idle', walkPh: 0, blink: 0 }, performance.now());
+let avatarYaw=.22, portraitView=false, dragOrigin=null, previewPending=false;
+const dressCanvas=document.getElementById('dressCanvas');
+function drawDressPreview(){
+  if(!dressPop.classList.contains('open')||previewPending)return;
+  previewPending=true;
+  requestAnimationFrame(()=>{
+    previewPending=false;
+    if(!dressPop.classList.contains('open'))return;
+    let hasModel=false;
+    try{hasModel=!!window.PWArcade3D?.previewAvatar(savedAvatar,dressCanvas,avatarYaw,portraitView)}
+    catch(e){console.warn('Avatar preview',e)}
+    document.getElementById('dressPreview').classList.toggle('model',hasModel);
+    if(!hasModel){
+      dressCanvas.width=212;dressCanvas.height=164;
+      drawAvatarShape(dressCanvas.getContext('2d'),106,152,1.3,
+        {avatar:savedAvatar,face:1,state:'idle',walkPh:0,blink:0},performance.now());
+    }
+  });
 }
+for(const sign of [-1,1]){
+  document.getElementById(sign<0?'turnLeft':'turnRight').onclick=()=>{
+    avatarYaw+=sign*Math.PI/4;drawDressPreview();
+  };
+}
+document.getElementById('dressZoom').onclick=e=>{
+  portraitView=!portraitView;
+  e.currentTarget.textContent=portraitView?'全身':'顔を拡大';
+  drawDressPreview();
+};
+dressCanvas.onpointerdown=e=>{
+  if(!e.isPrimary)return;
+  dragOrigin={x:e.clientX,a:avatarYaw};
+  dressCanvas.setPointerCapture(e.pointerId);
+};
+dressCanvas.onpointermove=e=>{
+  if(!dragOrigin||!e.isPrimary)return;
+  avatarYaw=dragOrigin.a+(e.clientX-dragOrigin.x)*Math.PI/115;drawDressPreview();
+};
+dressCanvas.onlostpointercapture=()=>{dragOrigin=null};
 /* 設定 */
 function syncSettings() {
   document.getElementById('setSound').classList.toggle('on', SND ? !SND.isMuted() : false);

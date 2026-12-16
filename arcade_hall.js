@@ -32,9 +32,12 @@
     }
     function finish(kind){
       if(batches.has(kind))return batches.get(kind);
-      const metal=kind==='metal',cloth=kind==='seat';
+      const metal=kind==='metal',cloth=kind==='seat',iris=kind==='iris',hair=kind==='hair',skin=kind==='skin';
       const material=kind==='neon'?new T.MeshBasicMaterial({vertexColors:true}):
-        new T.MeshStandardMaterial({vertexColors:true,metalness:metal?.82:cloth?.04:.28,roughness:metal?.2:cloth?.66:.33});
+        new T.MeshStandardMaterial({vertexColors:true,
+          metalness:metal?.82:iris||skin||hair||cloth?0:.28,
+          roughness:metal?.2:iris?.24:hair?.43:skin?.62:cloth?.78:.33});
+      material.userData.shared=true;
       batches.set(kind,material);return material;
     }
     function batch(group,includeProps=false,exclude=[]){
@@ -49,9 +52,11 @@
         const g=mesh.geometry.index?mesh.geometry.toNonIndexed():mesh.geometry.clone();
         g.applyMatrix4(mesh.matrix);
         const color=m.color.clone().multiplyScalar(k==='neon'?2.6:1);
-        const a=new Float32Array(g.attributes.position.count*3);
-        for(let i=0;i<a.length;i+=3)color.toArray(a,i);
-        g.setAttribute('color',new T.BufferAttribute(a,3));
+        if(!g.attributes.color){
+          const a=new Float32Array(g.attributes.position.count*3);
+          for(let i=0;i<a.length;i+=3)color.toArray(a,i);
+          g.setAttribute('color',new T.BufferAttribute(a,3));
+        }
         if(!groups.has(k))groups.set(k,[]);
         groups.get(k).push(g);
         group.remove(mesh);
@@ -140,63 +145,6 @@
       ring.scale.setScalar(1.04);
       batch(g);
     }
-    function outfit(head,torso,hair,body,style,av){
-      const hairParts=new T.Group(),coat=new T.Group();
-      head.add(hairParts);torso.add(coat);
-      function oval(g,x,y,z,w,h,d,color,k='seat',angle=0){
-        const o=part(g,new T.SphereGeometry(1,12,9),x,y,z,color,k,0,angle);
-        o.scale.set(w,h,d);return o;
-      }
-      if(style==='normal'){
-        // Overlapping locks follow the scalp; keep the face clear when blinking.
-        for(let j=0;j<13;j++){
-          const a=(j/13)*Math.PI*2,back=Math.max(0,-Math.cos(a));
-          const lock=oval(hairParts,Math.sin(a)*22,10-back*8,Math.cos(a)*21-2,
-            9,14+back*5+2*Math.cos(3*a),8,hair,'seat',.35+.22*Math.sin(5*a));
-          lock.rotation.y=a;
-          lock.rotation.x=.46;
-        }
-        for(let i=0;i<4;i++)oval(hairParts,(i-1.5)*7,25-i,5,7,12,13,hair,'seat',.65);
-        if(!av.acc){
-          const band=part(hairParts,new T.TorusGeometry(33,3.3,7,26,Math.PI),0,1,0,0x121626,'shell');
-          band.rotation.x=-.14;
-          for(let s of [-1,1]){
-            const ear=new T.Group();ear.position.set(s*31,0,0);ear.rotation.z=-s*Math.PI/2;
-            cyl(ear,0,0,0,12,12,8,0x191729,'seat');
-            cyl(ear,0,5,0,10,12,5,0xa7c8ed,'metal');
-            cyl(ear,0,8,0,9,9,2,ice,'neon');
-            cyl(ear,0,10,0,7,7,3,iron,'shell');
-            box(ear,0,12,0,2,1.2,8,gold,'neon');
-            box(ear,0,12,0,8,1.2,2,gold,'neon');
-            ear.updateMatrix();
-            for(const child of ear.children.slice()){child.applyMatrix4(ear.matrix);hairParts.add(child)}
-          }
-        }
-      }
-      for(let s of [-1,1]){
-        oval(hairParts,s*10-1,2.1,27.4,1.16,1.22,.65,0xffffff,'shell');
-        oval(hairParts,s*10,7,25.6,4.4,1.15,.7,hair,'seat',-s*.12);
-      }
-      if(!av.outfit){
-        // Lined hood, drawstrings, kangaroo pocket and stitched star patch.
-        oval(coat,0,69,-16,25,14,12,body);
-        oval(coat,0,71,-19,21,10,10,iron);
-        for(let s of [-1,1]){
-          box(coat,s*6,69,22,1.7,16,1.8,0xf8eed5,'seat',.6,-.36);
-          cyl(coat,s*6,60,25,1.5,1.5,4,gold,'metal');
-        }
-        box(coat,0,50,25,26,12,4,body,'seat',2);
-        box(coat,0,56,-24,23,22,4,iron,'shell',2);
-        const path=new T.Shape();
-        for(let i=0;i<10;i++){
-          const r=i%2?5:10,a=i*Math.PI/5;
-          path[i?'lineTo':'moveTo'](Math.sin(a)*r,Math.cos(a)*r);
-        }
-        path.closePath();
-        part(coat,new T.ExtrudeGeometry(path,{depth:1,bevelEnabled:false}),0,56,-27,gold,'neon');
-      }
-      batch(hairParts);batch(coat);
-    }
     function stand(g,tint){
       for(let s of [-1,1]){
         box(g,s*74,41,43,5,78,4,gold,'metal');
@@ -241,6 +189,134 @@
         reflect(g.position.x+s*70,100,g.position.z,29,54,18,0xff6a26);
       }
       for(let j=0;j<7;j++)box(g,(j-3)*10,70,0,5,4,52,0x5d2516);
+    }
+    // Signs are mounted to their fixtures, not free-floating billboards.
+    function plaque(g,text,x,y,z,w,h,ink,background,tilt=0){
+      const H=96,W=Math.round(H*w/h);
+      const t=canvasTex(W,H,ctx=>{
+        ctx.fillStyle=background;ctx.fillRect(0,0,W,H);
+        ctx.strokeStyle=ink;ctx.lineWidth=3;ctx.strokeRect(4,4,W-8,H-8);
+        ctx.fillStyle=ink;ctx.font='900 62px sans-serif';
+        ctx.textAlign='center';ctx.textBaseline='middle';
+        ctx.fillText(text,W/2,H*.54,W-25);
+      });
+      plate(g,t,x,y,z,w,h,tilt);
+    }
+    function rowEnd(row,color,reserved){
+      const g=new T.Group();
+      g.position.set(wx(row.zoneX+900),0,wz(row.cy));
+      scene.add(g);cuts.push(g);
+      box(g,0,97,0,36,194,100,iron,'shell',5);
+      box(g,0,195,0,40,7,104,color,'neon');
+      for(const side of [-1,1])box(g,side*15,88,50,2,136,2,color,'neon');
+      box(g,0,166,52,58,47,8,black,'shell',3);
+      plaque(g,String(row.row).padStart(2,'0'),0,166,56.5,54,43,'#fff7ef','#130f24');
+      batch(g);
+      if(!reserved)return;
+      // Keep the five low plinths walkable. The marker sits on the apron.
+      const f=new T.Group();f.position.set(wx(row.cx),0,wz(row.cy));scene.add(f);
+      plaque(f,'空き列　近日導入',0,29,64,174,27,'#ffe7ac','#241126',-.68);
+    }
+    function vending(g){
+      const blue=0x1251ba,white=0xe1edff;
+      box(g,0,88,-5,86,174,52,blue,'shell',6);
+      box(g,0,16,22,84,29,20,iron,'shell',4);
+      box(g,0,45,23,84,36,19,blue,'shell',3);
+      box(g,0,113,22,81,103,5,0x75b8cc,'neon');
+      box(g,0,109,21,60,94,5,black);
+      box(g,0,166,26,84,16,14,white,'shell',2);
+      plaque(g,'S O D A   ★   2 4',0,166,33.5,75,13,'#fcfdff','#143590');
+      for(const side of [-1,1]){
+        box(g,side*40,106,28,5,107,12,blue,'metal');
+        box(g,side*39,111,35,1.5,95,1,ice,'neon');
+        // Recessed louvers in both side panels.
+        for(let j=0;j<5;j++)box(g,side*43,24+j*3,-2,1,1.5,26,iron);
+      }
+      const flavors=[0xff302b,0x1e79ee,0xffce39,0x37da8c,0xf059a4,0x6835cb];
+      for(let r=0;r<3;r++){
+        const y=70+r*30;
+        box(g,0,y,30,76,6,13,white,'shell');
+        box(g,0,y-3,36,72,1,1,ice,'neon');
+        for(let i=0;i<6;i++){
+          const x=(i-2.5)*12;
+          cyl(g,x,y+12,29.5,4.6,4.6,17,flavors[(i+2*r)%6],'shell',0,8);
+          cyl(g,x,y+21,29.5,3.8,4.6,2,white,'metal',0,8);
+          box(g,x,y+13,34,4,4,1,white,'shell',0,0,.74);
+          box(g,x,y,37,6,2.3,1,r===0?rose:ice,'neon');
+        }
+      }
+      box(g,-11,39,33,48,19,5,black,'shell',2);
+      box(g,-11,43,36,43,6,2,iron,'metal');
+      box(g,25,43,34,19,29,4,iron,'metal');
+      box(g,25,50,37,13,5,2,0x48ffc1,'neon');
+      cyl(g,25,40,37,5,5,2,gold,'metal',Math.PI/2);
+      box(g,25,40,39,1.5,7,1,black);
+      addGlow(g,0,122,35,ice,128,.14);
+      reflect(g.position.x,110,g.position.z+30,73,68,10,ice);
+    }
+    function prize(g){
+      // Brass display case. Each object and the lid reflect the hall lights.
+      box(g,0,44,0,200,86,76,0x83102c,'shell',6);
+      box(g,0,85,0,206,10,79,gold,'metal',3);
+      box(g,0,12,0,202,8,78,black);
+      box(g,0,22,39,192,2,3,gold,'neon');
+      for(let i=-6;i<=6;i++)box(g,i*14,52,38,3,52,3,0xac2041);
+      box(g,0,51,40,148,38,5,gold,'metal',3);
+      plaque(g,'景品交換所',0,51,43,143,33,'#ffe099','#361228');
+      for(const s of [-1,1])for(const t of [-1,1])
+        cyl(g,s*95,125,t*32,2,2,75,gold,'metal',0,8);
+      box(g,0,161,0,203,6,73,gold,'metal',2);
+      box(g,0,157,32,190,2,3,0xffdc93,'neon');
+      const glass=new T.Mesh(new T.BoxGeometry(190,67,63),new T.MeshStandardMaterial({
+        color:0xb7eaff,roughness:.12,transparent:true,opacity:.13,depthWrite:false
+      }));
+      glass.position.y=124;g.add(glass);
+      const sphere=(x,y,z,r,c)=>part(g,new T.SphereGeometry(r,10,8),x,y,z,c,'seat');
+      sphere(-62,105,1,16,0xd37036);
+      sphere(-62,127,1,18,0xe9a261);
+      sphere(-62,122,16,8,0xffdfae);
+      sphere(-62,125,23,3,black);
+      for(const s of [-1,1]){
+        sphere(-62+s*14,140,0,7,0xd88342);
+        sphere(-62+s*8,129,16,2.5,black);
+        sphere(-62+s*11,96,11,7,0xf7bd74);
+        box(g,s*3,110,2,5,38,40,gold,'metal');
+        part(g,new T.TorusGeometry(8,2.4,6,12),s*9,136,2,rose,'seat');
+      }
+      box(g,0,108,2,39,34,36,0x107d9f,'shell',2);
+      box(g,0,124,2,43,8,39,ice,'shell');
+      box(g,0,110,2,7,39,41,gold,'metal');
+      box(g,60,96,0,37,11,31,black);
+      cyl(g,60,109,0,4,9,19,gold,'metal');
+      cyl(g,60,129,0,20,7,27,gold,'metal');
+      cyl(g,60,142,0,21,21,3,0xffc657,'metal');
+      for(const s of [-1,1])part(g,new T.TorusGeometry(10,2.4,6,14),60+s*17,132,0,gold,'metal');
+      addGlow(g,0,144,25,0xffc177,188,.17);
+      reflect(g.position.x,114,g.position.z+38,180,38,4,gold);
+    }
+    function photoBooth(g){
+      // A pleated textile enclosure with gaps between the two curtains.
+      const cream=0xffeed3,berry=0xab125b;
+      box(g,0,9,0,120,17,83,berry,'shell',5);
+      box(g,0,98,-36,118,180,12,0x551947);
+      for(const s of [-1,1]){
+        box(g,s*53,104,0,13,174,83,0xff74a4,'shell',4);
+        box(g,s*53,106,42,3,158,3,0xffd391,'neon');
+        for(let i=0;i<6;i++){
+          const f=cyl(g,s*(9+i*6.8),103,32+(i%2)*3,5.5,4.4,145-i%3*3,
+            i%2?0xb52669:0xf75a8b,'seat',0,10);
+          f.rotation.z=s*.038;
+        }
+      }
+      box(g,0,193,0,125,37,88,cream,'shell',6);
+      plaque(g,'プリクラ',0,193,45,106,29,'#fff1da','#912156');
+      for(let i=-4;i<=4;i++)cyl(g,i*12,172,44,2.5,2.5,2,i%2?rose:gold,'neon',Math.PI/2,8);
+      box(g,52,96,45,22,54,12,cream,'shell',4);
+      box(g,52,103,52,17,24,3,black);
+      cyl(g,52,105,55,6,6,4,ice,'metal',Math.PI/2);
+      box(g,52,82,52,13,3,2,black);
+      addGlow(g,0,175,45,rose,150,.24);
+      reflect(g.position.x,136,g.position.z+32,107,56,8,rose);
     }
     function architecture(){
       // Lit structural bays behind each row. Leave all navigable aisles clear.
@@ -503,6 +579,6 @@
       batch(mirrors);
       return lighting();
     }
-    return {cabinet,seat,setup,batch,cuts,outfit,stand,jukebox,shrine};
+    return {cabinet,seat,setup,batch,cuts,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
   };
 })();

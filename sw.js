@@ -19,7 +19,7 @@ const urlsToCache = [
   'arcade_live.js',
   'pw_session.js',
   'pw_render.js', 'pw_stage.js',
-  'arcade_art.js', 'arcade_hall.js',
+  'arcade_art.js', 'arcade_hall.js', 'arcade_avatar.js',
   'pw_music.js',
   'pw_music.css',
   'pw_turn.js',

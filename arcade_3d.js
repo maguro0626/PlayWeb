@@ -23,7 +23,7 @@
   var glowTex = null, shadowTex = null;
   var camPos = null, camTarget = null;
   var opts = {};
-  var clock = 0, hall, drawHall, overview=false;
+  var clock = 0, hall, characterArt, drawHall, overview=false;
 
   function wx(x) { return x - W / 2; }
   function wz(y) { return y - H / 2; }
@@ -407,8 +407,8 @@
       });
       [1, -1].forEach(function (s) {
         var sign = new T.Mesh(new T.PlaneGeometry(360, 60),
-          new T.MeshBasicMaterial({ map: signTex, transparent: true, side: T.DoubleSide }));
-        sign.rotation.y = Math.PI / 2;
+          new T.MeshBasicMaterial({ map: signTex, transparent: true }));
+        sign.rotation.y = s * Math.PI / 2;
         sign.position.set(wx(bx) + s * 30, WH - 28, wz(doorY));
         scene.add(sign);
       });
@@ -432,7 +432,7 @@
       g.fillText('← スロットゾーン', 320, 58);
     });
     var guide = new T.Mesh(new T.PlaneGeometry(320, 56),
-      new T.MeshBasicMaterial({ map: guideTex, transparent: true, side: T.DoubleSide }));
+      new T.MeshBasicMaterial({ map: guideTex, transparent: true }));
     guide.position.set(wx(wallX + 190), 348, wz(doorY));
     scene.add(guide);
     [-170, 170].forEach(function (dx) {
@@ -445,7 +445,6 @@
        東端看板で「何列目に何があるか」が一目で分かるようにする。 */
     var islands = opts.islands || [];
     var frameGeo = new T.BoxGeometry(800, 22, 112);
-    var capGeo = new T.BoxGeometry(36, 196, 100);
     var daizaGeo = new T.BoxGeometry(96, 16, 84);
     var frameMat = mat(0x2a1215, { emissive: 0x120608 });
     var lightStrips = [];
@@ -461,16 +460,7 @@
       frameTrim.position.set(wx(is.cx), 24, wz(is.cy + 52));
       scene.add(frameTrim);
       /* 東端の列番号看板柱（当たり判定と一致: x900・36×100） */
-      var cap = new T.Mesh(capGeo, mat(reserved ? 0x2a1215 : hexInt(model.deep || '#2a1052'), { emissive: 0x14081f }));
-      cap.position.set(wx(is.zoneX + 900), 98, wz(is.cy));
-      scene.add(cap);
-      var capTrim = new T.Mesh(new T.BoxGeometry(40, 8, 104),
-        mat(shade(rowColor, 0.28), { emissive: shade(rowColor, 0.18) }));
-      capTrim.position.set(wx(is.zoneX + 900), 198, wz(is.cy));
-      scene.add(capTrim);
-      var capSign = labelSprite(is.row + '列目', 40, '#ffffff', 'rgba(20,8,8,.92)');
-      capSign.position.set(wx(is.zoneX + 900), 150, wz(is.cy + 58));
-      scene.add(capSign);
+      hall.rowEnd(is, hexInt(rowColor), reserved);
       if (reserved) {
         /* 空き列: 偽台は置かず、台が入る台座5つ＋色帯で空きと分かる。
            台座は低く歩ける（判定なし）ので死んだ空間にならない。 */
@@ -483,9 +473,6 @@
           daizaTrim.position.set(wx(is.zoneX + 150 + dc * 165), 39, wz(is.cy + 38));
           scene.add(daizaTrim);
         }
-        var emptyLb = labelSprite('空き ― 近日導入', 36, '#fde68a', 'rgba(40,16,4,.92)');
-        emptyLb.position.set(wx(is.cx), 96, wz(is.cy));
-        scene.add(emptyLb);
       }
       /* 列上POP（稼働列だけ。空き列は台座＋ラベルで示し、
          10列分の吊り看板で視界を塞がない） */
@@ -609,25 +596,11 @@
       g.add(blobShadow(48, 36, 0.5));
     });
     // カウンター（スロット棟）
-    [[d.prize, 0x7f1d1d, 'カウンター（景品交換所）']].forEach(function (cfg) {
-      if (!cfg[0]) return;
-      var g = grp(cfg[0].x, cfg[0].y);
-      var counter = new T.Mesh(new T.BoxGeometry(200, 92, 76), mat(cfg[1], { emissive: 0x1a0606 }));
-      counter.position.y = 46; g.add(counter);
-      var trim = new T.Mesh(new T.BoxGeometry(204, 8, 80), mat(0xf59e0b, { emissive: 0x7a4a00 }));
-      trim.position.y = 94; g.add(trim);
-      var glass = new T.Mesh(new T.BoxGeometry(186, 44, 62),
-        mat(0xfde68a, { transparent: true, opacity: 0.28, depthWrite: false }));
-      glass.position.y = 118; g.add(glass);
-      ['🧸', '🎁', '🏆', '🎮'].forEach(function (em, i) {
-        var sp = labelSprite(em, 44, '#fff', null);
-        sp.position.set(-78 + i * 52, 118, 0);
-        g.add(sp);
-      });
-      var lb = labelSprite(cfg[2], 32, '#fde68a', 'rgba(40,8,8,.9)');
-      lb.position.y = 176; g.add(lb);
-      g.add(blobShadow(130, 56, 0.5));
-    });
+    if (d.prize) {
+      const counter = grp(d.prize.x, d.prize.y);
+      hall.prize(counter);
+      counter.add(blobShadow(130, 56, 0.5));
+    }
     // 入口ロビーの案内板
     if (d.guideBoard) (function () {
       var g = grp(d.guideBoard.x, d.guideBoard.y);
@@ -725,25 +698,7 @@
     // 自販機
     (function () {
       var g = grp(d.vending.x, d.vending.y);
-      var tex = canvasTex(160, 256, function (gg) {
-        gg.fillStyle = '#0284c7'; gg.fillRect(0, 0, 160, 256);
-        gg.fillStyle = '#e0f2fe'; gg.beginPath(); gg.roundRect(12, 14, 92, 150, 8); gg.fill();
-        var cols = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#ec4899', '#a78bfa', '#facc15', '#34d399', '#fb923c'];
-        cols.forEach(function (cc, j) {
-          gg.fillStyle = cc;
-          gg.beginPath(); gg.roundRect(20 + (j % 3) * 28, 24 + Math.floor(j / 3) * 46, 20, 36, 5); gg.fill();
-        });
-        gg.fillStyle = '#0c4a6e'; gg.beginPath(); gg.roundRect(12, 182, 92, 52, 8); gg.fill();
-        gg.fillStyle = '#fde68a'; gg.beginPath(); gg.arc(130, 52, 13, 0, 7); gg.fill();
-        gg.fillStyle = 'rgba(255,255,255,.9)'; gg.beginPath(); gg.roundRect(118, 84, 26, 64, 6); gg.fill();
-        gg.font = '34px sans-serif'; gg.textAlign = 'center';
-        gg.fillText('🥤', 58, 216);
-      });
-      var body = new T.Mesh(new T.BoxGeometry(86, 178, 62),
-        [mat(0x0369a1), mat(0x0369a1), mat(0x38bdf8), mat(0x075985),
-         new T.MeshLambertMaterial({ map: tex, emissive: 0x113355 }), mat(0x075985)]);
-      body.position.y = 89; g.add(body);
-      var gl = glowSprite(0x38bdf8, 220, 0.26); gl.position.y = 100; g.add(gl);
+      hall.vending(g);
       g.add(blobShadow(60, 44, 0.5));
     })();
     // クレーン
@@ -850,16 +805,7 @@
     // プリクラ筐体
     (function () {
       var g = grp(d.purikura.x, d.purikura.y);
-      var body = new T.Mesh(new T.BoxGeometry(120, 200, 84), mat(0xec4899, { emissive: 0x4a0a2a }));
-      body.position.y = 100; g.add(body);
-      var curtain = new T.Mesh(new T.PlaneGeometry(96, 150),
-        mat(0xf9a8d4, { transparent: true, opacity: 0.92, side: T.DoubleSide }));
-      curtain.position.set(0, 108, 44); g.add(curtain);
-      var heart = labelSprite('💖', 56, '#fff', null);
-      heart.position.set(0, 150, 52); g.add(heart);
-      var lb = labelSprite('プリクラ', 36, '#ffffff', 'rgba(131,24,67,.92)');
-      lb.position.y = 232; g.add(lb);
-      var gl = glowSprite(0xf472b6, 280, 0.3); gl.position.y = 130; g.add(gl);
+      hall.photoBooth(g);
       g.add(blobShadow(80, 56, 0.5));
     })();
     // 屋台・ミニゲーム要素（arcade_fun.js）
@@ -956,11 +902,11 @@
       var gl = glowSprite(0xfde68a, 96, 0.5); gl.position.y = HY + 46; g.add(gl);
     } else if (acc === 5) { // サングラス
       [-12, 12].forEach(function (dx) {
-        var lens = new T.Mesh(new T.BoxGeometry(20, 13, 4), mat(0x111827));
-        lens.position.set(dx, HY + 4, 25); g.add(lens);
+        var lens = new T.Mesh(new opts.RoundedBoxGeometry(21, 15, 4, 2, 2), mat(0x111827));
+        lens.position.set(dx, HY + 1, 29);lens.rotation.y=dx*.019; g.add(lens);
       });
       var bridge = new T.Mesh(new T.BoxGeometry(10, 4, 4), mat(0x111827));
-      bridge.position.set(0, HY + 7, 25); g.add(bridge);
+      bridge.position.set(0, HY + 4, 31); g.add(bridge);
     } else if (acc === 6) { // 星
       var sp = labelSprite('⭐', 34, '#fff', null);
       sp.position.set(22, HY + 24, 12); g.add(sp);
@@ -1927,17 +1873,12 @@
     function leg(dx) {
       var pivot = new T.Group();
       pivot.position.set(dx, 34, 0);
-      var l = new T.Mesh(new T.CylinderGeometry(8.5, 7.5, 30, 10), mat(shade('#' + bodyCol.toString(16).padStart(6, '0'), 0.55)));
-      l.position.y = -14;
-      var shoe = new T.Mesh(new T.SphereGeometry(9.5, 10, 8), mat(0xffffff));
-      shoe.scale.set(1, 0.62, 1.35);
-      shoe.position.set(0, -30, 4);
-      pivot.add(l, shoe);
       inner.add(pivot);
       return pivot;
     }
     var legL = leg(-11), legR = leg(11);
     // 体
+    if (outfit) {
     var body = new T.Mesh(new T.SphereGeometry(27, 16, 14), mat(bodyCol));
     body.scale.set(1, 1.08, 0.88);
     body.position.y = 58;
@@ -1957,6 +1898,7 @@
     belly.scale.set(0.92, 1, 0.6);
     belly.position.set(0, 54, 14);
     inner.add(belly);
+    }
     // 服の意匠（スカート・エプロン・ネクタイ等）
     if (outfit && outfit.skirt) {
       var skirt = new T.Mesh(new T.CylinderGeometry(25, 40, 30, 18, 1, true),
@@ -2214,12 +2156,7 @@
     function arm(dx) {
       var pivot = new T.Group();
       pivot.position.set(dx, 74, 0);
-      var a = new T.Mesh(new T.CylinderGeometry(7.5, 6.5, 32, 10), mat(bodyCol));
-      a.position.y = -14;
-      var hand = new T.Mesh(new T.SphereGeometry(8, 10, 8), mat(SKIN));
-      hand.position.y = -31;
-      pivot.add(a, hand);
-      pivot.rotation.z = dx < 0 ? 0.22 : -0.22;
+      pivot.rotation.z = dx < 0 ? -0.18 : 0.18;
       inner.add(pivot);
       return pivot;
     }
@@ -2228,199 +2165,15 @@
     var headG = new T.Group();
     headG.position.y = 96;
     inner.add(headG);
-    var head = new T.Mesh(new T.SphereGeometry(27, 18, 16), mat(SKIN));
-    headG.add(head);
+    characterArt.wardrobe(inner,[legL,legR,armL,armR],av,bodyCol);
     var hairStyle = def.hairStyles[av.style || 0] || 'normal';
-    var hair = new T.Mesh(
-      new T.SphereGeometry(28.5, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
-      mat(hairCol, { side: T.DoubleSide })
-    );
-    hair.position.set(0, 3, -2);
-    hair.rotation.x = -0.32;
-    headG.add(hair);
-    if (hairStyle === 'cap') {
-      var brim = new T.Mesh(new T.CylinderGeometry(27, 29, 4, 18, 1, false, -0.7, 1.4), mat(0xef4444));
-      brim.position.set(0, 13, 6);
-      headG.add(brim);
-    } else if (hairStyle === 'twin') {
-      [-30, 30].forEach(function (dx) {
-        var tail = new T.Mesh(new T.SphereGeometry(13, 12, 10), mat(hairCol));
-        tail.scale.set(0.8, 1.5, 0.8);
-        tail.position.set(dx, -12, -4);
-        headG.add(tail);
-      });
-    } else if (hairStyle === 'mohawk') {
-      var mo = new T.Mesh(new T.BoxGeometry(9, 30, 44), mat(0xec4899, { emissive: 0x3d0a24 }));
-      mo.position.set(0, 34, -2);
-      headG.add(mo);
-    } else if (hairStyle === 'long' || hairStyle === 'hime') {
-      var back = new T.Mesh(new T.SphereGeometry(27, 16, 12), mat(hairCol));
-      back.scale.set(1.02, hairStyle === 'hime' ? 1.9 : 2.3, 0.72);
-      back.position.set(0, hairStyle === 'hime' ? -34 : -44, -13);
-      headG.add(back);
-      if (hairStyle === 'hime') [-24, 24].forEach(function (dx) {
-        var lock = new T.Mesh(new T.BoxGeometry(11, 52, 10), mat(hairCol));
-        lock.position.set(dx, -22, 12); headG.add(lock);
-        var bang = new T.Mesh(new T.BoxGeometry(46, 13, 8), mat(hairCol));
-        bang.position.set(0, 17, 22); headG.add(bang);
-      });
-    } else if (hairStyle === 'ponytail') {
-      var tie = new T.Mesh(new T.SphereGeometry(9, 10, 8), mat(0xec4899));
-      tie.position.set(0, 24, -22); headG.add(tie);
-      var pony = new T.Mesh(new T.SphereGeometry(14, 12, 10), mat(hairCol));
-      pony.scale.set(0.85, 2.5, 0.85); pony.position.set(0, -18, -30); pony.rotation.x = 0.22;
-      headG.add(pony);
-    } else if (hairStyle === 'bun') {
-      var bun = new T.Mesh(new T.SphereGeometry(15, 14, 12), mat(hairCol));
-      bun.position.set(0, 34, -6); headG.add(bun);
-      var bunTie = new T.Mesh(new T.TorusGeometry(10, 3.2, 8, 18), mat(0xf472b6));
-      bunTie.position.set(0, 25, -6); bunTie.rotation.x = Math.PI / 2.4; headG.add(bunTie);
-    } else if (hairStyle === 'twintail') {
-      [-31, 31].forEach(function (dx) {
-        for (var k = 0; k < 4; k++) {
-          var seg = new T.Mesh(new T.SphereGeometry(13 - k * 1.8, 12, 10), mat(hairCol));
-          seg.scale.set(0.82, 1.25, 0.82);
-          seg.position.set(dx + (dx < 0 ? -1 : 1) * Math.sin(k * 1.4) * 5, -2 - k * 22, -5);
-          headG.add(seg);
-        }
-        var ribbon = new T.Mesh(new T.SphereGeometry(7, 10, 8), mat(0xec4899));
-        ribbon.scale.set(1.5, 0.7, 0.7); ribbon.position.set(dx, 15, 2); headG.add(ribbon);
-      });
-    } else if (hairStyle === 'bob') {
-      var bob = new T.Mesh(new T.SphereGeometry(30, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.78),
-        mat(hairCol, { side: T.DoubleSide }));
-      bob.scale.set(1, 1.12, 1); bob.position.set(0, 2, -3); bob.rotation.x = -0.18;
-      headG.add(bob);
-    } else if (hairStyle === 'afro') {
-      var afro = new T.Mesh(new T.SphereGeometry(37, 18, 14), mat(hairCol));
-      afro.position.set(0, 16, -4); headG.add(afro);
-      for (var ai = 0; ai < 10; ai++) {
-        var curl = new T.Mesh(new T.SphereGeometry(11, 10, 8), mat(hairCol));
-        var ang = ai / 10 * Math.PI * 2;
-        curl.position.set(Math.cos(ang) * 30, 20 + Math.sin(ang * 2) * 10, -4 + Math.sin(ang) * 26);
-        headG.add(curl);
-      }
-    } else if (hairStyle === 'regent') {
-      var reg = new T.Mesh(new T.SphereGeometry(24, 16, 12), mat(hairCol));
-      reg.scale.set(0.95, 0.85, 1.55); reg.position.set(0, 24, 10); reg.rotation.x = -0.5;
-      headG.add(reg);
-    } else if (hairStyle === 'braid') {
-      for (var bi = 0; bi < 6; bi++) {
-        var bseg = new T.Mesh(new T.SphereGeometry(10.5 - bi * 0.7, 10, 8), mat(hairCol));
-        bseg.scale.set(1, 0.82, 1);
-        bseg.position.set(24 + (bi % 2 ? 5 : -3), -6 - bi * 13, 6);
-        headG.add(bseg);
-      }
-      var btie = new T.Mesh(new T.SphereGeometry(5.5, 8, 8), mat(0x38bdf8));
-      btie.position.set(24, -88, 6); headG.add(btie);
-    } else if (hairStyle === 'short') {
-      hair.scale.set(0.97, 0.72, 0.97);
-      hair.position.y = 8;
-    } else if (hairStyle === 'twinbraid') { // 三つ編みツイン
-      [-29, 29].forEach(function (dx) {
-        var tbRibbon = new T.Mesh(new T.SphereGeometry(6.6, 10, 8), mat(0x38bdf8));
-        tbRibbon.scale.set(1.5, 0.7, 0.7);
-        tbRibbon.position.set(dx, 14, 3); headG.add(tbRibbon);
-        for (var tb = 0; tb < 6; tb++) {
-          var tbSeg = new T.Mesh(new T.SphereGeometry(10.5 - tb * 0.75, 10, 8), mat(hairCol));
-          tbSeg.scale.set(1, 0.8, 1);
-          tbSeg.position.set(dx + (tb % 2 ? 4.5 : -4.5) * (dx < 0 ? -1 : 1),
-            -2 - tb * 12.5, 5);
-          tbSeg.rotation.z = (tb % 2 ? 0.5 : -0.5) * (dx < 0 ? -1 : 1);
-          headG.add(tbSeg);
-        }
-        var tbTie = new T.Mesh(new T.SphereGeometry(5.4, 8, 8), mat(0xf472b6));
-        tbTie.position.set(dx, -80, 5); headG.add(tbTie);
-        var tbTip = new T.Mesh(new T.ConeGeometry(5, 14, 8), mat(hairCol));
-        tbTip.rotation.x = Math.PI;
-        tbTip.position.set(dx, -90, 5); headG.add(tbTip);
-      });
-    } else if (hairStyle === 'wolf') { // ウルフカット（トップ短め＋襟足長め・毛束）
-      hair.scale.set(0.98, 0.8, 0.98);
-      hair.position.y = 7;
-      var wolfBack = new T.Mesh(new T.SphereGeometry(26, 16, 12), mat(hairCol));
-      wolfBack.scale.set(1.0, 1.55, 0.7);
-      wolfBack.position.set(0, -26, -14); headG.add(wolfBack);
-      for (var wf = 0; wf < 7; wf++) { // 襟足の毛束（ギザギザ）
-        var wfLock = new T.Mesh(new T.ConeGeometry(6.4, 30 + (wf % 3) * 8, 7), mat(hairCol));
-        var wfA = (wf / 6 - 0.5) * 1.9;
-        wfLock.rotation.x = Math.PI;
-        wfLock.position.set(Math.sin(wfA) * 24, -52 - (wf % 3) * 5, -Math.cos(wfA) * 17);
-        wfLock.rotation.z = -Math.sin(wfA) * 0.35;
-        headG.add(wfLock);
-      }
-      [-25, 25].forEach(function (dx) { // サイドの毛束
-        for (var ws = 0; ws < 3; ws++) {
-          var wsLock = new T.Mesh(new T.ConeGeometry(5.6, 24 - ws * 4, 7), mat(hairCol));
-          wsLock.rotation.x = Math.PI;
-          wsLock.position.set(dx, -14 - ws * 13, 8 - ws * 5);
-          wsLock.rotation.z = dx < 0 ? 0.22 : -0.22;
-          headG.add(wsLock);
-        }
-      });
-      for (var wt = 0; wt < 5; wt++) { // トップの跳ね毛
-        var wtLock = new T.Mesh(new T.ConeGeometry(5, 17, 7), mat(hairCol));
-        wtLock.position.set(-16 + wt * 8, 30 + (wt % 2) * 4, -4 + (wt % 3) * 4);
-        wtLock.rotation.z = (wt - 2) * -0.32;
-        wtLock.rotation.x = -0.25;
-        headG.add(wtLock);
-      }
-    } else if (hairStyle === 'spacebuns') { // ダブルお団子
-      [-24, 24].forEach(function (dx) {
-        var sbun = new T.Mesh(new T.SphereGeometry(14.5, 14, 12), mat(hairCol));
-        sbun.position.set(dx, 30, -3); headG.add(sbun);
-        var sbunWrap = new T.Mesh(new T.TorusGeometry(13.4, 2.6, 8, 20), mat(hairCol));
-        sbunWrap.position.copy(sbun.position);
-        sbunWrap.rotation.x = Math.PI / 2.6;
-        sbunWrap.rotation.y = dx < 0 ? 0.5 : -0.5;
-        headG.add(sbunWrap);
-        var sbTie = new T.Mesh(new T.TorusGeometry(9, 3.2, 8, 18), mat(0xf472b6));
-        sbTie.position.set(dx * 0.88, 18, -3);
-        sbTie.rotation.x = Math.PI / 2.3;
-        sbTie.rotation.z = dx < 0 ? 0.4 : -0.4;
-        headG.add(sbTie);
-        var sbStar = labelSprite('⭐', 15, '#fff', null);
-        sbStar.position.set(dx, 32, 11); headG.add(sbStar);
-      });
-    } else if (hairStyle === 'sidepony') { // サイドポニー
-      var spTie = new T.Mesh(new T.SphereGeometry(8.6, 10, 8), mat(0xef4444));
-      spTie.position.set(28, 12, -2); headG.add(spTie);
-      var spBow = new T.Mesh(new T.SphereGeometry(6.4, 10, 8), mat(0xef4444, { emissive: 0x450a0a }));
-      spBow.scale.set(1.5, 0.7, 0.7);
-      spBow.position.set(30, 19, 4); headG.add(spBow);
-      for (var sp2 = 0; sp2 < 5; sp2++) {
-        var spSeg = new T.Mesh(new T.SphereGeometry(13.5 - sp2 * 1.7, 12, 10), mat(hairCol));
-        spSeg.scale.set(0.85, 1.3, 0.85);
-        spSeg.position.set(34 + Math.sin(sp2 * 1.25) * 5.5, -2 - sp2 * 20, -3);
-        spSeg.rotation.z = Math.sin(sp2 * 1.25) * 0.24;
-        headG.add(spSeg);
-      }
-      var spSide = new T.Mesh(new T.SphereGeometry(20, 14, 10), mat(hairCol));
-      spSide.scale.set(0.62, 1.35, 0.9);
-      spSide.position.set(-24, -14, -6); headG.add(spSide);
-    }
     // 顔
-    var eyeGeo = new T.SphereGeometry(3.4, 8, 8);
-    var eyeMat = mat(0x1f2937);
-    var eyeL = new T.Mesh(eyeGeo, eyeMat); eyeL.position.set(-10, 1, 24.5);
-    var eyeR = new T.Mesh(eyeGeo, eyeMat); eyeR.position.set(10, 1, 24.5);
-    headG.add(eyeL, eyeR);
-    [-17, 17].forEach(function (dx) {
-      var cheek = new T.Mesh(new T.SphereGeometry(6, 8, 6),
-        mat(0xf9a8d4, { transparent: true, opacity: 0.75 }));
-      cheek.scale.set(1, 0.66, 0.4);
-      cheek.position.set(dx, -7, 21);
-      headG.add(cheek);
-    });
-    var mouth = new T.Mesh(new T.TorusGeometry(5, 1.7, 6, 12, Math.PI), mat(0x9a3412));
-    mouth.position.set(0, -8, 25);
-    mouth.rotation.z = Math.PI;
-    headG.add(mouth);
+    const [eyeL,eyeR]=characterArt.face(headG,av,hairCol,hairStyle);
     // アクセサリ
     var accG = accMesh(av.acc || 0);
     accG.position.y = -96;
     headG.add(accG);
-    hall.outfit(headG,inner,hairCol,bodyCol,hairStyle,av);
+
     // 影・ラベル・吹き出し
     var sh = blobShadow(43, 33, 0.85);
     g.add(sh);
@@ -2429,7 +2182,7 @@
     return {
       group: g, inner: inner, headG: headG,
       legL: legL, legR: legR, armL: armL, armR: armR,
-      eyeL: eyeL, eyeR: eyeR,
+      eyeL: eyeL, eyeR: eyeR, stride:0, tails:headG.children.filter(o=>o.name==='hairSwing'),
       key: '', nameLb: nameLb, titleLb: titleLb, bubble: bubble,
       bubbleText: '', faceAngle: .2, blinkT: Math.random() * 3,
       wingObj: wingObj, capeObj: capeObj,
@@ -2555,6 +2308,92 @@
 
   /* ── フレーム更新 ── */
   var LAMP_COL = { empty: [0x4ade80, 0x22c55e], playing: [0xf472b6, 0xec4899], recruiting: [0xfbbf24, 0xf59e0b] };
+  // Reuse the GPU resources of the actual player, including equipped items.
+  // The studio only runs on an input event. It never starts another game loop.
+  let studio;
+  function previewAvatar(av,canvas,yaw,closeUp){
+    if(!renderer || !drawHall)return false;
+    const player=syncAvatar({id:'me',avatar:av});
+    if(!studio){
+      const room=new T.Scene();
+      room.environment=scene.environment;room.environmentIntensity=.48;
+      room.add(new T.HemisphereLight(0xfff8ef,0xb6b6fa,1.34));
+      for(const [color,power,x,y,z] of [[0xffedd3,2,-4,6,6],[0x90ceff,1.12,4,1,4],
+        [0xff88b9,3.8,2,4,-4],[0x47faff,3,-4,1,-3]]){
+        const lamp=new T.DirectionalLight(color,power);
+        lamp.position.set(x,y,z);room.add(lamp);
+      }
+      const target=new T.WebGLRenderTarget(576,496,{samples:2});
+      target.texture.colorSpace=T.SRGBColorSpace;
+      const camera=new T.OrthographicCamera(-1,1,1,-1,1,700);
+      studio={room,target,camera,pixels:new Uint8Array(576*496*4)};
+    }
+    const {room,target,camera,pixels}=studio, w=target.width,h=target.height;
+    const figure=player.inner.clone(true);
+    figure.rotation.set(0,yaw,0);figure.position.set(0,0,0);
+    for(const [part,angle] of [[player.headG,0],[player.legL,0],[player.legR,0],[player.armL,-.195],[player.armR,.195]]){
+      const copy=figure.children[player.inner.children.indexOf(part)];
+      copy.rotation.set(0,0,angle);
+      if(part===player.headG)for(const eye of [player.eyeL,player.eyeR]){
+        const look=copy.children[part.children.indexOf(eye)];
+        look.scale.y=1;look.position.y=.4;
+      }
+      if(part.footJoint){
+        const foot=copy.children[part.children.indexOf(part.footJoint)];
+        foot.position.y=-22;foot.rotation.x=0;
+      }
+    }
+    room.add(figure);
+    const bounds=new T.Box3().setFromObject(figure,true);
+    const height=closeUp?91:Math.max(153,bounds.max.y+17,(bounds.max.x-bounds.min.x+28)*h/w);
+    const mid=closeUp?97:(bounds.max.y+Math.min(0,bounds.min.y))*.5;
+    camera.position.set(0,mid+29,360);camera.lookAt(0,mid,0);
+    camera.top=height/2;camera.bottom=-camera.top;
+    camera.right=camera.top*w/h;camera.left=-camera.right;
+    camera.updateProjectionMatrix();
+    const prevTarget=renderer.getRenderTarget(),bg=renderer.getClearColor(new T.Color());
+    const alpha=renderer.getClearAlpha(),shadows=renderer.shadowMap.enabled;
+    try{
+      renderer.shadowMap.enabled=false;
+      renderer.setRenderTarget(target);renderer.setClearColor(0,0);
+      renderer.render(room,camera);
+      renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
+      if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
+      const ctx=canvas.getContext('2d'),img=ctx.createImageData(w,h);
+      for(let y=0;y<h;y++)img.data.set(pixels.subarray(y*w*4,(y+1)*w*4),(h-1-y)*w*4);
+      ctx.putImageData(img,0,0);
+      return true;
+    }finally{
+      room.remove(figure);
+      renderer.setRenderTarget(prevTarget);renderer.setClearColor(bg,alpha);
+      renderer.shadowMap.enabled=shadows;
+    }
+  }
+  function releaseAvatar(obj){
+    scene.remove(obj.group);
+    // Material batches, sprite quads and the glow/shadow textures are shared.
+    const resources=new Set();
+    obj.group.traverse(n=>{
+      if(n.isMesh)resources.add(n.geometry);
+      if(n.material)for(const m of [].concat(n.material)){
+        if(m.userData.shared)continue;
+        if(m.map && m.map!==glowTex && m.map!==shadowTex)resources.add(m.map);
+        resources.add(m);
+      }
+    });
+    for(const res of resources)res.dispose();
+  }
+  function syncAvatar(p){
+    const a=p.avatar||{};
+    const key=[a.hair,a.body,a.style,a.acc,a.wing,a.cape,a.outfit,a.extra,p.npc?1:0].join(',');
+    let obj=avatarMap[p.id];
+    if(!obj||obj.key!==key){
+      if(obj)releaseAvatar(obj);
+      obj=buildAvatar(p,opts.avatarDef);
+      obj.key=key;avatarMap[p.id]=obj;
+    }
+    return obj;
+  }
   function frame(st) {
     if (!drawHall) return;
     var dt = Math.min(0.05, st.dt || 0.016);
@@ -2630,14 +2469,7 @@
     st.folks.forEach(function (p) {
       seen[p.id] = true;
       var av = p.avatar || {};
-      var key = [av.hair, av.body, av.style, av.acc, av.wing, av.cape, av.outfit, av.extra, p.npc ? 1 : 0].join(',');
-      var obj = avatarMap[p.id];
-      if (!obj || obj.key !== key) {
-        if (obj) scene.remove(obj.group);
-        obj = buildAvatar(p, opts.avatarDef);
-        obj.key = key;
-        avatarMap[p.id] = obj;
-      }
+      const obj = syncAvatar(p);
       var sitting = p.state === 'sit' || (p.id === 'me' && st.benchSit);
       var dancing = p.id === 'me' && st.danceUntil && st.danceUntil > Date.now() && !sitting;
       var moving = !sitting && !dancing && (p.movingNow || p.state === 'walk');
@@ -2671,14 +2503,14 @@
         obj.legR.rotation.x = -Math.sin(beat * 2) * 0.5;
         obj.headG.rotation.z = Math.sin(beat) * 0.16;
       } else if (sitting) {
-        obj.armL.rotation.z = 0.22; obj.armR.rotation.z = -0.22;
+        obj.armL.rotation.z = -0.18; obj.armR.rotation.z = 0.18;
         obj.legL.rotation.x = obj.legR.rotation.x = -1.25;
         obj.armL.rotation.x = obj.armR.rotation.x = -0.85;
         obj.inner.position.y = Math.sin(clock * 2.2 + (p.x | 0)) * 1.6;
         obj.inner.rotation.x = 0.06;
       } else if (moving) {
-        obj.armL.rotation.z = 0.22; obj.armR.rotation.z = -0.22;
-        var sw = Math.sin(ph) * 0.72;
+        obj.armL.rotation.z = -0.18; obj.armR.rotation.z = 0.18;
+        var sw = Math.sin(ph) * 0.49;
         obj.legL.rotation.x = sw;
         obj.legR.rotation.x = -sw;
         obj.armL.rotation.x = -sw * 0.85;
@@ -2687,7 +2519,7 @@
         obj.inner.rotation.x = 0.1;
         obj.headG.rotation.z = Math.sin(ph) * 0.05;
       } else {
-        obj.armL.rotation.z = 0.22; obj.armR.rotation.z = -0.22;
+        obj.armL.rotation.z = -0.18; obj.armR.rotation.z = 0.18;
         obj.legL.rotation.x *= 0.8; obj.legR.rotation.x *= 0.8;
         obj.armL.rotation.x = Math.sin(clock * 1.8 + (p.x | 0) * 0.1) * 0.07;
         obj.armR.rotation.x = -obj.armL.rotation.x;
@@ -2732,9 +2564,8 @@
       }
       // まばたき
       obj.blinkT -= dt;
-      var eyeS = obj.blinkT < 0.12 && obj.blinkT > 0 ? 0.12 : 1;
       if (obj.blinkT <= 0) obj.blinkT = 2.2 + Math.random() * 2.4;
-      obj.eyeL.scale.y = obj.eyeR.scale.y = eyeS;
+      characterArt.pose(obj,ph,moving,sitting,dancing,clock,dt);
       // ラベル
       var icon = p.state === 'sit' ? ' 🎮' : p.state === 'afk' ? ' 💤' : '';
       var nameText = (p.npc ? '🤖 ' : '') + (p.name || '') + icon;
@@ -2757,7 +2588,7 @@
       }
     });
     Object.keys(avatarMap).forEach(function (id) {
-      if (!seen[id]) { scene.remove(avatarMap[id].group); delete avatarMap[id]; }
+      if (!seen[id]) { releaseAvatar(avatarMap[id]); delete avatarMap[id]; }
     });
 
     // 猫
@@ -2918,6 +2749,7 @@
       g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
     });
     hall=ArcadeHall(T,opts,scene,renderer,{wx,wz,canvasTex,glowSprite,blobShadow});
+    characterArt=PWAvatarArt(T,opts,hall);
     buildWalls(opts.corners);
     buildPachiya();
     /* スロットは代表エントリの筐体を置かず、パチ屋の島に実台を並べる */
@@ -2958,6 +2790,7 @@
     frame: frame,
     resize: resize,
     pick:pick,
+    previewAvatar,
     screenToWorld: screenToWorld,
     worldToScreen: worldToScreen,
     fx: fx,
