@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
+<link rel="icon" href="icon-192.png">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>スネークアリーナ | PlayWeb</title>
@@ -11,7 +12,9 @@
 <script src="pw_realtime.js"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
-<script src="lib/three_loader.js"></script>
+<script type="importmap">{"imports":{"three":"./lib/three185/three.module.min.js"}}</script>
+<script src="pw_stage.js"></script>
+<script src="pw_render.js?v=253"></script>
 <script src="pw_currency.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -1892,10 +1895,16 @@ let threeBooting = false, threeFailed = false;
 function bootThree() {
   if (sn3d || threeBooting || threeFailed || !window.PWLoadThree) return;
   threeBooting = true;
-  window.PWLoadThree().then(function () {
+  Promise.all([PWLoadThree(), import('./lib/three185/examples/jsm/environments/RoomEnvironment.js')])
+  .then(function ([T, {RoomEnvironment}]) {
     threeBooting = false;
     try {
       sn3d = new Sn3D($('threeCanvas'));
+      const room = new RoomEnvironment();
+      const pmrem = new T.PMREMGenerator(sn3d.renderer);
+      sn3d.scene.environment = pmrem.fromScene(room, .05, .1, 100, {size:64}).texture;
+      sn3d.scene.environmentIntensity = .26;
+      room.dispose(); pmrem.dispose();
       sn3d.onResize();
     } catch (e) { sn3d = null; threeFailed = true; window.__sn3dError = String(e && e.message || e); }
     applyView(viewMode, false);
@@ -1915,6 +1924,9 @@ function Sn3D(canvas) {
   } catch (e) {}
   this.renderer = new T.WebGLRenderer({ canvas: canvas, antialias: !this.softwareGL, powerPreference: 'high-performance' });
   this.renderer.setPixelRatio(this.softwareGL ? 1 : Math.min(1.75, window.devicePixelRatio || 1));
+  this.pipeline = PWRender(this.renderer);
+  this.renderer.shadowMap.enabled = true;
+  this.renderer.shadowMap.type = T.PCFShadowMap;
   this.scene = new T.Scene();
   this.scene.background = new T.Color(0x04120b);
   this.scene.fog = new T.Fog(0x04120b, 1400, 4200);
@@ -1923,18 +1935,36 @@ function Sn3D(canvas) {
   this.col = new T.Color();
   this.vec = new T.Vector3();
   const sc = this.scene;
-  sc.add(new T.HemisphereLight(0xcfffe2, 0x0a2a18, 0.85));
-  this.sun = new T.DirectionalLight(0xfff2cf, 1.05);
+  sc.add(new T.HemisphereLight(0xcfffe2, 0x0a2a18, 1.45));
+  this.sun = new T.DirectionalLight(0xfff2cf, 2.45);
+  this.sun.castShadow = true;
+  this.sun.shadow.mapSize.set(512,512);
+  Object.assign(this.sun.shadow.camera, {left:-700,right:700,top:700,bottom:-700,near:50,far:2300});
+  this.sun.shadow.camera.updateProjectionMatrix();
+  this.sun.shadow.normalBias = 1.2;
   sc.add(this.sun); sc.add(this.sun.target);
   const rim = new T.DirectionalLight(0x7dffc4, 0.35); rim.position.set(500, 300, 700); sc.add(rim);
-  this.glow = new T.PointLight(0xffe97a, 0.7, 620); sc.add(this.glow);
+  this.glow = new T.PointLight(0xffe97a, 8500, 620); sc.add(this.glow);
   /* 地面：外側の危険地帯＋円形アリーナ＋グリッド */
   const outer = new T.Mesh(new T.CircleGeometry(WORLD_R * 1.9, 48),
     new T.MeshStandardMaterial({ color: 0x2a0710, roughness: 1 }));
   outer.rotation.x = -Math.PI / 2; outer.position.y = -4; sc.add(outer);
-  const ground = new T.Mesh(new T.CircleGeometry(WORLD_R, 72),
-    new T.MeshStandardMaterial({ color: 0x072a1a, roughness: 0.95 }));
-  ground.rotation.x = -Math.PI / 2; sc.add(ground);
+  // Low-contrast forest floor. Colour is fixed in world space so it gives
+  // a sense of speed while the player stays centred. No screen-space filters.
+  const turf=new T.RingGeometry(0, WORLD_R,112,44);
+  const xy=turf.attributes.position, moss=[];
+  const base=new T.Color(0x042322),sunlit=new T.Color(0x11553e),stem=new T.Color();
+  for(let i=0;i<xy.count;i++){
+    const x=xy.getX(i),z=xy.getY(i);
+    const patch=.43+.21*Math.sin(x*.008+z*.003)+.19*Math.cos(z*.012-x*.004)+
+      .13*Math.sin((x+z)*.024)+.04*cellHash(i,10);
+    stem.copy(base).lerp(sunlit,patch);
+    moss.push(stem.r,stem.g,stem.b);
+  }
+  turf.setAttribute('color',new T.Float32BufferAttribute(moss,3));
+  const ground = new T.Mesh(turf,
+    new T.MeshStandardMaterial({ vertexColors:true, roughness:.92 }));
+  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; sc.add(ground);
   const grid = new T.GridHelper(WORLD_R * 2, 50, 0x3ed97e, 0x1d6b44);
   grid.position.y = 1.2;
   grid.material.transparent = true; grid.material.opacity = 0.07;
@@ -1962,6 +1992,32 @@ function Sn3D(canvas) {
     this.dummy.updateMatrix(); thorn.setMatrixAt(i, this.dummy.matrix);
   }
   thorn.instanceMatrix.needsUpdate = true;
+  // Folded leaves with a shaded midrib. One static instanced draw for the
+  // whole meadow, kept below the head and the bright food markers.
+  const leaves=new T.BufferGeometry(),xyz=[],rgb=[];
+  for(let j=0;j<5;j++){
+    const a=j*2.4,c=Math.cos(a),s=Math.sin(a),L=14+4*(j%3);
+    const points=[[0,0,0],[L*.4,1.4,-3],[L*.56,4.5,0],[L*.48,1.8,3],[L,2+j*.7,0]];
+    for(const k of [0,2,1,1,2,4,0,3,2,2,3,4]){
+      const [x,y,z]=points[k];
+      xyz.push(x*c-z*s,y,z*c+x*s);
+      const t=[.18,.32,.73,.48,.94][k];rgb.push(t*.64,t,t*.82);
+    }
+  }
+  leaves.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
+  leaves.setAttribute('color',new T.Float32BufferAttribute(rgb,3));
+  leaves.computeVertexNormals();
+  const shoots=new T.InstancedMesh(leaves,new T.MeshLambertMaterial({
+    vertexColors:true,side:T.DoubleSide}),1250);
+  for(let i=0;i<shoots.count;i++){
+    const angle=cellHash(i,15)*TAU,radius=Math.sqrt(cellHash(i,25))*(WORLD_R-50);
+    this.dummy.position.set(Math.cos(angle)*radius,.45,Math.sin(angle)*radius);
+    this.dummy.rotation.set(0,cellHash(i,27)*TAU,0);
+    this.dummy.scale.setScalar(.55+cellHash(i,39)*.85);
+    this.dummy.updateMatrix();shoots.setMatrixAt(i,this.dummy.matrix);
+    shoots.setColorAt(i,this.col.setHSL(.36+cellHash(i,37)*.1,.68,.09+cellHash(i,40)*.16));
+  }
+  sc.add(shoots);
   /* 苔むらパッチ（決定的配置） */
   const patch = this._inst(new T.CircleGeometry(1, 18),
     new T.MeshBasicMaterial({ transparent: true, opacity: 0.14, depthWrite: false }), 160);
@@ -2013,7 +2069,8 @@ function Sn3D(canvas) {
   this.fireflies.frustumCulled = false; sc.add(this.fireflies);
   /* 動的インスタンス群 */
   const std = (rough) => new T.MeshStandardMaterial({ roughness: rough, metalness: 0.04 });
-  this.body = this._inst(new T.SphereGeometry(1, 13, 10), std(0.34), 5200);
+  this.body = this._inst(new T.SphereGeometry(1, 13, 10), new T.MeshPhysicalMaterial({ roughness:.38, clearcoat:.72, clearcoatRoughness:.22 }), 5200);
+  this.body.castShadow = true;
   this.shadow = this._inst(new T.CircleGeometry(1, 16),
     new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false }), 2800);
   this.orb = this._inst(new T.SphereGeometry(1, 11, 8),
@@ -2051,7 +2108,6 @@ function Sn3D(canvas) {
     m.setColorAt(0, this.col.setRGB(1, 1, 1));
 }
 Sn3D.prototype.onResize = function () {
-  this.renderer.setPixelRatio(this.softwareGL ? 1 : Math.min(1.75, window.devicePixelRatio || 1));
   this.renderer.setSize(viewW, viewH, false);
   this.renderer.domElement.style.width = viewW + 'px';
   this.renderer.domElement.style.height = viewH + 'px';
@@ -2174,10 +2230,10 @@ Sn3D.prototype.draw = function (dt) {
         for (const sgn of [-1, 1]) {
           const cxp = h.x + ex * r * 0.46 * sgn + fx * r * 0.42;
           const cyp = h.y + ey * r * 0.46 * sgn + fy * r * 0.42;
-          const ey2 = r * 1.52;
-          this._set(this.eyeW, ne, cxp, ey2, cyp, r * 0.3, r * 0.3, r * 0.3, 0);
+          const ey2 = r * 1.76;
+          this._set(this.eyeW, ne, cxp, ey2, cyp, r * .355, r * .32, r * .355, 0);
           this.eyeW.setColorAt(ne, this.col.setRGB(1, 1, 1)); ne++;
-          this._set(this.pupil, ne - 1, cxp + fx * r * 0.17, ey2 + r * 0.13, cyp + fy * r * 0.17, r * 0.155, r * 0.155, r * 0.155, 0);
+          this._set(this.pupil, ne - 1, cxp + fx * r * 0.17, ey2 + r * .23, cyp + fy * r * .17, r * .205, r * .16, r * .205, 0);
         }
       }
       if (nt < 60 && ((now * 0.55 + s.hue * 0.013) % 2.6) < 0.32) {
@@ -2248,7 +2304,7 @@ Sn3D.prototype.draw = function (dt) {
   }
   this.ghost.count = ng; this.ghost.instanceMatrix.needsUpdate = true;
   if (this.ghost.instanceColor) this.ghost.instanceColor.needsUpdate = true;
-  this.renderer.render(this.scene, this.camera);
+  this.pipeline.render(this.scene, this.camera);
 };
 $('viewBtn').addEventListener('click', function () {
   initAudio(); sfx.click();

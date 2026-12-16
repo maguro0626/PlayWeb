@@ -170,10 +170,9 @@
     pool.rotation.x = -Math.PI / 2;
     pool.position.set(0, 1.6, 44 * s);
     pool.renderOrder = 2;
-    g.add(pool);
     var sh = blobShadow(96 * s, 62 * s, 0.5);
     sh.position.z = 8;
-    g.add(sh);
+    hall.floorMarks(g,sh,pool);
     // ランプ（状態色）
     var lamp = new T.Mesh(new T.SphereGeometry(5 * s, 12, 10),
       mat(0x4ade80, { emissive: 0x22c55e }));
@@ -310,8 +309,8 @@
     pool.rotation.x = -Math.PI / 2;
     pool.position.set(0, 1.6, 30);
     pool.renderOrder = 2;
-    g.add(pool);
-    var sh = blobShadow(64, 46, 0.5); sh.position.z = 8; g.add(sh);
+    var sh = blobShadow(64, 46, 0.5); sh.position.z = 8;
+    hall.floorMarks(g,sh,pool);
     // 椅子
     var chair = new T.Group();
     var seat = new T.Mesh(new T.CylinderGeometry(24, 24, 11, 18), mat(0x7c2d12));
@@ -467,15 +466,16 @@
       if (reserved) {
         /* 空き列: 偽台は置かず、台が入る台座5つ＋色帯で空きと分かる。
            台座は低く歩ける（判定なし）ので死んだ空間にならない。 */
-        for (var dc = 0; dc < 5; dc++) {
-          var daiza = new T.Mesh(daizaGeo, mat(0x1f2937, { emissive: 0x0b1120 }));
-          daiza.position.set(wx(is.zoneX + 150 + dc * 165), 30, wz(is.cy));
-          scene.add(daiza);
-          var daizaTrim = new T.Mesh(new T.BoxGeometry(100, 4, 10),
-            mat(hexInt(rowColor), { emissive: shade(rowColor, 0.3), transparent: true, opacity: 0.85 }));
-          daizaTrim.position.set(wx(is.zoneX + 150 + dc * 165), 39, wz(is.cy + 38));
-          scene.add(daizaTrim);
+        const bases = new T.InstancedMesh(daizaGeo,mat(0x1f2937,{emissive:0x0b1120}),5);
+        const edges = new T.InstancedMesh(new T.BoxGeometry(100,4,10),
+          mat(hexInt(rowColor),{emissive:shade(rowColor,.3),transparent:true,opacity:.85}),5);
+        const matrix = new T.Matrix4();
+        for(let dc=0;dc<5;dc++){
+          const x=wx(is.zoneX+150+dc*165);
+          bases.setMatrixAt(dc,matrix.makeTranslation(x,30,wz(is.cy)));
+          edges.setMatrixAt(dc,matrix.makeTranslation(x,39,wz(is.cy+38)));
         }
+        scene.add(bases,edges);
       }
       /* 列上POP（稼働列だけ。空き列は台座＋ラベルで示し、
          10列分の吊り看板で視界を塞がない） */
@@ -489,18 +489,21 @@
           g.textAlign = 'center'; g.textBaseline = 'middle';
           g.fillText((model.emoji || '🎰') + ' ' + is.row + '列目 ' + model.name, 320, 58);
         });
+        const header=new T.Group();
+        header.position.set(wx(is.cx),0,wz(is.cy));
+        scene.add(header);hall.obstacles.push(header);
         var pop = new T.Mesh(new T.PlaneGeometry(360, 63),
           new T.MeshBasicMaterial({ map: popTex, transparent: true, side: T.DoubleSide }));
-        pop.position.set(wx(is.cx), 292, wz(is.cy));
-        scene.add(pop);
+        pop.position.set(0,292,0);
+        header.add(pop);
         [-200, 200].forEach(function (dx) {
           var pole = new T.Mesh(new T.CylinderGeometry(3, 3, 72, 6), mat(0x334155));
-          pole.position.set(wx(is.cx) + dx, 222, wz(is.cy));
-          scene.add(pole);
+          pole.position.set(dx,222,0);
+          header.add(pole);
         });
         var popGlow = glowSprite(hexInt(model.color), 460, 0.2);
-        popGlow.position.set(wx(is.cx), 256, wz(is.cy));
-        scene.add(popGlow);
+        popGlow.position.set(0,256,0);
+        header.add(popGlow);
       }
       /* 天井の帯状照明（列の上に1本）。俯瞰カメラを塞がないよう
          細く・半透明にして、列の真上だけに置く */
@@ -2636,23 +2639,14 @@
 
     // 近景・俯瞰は同じワールド座標とレイ変換を使用。
     var portrait = window.innerHeight > window.innerWidth;
-    var pull = me.x < OX ? 1.15 : 1;
-    var camH = (overview ? (portrait ? 760 : 660) : (portrait ? 249 : 272)) * pull;
-    var camD = (overview ? (portrait ? 640 : 730) : (portrait ? 397 : 480)) * pull;
-    var focusX = Math.max(98, Math.min(W - 98, me.x));
-    var focusY = Math.max(95, Math.min(H-(overview?330:86),me.y));
-    var tx = wx(focusX), tz = wz(focusY);
-    var targetOff = overview?-35:-122;
-    var aimHeight = overview?40:(portrait?101:123);
-    // Follow a continuous arc above foreground fixtures, retaining the player
-    // and the back of the actual machine in view, including on the wide lens.
-    const lift=hall.clearance(tx,tz,camD,camH);
-    const radius=Math.hypot(camH-65,camD);
-    const angle=Math.atan2(camD,camH-65)*(1-lift);
-    camD=radius*Math.sin(angle);
-    camH=65+radius*Math.cos(angle);
-    aimHeight+=(68-aimHeight)*lift;
-    targetOff*=1-lift;
+    // Walking and crossing zones never change the pitch or zoom. Only the
+    // explicit view switch changes camera mode. Keep the same angle on rotation.
+    const camD=overview?(portrait?640:730):(portrait?397:480);
+    const targetOff=overview?-35:-122;
+    const aimHeight=overview?40:(portrait?101:123);
+    const camH=aimHeight+(camD-targetOff)*(overview?720/675:148/519);
+    const tx=wx(Math.max(98,Math.min(W-98,me.x)));
+    const tz=wz(Math.max(95,Math.min(H-(overview?330:86),me.y)));
     if (!camPos) {
       camPos = new T.Vector3(tx, camH, tz + camD);
       camTarget = new T.Vector3(tx, aimHeight, tz + targetOff);
@@ -2666,12 +2660,8 @@
     camTarget.x += (tx - camTarget.x) * k;
     camTarget.z += (tz + targetOff - camTarget.z) * k;
     camera.position.copy(camPos);
-    if (st.shake) {
-      camera.position.x += st.shake.x * 1.6;
-      camera.position.y += st.shake.y * 1.6;
-    }
     camera.lookAt(camTarget);
-    drawHall(camera,camTarget,me);
+    drawHall(camera,camTarget,me,st.dt);
   }
 
   // A ray through the display at eye level may meet the ground hundreds
@@ -2689,7 +2679,7 @@
       }
       for(const child of object.children)test(child);
     }
-    for(const root of pickable)test(root);
+    for(const root of pickable)if((root.userData.fade??1)>.48)test(root);
     for(const [id,obj] of Object.entries(avatarMap)){
       obj.group.userData.player=id;
       test(obj.group);
@@ -2775,7 +2765,9 @@
     const start=scene.children.length;
     buildDecor(opts.decor);
     scene.children.slice(start).forEach(g=>{
-      if(g.isGroup && !decorAnim.includes(g)){hall.batch(g,true);hall.obstacles.push(g)}
+      if(!g.isGroup)return;
+      if(!decorAnim.includes(g))hall.batch(g,true);
+      hall.obstacles.push(g);
     });
     for(const [id,cab] of Object.entries(cabMap)){
       cab.group.userData.cabinet=id;

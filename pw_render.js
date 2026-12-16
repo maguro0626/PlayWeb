@@ -6,7 +6,17 @@
   window.PWLoadThree = () => boot ||= import('./lib/three185/three.module.min.js')
     .then(T => (window.THREE = T));
 
-  window.PWRender = function (renderer, economy=false) {
+  window.PWRender = function (renderer, economy) {
+    // The hall passes its own quality selection. Standalone games should
+    // avoid the large HDR buffer on software GL and memory-limited devices.
+    if(economy===undefined){
+      const gl=renderer.getContext();
+      const ext=gl.getExtension('WEBGL_debug_renderer_info');
+      const software=ext&&/swiftshader|llvmpipe|software/i.test(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL));
+      const limited=navigator.maxTouchPoints>0 && (navigator.deviceMemory||8)<=4;
+      economy=software||limited;
+      if(economy)renderer.setPixelRatio(Math.min(renderer.getPixelRatio(),software?1:1.25));
+    }
     const T = window.THREE;
     const stats = { revision: T.REVISION, level: economy?1:0, fps: 0, calls: 0, triangles: 0, history: [] };
     window.PWRenderStats = stats;

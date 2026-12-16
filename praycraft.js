@@ -462,34 +462,75 @@ atlasTex.colorSpace = THREE.SRGBColorSpace;
 const chunkUniforms = {
   map: { value: atlasTex },
   dayFactor: { value: 1 },
+  skySun: { value: new THREE.Vector3() },
+  skyWet: { value: 0 },
+  skyTime: { value: 0 },
+  twilight: { value: 0 },
   fogColor: { value: new THREE.Color(0x87ceeb) },
   fogNear: { value: 40 }, fogFar: { value: 110 },
   camPos: { value: new THREE.Vector3() },
 };
+// The dome and reflective surfaces share sun position, wetness and sky colours.
+const lightGLSL = `
+  uniform vec3 skySun, fogColor;
+  uniform float skyWet, skyTime, twilight, dayFactor;
+  vec3 air(vec3 d) {
+    float y=smoothstep(-.04,.84,d.y);
+    float disk=max(dot(d,skySun),0.);
+    vec3 zenith=fogColor*vec3(.28,.57,.91);
+    vec3 haze=mix(fogColor,vec3(1.,.84,.68),.25*dayFactor);
+    vec3 sky=mix(haze,zenith,y);
+    sky=mix(sky,vec3(1.,.234,.056),twilight*pow(disk,3.)*.78);
+    sky+=vec3(1.,.78,.47)*(pow(disk,16.)*.28+pow(disk,270.)*.58)*dayFactor;
+    return mix(sky,fogColor,skyWet*.55);
+  }
+`;
 const chunkVert = `
   attribute vec2 light; attribute float shade;
   varying vec2 vUv; varying vec2 vLight; varying float vShade; varying float vDist;
-  uniform vec3 camPos;
+  uniform vec3 camPos; varying vec3 viewRay;
   void main(){
     vUv = uv; vLight = light; vShade = shade;
     vec4 wp = modelMatrix * vec4(position, 1.0);
-    vDist = distance(wp.xyz, camPos);
+    viewRay = wp.xyz - camPos; vDist = length(viewRay);
     gl_Position = projectionMatrix * viewMatrix * wp;
   }`;
 const chunkFrag = `
-  uniform sampler2D map; uniform float dayFactor;
-  uniform vec3 fogColor; uniform float fogNear; uniform float fogFar;
+  ${lightGLSL}
+  varying vec3 viewRay;
+  uniform sampler2D map; uniform float fogNear,fogFar;
   varying vec2 vUv; varying vec2 vLight; varying float vShade; varying float vDist;
   void main(){
     vec4 tex = texture2D(map, vUv);
-    if (tex.a < 0.4) discard;
+
     float sky = vLight.x * dayFactor;
     float lvl = max(sky, vLight.y);
     float bright = 0.16 + 0.84 * pow(lvl, 1.35);
     vec3 col = tex.rgb * bright * vShade;
     col = mix(col, col * vec3(1.0, 0.82, 0.6), vLight.y * (1.0 - sky) * 0.55);
-    float f = smoothstep(fogNear, fogFar, vDist);
-    gl_FragColor = vec4(mix(col, fogColor, f), tex.a);
+    vec3 ray=normalize(viewRay);
+    vec3 n=normalize(cross(dFdx(viewRay),dFdy(viewRay)));
+    if(tex.a<.4)discard;
+    float incidence=max(0.,dot(n,skySun));
+    float lit=sky*smoothstep(-.18,.19,skySun.y);
+    vec3 sunColor=mix(vec3(1.,.95,.83),vec3(1.35,.48,.19),twilight);
+    col*=mix(vec3(.82,.91,1.06),vec3(.78)+.58*incidence*sunColor,lit*(1.-skyWet*.57));
+    float tile=floor(vUv.x*float(${ATLAS_COLS}))+float(${ATLAS_COLS})*floor((1.-vUv.y)*float(${ATLAS_ROWS}));
+    bool water=tile==float(${TILE_ID.water});
+    if(n.y>.8 && (water || skyWet>.01)){
+      vec2 p=viewRay.xz+cameraPosition.xz;
+      float a=sin(p.x*3.8+skyTime)*cos(p.y*4.9-skyTime*.68);
+      float b=sin(dot(p,vec2(7.,2.))+skyTime*1.34);
+      vec3 spec=reflect(ray,normalize(n+vec3(a,0.,b)*(water?.056:.012)));
+      float glint=pow(max(0.,dot(spec,skySun)),96.);
+      float grazing=pow(1.-max(0.,-ray.y),4.);
+      float coat=water?.21+.53*grazing:skyWet*(.03+.18*grazing);
+      col=mix(col,air(spec),coat*sky);
+      col+=glint*lit*sunColor*(water?.84:skyWet*.32);
+    }
+    float f=smoothstep(fogNear,fogFar,vDist);
+    gl_FragColor=vec4(mix(col,air(ray),f),tex.a);
+    #include <colorspace_fragment>
   }`;
 const matOpaque = new THREE.ShaderMaterial({
   uniforms: chunkUniforms, vertexShader: chunkVert, fragmentShader: chunkFrag, side: THREE.DoubleSide,
@@ -505,6 +546,21 @@ const sunMesh = new THREE.Mesh(new THREE.BoxGeometry(18, 18, 1),
 const moonMesh = new THREE.Mesh(new THREE.BoxGeometry(12, 12, 1),
   new THREE.MeshBasicMaterial({ color: 0xe8ecf4, fog: false }));
 scene.add(sunMesh, moonMesh);
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(480,32,16),
+  new THREE.ShaderMaterial({
+    side:THREE.BackSide, depthWrite:false, uniforms:chunkUniforms,
+    vertexShader:`varying vec3 direction;
+      void main(){direction=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader:`
+      ${lightGLSL}
+      varying vec3 direction;
+      void main(){
+        gl_FragColor=vec4(air(normalize(direction)),1.);
+        #include <colorspace_fragment>
+      }`
+  }));
+skyDome.renderOrder=-10;
+scene.add(skyDome);
 const starGeo = new THREE.BufferGeometry();
 {
   const pts = [];
@@ -2744,9 +2800,63 @@ function updatePeers(dt) {
 const SKY_DAY = new THREE.Color(0x87ceeb);
 const SKY_NIGHT = new THREE.Color(0x0b1026);
 const SKY_SUNSET = new THREE.Color(0xf2a65a);
+const rain = (() => {
+  const count = IS_TOUCH ? 330 : 650;
+  const geo = new THREE.BufferGeometry();
+  const coords = new THREE.BufferAttribute(new Float32Array(count * 6), 3);
+  geo.setAttribute('position', coords.setUsage(THREE.DynamicDrawUsage));
+  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+    color: 0xc0edff, transparent: true, depthWrite: false, opacity: 0
+  }));
+  lines.visible = false;
+  lines.frustumCulled = false;
+  scene.add(lines);
+  const stormSky = new THREE.Color(0x567393);
+  const roof = new Map();
+  let expires = 0;
+  function surface(x,z) {
+    x = Math.floor(x); z = Math.floor(z);
+    if (x < 0 || z < 0 || x >= WORLD_W || z >= WORLD_W) return WORLD_H;
+    const index = z * WORLD_W + x;
+    if (roof.has(index)) return roof.get(index);
+    const chunk = G.chunks.get(chunkKey(x >> 4, z >> 4));
+    if (!chunk || !chunk.data) return WORLD_H;
+    const offset = (x & 15) + (z & 15) * 16;
+    let y = WORLD_H;
+    while (y > 0 && !chunk.data[offset + (y - 1) * 256]) y--;
+    roof.set(index, y);
+    return y;
+  }
+  return (ticks, sky, light) => {
+    const phase = (ticks + Math.floor(hash2(G.seed, 91, 37) * 12000)) % 12000;
+    const amount = THREE.MathUtils.smoothstep(phase, 250, 650) *
+      (1 - THREE.MathUtils.smoothstep(phase, 2650, 3150));
+    lines.visible = amount > .01 && !player.headInWater;
+    if (!lines.visible) return 0;
+    sky.lerp(stormSky, amount * .65 * light);
+    const now = performance.now();
+    if (now > expires) { expires = now + 180; roof.clear(); }
+    const {x,y,z} = camera.position;
+    const side = 18, range = 14;
+    let n = 0;
+    for (let i = 0; i < count * amount; i++) {
+      const px = x - side/2 + THREE.MathUtils.euclideanModulo(hash2(G.seed,i,11)*side - x,side);
+      const pz = z - side/2 + THREE.MathUtils.euclideanModulo(hash2(G.seed,i,12)*side - z,side);
+      const py = y - 6 + THREE.MathUtils.euclideanModulo(hash2(G.seed,i,13)*range - y - now*.015,range);
+      const floor = surface(px,pz);
+      if (py <= floor || (px-x)**2 + (pz-z)**2 < .9) continue;
+      coords.setXYZ(n++,px,py,pz);
+      coords.setXYZ(n++,px,Math.max(floor,py-.30),pz);
+    }
+    coords.needsUpdate = true;
+    geo.setDrawRange(0,n);
+    lines.material.opacity = .27 + light * .23;
+    return amount;
+  };
+})();
+
 function updateSky() {
   const t = G.time; // 0-24000, 6000=noon, 18000=midnight
-  const angle = (t / 24000) * Math.PI * 2 - Math.PI / 2;
   // dayFactor: 1 at noon, ~0.22 at midnight (sky light floor)
   const sunH = Math.sin((t - 6000) / 24000 * Math.PI * 2 + Math.PI / 2);
   const dayF = THREE.MathUtils.clamp(0.22 + (sunH * 0.5 + 0.5) * 0.95, 0.22, 1);
@@ -2754,31 +2864,43 @@ function updateSky() {
   const sunsetAmt = Math.max(0, 1 - Math.abs(sunH) * 3.2);
   const sky = SKY_NIGHT.clone().lerp(SKY_DAY, THREE.MathUtils.clamp(sunH * 0.5 + 0.62, 0, 1));
   sky.lerp(SKY_SUNSET, sunsetAmt * 0.45);
+  const wet = rain(t, sky, dayF);
+  G.stats.rain = wet;
+  chunkUniforms.dayFactor.value *= 1 - wet * .16;
   if (player.headInWater) sky.set(0x14407a);
   scene.background.copy(sky);
   scene.fog.color.copy(sky);
   chunkUniforms.fogColor.value.copy(sky);
-  const fogFar = settings.dist * 16 - 6;
+  const fogFar = (settings.dist * 16 - 6) * (1 - wet * .28);
   scene.fog.near = fogFar * 0.45;
   scene.fog.far = fogFar;
   chunkUniforms.fogNear.value = fogFar * 0.45;
   chunkUniforms.fogFar.value = fogFar;
   const cam = camera.position;
-  const sunAngle = ((t - 6000) / 24000) * Math.PI * 2;
+  const sunAngle = (t / 24000) * Math.PI * 2;
   sunMesh.position.set(cam.x + Math.cos(sunAngle) * 340, cam.y + Math.sin(sunAngle) * 340, cam.z - 60);
   sunMesh.lookAt(cam);
+  skyDome.position.copy(cam);
+  skyDome.visible=!player.headInWater;
+  sunMesh.visible=moonMesh.visible=!player.headInWater && wet<.92;
+  chunkUniforms.skySun.value.copy(sunMesh.position).sub(cam).normalize();
+  chunkUniforms.skyWet.value=wet;
+  chunkUniforms.skyTime.value=t*.055;
+  chunkUniforms.twilight.value=sunsetAmt;
+  sunLight.position.copy(chunkUniforms.skySun.value);
+  sunLight.color.set(0xfff3dd).lerp(new THREE.Color(0xff8745),sunsetAmt);
   moonMesh.position.set(cam.x - Math.cos(sunAngle) * 340, cam.y - Math.sin(sunAngle) * 340, cam.z - 60);
   moonMesh.lookAt(cam);
   stars.position.copy(cam);
   stars.material.opacity = THREE.MathUtils.clamp(0.9 - dayF, 0, 0.9);
   cloudGroup.position.set(cam.x - (performance.now() / 900 % 560) + 280, 0, cam.z);
   cloudGroup.children.forEach(c => c.material.opacity = 0.16 + dayF * 0.4);
-  sunLight.intensity = 0.25 + dayF * 0.75;
+  sunLight.intensity = (0.25 + dayF * 0.75) * (1 - wet * .50);
   const clock = $('clockLine');
   if (clock) {
     const hours = Math.floor(((t + 6000) % 24000) / 1000);
     const mins = Math.floor((((t + 6000) % 24000) % 1000) / 1000 * 60);
-    const icon = t < 12000 ? '☀️' : t < 13500 ? '🌇' : t < 22500 ? '🌙' : '🌅';
+    const icon = wet > .15 ? '🌧️' : t < 12000 ? '☀️' : t < 13500 ? '🌇' : t < 22500 ? '🌙' : '🌅';
     clock.textContent = `${icon} ${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}　📍${Math.floor(player.pos.x)}, ${Math.floor(player.pos.y)}, ${Math.floor(player.pos.z)}`;
   }
 }

@@ -1580,7 +1580,7 @@ function startEvolution(sp){
         o.a+=dt*o.speed;o.y+=dt*.32;if(o.y>3)o.y=0;
         o.p.position.set(Math.cos(o.a)*o.r,o.y,Math.sin(o.a)*o.r);o.p.rotation.y+=dt*3;
       });
-      renderer.render(scene,camera);
+      PWStage.draw(S.THREE, renderer, scene, camera, 'rpg');
       S.evo.raf=requestAnimationFrame(tick);
     };
     tick();
@@ -1772,7 +1772,7 @@ function startLoop(){
     updateCapture(t);
     updateParticles(t,dt);
     updateCamera(t,dt);
-    S.renderer.render(S.scene,S.camera);
+    PWStage.draw(S.THREE, S.renderer, S.scene, S.camera, 'rpg');
     S.stats.frames++;
     S.stats.drawCalls=S.renderer.info.render.calls;
     S.stats.triangles=S.renderer.info.render.triangles;
@@ -3033,7 +3033,7 @@ function fieldLoop(now){
   const sx=Math.round(wp.x*2)/2,sz=Math.round(wp.z*2)/2;
   F.sun.position.set(sx+11,17,sz+7);
   F.sun.target.position.set(sx,0,sz);
-  F.renderer.render(F.scene,F.camera);
+  PWStage.draw(S.THREE, F.renderer, F.scene, F.camera, 'rpg');
   F.stats.drawCalls=F.renderer.info.render.calls;
   F.stats.triangles=F.renderer.info.render.triangles;
   F.stats.frames++;
@@ -3210,7 +3210,7 @@ function showcaseLoop(now){
   else if(V.mode==='map')updateMapScene(dt);
   else if(V.mode==='view')updateViewScene(dt);
   resizeShowcase();
-  V.renderer.render(st.scene,st.camera);
+  PWStage.draw(S.THREE, V.renderer, st.scene, st.camera, 'rpg');
   V.stats[V.mode].drawCalls=V.renderer.info.render.calls;
   V.stats[V.mode].triangles=V.renderer.info.render.triangles;
 }
@@ -3227,9 +3227,27 @@ async function titleEnter(){
   }
   const note=el('mr3d-title-note');if(note)note.hidden=true;
   if(curScreen!=='sc-title')return;
-  attachShowcase('title','mr3d-title-wrap');
   wrap.classList.add('on');
   const sc=el('sc-title');if(sc)sc.classList.add('mr3d-on');
+  attachShowcase('title','mr3d-title-wrap');
+  if(!V.title.observer){
+    V.title.observer=new ResizeObserver(frameTitle);
+    V.title.observer.observe(el('mr3d-title-space'));
+  }
+  frameTitle();
+}
+function frameTitle(){
+  if(V.mode!=='title'||!V.title)return;
+  const area=el('mr3d-title-space').getBoundingClientRect();
+  const full=el('mr3d-title-wrap').getBoundingClientRect();
+  if(area.width<1||area.height<1||!full.width)return;
+  // Use an off-axis projection. Characters stay upright and never orbit under a button.
+  const camera=V.title.camera;
+  const px=Math.min(area.width/7.95,area.height/4.6,98);
+  camera.fov=2*Math.atan(full.height/(2*px*14.6))*180/Math.PI;
+  camera.setViewOffset(full.width,full.height,full.left+full.width/2-area.left-area.width/2,
+    full.top+full.height/2-area.top-area.height/2,full.width,full.height);
+  camera.updateProjectionMatrix();
 }
 function buildTitleScene(templates){
   const THREE=S.THREE;
@@ -3262,9 +3280,22 @@ function buildTitleScene(templates){
     const small=/flower|plant_bush/.test(name);
     placeInstances(g,templates,name,list,{cast:!small});
   });
+  // The title trio needs a contact shadow even with shadow maps disabled.
+  const contact=new THREE.PlaneGeometry(2.35,1.65,12,12);
+  const coords=contact.attributes.uv,alpha=[];
+  for(let i=0;i<coords.count;i++){
+    const a=Math.max(0,1-4*((coords.getX(i)-.5)**2+(coords.getY(i)-.5)**2));
+    alpha.push(.017,.044,.062,a*a*.68);
+  }
+  contact.setAttribute('color',new THREE.Float32BufferAttribute(alpha,4));
+  const pads=new THREE.InstancedMesh(contact,new THREE.MeshBasicMaterial({
+    vertexColors:true,transparent:true,depthWrite:false}),3);
+  pads.receiveShadow=false;g.add(pads);
   /* 御三家（パフモ／ドラコ／ルメッシュ）が佇む */
   const mons=[];
   [['A',-2.15,1.55,.92],['B',0,2.15,1.05],['C',2.15,1.55,.92]].forEach(([sp,x,z,s],i)=>{
+    const anchor=new THREE.Matrix4().makeRotationX(-Math.PI/2);
+    pads.setMatrixAt(i,anchor.setPosition(x,.143,z));
     const model=buildMonster(sp);
     mergeVertexColored(model,animatedPartsSet(model));
     model.scale.setScalar(s);
@@ -3301,13 +3332,8 @@ function updateTitleScene(dt){
     m.model.rotation.y=m.baseYaw+Math.sin(time*.7+m.phase)*.16;
     animateModelParts(m.model,time+m.phase,1);
   });
-  /* ゆっくり周回するカメラ（縦画面は引いて島全体を入れる） */
-  const aspect=t.camera.aspect||1;
-  t.group.position.x=aspect>1.2?-2.7:0;
-  const dist=aspect<.75?16.5:aspect<1.2?13.5:11.5;
-  const yaw=Math.sin(time*.07)*.34;
-  t.camera.position.set(Math.sin(yaw)*dist,aspect<.75?6.8:5.6,Math.cos(yaw)*dist);
-  t.camera.lookAt(0,2.2,0);
+  t.camera.position.set(0,6.65,15.9);
+  t.camera.lookAt(0,2.94,1.8);
 }
 /* ---------- ワールドマップ3Dジオラマ ---------- */
 function mapWorldPos(loc){

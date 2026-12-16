@@ -3553,6 +3553,7 @@ function renderSongDetail() {
     srcRow = '<div class="srcRow"><button type="button" class="srcChip' + (cur === 'official' ? ' on' : '') + '" data-src="official">公式' + (off ? '（承認譜面）' : '') + '</button><button type="button" class="srcChip' + (cur === 'custom' ? ' on' : '') + '" data-src="custom">🛠 カスタム</button></div>';
   }
   var creditHtml = s.credit ? '<div class="sdCredit">' + (s.suno ? '🎵 草沢聖愛（自作曲）' : s.credit) + '</div>' : '';
+  $('songDetail').dataset.track = selSong;
   detEl.innerHTML = '<span class="sdTag">▶ 選択中</span><span class="sdJk" style="--sc:' + cols[0] + ';--sc2:' + cols[1] + (sdArt ? ';background-image:url(' + sdArt + ')' : '') + '">' + s.emo + '</span><span class="sdMain"><div class="sdTtl">' + s.title + '</div><div class="sdMeta">' + s.genre + ' ・ BPM ' + Math.round(s.bpm) + ' ・ 約' + Math.round(d.duration) + '秒 ・ ' + DIFFS[selDiff].label + ' ' + starStr(diffLevel(s, selDiff)) + (s.vocal ? ' ・ 🎤歌声シンセ' : '') + realTag + '</div><button id="favBtn">' + (isFav(s.id) ? '★ お気に入り中（タップで解除）' : '☆ お気に入りに追加') + '</button>' + stMark + srcRow + creditHtml + '</span>' + bst + mascotDetailHtml();
   detEl.querySelectorAll('.srcChip').forEach(function (b) {
     b.addEventListener('click', function () { setChartSrc(selSong, selDiff, b.dataset.src); renderSongList(); });
@@ -3676,6 +3677,8 @@ function startSong() {
   mascotHopT = mascotSadT = mascotJoyT = -1e9; /* マスコットのリアクション状態も曲ごとにリセット */
   pwCoinToken = 'taiko:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
   playing = true;
+  // 選曲グリッドの解除をMutationObserverより先に行い、演奏用の高さで測る。
+  wrapEl.classList.remove('shelf','matchShelf');
   wrapEl.classList.add('playing');
   wrapEl.classList.add('ingame');
   $('resultPanel').classList.add('hidden');

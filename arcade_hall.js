@@ -545,7 +545,7 @@
       renderer.shadowMap.autoUpdate=false;
       const pipeline=PWRender(renderer,opts.economy);
       let sx,sz,prev='',mirrorDraws=0,mirrorTime=-Infinity;
-      return function draw(camera,focus,me){
+      return function draw(camera,focus,me,dt){
         const x=wx(me.x),z=wz(me.y);
         const nx=Math.round(x/450)*450,nz=Math.round(z/450)*450;
         if(sx!==nx||sz!==nz){
@@ -575,27 +575,123 @@
           renderer.setRenderTarget(null);
           mirrorDraws=renderer.info.render.calls;
         }
-        pipeline.render(scene,camera);
+        // Only swap for this render. Animated lamps and hit testing always
+        // see the real materials, even when a fade pauses at a partial value.
+        try{
+          fadeForeground(camera,me,dt);
+          syncMarks();
+          pipeline.render(scene,camera);
+        }finally{
+          for(const b of fading)for(const p of b.parts)p.o.material=p.base;
+          fading.length=0;
+        }
         pipeline.stats.calls+=mirrorDraws;
       };
     }
-    // Compute a soft camera constraint from each fixture's actual bounds.
-    // A margin along the aisle gives the camera time to rise before crossing.
-    const blockers=[];
-    function clearance(x,z,depth,height){
-      const ease=v=>{v=Math.min(1,Math.max(0,v));return v*v*(3-2*v)};
-      let lift=0;
-      for(const b of blockers){
-        const d=b.z-z, side=Math.abs(x-b.x)-b.w;
-        if(d< -55||d>depth+115||side>135)continue;
-        const intrusion=b.h+58-(height-65)*Math.max(0,d-b.front)/depth;
-        if(intrusion<=0)continue;
-        const align=ease((135-side)/118)*ease((d+55)/118);
-        const angle=Math.atan2(Math.max(30,d-b.front-48),b.h+28);
-        const required=Math.max(0,1-angle/Math.atan2(depth,height-65));
-        lift=Math.max(lift,align*ease(intrusion/100)*required);
+    // Two draws for the entire floor, independent of the cabinet count.
+    // Alpha remains per cabinet, including during a partial fade.
+    const marks=[], layers=[];
+    function floorMarks(group,shadow,pool){marks.push({group,shadow,pool})}
+    function joinMarks(key){
+      if(!marks.length)return;
+      const geos=[];
+      for(const mark of marks){
+        const plane=mark[key],material=plane.material;
+        mark.group.updateMatrix();plane.updateMatrix();
+        const geo=plane.geometry;
+        geo.applyMatrix4(plane.matrix).applyMatrix4(mark.group.matrix);
+        const rgba=new T.BufferAttribute(new Float32Array(4*4),4);
+        const c=material.color;
+        for(let i=0;i<4;i++)rgba.setXYZW(i,c.r,c.g,c.b,material.opacity);
+        geo.setAttribute('color',rgba);
+        geos.push(geo);
       }
-      return Math.min(.76,lift);
+      const material=marks[0][key].material.clone();
+      material.vertexColors=true;material.color.set(0xffffff);material.opacity=1;
+      const mesh=new T.Mesh(mergeGeometries(geos),material);
+      mesh.renderOrder=marks[0][key].renderOrder;
+      const colors=mesh.geometry.attributes.color;
+      colors.setUsage(T.DynamicDrawUsage);
+      layers.push({colors,key});
+      scene.add(mesh);
+    }
+    function syncMarks(){
+      let changed=false;
+      for(let i=0;i<marks.length;i++){
+        const mark=marks[i],a=mark.group.userData.fade??1;
+        if(mark.alpha===a)continue;
+        mark.alpha=a;changed=true;
+        for(const {key,colors} of layers){
+          const opacity=a*mark[key].material.opacity;
+          for(let j=4*i;j<4*i+4;j++)colors.setW(j,opacity);
+        }
+      }
+      if(changed)for(const {colors} of layers)colors.needsUpdate=true;
+    }
+    const blockers=[], fading=[];
+    function smooth(t){
+      t=Math.min(1,Math.max(0,t));
+      return t*t*(3-2*t);
+    }
+    // Never change a shared cabinet finish or the shared monitor atlas.
+    // Allocate one set of fading materials only when the object first overlaps.
+    function fadeParts(group){
+      const parts=[];
+      group.traverse(o=>{
+        if(!o.material)return;
+        const base=o.material, src=[].concat(base);
+        const faded=src.map(m=>{
+          const f=m.clone();
+          f.transparent=true;f.depthWrite=false;
+          // Preserve animation of status lamps and marquee colours.
+          if(m.color)f.color=m.color;
+          if(m.emissive)f.emissive=m.emissive;
+          return f;
+        });
+        parts.push({o,base,src,faded,material:Array.isArray(base)?faded:faded[0]});
+      });
+      return parts;
+    }
+    function applyFade(b,a){
+      const g=b.group;
+      g.userData.fade=a;
+      g.visible=a>0;
+      if(!a||a===1)return;
+      if(!b.parts)b.parts=fadeParts(g);
+      fading.push(b);
+      for(const p of b.parts){
+        p.o.material=p.material;
+        for(let i=0;i<p.faded.length;i++)p.faded[i].opacity=p.src[i].opacity*a;
+      }
+    }
+    function fadeForeground(camera,me,elapsed){
+      const x=wx(me.x),z=wz(me.y),eye=camera.position;
+      const span=Math.max(1,eye.z-z);
+      const dt=Math.max(.001,Math.min(.065,elapsed||1/60));
+      for(const b of blockers){
+        const dz=b.z-z;
+        let covered=0;
+        if(dz>0 && dz<span+b.front+65){
+          // Intersect the sight line to the player's body with the near face.
+          const t=Math.max(0,Math.min(1,(dz-b.front)/span));
+          const side=Math.abs(b.x-(x+(eye.x-x)*t))-b.w;
+          const y=24+(eye.y-24)*t;
+          const across=1-smooth((side-17)/76);
+          const above=1-smooth((y-b.h+4)/68);
+          const ahead=smooth((dz-2)/Math.max(44,Math.min(b.front+4,68)));
+          const below=smooth((116+(eye.y-116)*t-b.bottom+32)/46);
+          const inView=1-smooth((dz-span-b.front)/65);
+          covered=ahead*across*above*below*inView;
+        }
+        // Spatial feathering plus a time-based easing prevents popping while
+        // strafing and avoids a sudden return as the player turns around.
+        const wanted=1-covered;
+        const k=1-Math.exp(-dt*(wanted<b.a?18:12));
+        b.a+=(wanted-b.a)*k;
+        if(b.a<.006)b.a=0;
+        if(b.a>.994)b.a=1;
+        applyFade(b,b.a);
+      }
     }
     function setup(cabs){
       architecture();floor();
@@ -607,6 +703,7 @@
         for(let i of [-1,1])box(g,48*i,90,40,3,178,5,gold,'neon');
         batch(g,true,[cab.lamp]);
       }
+      joinMarks('shadow');joinMarks('pool');
       batch(mirrors);
       constructing=false;
       for(const g of obstacles){
@@ -619,14 +716,12 @@
           bounds.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrix));
         }
         if(bounds.isEmpty()||bounds.max.y<80)continue;
-        const b={x:g.position.x,z:g.position.z,h:bounds.max.y,w:Math.max(Math.abs(bounds.min.x),Math.abs(bounds.max.x)),front:Math.max(Math.abs(bounds.min.z),Math.abs(bounds.max.z))};
-        if(g.userData.trussWidth){
-          // The header shares the row with the cabinets. Keep its front edge clear.
-          blockers.push(b);
-        }else blockers.push(b);
+        blockers.push({group:g,a:1,x:g.position.x,z:g.position.z,h:bounds.max.y,bottom:bounds.min.y,
+          w:Math.max(Math.abs(bounds.min.x),Math.abs(bounds.max.x)),
+          front:Math.max(Math.abs(bounds.min.z),Math.abs(bounds.max.z))});
       }
       return lighting();
     }
-    return {cabinet,seat,setup,batch,obstacles,clearance,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
+    return {cabinet,seat,setup,batch,floorMarks,obstacles,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
   };
 })();

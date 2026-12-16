@@ -1,12 +1,14 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
+<link rel="icon" href="icon-192.png">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>スロットホール - PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
-<script src="lib/three_loader.js"></script>
+<script src="pw_stage.js"></script>
+<script src="pw_render.js?v=253"></script>
 <script src="pw_currency.js"></script>
 <script src="arcade_live.js"></script>
 <style>
@@ -190,6 +192,10 @@
     #machTools .hbtn{min-height:44px; padding-top:6px; padding-bottom:6px;}
     body.pw-view-2d #machWrap{min-height:0;}
   }
+  body.arcade-mode #sidePanel{display:none}
+  body.arcade-mode #machWrap{max-width:100%;height:calc(100dvh - 72px);min-height:0}
+  body.arcade-mode #machTools{justify-content:center}
+  @media(orientation:landscape){#machWrap{max-width:none}body.arcade-mode #machWrap{height:calc(100dvh - 60px)}}
 </style>
 </head>
 <body>
@@ -2679,11 +2685,13 @@ function drawMachine(now) {
   g.fillStyle = bg; g.fillRect(0, 0, W, H);
   if (!G) { txt(g, '台に座ってください', W / 2, H / 2, 18, '#a99cc4'); return; }
   updateVel(now);
-  var cw = Math.min(W - 12, (H - 12) / 1.581);
+  const wide = W > H*1.25;
+  var cw = wide ? Math.min((W-12)/2,(H-10)*520/456) : Math.min(W - 12, (H - 12) / 1.581);
   var ch = cw * 1.581;
-  if (ch > H - 12) { ch = H - 12; cw = ch / 1.581; }
+  if (!wide && ch > H - 12) { ch = H - 12; cw = ch / 1.581; }
   var x0 = (W - cw) / 2, y0 = (H - ch) / 2, u = cw / 520;
-  machTf = { x: x0, y: y0, u: u };
+  if (wide) { x0 = (W-2*cw)/2; y0 = (H-456*u)/2; }
+  machTf = { x: x0+(wide?cw:0), y: y0-(wide?404*u:0), u: u };
   g.save(); g.translate(x0, y0); g.scale(u, u);
   /* 筐体 */
   var cab = g.createLinearGradient(0, 0, 520, 822);
@@ -2787,6 +2795,12 @@ function drawMachine(now) {
   }
   var fa = now - (G.fxFlashT || -1e9);
   if (fa >= 0 && fa < 300) { g.fillStyle = 'rgba(255,255,255,' + (0.8 * (1 - fa / 300)) + ')'; g.fillRect(wx, wy, ww, wh); }
+  if (wide) {
+    g.fillStyle='#130c28'; g.fillRect(-1,448,522,400);
+    g.fillStyle=cab; RR2(g,520,2,518,446,20); g.fill();
+    g.strokeStyle='#ad8a47'; g.lineWidth=3; g.stroke();
+    g.translate(520,-404);
+  }
   /* 表示行 */
   g.fillStyle = '#0d0820'; RR2(g, 16, 452, 488, 56, 9); g.fill();
   g.strokeStyle = 'rgba(255,211,77,.35)'; g.lineWidth = 1.5; g.stroke();
@@ -2808,12 +2822,15 @@ function drawMachine(now) {
   g.fillStyle = '#1d1338'; RR2(g, 12, 518, 496, 196, 16); g.fill();
   g.strokeStyle = 'rgba(255,211,77,.3)'; g.lineWidth = 1.5; g.stroke();
   function roundBtn(cx, cy, rad, label, sub, act, colors) {
+    g.save();
+    if ((act === 'bet1'||act === 'maxbet') && (betBlocked()||G.betCount>=maxBetN())) g.globalAlpha=.4;
     var gr = g.createRadialGradient(cx - rad * 0.3, cy - rad * 0.35, 4, cx, cy, rad);
     gr.addColorStop(0, colors[0]); gr.addColorStop(1, colors[1]);
     g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, rad, 0, 7); g.fill();
     g.strokeStyle = colors[2]; g.lineWidth = 3; g.stroke();
     txt(g, label, cx, cy - (sub ? rad * 0.22 : 0), rad * 0.52, colors[3]);
     if (sub) txt(g, sub, cx, cy + rad * 0.38, rad * 0.34, colors[3], 'center', 800);
+    g.restore();
     hitsMach.push({ x: cx, y: cy, r: rad + 12, act: act });
   }
   roundBtn(72, 562, 34, '1', 'BET', 'bet1', ['#3a2c5e', '#191029', 'rgba(255,211,77,.55)', '#ffe9a8']);
@@ -2827,7 +2844,7 @@ function drawMachine(now) {
     g.strokeStyle = '#8a7434'; g.lineWidth = 2; g.stroke();
   }
   roundBtn(322, 562, 38, 'MAX', 'BET', 'maxbet', ['#3a2c5e', '#191029', 'rgba(255,211,77,.55)', '#ffe9a8']);
-  roundBtn(448, 562, 34, '補充', '共通コイン', 'lend', ['#3a2c5e', '#191029', 'rgba(255,211,77,.55)', '#ffe9a8']);
+  roundBtn(448, 562, 34, '補充', ARCADE ? 'メダル' : '共通コイン', 'lend', ['#3a2c5e', '#191029', 'rgba(255,211,77,.55)', '#ffe9a8']);
   /* レバー（左） */
   var ok = leverOk2();
   var lp = now - (G.leverPullT || -1e9);
@@ -2913,7 +2930,7 @@ cvMach.addEventListener('pointerdown', function (e) {
   var py = (e.clientY - rect.top - machTf.y) / machTf.u;
   for (var i = hitsMach.length - 1; i >= 0; i--) {
     var h = hitsMach[i];
-    if (Math.hypot(px - h.x, py - h.y) <= h.r) { act2d(h.act); return; }
+    if (Math.max(Math.abs(px-h.x),Math.abs(py-h.y)) <= Math.max(22/machTf.u, Math.min(42,h.r))) { act2d(h.act); return; }
   }
 });
 cvHall.addEventListener('pointerdown', function (e) {
@@ -2958,7 +2975,7 @@ function makeTex(w, h, draw, scale) {
   draw(g, w, h);
   const t = new T.CanvasTexture(c);
   t.anisotropy = 4;
-  if (T.sRGBEncoding !== undefined) t.encoding = T.sRGBEncoding;
+  t.colorSpace = T.SRGBColorSpace;
   return { tex: t, canvas: c, ctx: g, redraw() { g.setTransform(s, 0, 0, s, 0, 0); draw(g, w, h); t.needsUpdate = true; } };
 }
 /* ================================================================
@@ -2979,7 +2996,7 @@ function procTex(key, size, draw, rx, ry, srgb) {
   t.wrapS = t.wrapT = T.RepeatWrapping;
   t.repeat.set(rx, ry);
   t.anisotropy = 1; // ソフトウェアGL/低速GPUでのサンプリング負荷回避（質感マップは等方で十分）
-  if (srgb && T.sRGBEncoding !== undefined) t.encoding = T.sRGBEncoding;
+  if (srgb) t.colorSpace = T.SRGBColorSpace;
   PROC_CACHE[ck] = t;
   return t;
 }
@@ -3112,7 +3129,7 @@ function applyEnv(scene) {
       ];
       ENV_TEX = new T.CubeTexture(faces);
       ENV_TEX.needsUpdate = true;
-      if (T.sRGBEncoding !== undefined) ENV_TEX.encoding = T.sRGBEncoding;
+      ENV_TEX.colorSpace = T.SRGBColorSpace;
     } catch (e) { ENV_TEX = null; }
   }
   if (ENV_TEX) scene.environment = ENV_TEX;
@@ -3785,6 +3802,8 @@ function buildMachine(THREE) {
 
   const cab = new THREE.Group(); scene.add(cab);
   // 筐体シェル（窓穴あき押し出し）
+  const frame = new THREE.Group(), readout = new THREE.Group(), controls = new THREE.Group();
+  cab.add(frame,readout,controls);
   const shape = new THREE.Shape();
   const SW = 520, SH = 820, SR = 38;
   shape.moveTo(-SW / 2 + SR, -SH / 2);
@@ -3803,31 +3822,31 @@ function buildMachine(THREE) {
   const shellGeo = new THREE.ExtrudeGeometry(shape, { depth: 30, bevelEnabled: true, bevelThickness: 3, bevelSize: 3, bevelSegments: 3, curveSegments: 14 });
   const shell = new THREE.Mesh(shellGeo, resinMat((typeof ARCADE !== 'undefined' && ARCADE && ARCADE.model === 'midnight') ? 0x081a33 : 0x160a33, 0.3, 0.004, 0.004, 0.85));
   (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: shell.material, role: 'shell' });
-  shell.position.z = -33; cab.add(shell);
+  shell.position.z = -33; frame.add(shell);
   // 筐体背面ボックス（側面の奥行き・放熱スリット付き）
   // 背面は中空にする（旧: 前面 z=-34 の実体ボックスがドラム前面 z=-26 のすぐ後ろにあり、
   // ドラムの上下がボックス前面に隠れて窓の中央帯しか見えなかった＝「3列しっかり見えない」の原因）。
   // 背板をドラム後方へ下げ、側壁・天井・床で筐体の奥行きだけを保つ。
   const rearMat = resinMat(0x120826, 0.42, 0.004, 0.004, 0.55);
   const rearBox = new THREE.Mesh(roundedBoxGeo(492, 788, 24, 20), rearMat);
-  rearBox.position.z = -282; cab.add(rearBox);
+  rearBox.position.z = -282; frame.add(rearBox);
   for (const sx of [-1, 1]) {
     const sideWall = new THREE.Mesh(roundedBoxGeo(14, 788, 252, 6), rearMat);
-    sideWall.position.set(sx * 246, 0, -158); cab.add(sideWall);
+    sideWall.position.set(sx * 246, 0, -158); frame.add(sideWall);
   }
   for (const sy of [-1, 1]) {
     const capWall = new THREE.Mesh(roundedBoxGeo(492, 14, 252, 6), rearMat);
-    capWall.position.set(0, sy * 390, -158); cab.add(capWall);
+    capWall.position.set(0, sy * 390, -158); frame.add(capWall);
   }
   // 窓の奥の暗い内壁（ドラムの隙間から背景が透けないように、ドラム後方に置く）
   const winBack = new THREE.Mesh(new THREE.PlaneGeometry(440, 260),
     new THREE.MeshBasicMaterial({ color: 0x0b0618 }));
-  winBack.position.set(0, HCY, -268); cab.add(winBack);
+  winBack.position.set(0, HCY, -268); frame.add(winBack);
   const ventMat = new THREE.MeshBasicMaterial({ color: 0x0a0518 });
   for (const sx of [-1, 1]) {
     for (let vi = 0; vi < 7; vi++) {
       const vent = new THREE.Mesh(roundedBoxGeo(4, 9, 44, 2), ventMat);
-      vent.position.set(sx * 254, 268 - vi * 26, -90); cab.add(vent);
+      vent.position.set(sx * 254, 268 - vi * 26, -90); frame.add(vent);
     }
   }
   // 前面の金モール（外周ピインストライプ）＋四隅ビス
@@ -3835,25 +3854,25 @@ function buildMachine(THREE) {
   const chromeMat = metalMat(0xc4ccd9, 0.24, 0.01, 0.01, 1.15);
   for (const [bw, bh, bx, by] of [[492, 5, 0, 396], [492, 5, 0, -396], [5, 788, -246, 0], [5, 788, 246, 0]]) {
     const mould = new THREE.Mesh(roundedBoxGeo(bw, bh, 5, 2.4), goldMat);
-    mould.position.set(bx, by, 1); cab.add(mould);
+    mould.position.set(bx, by, 1); frame.add(mould);
   }
-  for (const [sx, sy] of [[-238, 388], [238, 388], [-238, -388], [238, -388]]) addScrew(cab, sx, sy, 3, 5.5);
+  for (const [sx, sy] of [[-238, 388], [238, 388], [-238, -388], [238, -388]]) addScrew(frame, sx, sy, 3, 5.5);
   // 天面クラウン＋底面キックプレート
   const crown = new THREE.Mesh(roundedBoxGeo(528, 18, 44, 9), resinMat((typeof ARCADE !== 'undefined' && ARCADE && ARCADE.model === 'midnight') ? 0x0f3a70 : 0x3a2370, 0.3, 0.005, 0.005, 0.7));
   (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: crown.material, role: 'crown' });
-  crown.position.set(0, 403, -16); cab.add(crown);
+  crown.position.set(0, 403, -16); frame.add(crown);
   const crownTrim = new THREE.Mesh(roundedBoxGeo(528, 5, 46, 2.4), goldMat);
-  crownTrim.position.set(0, 393, -16); cab.add(crownTrim);
+  crownTrim.position.set(0, 393, -16); frame.add(crownTrim);
   const kick = new THREE.Mesh(roundedBoxGeo(500, 26, 10, 5), metalMat(0x6a7080, 0.42, 0.01, 0.01, 0.8));
-  kick.position.set(0, -398, 2); cab.add(kick);
+  kick.position.set(0, -398, 2); frame.add(kick);
   // サイドの光帯（芯＋拡散カバー）
   for (const sx of [-1, 1]) {
     const strip = new THREE.Mesh(roundedBoxGeo(7, 740, 8, 3.4), new THREE.MeshBasicMaterial({ color: (typeof ARCADE !== 'undefined' && ARCADE && ARCADE.model === 'midnight') ? 0x38bdf8 : 0x8a5cff }));
     (window.__slotSkinMats = window.__slotSkinMats || []).push({ mat: strip.material, role: 'strip' });
-    strip.position.set(sx * 266, 0, -8); cab.add(strip);
+    strip.position.set(sx * 266, 0, -8); frame.add(strip);
     const cover = new THREE.Mesh(roundedBoxGeo(10, 748, 5, 2.4),
       new THREE.MeshPhysicalMaterial({ color: 0xb79aff, transparent: true, opacity: 0.28, roughness: 0.16, clearcoat: 1, envMapIntensity: 0.9, depthWrite: false }));
-    cover.position.set(sx * 266, 0, -3); cab.add(cover);
+    cover.position.set(sx * 266, 0, -3); frame.add(cover);
   }
   // 前面装飾パネル: 平坦な紫一色を解消する意匠層（窓・ボタンには重ならない帯域のみ）
   const panelTex = (top, mid, bot) => makeTex(512, 128, (g, w, h) => {
@@ -3875,63 +3894,63 @@ function buildMachine(THREE) {
   const addPanel = (w, h, x, y, tex) => {
     const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
       new THREE.MeshStandardMaterial({ map: tex.tex, roughness: 0.28, metalness: 0.25, envMapIntensity: 0.9 }));
-    m.position.set(x, y, 0.5); cab.add(m); return m;
+    m.position.set(x, y, 0.5); frame.add(m); return m;
   };
   addPanel(492, 118, 0, 322, panelTex('#3d1e7a', '#24104e', '#150832'));   // 上部帯（ロゴ背後）
   addPanel(492, 86, 0, -118, panelTex('#2c1458', '#1a0b3c', '#0f0626'));   // 窓下帯
   addPanel(492, 150, 0, -238, panelTex('#331a66', '#1e0f45', '#120830'));  // デッキ帯
   for (const sx of [-1, 1]) { // 側面ウィング（奥行きと陰影）
     const wing = new THREE.Mesh(roundedBoxGeo(16, 760, 70, 7), resinMat(0x2a1656, 0.3, 0.004, 0.004, 0.8));
-    wing.position.set(sx * 262, 0, -30); cab.add(wing);
+    wing.position.set(sx * 262, 0, -30); frame.add(wing);
     const wingTrim = new THREE.Mesh(roundedBoxGeo(4, 740, 6, 2), goldMat);
-    wingTrim.position.set(sx * 252, 0, 4); cab.add(wingTrim);
+    wingTrim.position.set(sx * 252, 0, 4); frame.add(wingTrim);
   }
   // --- 告知ランプ（実機ジャグラーと同位置：リール窓の左下隅＝窓下帯の左端。横長ドーム＋オリジナル面） ---
   const domeBase = new THREE.Mesh(new THREE.SphereGeometry(34, 40, 28), metalMat(0x9aa2b5, 0.3, 0.02, 0.02, 1.05));
-  domeBase.scale.set(1.42, 1.0, 0.5); domeBase.position.set(-181, -62, -3); cab.add(domeBase);
+  domeBase.scale.set(1.42, 1.0, 0.5); domeBase.position.set(-181, -62, -3); controls.add(domeBase);
   // ドーム外周の金ベゼル＋固定ビス（位置・光量は不変、造形のみ）
   const domeBezel = new THREE.Mesh(new THREE.TorusGeometry(31.5, 3.2, 12, 48), goldMat);
-  domeBezel.scale.set(1.38, 0.95, 1); domeBezel.position.set(-181, -62, 9); cab.add(domeBezel);
-  addScrew(cab, -181 - 46, -62, 6, 3.6); addScrew(cab, -181 + 46, -62, 6, 3.6);
+  domeBezel.scale.set(1.38, 0.95, 1); domeBezel.position.set(-181, -62, 9); controls.add(domeBezel);
+  addScrew(controls, -181 - 46, -62, 6, 3.6); addScrew(controls, -181 + 46, -62, 6, 3.6);
   const domeMat = new THREE.MeshPhysicalMaterial({ color: 0x6b4a12, emissive: 0x000000, roughness: 0.16, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.12, transparent: true, opacity: 0.96, envMapIntensity: 0.8 });
   const dome = new THREE.Mesh(new THREE.SphereGeometry(30, 44, 30), domeMat);
-  dome.scale.set(1.35, 0.92, 0.62); dome.position.set(-181, -62, 5); cab.add(dome);
+  dome.scale.set(1.35, 0.92, 0.62); dome.position.set(-181, -62, 5); controls.add(dome);
   const lampFace = makeTex(256, 128, drawLampFace, 1.5);
   const lampFaceMesh = new THREE.Mesh(new THREE.PlaneGeometry(96, 48), new THREE.MeshBasicMaterial({ map: lampFace.tex, transparent: true }));
-  lampFaceMesh.position.set(-181, -62, 27); cab.add(lampFaceMesh);
+  lampFaceMesh.position.set(-181, -62, 27); controls.add(lampFaceMesh);
   const glowC = cv(128, 128), gg = glowC.getContext('2d');
   const grg = gg.createRadialGradient(64, 64, 4, 64, 64, 62);
   grg.addColorStop(0, 'rgba(255,196,64,0.9)'); grg.addColorStop(1, 'rgba(255,140,0,0)');
   gg.fillStyle = grg; gg.fillRect(0, 0, 128, 128);
   const lampGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(glowC), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 }));
   // グローはランプ周辺だけに留める（実機GPUで周囲が白飛びした本人指摘対応: 広がりと光量を抑制）
-  lampGlow.scale.set(175, 135, 1); lampGlow.position.set(-181, -62, 40); cab.add(lampGlow);
+  lampGlow.scale.set(175, 135, 1); lampGlow.position.set(-181, -62, 40); controls.add(lampGlow);
   // ロゴ・台番号（背板＋金縁で面から浮かせる）
   const logoBack = new THREE.Mesh(roundedBoxGeo(312, 76, 6, 14), resinMat(0x140a2a, 0.32, 0.006, 0.006, 0.6));
-  logoBack.position.set(0, 338, -2); cab.add(logoBack);
+  logoBack.position.set(0, 338, -2); readout.add(logoBack);
   const noBack = new THREE.Mesh(roundedBoxGeo(88, 76, 6, 14), resinMat(0x140a2a, 0.32, 0.006, 0.006, 0.6));
-  noBack.position.set(196, 338, -2); cab.add(noBack);
+  noBack.position.set(196, 338, -2); readout.add(noBack);
   const dataBack = new THREE.Mesh(roundedBoxGeo(508, 64, 6, 12), resinMat(0x100822, 0.36, 0.006, 0.006, 0.55));
-  dataBack.position.set(0, 272, -2); cab.add(dataBack);
+  dataBack.position.set(0, 272, -2); readout.add(dataBack);
   const zoneBack = new THREE.Mesh(roundedBoxGeo(508, 38, 6, 10), resinMat(0x100822, 0.36, 0.006, 0.006, 0.55));
-  zoneBack.position.set(0, 228, -2); cab.add(zoneBack);
+  zoneBack.position.set(0, 228, -2); readout.add(zoneBack);
   const logo = makeTex(300, 64, drawLogo, 2);
   const logoMesh = new THREE.Mesh(new THREE.PlaneGeometry(300, 64), new THREE.MeshBasicMaterial({ map: logo.tex, transparent: true }));
-  logoMesh.position.set(0, 338, 2); cab.add(logoMesh);
+  logoMesh.position.set(0, 338, 2); readout.add(logoMesh);
   const noTex = makeTex(76, 64, drawNo, 2);
   const noMesh = new THREE.Mesh(new THREE.PlaneGeometry(76, 64), new THREE.MeshBasicMaterial({ map: noTex.tex, transparent: true }));
-  noMesh.position.set(196, 338, 2); cab.add(noMesh);
+  noMesh.position.set(196, 338, 2); readout.add(noMesh);
   // データ帯・ゾーン帯
   const dataTex = makeTex(496, 52, drawDataBar, 2);
   const dataMesh = new THREE.Mesh(new THREE.PlaneGeometry(496, 52), new THREE.MeshBasicMaterial({ map: dataTex.tex, transparent: true }));
-  dataMesh.position.set(0, 272, 2); cab.add(dataMesh);
+  dataMesh.position.set(0, 272, 2); readout.add(dataMesh);
   const zoneTex = makeTex(496, 26, drawZone, 2);
   const zoneMesh = new THREE.Mesh(new THREE.PlaneGeometry(496, 26), new THREE.MeshBasicMaterial({ map: zoneTex.tex, transparent: true }));
-  zoneMesh.position.set(0, 228, 2); cab.add(zoneMesh);
+  zoneMesh.position.set(0, 228, 2); readout.add(zoneMesh);
   // --- リール窓 ---
   // 窓枠（4本のバーで開口 408×192 を囲む。奥にドラムが見える）
   const bezelMat = resinMat(0x14102a, 0.26, 0.008, 0.008, 0.7);
-  const bezelGrp = new THREE.Group(); cab.add(bezelGrp);
+  const bezelGrp = new THREE.Group(); readout.add(bezelGrp);
   [[472, 24, 0, HCY + 108], [472, 24, 0, HCY - 108], [34, 192, -221, HCY], [34, 192, 221, HCY]].forEach(([bw, bh, bx, by]) => {
     const bar = new THREE.Mesh(roundedBoxGeo(bw, bh, 16, 7), bezelMat);
     bar.position.set(bx, by, -4); bezelGrp.add(bar);
@@ -3945,9 +3964,9 @@ function buildMachine(THREE) {
   // リール間の仕切り柱（窓の奥・図柄の隙間に収まる幅）
   for (const dx of [-67, 67]) {
     const divider = new THREE.Mesh(roundedBoxGeo(9, 196, 30, 4), bezelMat);
-    divider.position.set(dx, HCY, -22); cab.add(divider);
+    divider.position.set(dx, HCY, -22); readout.add(divider);
     const divTrim = new THREE.Mesh(roundedBoxGeo(3.5, 196, 4, 1.7), goldMat);
-    divTrim.position.set(dx, HCY, -5); cab.add(divTrim);
+    divTrim.position.set(dx, HCY, -5); readout.add(divTrim);
   }
   const drums = [], stripTexs = [];
   const drumSideMat = metalMat(0x3a3f52, 0.38, 0.02, 0.02, 0.85);
@@ -3973,7 +3992,7 @@ function buildMachine(THREE) {
         spoke.position.x = ex; spoke.rotation.x = sp * Math.PI / 3; drum.add(spoke);
       }
     }
-    cab.add(drum); drums.push(drum); stripTexs.push(st);
+    readout.add(drum); drums.push(drum); stripTexs.push(st);
   }
   // 窓の陰影＋ガラス
   const shadeTex = makeTex(408, 192, (g, w, h) => {
@@ -3988,11 +4007,11 @@ function buildMachine(THREE) {
     g.fillStyle = 'rgba(255,255,255,.16)'; g.fillRect(0, h / 2 - 1, w, 2);
   });
   const shade = new THREE.Mesh(new THREE.PlaneGeometry(408, 192), new THREE.MeshBasicMaterial({ map: shadeTex.tex, transparent: true, depthWrite: false }));
-  shade.position.set(0, HCY, 8); cab.add(shade);
+  shade.position.set(0, HCY, 8); readout.add(shade);
   // 窓ガラス（環境反射のみの薄いクリアコート層。図柄の視認性を落とさない低不透明度）
   const glass = new THREE.Mesh(new THREE.PlaneGeometry(408, 192),
     new THREE.MeshPhysicalMaterial({ color: 0xdfeaff, transparent: true, opacity: 0.055, roughness: 0.06, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 1.3, depthWrite: false }));
-  glass.position.set(0, HCY, 9.5); cab.add(glass);
+  glass.position.set(0, HCY, 9.5); readout.add(glass);
   // 払い出しランプ（左右3ずつ。金ベゼル＋ドームレンズ）
   const payMats = [];
   for (let i = 0; i < 6; i++) {
@@ -4001,9 +4020,9 @@ function buildMachine(THREE) {
     lamp.scale.set(1, 1, 0.5);
     const leftSide = i < 3, row = i % 3;
     lamp.position.set(leftSide ? -238 : 238, HCY + 64 - row * 64, 5);
-    cab.add(lamp); payMats.push(pm);
+    readout.add(lamp); payMats.push(pm);
     const bez = new THREE.Mesh(new THREE.TorusGeometry(9.8, 1.7, 8, 28), goldMat);
-    bez.position.set(leftSide ? -238 : 238, HCY + 64 - row * 64, 5); cab.add(bez);
+    bez.position.set(leftSide ? -238 : 238, HCY + 64 - row * 64, 5); readout.add(bez);
   }
   // 当選フラッシュ表示（BIG BONUS 等）
   const winTex = makeTex(408, 192, (g, w, h) => {
@@ -4017,28 +4036,28 @@ function buildMachine(THREE) {
     g.shadowBlur = 0;
   });
   const winMesh = new THREE.Mesh(new THREE.PlaneGeometry(408, 192), new THREE.MeshBasicMaterial({ map: winTex.tex, transparent: true, opacity: 0, depthWrite: false }));
-  winMesh.position.set(0, HCY, 11); cab.add(winMesh);
+  winMesh.position.set(0, HCY, 11); readout.add(winMesh);
   const flashMesh = new THREE.Mesh(new THREE.PlaneGeometry(472, 240), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false }));
-  flashMesh.position.set(0, HCY, 13); cab.add(flashMesh);
+  flashMesh.position.set(0, HCY, 13); readout.add(flashMesh);
   // 表示行（CREDIT/WIN/BET/所持）: 実機と同配置で窓下帯の中央に置く
   const dispTex = makeTex(500, 88, drawDispRow, 2);
   const dispMesh = new THREE.Mesh(new THREE.PlaneGeometry(250, 44), new THREE.MeshBasicMaterial({ map: dispTex.tex, transparent: true }));
-  dispMesh.position.set(30, -62, 2); cab.add(dispMesh);
+  dispMesh.position.set(30, -62, 2); controls.add(dispMesh);
   // 表示行の背板
   const dispBack = new THREE.Mesh(roundedBoxGeo(262, 56, 6, 12), resinMat(0x100822, 0.36, 0.006, 0.006, 0.55));
-  dispBack.position.set(30, -62, -2); cab.add(dispBack);
+  dispBack.position.set(30, -62, -2); controls.add(dispBack);
   // メダル投入口（実機と同位置：窓下帯の右端・装飾。ヘアライン金属＋面取り口）
   const slotBase = new THREE.Mesh(roundedBoxGeo(88, 42, 8, 8), metalMat(0x8a90a5, 0.36, 0.02, 0.02, 1.0));
-  slotBase.position.set(208, -62, 1); cab.add(slotBase);
+  slotBase.position.set(208, -62, 1); controls.add(slotBase);
   const slotFrame = new THREE.Mesh(roundedBoxGeo(68, 17, 5, 7), metalMat(0xd9a92c, 0.3, 0.02, 0.02, 1.0));
-  slotFrame.position.set(208, -56, 5); cab.add(slotFrame);
+  slotFrame.position.set(208, -56, 5); controls.add(slotFrame);
   const slotMouth = new THREE.Mesh(roundedBoxGeo(60, 9, 5, 4), new THREE.MeshBasicMaterial({ color: 0x05050a }));
-  slotMouth.position.set(208, -56, 7); cab.add(slotMouth);
+  slotMouth.position.set(208, -56, 7); controls.add(slotMouth);
   const slotRim = new THREE.Mesh(roundedBoxGeo(88, 5, 3, 2.4), goldMat);
-  slotRim.position.set(208, -80, 5); cab.add(slotRim);
-  addScrew(cab, 208 - 38, -62 + 15, 6, 3.2); addScrew(cab, 208 + 38, -62 + 15, 6, 3.2);
+  slotRim.position.set(208, -80, 5); controls.add(slotRim);
+  addScrew(controls, 208 - 38, -62 + 15, 6, 3.2); addScrew(controls, 208 + 38, -62 + 15, 6, 3.2);
   // --- デッキ（操作パネル） ---
-  const deck = new THREE.Group(); deck.position.set(0, -171, 14); deck.rotation.x = -0.30; cab.add(deck);
+  const deck = new THREE.Group(); deck.position.set(0, -171, 14); deck.rotation.x = -0.30; controls.add(deck);
   const plate = new THREE.Mesh(roundedBoxGeo(544, 182, 12, 16),
     new THREE.MeshStandardMaterial({ color: 0x20103f, map: deckMap(0.006, 0.006), roughness: 0.36, metalness: 0.22, envMapIntensity: 0.65 }));
   plate.position.z = -6; deck.add(plate);
@@ -4093,7 +4112,7 @@ function buildMachine(THREE) {
     const cap = new THREE.Mesh(new THREE.SphereGeometry(49, 40, 20, 0, Math.PI * 2, 0, Math.PI * 0.32),
       new THREE.MeshPhysicalMaterial({ color: 0xeaf4ff, transparent: true, opacity: 0.10, roughness: 0.08, clearcoat: 1, envMapIntensity: 1.2, depthWrite: false }));
     cap.rotation.x = Math.PI / 2; cap.scale.set(1, 0.35, 1); cap.position.set(bx, -16, 13.5); deck.add(cap);
-    addHit(120, 114, 54, bx, -16, 10, 'stop' + r);
+    addHit(104, 96, 14, bx, -16, 12, 'stop' + r);
   }
   // ベットボタン類（実機配置：MAX BETは表示帯の下＝デッキ上段、1BETはデッキ左上のベットランプ脇、貸出は停止ボタンの右）
   // ※停止ボタン大型化に伴い、左から 1BET→レバー→停止ボタン→貸出→ドアキー の左右順は維持したまま各要素を再配置した
@@ -4108,12 +4127,14 @@ function buildMachine(THREE) {
     const tt = makeTex(128, 128, texDraw, 2);
     const top = new THREE.Mesh(new THREE.CircleGeometry(rad - 3, 36), new THREE.MeshBasicMaterial({ map: tt.tex, transparent: true }));
     top.position.set(x, y, 4 + hgt / 2 + 0.6); deck.add(top);
-    addHit(rad * 2 + 18, rad * 2 + 18, 36, x, y, 8, act);
+    addHit(88, 86, 12, x, y, 10, act);
+    if (act !== 'lend') betFaces.push(top.material);
     return tt;
   };
-  mkBtn(-54, 56, 30, 15, drawBtnTop('MAX', 'BET'), 'maxbet');
-  mkBtn(-242, 48, 27, 14, drawBtnTop('1', 'BET'), 'bet1');
-  mkBtn(204, -16, 28, 14, drawBtnTop('補充', '共通コイン'), 'lend');
+  const betFaces = [];
+  mkBtn(-42, 70, 33, 15, drawBtnTop('MAX', 'BET'), 'maxbet');
+  mkBtn(-225, 75, 30, 14, drawBtnTop('1', 'BET'), 'bet1');
+  mkBtn(209, -16, 30, 14, drawBtnTop('補充', ARCADE ? 'メダル' : '共通コイン'), 'lend');
   // ドアキー（装飾・実機のデッキ右端。座金＋シリンダー＋鍵穴）
   const keyWasher = new THREE.Mesh(new THREE.CylinderGeometry(15, 16, 4, 28), goldMat);
   keyWasher.rotation.x = Math.PI / 2; keyWasher.position.set(248, -16, 1); deck.add(keyWasher);
@@ -4143,18 +4164,18 @@ function buildMachine(THREE) {
   ball.position.z = 60; leverGroup.add(ball);
   const ballSeam = new THREE.Mesh(new THREE.TorusGeometry(22.6, 0.9, 8, 44), goldMat);
   ballSeam.position.z = 60; leverGroup.add(ballSeam);
-  addHit(106, 112, 72, -202, -8, 26, 'lever');
+  addHit(88, 92, 14, -206, -11, 26, 'lever');
   // --- 下部パネル（実機と同位置：デッキと受け皿の間） ---
   /* デッキ前縁（y≈-258・手前へ張り出す）に上半分が隠れないよう、
      デッキと受け皿（上端y≈-311）の隙間に収まる高さ・位置にする */
   const lpTex = makeTex(448, 44, drawLowerPanel, 2);
   const lpBack = new THREE.Mesh(roundedBoxGeo(460, 52, 8, 14), resinMat(0x2a0812, 0.38, 0.006, 0.006, 0.6));
-  lpBack.position.set(0, -285, -1); cab.add(lpBack);
+  lpBack.position.set(0, -285, -1); controls.add(lpBack);
   const lpMesh = new THREE.Mesh(new THREE.PlaneGeometry(448, 44), new THREE.MeshBasicMaterial({ map: lpTex.tex }));
-  lpMesh.position.set(0, -285, 4); cab.add(lpMesh);
-  for (const [sx, sy] of [[-218, -285 + 17], [218, -285 + 17], [-218, -285 - 17], [218, -285 - 17]]) addScrew(cab, sx, sy, 4, 3.6);
+  lpMesh.position.set(0, -285, 4); controls.add(lpMesh);
+  for (const [sx, sy] of [[-218, -285 + 17], [218, -285 + 17], [-218, -285 - 17], [218, -285 - 17]]) addScrew(controls, sx, sy, 4, 3.6);
   // --- メダル受け皿（ヘアライン金属・面取り・前縁レール・内張り） ---
-  const tray = new THREE.Group(); tray.position.set(0, -344, 20); cab.add(tray);
+  const tray = new THREE.Group(); tray.position.set(0, -344, 20); controls.add(tray);
   const trayMat = metalMat(0xaab2c4, 0.34, 0.012, 0.012, 1.0);
   const trayInnerMat = resinMat(0x1a1030, 0.5, 0.01, 0.01, 0.35);
   const tBack = new THREE.Mesh(roundedBoxGeo(430, 66, 10, 8), trayMat); tBack.position.set(0, 0, -16); tray.add(tBack);
@@ -4195,10 +4216,36 @@ function buildMachine(THREE) {
   const fxCoinPool = fxPool(56, new THREE.CylinderGeometry(1, 1, 0.32, 18), false);
   const fxSparkPool = fxPool(80, new THREE.OctahedronGeometry(1), true);
   const fxRingPool = fxPool(18, new THREE.TorusGeometry(1, 0.028, 8, 40), true);
+  // Landscape has a single wider extruded chassis. Reparenting keeps the
+  // live drums, lamps, textures and ray targets identical in both orientations.
+  const chassis = new THREE.Group(); cab.add(chassis);
+  const widePlate = new THREE.Shape();
+  widePlate.moveTo(-544,-222); widePlate.lineTo(-544,222); widePlate.lineTo(544,222);
+  widePlate.lineTo(544,-222); widePlate.closePath();
+  const opening = new THREE.Path();
+  opening.moveTo(-506,-201); opening.lineTo(-34,-201);
+  opening.lineTo(-34,39); opening.lineTo(-506,39); opening.closePath();
+  widePlate.holes.push(opening);
+  const body = new THREE.Mesh(new THREE.ExtrudeGeometry(widePlate, {
+    depth:42,bevelSize:4,bevelThickness:4,bevelSegments:3
+  }),shell.material);
+  body.position.z=-47; chassis.add(body);
+  for (const y of [-217,217]) {
+    const rail = new THREE.Mesh(roundedBoxGeo(1080,7,12,3),goldMat);
+    rail.position.set(0,y,1); chassis.add(rail);
+  }
+  const spine = new THREE.Mesh(roundedBoxGeo(10,424,14,4),chromeMat);
+  spine.position.set(-6,0,2); chassis.add(spine);
+  function layout(wide) {
+    chassis.visible = wide; frame.visible = !wide;
+    readout.position.set(wide ? -270 : 0,wide ? -177 : 0,0);
+    controls.position.set(wide ? 270 : 0,wide ? 200 : 0,0);
+    lampLight.position.set(controls.position.x-181,controls.position.y-30,220);
+  }
   const fxStarPool = fxPool(10, new THREE.OctahedronGeometry(1), true);
   const fxConfPool = fxPool(90, new THREE.BoxGeometry(1, 0.5, 0.08), false);
   return {
-    scene, camera, cab, drums, stripTexs, domeMat, lampGlow, lampFace, lampLight, noTex, dataTex, zoneTex, dispTex,
+    scene, camera, cab, layout, betFaces, readout, drums, stripTexs, domeMat, lampGlow, lampFace, lampLight, noTex, dataTex, zoneTex, dispTex,
     payMats, winTex, winMesh, flashMesh, betLampMats, stopTexs, stopRingMats, stopBaseMats,
     leverGroup, leverBallMat, tray, coinGroup, hitMeshes,
     fxCoinPool, fxSparkPool, fxRingPool, fxStarPool, fxConfPool,
@@ -4237,6 +4284,8 @@ function syncFx3d(M) {
     const slot = pools[p.kind]; if (!slot) continue;
     const mesh = slot[0][slot[1]++]; if (!mesh) continue;
     const an = fxAnchor3d(p.anchor);
+    const offset = an[1] > 0 ? M.readout.position : M.tray.parent.position;
+    an[0] += offset.x; an[1] += offset.y;
     const k = Math.min(1, p.t / p.life);
     mesh.visible = true;
     mesh.position.set(an[0] + p.dx, an[1] - p.dy, 46);
@@ -4297,7 +4346,9 @@ function syncMachine(now) {
   M.lampGlow.material.opacity = glowO * 0.55;
   M.domeMat.emissive.setHex(emis);
   M.domeMat.color.setHex(domeCol);
-  M.lampLight.intensity = lightI;
+  M.lampLight.intensity = lightI * 22000;
+  const disabled = betBlocked() || G.betCount >= maxBetN();
+  for (const face of M.betFaces) face.color.setHex(disabled ? 0x746d82 : 0xffffff);
   if (M.lampState !== lampKey) { M.lampState = lampKey; M.lampFace.redraw(); }
   // ベットランプ（○○○）: ベット枚数分だけ点灯。ボーナス中のベット待ちは全消灯で分かる（v230）
   for (let i = 0; i < 3; i++) {
@@ -4361,11 +4412,15 @@ function fitMachineCamera() {
   // 筐体バウンディングボックス（幅±272・上端+413・下端-381、中心y≈+16）に寄せて画面占有率を最大化する。
   // ツールバーはキャンバス外（上部の要素）になったため、横長画面でも大きなマージンは不要
   const margin = cam.aspect > 1.6 ? 1.05 : 1.02;
-  const dist = Math.max(400 / t, 272 / (t * cam.aspect)) * margin;
+  const wide = cam.aspect > 1.25;
+  MACH.layout(wide);
+  R3.shadowMap.needsUpdate = true;
+  const dist = wide ? Math.max(244 / t, 570 / (t * cam.aspect)) :
+    Math.max(416 / t, 280 / (t * cam.aspect)) * margin;
   // 縦長画面では幅基準フィットで上下に余白が出る。余白は筐体の上下に均等に配り、
   // 画面全体を使った構図にする（旧仕様は余白を上側に寄せて筐体を下寄せにしており、
   // 「上の方が何も無い」と本人に指摘されたため、筐体中心＝画面中心に改めた）
-  const lookY = 16;
+  const lookY = wide ? 0 : 10;
   cam.position.set(0, lookY + 50, dist);
   cam.lookAt(0, lookY, 0);
 }
@@ -4380,7 +4435,7 @@ function resizeIfNeeded(wrap, camera, isHall) {
     const rb = document.getElementById('raceBar');
     if (rb && !rb.classList.contains('hidden')) avail -= rb.offsetHeight + 10;
     // 横画面など高さの低い画面では下限340が画面からはみ出すため、残り高さに合わせて下限も下げる
-    h = clamp(avail, Math.min(340, Math.max(220, avail)), 1600);
+    h = ARCADE ? wrap.clientHeight : clamp(avail, Math.min(340, Math.max(220, avail)), 1600);
   }
   const kw = isHall ? 'hallW' : 'machW', kh = isHall ? 'hallH' : 'machH';
   if (sizeState[kw] === w && sizeState[kh] === h) return;
@@ -4394,6 +4449,15 @@ function resizeIfNeeded(wrap, camera, isHall) {
 const ptrs = new Map();
 function pickRay(e, camera, targets) {
   const rect = R3.domElement.getBoundingClientRect();
+  // Keep the centre 44px square tappable even when the perspective shrinks a cap.
+  if (MACH && targets === MACH.hitMeshes) {
+    const v = new T.Vector3();
+    for (const m of targets) {
+      m.getWorldPosition(v).project(camera);
+      if (Math.abs(e.clientX-rect.left-(v.x+1)*rect.width/2)<=22 &&
+          Math.abs(e.clientY-rect.top-(1-v.y)*rect.height/2)<=22) return m;
+    }
+  }
   const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   const rc = new T.Raycaster();
@@ -4477,7 +4541,7 @@ function attachKeys() {
   });
   window.addEventListener('keyup', e => { KEYS[e.code] = false; });
 }
-const qual = { frames: 0, acc: 0, low: false };
+
 let lastLoopTs = 0;
 function mainLoop(ts) {
   requestAnimationFrame(mainLoop);
@@ -4496,19 +4560,13 @@ function mainLoop(ts) {
       if (SV) for (const m of SV.machines) if ((m.bonusFlash || 0) > 0) m.bonusFlash--;
     }
     HALL.machines.forEach((mm, i) => { mm.glow.visible = SV && (SV.machines[i].bonusFlash || 0) > 0; });
-    if (window.__SLOT_VIEW !== '2d') R3.render(HALL.scene, HALL.camera); // 2D時は描画停止（状態・サイズは維持）
+    if (window.__SLOT_VIEW !== '2d') R3.pw.render(HALL.scene, HALL.camera); // 2D時は描画停止（状態・サイズは維持）
   } else if (machVisible && MACH) {
     if (R3.domElement.parentNode !== wrapM) wrapM.insertBefore(R3.domElement, wrapM.firstChild);
     resizeIfNeeded(wrapM, MACH.camera, false);
-    if (window.__SLOT_VIEW !== '2d') { syncMachine(ts); R3.render(MACH.scene, MACH.camera); }
+    if (window.__SLOT_VIEW !== '2d') { syncMachine(ts); R3.pw.render(MACH.scene, MACH.camera); }
   }
-  // 重い環境（ソフトウェアGL等）では解像度を落として 3D 自体は維持する
-  qual.frames++; qual.acc += dt;
-  if (qual.acc >= 2.5) {
-    const fps = qual.frames / qual.acc;
-    qual.frames = 0; qual.acc = 0;
-    if (fps < 24 && !qual.low) { qual.low = true; R3.setPixelRatio(1); sizeState.hallW = 0; sizeState.machW = 0; }
-  }
+
 }
 function showNoGl() {
   window.__SLOT_NOGL = true;
@@ -4525,9 +4583,11 @@ function start(THREE) {
   try { R3 = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); }
   catch (e) { showNoGl(); return; }
   R3.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75)); // iPhone発熱対策: 上限1.75（シャドウマップは元々不使用）
-  if (THREE.sRGBEncoding !== undefined) R3.outputEncoding = THREE.sRGBEncoding;
+  R3.outputColorSpace = THREE.SRGBColorSpace;
+  R3.pw = PWRender(R3);
   HALL = buildHall(THREE);
   MACH = buildMachine(THREE);
+  R3.pw.lightCabinet(MACH.scene);
   MACH.scene.fog = null; // 筐体は近距離専用シーン（単位スケールが大きい）
   MACH.camera.near = 10; MACH.camera.far = 6000; MACH.camera.updateProjectionMatrix();
   MACH.lampLight.position.set(-181, -30, 220);
@@ -4550,6 +4610,18 @@ function start(THREE) {
       return hits.length ? hits[0].object.userData.idx : -1;
     },
     mach: () => ({ leverOk: leverOkNow(), bet: (typeof DISP !== 'undefined' ? DISP.bet : 0) }),
+    pickAt: (clientX,clientY) => pickRay({clientX,clientY},MACH.camera,MACH.hitMeshes)?.userData.act,
+    layout: () => {
+      const rect = R3.domElement.getBoundingClientRect();
+      const point = v => {
+        v.project(MACH.camera);
+        return {x:rect.left+(1+v.x)*rect.width/2, y:rect.top+(1-v.y)*rect.height/2};
+      };
+      const centers = {};
+      for (const hit of MACH.hitMeshes) centers[hit.userData.act] = point(hit.getWorldPosition(new T.Vector3()));
+      const corner = (x,y) => point(MACH.readout.localToWorld(new T.Vector3(x,y,5)));
+      return {centers, top:corner(-204,192),bottom:corner(204,0)};
+    },
     resetHallView: resetHallPlayer
   };
   requestAnimationFrame(mainLoop);

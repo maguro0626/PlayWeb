@@ -1422,6 +1422,7 @@ function renderSongList() {
   var bst = best ? '<div class="bst"><div class="sc">' + best.s.toLocaleString() + '</div><span class="rk">' + best.r + 'ランク</span>'
       + (best.ap ? '<br><span class="rk ap">ALL PERFECT</span>' : (best.fc ? '<br><span class="rk fc">FULL COMBO</span>' : '')) + '</div>'
     : '<div class="bst"><span class="none">この難易度は<br>未プレイ</span></div>';
+  $('songDetail').dataset.track = selSong;
   $('songDetail').innerHTML = '<div class="dRow"><div class="jacketBig ' + s.jk + '">' + s.emo + '</div>'
     + '<div class="dInfo"><div class="dTitle">' + s.title + '</div>'
     + '<div class="dArtist">♪ ' + s.artist + '</div>'
@@ -1723,6 +1724,8 @@ function beginPlay(song) {
   bgParts = initBg(curSong.theme);
   pwCoinToken = 'starrhythm:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
   playing = true;
+  // 選曲グリッドの解除をMutationObserverより先に行い、演奏用の高さで測る。
+  wrapEl.classList.remove('shelf','matchShelf');
   wrapEl.classList.add('playing');
   wrapEl.classList.add('ingame');
   $('resultPanel').classList.add('hidden');
@@ -3538,7 +3541,7 @@ function drawJudgePop(t) {
   ctx.restore();
 }
 /* ================================================================
-   3D表示（Three.js r128 / lib/three_loader.js の PWLoadThree）
+   3D表示（Three.js r185 / lib/three_loader.js の PWLoadThree）
    技法出典（コード流用なし）:
    - ノーツ位置を曲時刻から毎フレーム再計算する方式
      https://paprika3d.com/docs/guides/make-a-rhythm-game
@@ -3641,7 +3644,7 @@ function sr3dBuild(THREE) {
   var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(1.75, window.devicePixelRatio || 1));
   renderer.shadowMap.enabled = false;
-  if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
+  if (THREE.SRGBColorSpace) renderer.outputColorSpace = THREE.SRGBColorSpace;
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(0x03020a);
   scene.fog = new THREE.Fog(0x04030e, 700, 2200);
@@ -3664,19 +3667,17 @@ function sr3dBuild(THREE) {
     var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
     draw(cv.getContext('2d'), w, h);
     var tx = new THREE.CanvasTexture(cv);
-    if (THREE.sRGBEncoding) tx.encoding = THREE.sRGBEncoding;
+    if (THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace;
     if (repX) { tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.repeat.set(repX, repY || repX); }
     tx.anisotropy = 2;
     return tx;
   }
   S.makeTex = makeTex;
-  /* ステージ材質は Phong（Standard より軽く、金属感は specular で出す。
-     ノーツ側の std() は従来どおり Standard のまま） */
+  // 鏡面のステージとマットなノーツは別の材質を維持。
   function envStd(col, rough, metal, emissive, ei, envI) {
-    return new THREE.MeshPhongMaterial({
-      color: col, emissive: emissive || 0x000000, emissiveIntensity: ei || 0,
-      shininess: 12 + (1 - rough) * 70,
-      specular: new THREE.Color(0x8f86c8).multiplyScalar(0.18 + metal * 0.55)
+    return new THREE.MeshStandardMaterial({
+      color:col, roughness:rough, metalness:metal, emissive:emissive||0,
+      emissiveIntensity:ei||0, envMapIntensity:envI??1
     });
   }
   /* 静的パーツを材質ごとに1メッシュへ統合（ドローコール削減） */
@@ -3718,7 +3719,7 @@ function sr3dBuild(THREE) {
   /* 星雲背景 */
   S.nebulaTex = makeTex(512, 512, function (x, w, h) {
     var g = x.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, '#040214'); g.addColorStop(0.55, '#07041e'); g.addColorStop(1, '#0a0626');
+    g.addColorStop(0, '#1c1441'); g.addColorStop(0.55, '#0e0b29'); g.addColorStop(1, '#080724');
     x.fillStyle = g; x.fillRect(0, 0, w, h);
     var blobs = [[120, 130, 190, '255,93,143'], [400, 110, 200, '63,214,255'], [256, 300, 240, '124,92,255']];
     blobs.forEach(function (b) {
@@ -3871,7 +3872,7 @@ function sr3dBuild(THREE) {
   scene.add(S.stars2);
   /* 星雲背景面（手続きテクスチャ） */
   S.backdrop = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
-    new THREE.MeshBasicMaterial({ map: S.nebulaTex, color: 0x8d87ad, fog: false, depthWrite: false }));
+    new THREE.MeshBasicMaterial({ map: S.nebulaTex, color: 0xede9ff, toneMapped: false, fog: false, depthWrite: false }));
   scene.add(S.backdrop);
   /* レーン面：2D drawField と同じ台形を、頂点カラーの立体面として作る。
      形は sr3dLayout が halfWAt から毎リサイズ時に正確に合わせる。
@@ -3963,7 +3964,7 @@ function sr3dBuild(THREE) {
   });
   S.screenCanvas = document.createElement('canvas'); S.screenCanvas.width = 512; S.screenCanvas.height = 288;
   S.screenTex = new THREE.CanvasTexture(S.screenCanvas);
-  if (THREE.sRGBEncoding) S.screenTex.encoding = THREE.sRGBEncoding;
+  if (THREE.SRGBColorSpace) S.screenTex.colorSpace = THREE.SRGBColorSpace;
   S.screenFrame = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 0.06), envStd(0x1c1738, 0.38, 0.7, 0x7c5cff, 0.05, 0.9));
   S.screenFrame.material.map = S.brushedTex;
   scene.add(S.screenFrame);
@@ -4017,11 +4018,11 @@ function sr3dBuild(THREE) {
   S.towers = [-1, 1].map(function (sgn) {
     var accent = sgn < 0 ? 0xff5d8f : 0x3fd6ff;
     var tower = new THREE.Group();
-    /* スピーカーはシルエット程度まで明度・彩度・発光を落とす */
-    var cabMat = envStd(0x120d2c, 0.46, 0.4, accent, 0.015, 0.8); cabMat.map = S.carbonTex;
-    var baffleMat = envStd(0x272240, 0.6, 0.25, 0x000000, 0, 0.35); baffleMat.map = S.grilleTex;
-    var coneMat = envStd(0x332e4c, 0.42, 0.3, accent, 0.03, 0.7); coneMat.map = S.coneTex; coneMat.side = THREE.DoubleSide;
-    var surroundMat = envStd(0x0d0920, 0.72, 0.1, accent, 0.07);
+    /* 外側のスピーカーだけ縁を照らし、中央のレーンには装飾を重ねない */
+    var cabMat = envStd(0x998bca, 0.33, 0.52, accent, 0.045, 0.8); cabMat.map = S.carbonTex;
+    var baffleMat = envStd(0xaa9ac5, 0.56, 0.23, 0x000000, 0, 0.35); baffleMat.map = S.grilleTex;
+    var coneMat = envStd(0xaca2ce, 0.38, 0.38, accent, 0.06, 0.7); coneMat.map = S.coneTex; coneMat.side = THREE.DoubleSide;
+    var surroundMat = envStd(0x201c32, 0.7, 0.1, accent, 0.04);
     var capMat = envStd(new THREE.Color(accent).multiplyScalar(0.38).getHex(), 0.24, 0.55, accent, 0.16, 1.0);
     var ledMat = envStd(accent, 0.25, 0.1, accent, 0.35); S.ledMats.push(ledMat);
     var screwPos = [], parts = [];
@@ -4034,7 +4035,7 @@ function sr3dBuild(THREE) {
         { g: surroundGeo, m: surroundMat },
         { g: wooferGeo, m: coneMat, z: 0.004, rx: -Math.PI / 2 },
         { g: capGeo, m: capMat, z: -0.030, sz: 0.55 },
-        { g: new THREE.TorusGeometry(0.124, 0.005, 8, 36), m: S.matMetal, z: 0.002 }
+        { g: new THREE.TorusGeometry(0.124, 0.005, 8, 36), m: ledMat, z: 0.002 }
       ]);
       wf.position.set(0, cy3 - 0.032, 0.116);
       tower.add(wf); S.woofers.push(wf);
@@ -4262,7 +4263,7 @@ function sr3dBuild(THREE) {
   S.truss.visible = false;
   S.hangStars.forEach(function (o) { o.visible = false; });
   S.deck.visible = false;
-  S.nebulaGlows.forEach(function (o) { o.visible = false; });
+  S.nebulaGlows.forEach(function (o) { o.material.opacity = .095; });
   /* ---- ノーツ用プール（毎フレーム生成しない） ----
      ノーツは押し出し成形の立体ピル。単位形状（幅3×高さ1）を
      noteVisual の w/h に合わせて拡縮するので、外形矩形と中心は
@@ -4773,7 +4774,7 @@ function sr3dRender(t, dt) {
     fx.scale.set(laneWidthAt(jy) * 0.80, CH * PILLAR_H, 1);
   }
   for (; fxi < S.fxPillars.length; fxi++) S.fxPillars[fxi].visible = false;
-  S.renderer.render(S.scene, S.camera);
+  PWStage.draw(window.THREE, S.renderer, S.scene, S.camera, 'starrhythm');
 }
 /* 切替ボタン（演奏中でも曲・判定・状態を失わずに切り替わる） */
 (function () {

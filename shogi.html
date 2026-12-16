@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
+<link rel="icon" href="icon-192.png">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>将棋 — PlayWeb</title>
@@ -13,7 +14,8 @@
 <script src="arcade_live.js"></script>
 <script src="match.js"></script>
 <script src="lib/tex_data.js"></script>
-<script src="lib/three_loader.js"></script>
+<script src="pw_stage.js"></script>
+<script src="pw_render.js?v=253"></script>
 <script src="pw_currency.js"></script>
   <style>
     :root{
@@ -814,6 +816,21 @@ body.pw-view-3d #board-3d-wrap{display:block !important;}
   .controls-card .seg button,.btn-dark,.btn-ghost,.btn-mini,.head-btn{min-height:44px}
   .btn-dark,.btn-ghost{padding-top:6px;padding-bottom:6px}
   .btn-mini{padding-top:6px;padding-bottom:6px}
+}
+</style>
+<style>
+@media(orientation:landscape) and (min-width:700px) and (max-height:560px){
+  body .shogi-wallet{position:absolute;top:var(--pw-header-h);right:0;z-index:4;padding:2px!important}
+  header.glass-header{padding-right:175px;min-height:48px;height:48px;flex:none}
+  main{grid-template-columns:minmax(0,1fr) min(46vw,400px);gap:0 6px}
+  .score-grid{grid-template-columns:repeat(2,minmax(0,1fr));padding-top:5px}
+  .score-card{min-width:0;overflow:visible}
+  .mode-bar .seg button,.controls-card .seg button,.controls .btn{min-height:32px;padding:3px 7px;font-size:12px}
+  .controls-card{padding:4px;gap:3px}
+  .controls-card .ctl-row{min-height:0;gap:4px}
+  .controls-card .seg{padding:1px}
+  .score-card .komadai{height:30px;min-height:30px;overflow:auto}
+  #eval-wrap{padding:0 6px}
 }
 </style>
 </head>
@@ -3469,7 +3486,7 @@ window.addEventListener('pageshow',()=>{if(shogiInited){render();renderHandMinis
 </script>
 <script>
 /* ============================================================
-   将棋 3D盤（Three.js r128）
+   将棋 3D盤（Three.js r185）
    - ルール・セーブ・マルチ・入力判定は既存コードが正。ここは描画と
      3Dタップ（レイキャスト→既存 handleCellClick / handleHandClick）だけ。
    - 駒は五角形 Shape の ExtrudeGeometry を楔形に整形した立体。
@@ -3556,7 +3573,7 @@ function capMaterial(type,owner,promoted,flip){
   g.fillStyle=promoted?'#a62b1f':'#1d1002';
   g.fillText(kanji,128,158);
   var tex=new T.CanvasTexture(cv);
-  tex.encoding=T.sRGBEncoding;
+  tex.colorSpace=T.SRGBColorSpace;
   tex.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
   /* ExtrudeGeometry のキャップUVは Shape 座標そのもの（x:-.42..42, y:-.47..47）。
      flip は裏面（底キャップ）用: 裏から見ると左右反転するので repeat.x を
@@ -3617,7 +3634,7 @@ function boardTexture(flip){
   var vg=g.createRadialGradient(S/2,S/2,S*.36,S/2,S/2,S*.72);
   vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,'rgba(74,42,6,.30)');
   g.fillStyle=vg;g.fillRect(0,0,S,S);
-  var tex=new T.CanvasTexture(cv);tex.encoding=T.sRGBEncoding;
+  var tex=new T.CanvasTexture(cv);tex.colorSpace=T.SRGBColorSpace;
   tex.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
   boardTopTex[k]=tex;return tex;
 }
@@ -3673,13 +3690,13 @@ function makeEnvironment(){
       faces.push(cv);
     }
     var tx=new T.CubeTexture(faces);
-    tx.encoding=T.sRGBEncoding;tx.needsUpdate=true;
+    tx.colorSpace=T.SRGBColorSpace;tx.needsUpdate=true;
     return tx;
   }catch(e){return null;}
 }
 function loadCC0(url,mat,rx,ry,isNormal){
   new T.TextureLoader().load(url,function(tx){
-    if(!isNormal)tx.encoding=T.sRGBEncoding;
+    if(!isNormal)tx.colorSpace=T.SRGBColorSpace;
     tx.wrapS=tx.wrapT=T.RepeatWrapping;tx.repeat.set(rx,ry);
     tx.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
     if(isNormal)mat.normalMap=tx;else mat.map=tx;
@@ -3731,11 +3748,11 @@ function buildScene(THREE){
   wrap=document.getElementById('board-3d-wrap');
   renderer=new T.WebGLRenderer({antialias:true,alpha:true});
   renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5)); /* 上限1.75仕様内・発熱対策で1.5 */
-  renderer.outputEncoding=T.sRGBEncoding;
+  renderer.pw = PWRender(renderer);
   renderer.toneMapping=T.ACESFilmicToneMapping;
   renderer.toneMappingExposure=1.08;
   renderer.shadowMap.enabled=true;
-  renderer.shadowMap.type=T.PCFSoftShadowMap;
+  renderer.shadowMap.type=T.PCFShadowMap;
   renderer.shadowMap.autoUpdate=false; /* 駒が動く時だけ影を更新 */
   renderer.shadowMap.needsUpdate=true;
   wrap.appendChild(renderer.domElement);
@@ -3744,9 +3761,10 @@ function buildScene(THREE){
   scene.background=new T.Color(0x1a1008);
   scene.fog=new T.Fog(0x1a1008,30,55);
   envMap=makeEnvironment();
+  scene.environment=envMap; scene.environmentIntensity=.35;
   camera=new T.PerspectiveCamera(38,1,0.5,80);
-  scene.add(new T.HemisphereLight(0xfff2d8,0x4a2f14,0.5));
-  var dir=new T.DirectionalLight(0xffe9c0,1.05);dir.position.set(5,11,6);
+  scene.add(new T.HemisphereLight(0xfff2d8,0x4a2f14,1.35));
+  var dir=new T.DirectionalLight(0xffe9c0,2.65);dir.position.set(5,11,6);
   dir.castShadow=true;
   dir.shadow.mapSize.set(1024,1024);
   dir.shadow.camera.left=-8.5;dir.shadow.camera.right=8.5;
@@ -3754,7 +3772,7 @@ function buildScene(THREE){
   dir.shadow.camera.near=4;dir.shadow.camera.far=28;
   dir.shadow.bias=-0.0006;dir.shadow.radius=3;
   scene.add(dir);
-  var fill=new T.DirectionalLight(0xbfd4ff,0.28);fill.position.set(-7,6,-5);scene.add(fill);
+  var fill=new T.DirectionalLight(0xbfd4ff,0.7);fill.position.set(-7,6,-5);scene.add(fill);
   var warm=new T.PointLight(0xffc98a,0.3,32);warm.position.set(-6,5,8);scene.add(warm);
 
   sideMat=new T.MeshStandardMaterial({color:0xd8a856,roughness:.55,metalness:0,envMap:envMap,envMapIntensity:.5});
@@ -4225,7 +4243,9 @@ function bindPointer(el){
 /* ---------- ループ ---------- */
 function startLoop(){
   if(rafId||!ready)return;
+  var lastFrame=performance.now();
   var step=function(now){
+    var dt=Math.min(.1,Math.max(0,(now-lastFrame)/1000));lastFrame=now;
     rafId=requestAnimationFrame(step);
     if(view!=='3d'||document.hidden)return;
     var t=now/1000;
@@ -4243,7 +4263,6 @@ function startLoop(){
     sparks=sparks.filter(function(sp){
       var k=(now-sp.t0)/sp.dur;
       if(k>=1){fxGroup.remove(sp.m);return false;}
-      var dt=1/60;
       sp.vy-=7.5*dt;
       sp.m.position.x+=sp.vx*dt;sp.m.position.y+=sp.vy*dt;sp.m.position.z+=sp.vz*dt;
       if(sp.m.position.y<BOARD_TOP+0.03){sp.m.position.y=BOARD_TOP+0.03;sp.vy*=-0.35;}
@@ -4254,7 +4273,7 @@ function startLoop(){
     var shake=(now-shakeAt<260)?0.09*(1-(now-shakeAt)/260):0;
     placeCamera(shake);
     if(animating||selectedMesh)renderer.shadowMap.needsUpdate=true;
-    renderer.render(scene,camera);
+    renderer.pw.render(scene,camera);
   };
   rafId=requestAnimationFrame(step);
 }
@@ -4363,7 +4382,7 @@ if(window.PWLoadThree){
     if (header){
       var row = document.createElement('div');
       row.style.cssText = 'display:flex;justify-content:flex-end;padding:4px 12px 0;flex:none';
-      row.appendChild(makeBar());
+      row.className="shogi-wallet"; row.appendChild(makeBar());
       header.parentNode.insertBefore(row, header.nextSibling);
     }
     applySkin(PWCurrency.equippedSkin(GAME));

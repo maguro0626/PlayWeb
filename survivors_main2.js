@@ -1936,8 +1936,10 @@ SvPixi.prototype._drawRadar = function(now){
   function kitEyes(k, x, y, z, s, iris, angry){
     [-1, 1].forEach(function(sd){
       k.sphS('#ffffff', sd * x, y, z, s, s * 1.18, s * .55);
-      k.sphS(iris || '#241a33', sd * x, y - s * .08, z + s * .42, s * .58, s * .72, s * .3);
-      k.box('#ffffff', sd * x - s * .2, y + s * .34, z + s * .62, s * .34, s * .34, s * .16);
+      k.sphS(iris || '#241a33', sd*x, y-s*.06, z+s*.42, s*.77, s*.94, s*.35);
+      k.sphS('#1a102e',sd*x, y+s*.05,z+s*.65, s*.48,s*.62,s*.21);
+      k.sphS('#fffbe6',sd*x-s*.27,y+s*.39,z+s*.8,s*.24,s*.24,s*.13);
+      k.octa('#b3edff',sd*x+s*.24,y-s*.38,z+s*.77,s*.13,s*.18,s*.12);
       if (angry) k.box('#241a33', sd * x, y + s * 1.12, z + s * .3, s * 1.5, s * .34, s * .3, 0, 0, sd * -.5);
     });
   }
@@ -2421,10 +2423,16 @@ SvPixi.prototype._drawRadar = function(now){
     var rk = kit();
     for (var i = 0; i < 8; i++) {
       var a = i / 8 * TAU;
-      rk.octa('#ffffff', Math.cos(a) * 22.7, 0, Math.sin(a) * 22.7, 1.7, .8, 1.7);
+      const x=Math.cos(a),z=Math.sin(a);
+      rk.octa('#fff7cd',x*27.6,0,z*27.6, i%2?2.5:4,.8,1.55,0,-a);
+      rk.octa('#fff8de',x*27.6,0,z*27.6,.95,.85,2.6,0,-a);
+      for(let j=1;j<=3;j++){
+        const u=a+j*TAU/32;
+        rk.octa('#93edff',Math.cos(u)*26,.1,Math.sin(u)*26,.66,.6,.66);
+      }
     }
-    var runes = new T.Mesh(rk.build(), vcBasic());
-    runes.material = basicMat({ color:0xffd94d, transparent:true, opacity:.85, depthWrite:false });
+    var runes = new T.Mesh(rk.build(),basicMat({vertexColors:true,transparent:true,
+      blending:T.AdditiveBlending,opacity:.92,depthWrite:false}));
     ringG.add(runes);
     scene.add(root);
     return { root:root, inner:inner, ring:ring, ringG:ringG, charKey:'', wandStar:null, wandGlow:null, anim:{}, orbitPool:[] };
@@ -2557,6 +2565,13 @@ SvPixi.prototype._drawRadar = function(now){
     // Motifs follow each character's name and nature. Merge with the body
     // so that ornament count doesn't add a draw per petal or gem.
     const id=p.char,trim=ch.band||'#ffda72',ribbon=ch.earIn||'#ffb0cb';
+    // Brass chain, baguette stones and a four-point clasp around the felt brim.
+    // Mesh together with the hat so the detail adds no material switches.
+    for(let j=0;j<18;j++){
+      const a=TAU*j/18;
+      k.octa(j%3?'#ffe19a':ch.earIn,Math.cos(a)*18.35*h,hatY+.45*h,
+        Math.sin(a)*18.35*h,.79*h,(j%3?.48:1.51)*h,.79*h);
+    }
     const tone=ch.eye||trim;
     const jewel=(x,y,z,size,c)=>{
       k.octa(c,x,y,z,size,size*1.43,size*.65);
@@ -3542,7 +3557,7 @@ SvPixi.prototype._drawRadar = function(now){
       var sq = pl.moving ? 1 + Math.sin(now / 130) * .045 : 1;
       v.inner.scale.set(1.28 * sq, 1.28 * (2 - sq), 1.28 * sq);
       if (pl.hurtT > 0) v.inner.scale.multiplyScalar(1.07);
-      if (v.ringG) v.ringG.rotation.y = now / 700;
+      if (v.ringG) v.ringG.rotation.y = now / 1900;
       v.ring.material.opacity = pl.alive ? .55 + .3 * Math.sin(now / 300) : .2;
       if (v.wandStar) { v.wandStar.rotation.y = now / 260; v.wandStar.rotation.x = now / 340; }
       if (v.wandGlow) v.wandGlow.scale.setScalar(1 + Math.sin(now / 240) * .18);

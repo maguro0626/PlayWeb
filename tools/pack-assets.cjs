@@ -6,6 +6,8 @@ const core=new Set(sw.match(/const CORE = \x60([^\x60]+)\x60/)[1].trim().split(/
 const paths=fs.readdirSync('.',{recursive:true,withFileTypes:true})
   .filter(f=>f.isFile()).map(f=>require('node:path').relative('.',require('node:path').join(f.parentPath,f.name)))
   .filter(f=>/^(?:[\w-]+\.(?:js|html|css|png|svg|json)|(?:audio|lib|otome_images|otome_sounds)\/[\w.\/-]+)$/.test(f))
+  // Keep the legacy r128 chunks on the server for older open tabs only.
+  .filter(f=>!/^lib\/three\.min\.js\.b64\.\d+$/.test(f))
   .filter(f=>!['sw.js','pwdiag.html'].includes(f)&&!f.endsWith('.txt')&&!f.includes('/oppaiko.')).sort();
 for(const f of core)if(!paths.includes(f))throw Error('Missing '+f);
 const files=paths.map(f=>{

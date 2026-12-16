@@ -6,7 +6,7 @@ window.__PW_TAIKO_3D__ = function (deps) {
 var clamp = deps.clamp, $ = deps.$, toast = deps.toast, laneGeom = deps.laneGeom,
     gridStepAt = deps.gridStepAt, bigDrumGeom = deps.bigDrumGeom;
 /* ================================================================
-   3D表示（Three.js r128・lib/three_loader.js の PWLoadThree 経由）
+   3D表示（Three.js r185・lib/three_loader.js の PWLoadThree 経由）
    ----------------------------------------------------------------
    設計（譜面の読みやすさ絶対優先・判定/時計/入力は不変）:
    - 配置は2Dと完全同一（2026-12-12 本人指摘「変に奥行き要らない」）:
@@ -107,10 +107,10 @@ function pw3dTex(w, h, fn, rx, ry) {
   t.wrapS = t.wrapT = pw3d.THREE.RepeatWrapping;
   t.repeat.set(rx || 1, ry || 1);
   t.anisotropy = 4;
-  t.encoding = pw3d.THREE.sRGBEncoding;
+  t.colorSpace = pw3d.THREE.SRGBColorSpace;
   return t;
 }
-function pw3dBump(tex, scale) { var b = tex.clone(); b.encoding = pw3d.THREE.LinearEncoding; b.needsUpdate = true; return b; }
+function pw3dBump(tex, scale) { var b = tex.clone(); b.colorSpace = pw3d.THREE.NoColorSpace; b.needsUpdate = true; return b; }
 /* 木目: 横方向の波打つ繊維＋節。planks>0 で板の継ぎ目と釘も描く */
 function pw3dWoodPainter(base, dark, light, seed, planks) {
   return function (x, w, h) {
@@ -453,7 +453,7 @@ function pw3dInit(THREE) {
   renderer.shadowMap.enabled = false;
   /* 質感の底上げ: sRGB出力＋ACESトーンマップ。ただしノーツ・判定・レーン帯は
      toneMapped:false で2Dと同一色を厳守する（読みやすさ不変） */
-  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.18;
   pw3d.renderer = renderer;
@@ -465,11 +465,8 @@ function pw3dInit(THREE) {
   canvas.addEventListener('webglcontextlost', function (ev) { ev.preventDefault(); pw3dFail(new Error('context lost')); });
   var M = pw3d.mats;
   function std(col, rough, extra) {
-    /* Phong: 漆・金属・革の艶（スペキュラ）が出て、Standardより断片が軽い。
-       rough は旧引数のまま shininess へ読み替える */
-    var shin = Math.max(2, (1 - (rough == null ? 0.85 : rough)) * 90);
-    var m = new THREE.MeshPhongMaterial({ color: col, shininess: shin,
-      specular: new THREE.Color(0x8a7a66).multiplyScalar(Math.min(1, shin / 70)) });
+    // 照明の帯を漆・鋲・木部の粗さで描き分ける。判定用の素材は対象外。
+    var m = new THREE.MeshStandardMaterial({color:col, roughness:rough ?? .85});
     if (extra) for (var k in extra) m[k] = extra[k];
     return m;
   }
@@ -515,8 +512,8 @@ function pw3dInit(THREE) {
   M.skin = texMat(leatherTex, 0.56, { emissive: new THREE.Color(0xffd9a0), emissiveIntensity: 0 }, 0.7);
   M.rim = texMat(leatherTex, 0.52, { color: new THREE.Color(0xcdb088),
     emissive: new THREE.Color(0x4bccbe), emissiveIntensity: 0 }, 0.5);
-  M.stud = std(0x3a3a42, 0.22, { specular: new THREE.Color(0xd8e2ee) }); /* 鉄鋲 */
-  M.gold = std(0xc89838, 0.25, { specular: new THREE.Color(0xffe9b0), emissive: new THREE.Color(0x5a3c08), emissiveIntensity: 0.35 });
+  M.stud = std(0x3a3a42, 0.22, { metalness:.86 }); /* 鉄鋲 */
+  M.gold = std(0xc89838, 0.25, { metalness:.83, emissive: new THREE.Color(0x5a3c08), emissiveIntensity: 0.35 });
   M.rope = texMat(ropeTex, 0.9, null, 0.8);
   M.tassel = std(0xb03024, 0.85);
   M.lanternA = texMat(lanternATex, 0.85, { emissive: new THREE.Color(0xff9a44),
@@ -581,10 +578,10 @@ function pw3dInit(THREE) {
           t.repeat.set(tg[1], tg[2]);
           if (tg[4]) { t.center.set(0.5, 0.5); t.rotation = Math.PI / 2; }
           t.anisotropy = 4;
-          t.encoding = THREE.sRGBEncoding;
+          t.colorSpace = THREE.SRGBColorSpace;
           t.needsUpdate = true;
           tg[0].map = t;
-          var b = t.clone(); b.encoding = THREE.LinearEncoding; b.needsUpdate = true;
+          var b = t.clone(); b.colorSpace = THREE.NoColorSpace; b.needsUpdate = true;
           tg[0].bumpMap = b;
           if (tg[3]) tg[0].color.setHex(tg[3]);
           tg[0].needsUpdate = true;
@@ -1499,7 +1496,7 @@ function pw3dRender(t, dt, lg, playState, theme) {
   /* カメラは正面固定（揺れ・傾きなし。z=0 平面が画面pxと一致する） */
   pw3d.camera.position.set(0, 0, PW3D_D);
   pw3d.camera.lookAt(0, 0, 0);
-  pw3d.renderer.render(pw3d.scene, pw3d.camera);
+  PWStage.draw(window.THREE, pw3d.renderer, pw3d.scene, pw3d.camera, 'taiko');
   /* 動的解像度：上限1.75から始め、描画が重い環境では段階的に下げて
      譜面のフレームレート（＝読みやすさ）を守る。実機GPUでは下がらない */
   var frameMs = performance.now() - renderT0;
