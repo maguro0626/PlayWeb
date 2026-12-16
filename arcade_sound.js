@@ -216,7 +216,7 @@
   });
 
   async function loadScript(src) {
-    if (!navigator.onLine && !(window.caches && await caches.match(src))) {
+    if (!navigator.onLine && !(window.caches && await caches.match(src,{ignoreSearch:true}))) {
       throw new Error('BGM part unavailable offline');
     }
     return new Promise(function (resolve, reject) {

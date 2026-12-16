@@ -285,12 +285,14 @@
     var model = slotModel(u);
     var bodyW = 96, bodyH = 178, bodyD = 78;
     var front = new T.MeshBasicMaterial({ map: slotUnitTexture(u) });
-    var side = mat(hexInt(model.deep), { emissive: 0x12082a });
-    var top = mat(hexInt(model.deep), { emissive: 0x1c0a3d });
-    var back = mat(0x1a0d38);
-    var body = new T.Mesh(new T.BoxGeometry(bodyW, bodyH, bodyD), [side, side, top, back, front, back]);
+    // The reel face needs a texture. Batch the other five sides with the trim.
+    var side = mat(hexInt(model.deep));
+    var body = new T.Mesh(new T.BoxGeometry(bodyW, bodyH, bodyD), side);
     body.position.y = bodyH / 2;
     g.add(body);
+    const face = new T.Mesh(new T.PlaneGeometry(bodyW,bodyH),front);
+    face.position.set(0,bodyH/2,bodyD/2+.2);
+    g.add(face);
     var trimTop = new T.Mesh(new T.BoxGeometry(bodyW + 6, 7, bodyD + 6), mat(0x1e293b));
     trimTop.position.y = bodyH + 2; g.add(trimTop);
     // 告知ランプ（ペカり）
@@ -319,6 +321,7 @@
     var leg = new T.Mesh(new T.CylinderGeometry(5, 15, 40, 10), mat(0x334155));
     leg.position.y = 20;
     chair.add(seat, backr, leg);
+    hall.batch(chair,true);
     chair.position.set(0, 0, bodyD / 2 + 46);
     g.add(chair);
     var ring = new T.Mesh(new T.RingGeometry(46, 55, 40),
@@ -2426,6 +2429,7 @@
           cab.lampGlow.material.opacity = 0;
         }
       }
+      if (cab.slotUnit) cab.lampGlow.visible = cab.lampGlow.material.opacity > 0;
       cab.lamp.material.color.setHex(lc[0]);
       cab.lamp.material.emissive.setHex(lc[1]);
       if (!cab.slotUnit) cab.lampGlow.material.color.setHex(lc[0]);
@@ -2640,11 +2644,20 @@
     var tx = wx(focusX), tz = wz(focusY);
     var targetOff = overview?-35:-122;
     var aimHeight = overview?40:(portrait?101:123);
+    // Follow a continuous arc above foreground fixtures, retaining the player
+    // and the back of the actual machine in view, including on the wide lens.
+    const lift=hall.clearance(tx,tz,camD,camH);
+    const radius=Math.hypot(camH-65,camD);
+    const angle=Math.atan2(camD,camH-65)*(1-lift);
+    camD=radius*Math.sin(angle);
+    camH=65+radius*Math.cos(angle);
+    aimHeight+=(68-aimHeight)*lift;
+    targetOff*=1-lift;
     if (!camPos) {
       camPos = new T.Vector3(tx, camH, tz + camD);
       camTarget = new T.Vector3(tx, aimHeight, tz + targetOff);
     }
-    var k = 1-Math.exp(-dt*8.5);
+    var k = 1-Math.exp(-Math.min(.18,st.dt||dt)*11);
     if(Math.hypot(tx-camPos.x,tz+camD-camPos.z)>780) k=1;
     camTarget.y += (aimHeight-camTarget.y)*k;
     camPos.x += (tx - camPos.x) * k;
@@ -2734,7 +2747,11 @@
     const dbg=context.getExtension('WEBGL_debug_renderer_info');
     const software=dbg&&/swiftshader|llvmpipe|software/i.test(context.getParameter(dbg.UNMASKED_RENDERER_WEBGL));
     renderer = new T.WebGLRenderer({ canvas, context });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, software ? 1.3 : 2));
+    let quality='auto';
+    try { quality=localStorage.pw_hall_quality||'auto' } catch {}
+    opts.economy=quality==='light'||(quality!=='high'&&(software||navigator.maxTouchPoints>0));
+    opts.software=software;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,opts.economy?(software?.92:1.25):1.8));
     renderer.setClearColor(0x070b1a);
     renderer.toneMappingExposure=1.06;
     scene = new T.Scene();
@@ -2758,13 +2775,21 @@
     const start=scene.children.length;
     buildDecor(opts.decor);
     scene.children.slice(start).forEach(g=>{
-      if(g.isGroup && !decorAnim.includes(g)){hall.batch(g,true);hall.cuts.push(g)}
+      if(g.isGroup && !decorAnim.includes(g)){hall.batch(g,true);hall.obstacles.push(g)}
     });
     for(const [id,cab] of Object.entries(cabMap)){
       cab.group.userData.cabinet=id;
       pickable.push(cab.group);
     }
     drawHall=hall.setup(cabMap);
+    // Static room transforms only need to be computed once. Bouncing cabinets
+    // and the animated objects retain their normal matrix updates.
+    scene.updateMatrixWorld(true);
+    const moving=new Set(decorAnim);
+    for(const child of scene.children){
+      if(child.userData.cabinet||moving.has(child)||(!child.isMesh&&!child.isGroup)||child.material?.isShadowMaterial)continue;
+      child.traverse(o=>{o.matrixAutoUpdate=false});
+    }
     const viewBtn=document.getElementById('viewHall');
     viewBtn.hidden=false;
     try {overview=localStorage.pw_hall_view==='wide'} catch {}

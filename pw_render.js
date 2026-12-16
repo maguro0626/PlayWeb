@@ -6,9 +6,9 @@
   window.PWLoadThree = () => boot ||= import('./lib/three185/three.module.min.js')
     .then(T => (window.THREE = T));
 
-  window.PWRender = function (renderer) {
+  window.PWRender = function (renderer, economy=false) {
     const T = window.THREE;
-    const stats = { revision: T.REVISION, level: 0, fps: 0, calls: 0, triangles: 0, history: [] };
+    const stats = { revision: T.REVISION, level: economy?1:0, fps: 0, calls: 0, triangles: 0, history: [] };
     window.PWRenderStats = stats;
     renderer.toneMapping = T.ACESFilmicToneMapping;
     renderer.outputColorSpace = T.SRGBColorSpace;
@@ -52,7 +52,7 @@
         if (stats.fps < 24 && stats.level < 3) {
           stats.level++;
           if (stats.level === 1 && buffer) { buffer.dispose(); buffer = material.uniforms.frame.value = null; }
-          if (stats.level === 2) renderer.setPixelRatio(Math.max(.7, renderer.getPixelRatio() * .65));
+          if (stats.level === 2) renderer.setPixelRatio(Math.max(.76, renderer.getPixelRatio() * .75));
           if (stats.level === 3) renderer.shadowMap.enabled = false;
         }
         since = now; frames = 0;

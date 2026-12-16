@@ -7,10 +7,10 @@
     const {wx,wz,canvasTex,glowSprite}=util;
     const {RoundedBoxGeometry,mergeGeometries}=opts;
     const iron=0x19233d,black=0x070c19,gold=0xffba52,ice=0x24dfff,rose=0xff266c;
-    const batches=new Map(), solids=new Map(), cuts=[], mirrors=new T.Group();
+    const batches=new Map(), solids=new Map(), obstacles=[], mirrors=new T.Group();
     const mirrorScene=new T.Scene(), mirrorCamera=new T.PerspectiveCamera();
     const mirrorMatrix=new T.Matrix4(), target=new T.Vector3();
-    const reflection=new T.WebGLRenderTarget(384,256,{generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter});
+    const reflection=new T.WebGLRenderTarget(opts.economy?192:384,opts.economy?128:256,{generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter});
     mirrorScene.add(mirrors);
     const rig=new T.Group();
     scene.add(rig);
@@ -40,6 +40,22 @@
       material.userData.shared=true;
       batches.set(kind,material);return material;
     }
+    // Use the normals of fixed meshes to bake soft key, sky and reflected
+    // neon into the vertices. Animated character joints retain their PBR rig.
+    const fixed=new T.MeshBasicMaterial({vertexColors:true});
+    const normal=new T.Vector3(),sun=new T.Vector3(-.41,.78,.48).normalize();
+    function illuminate(geo,kind){
+      if(kind==='neon')return;
+      const {normal:n,color:c}=geo.attributes;
+      for(let i=0;i<c.count;i++){
+        normal.fromBufferAttribute(n,i);
+        const light=.54+.35*normal.y+.71*Math.max(0,normal.dot(sun));
+        const spec=kind==='metal'?.16*Math.pow(Math.abs(normal.y),5):.009;
+        const blue=Math.max(0,-normal.x)*.055,red=Math.max(0,normal.x)*.048;
+        c.setXYZ(i,c.getX(i)*light+red+spec,c.getY(i)*light+blue*.6+spec,c.getZ(i)*(light+.14)+blue+spec);
+      }
+    }
+    let constructing=true;
     function batch(group,includeProps=false,exclude=[]){
       const groups=new Map();
       for(const mesh of group.children.slice()){
@@ -57,12 +73,15 @@
           for(let i=0;i<a.length;i+=3)color.toArray(a,i);
           g.setAttribute('color',new T.BufferAttribute(a,3));
         }
-        if(!groups.has(k))groups.set(k,[]);
-        groups.get(k).push(g);
+        const bake=constructing&&opts.economy&&group!==mirrors;
+        if(bake)illuminate(g,k);
+        const key=bake?'baked':k;
+        if(!groups.has(key))groups.set(key,[]);
+        groups.get(key).push(g);
         group.remove(mesh);
       }
       for(const [k,geos] of groups){
-        const out=new T.Mesh(mergeGeometries(geos),finish(k));
+        const out=new T.Mesh(mergeGeometries(geos),k==="baked"?fixed:finish(k));
         out.castShadow=k==='shell';out.receiveShadow=k!=='neon';
         group.add(out);
       }
@@ -133,7 +152,7 @@
       reflect(x,204,z+58,136,22,3,accent);
       reflect(x,68,z+84,148,5,5,accent);
       batch(g);
-      cuts.push(g);
+      obstacles.push(g);
     }
     function seat(g,accent){
       cyl(g,0,6,0,21,27,8,iron,'metal');
@@ -205,7 +224,7 @@
     function rowEnd(row,color,reserved){
       const g=new T.Group();
       g.position.set(wx(row.zoneX+900),0,wz(row.cy));
-      scene.add(g);cuts.push(g);
+      scene.add(g);obstacles.push(g);
       box(g,0,97,0,36,194,100,iron,'shell',5);
       box(g,0,195,0,40,7,104,color,'neon');
       for(const side of [-1,1])box(g,side*15,88,50,2,136,2,color,'neon');
@@ -322,7 +341,7 @@
       // Lit structural bays behind each row. Leave all navigable aisles clear.
       for(const c of opts.corners){
         if(['entrance','slot'].includes(c.key))continue;
-        const p=new T.Group(),x=wx(c.x+c.w/2),z=wz(c.y+14);
+        const p=new T.Group(),x=wx(c.x+c.w/2),z=wz(c.y+175);
         p.position.set(x,0,z);scene.add(p);
         const w=c.w-44, tint={board:gold,rhythm:rose,puzzle:ice,card:0xff3263,story:0x39e99a,action:0xff672d,praycraft:0xa7ee46}[c.key];
         const music=c.key==='rhythm';
@@ -367,7 +386,7 @@
           const xx=(j-8.5)*21;
           box(p,xx,h+41,24,7,4,5,j%2?tint:gold,'neon');
         }
-        p.userData.trussWidth=w;batch(p);cuts.push(p);
+        p.userData.trussWidth=w;batch(p);obstacles.push(p);
       }
       // Horizon seen over the north balustrade. Recessed windows, parapets,
       // sun blinds and separate rooflines give real parallax from the aisle.
@@ -521,11 +540,11 @@
       fill.position.set(3,2,-3);scene.add(fill);
       const lamps=[ice,rose].map(c=>new T.PointLight(c,78000,630,2));
       scene.add(...lamps);
-      renderer.shadowMap.enabled=true;
+      renderer.shadowMap.enabled=!opts.economy;
       renderer.shadowMap.type=T.PCFShadowMap;
       renderer.shadowMap.autoUpdate=false;
-      const pipeline=PWRender(renderer);
-      let sx,sz,prev='',mirrorDraws=0;
+      const pipeline=PWRender(renderer,opts.economy);
+      let sx,sz,prev='',mirrorDraws=0,mirrorTime=-Infinity;
       return function draw(camera,focus,me){
         const x=wx(me.x),z=wz(me.y);
         const nx=Math.round(x/450)*450,nz=Math.round(z/450)*450;
@@ -538,17 +557,11 @@
         shade.visible=renderer.shadowMap.enabled;
         lamps[0].position.set(x-152,138,z-78);
         lamps[1].position.set(x+170,164,z+46);
-        // Cut away foreground machines and overhead trusses which mask the player.
-        for(const group of cuts){
-          const dz=group.position.z-z;
-          const span=group.userData.trussWidth;
-          const clearance=span?span/2+360:150;
-          group.visible=dz<64||Math.abs(group.position.x-x)>clearance||dz>camera.position.z-z+120;
-        }
         const pos=camera.position;
         const signature=[pos.x,pos.y,pos.z,focus.z,camera.fov,camera.aspect*100].map(Math.round).join(',');
         mirrorDraws=0;
-        if(prev!==signature){
+        if(prev!==signature&&performance.now()-mirrorTime>=(opts.economy?95:32)){
+          mirrorTime=performance.now();
           prev=signature;
           mirrorCamera.copy(camera);
           mirrorCamera.position.y=-pos.y;
@@ -566,19 +579,54 @@
         pipeline.stats.calls+=mirrorDraws;
       };
     }
+    // Compute a soft camera constraint from each fixture's actual bounds.
+    // A margin along the aisle gives the camera time to rise before crossing.
+    const blockers=[];
+    function clearance(x,z,depth,height){
+      const ease=v=>{v=Math.min(1,Math.max(0,v));return v*v*(3-2*v)};
+      let lift=0;
+      for(const b of blockers){
+        const d=b.z-z, side=Math.abs(x-b.x)-b.w;
+        if(d< -55||d>depth+115||side>135)continue;
+        const intrusion=b.h+58-(height-65)*Math.max(0,d-b.front)/depth;
+        if(intrusion<=0)continue;
+        const align=ease((135-side)/118)*ease((d+55)/118);
+        const angle=Math.atan2(Math.max(30,d-b.front-48),b.h+28);
+        const required=Math.max(0,1-angle/Math.atan2(depth,height-65));
+        lift=Math.max(lift,align*ease(intrusion/100)*required);
+      }
+      return Math.min(.76,lift);
+    }
     function setup(cabs){
       architecture();floor();
       for(const cab of Object.values(cabs)){
         if(!cab.slotUnit)continue;
         const g=cab.group;
-        cuts.push(g);
+        obstacles.push(g);
         reflect(g.position.x,105,g.position.z,86,36,80,gold);
         for(let i of [-1,1])box(g,48*i,90,40,3,178,5,gold,'neon');
-        batch(g);
+        batch(g,true,[cab.lamp]);
       }
       batch(mirrors);
+      constructing=false;
+      for(const g of obstacles){
+        // Ignore flat glows, floor markers and name labels in the footprint.
+        const bounds=new T.Box3();
+        for(const o of g.children){
+          if(!o.isMesh||o.material.transparent)continue;
+          if(!o.geometry.boundingBox)o.geometry.computeBoundingBox();
+          o.updateMatrix();
+          bounds.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrix));
+        }
+        if(bounds.isEmpty()||bounds.max.y<80)continue;
+        const b={x:g.position.x,z:g.position.z,h:bounds.max.y,w:Math.max(Math.abs(bounds.min.x),Math.abs(bounds.max.x)),front:Math.max(Math.abs(bounds.min.z),Math.abs(bounds.max.z))};
+        if(g.userData.trussWidth){
+          // The header shares the row with the cabinets. Keep its front edge clear.
+          blockers.push(b);
+        }else blockers.push(b);
+      }
       return lighting();
     }
-    return {cabinet,seat,setup,batch,cuts,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
+    return {cabinet,seat,setup,batch,obstacles,clearance,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
   };
 })();

@@ -6,6 +6,8 @@ const fs = require('node:fs'), http = require('node:http'), path = require('node
 const root=path.resolve(__dirname,'..'), out=process.env.PW_PROOF;
 const version=fs.readFileSync(path.join(root,'sw.js'),'utf8').match(/game-platform-cache-v(\d+)/)[1];
 const next=String(Number(version)+1);
+const futureHTML=fs.readFileSync(path.join(root,'arcade.html'),'utf8').replaceAll('v'+version,'v'+next).replaceAll('?v='+version,'?v='+next);
+const htmlDigest=require('node:crypto').createHash('sha256').update(futureHTML).digest('hex');
 const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8',
   '.png':'image/png','.webp':'image/webp','.json':'application/json'};
 let fixture='current';
@@ -18,8 +20,10 @@ const server=http.createServer((req,res)=>{
   if(fixture==='error' && file==='sw.js'){res.writeHead(503);return res.end()}
   fs.readFile(target,(err,b)=>{
     if(err){res.writeHead(404);return res.end()}
-    if(fixture==='next'&&['sw.js','arcade.html'].includes(file))
-      b=b.toString().replaceAll('v'+version,'v'+next).replaceAll('?v='+version,'?v='+next);
+    if(fixture==='next'&&file==='arcade.html')b=futureHTML;
+    if(fixture==='next'&&file==='sw.js')b=b.toString()
+      .replace('game-platform-cache-v'+version,'game-platform-cache-v'+next)
+      .replace(/\["arcade.html",\d+,"[a-f0-9]+"\]/,JSON.stringify(['arcade.html',Buffer.byteLength(futureHTML),htmlDigest]));
     res.setHeader('Content-Type',mime[path.extname(file)]||'application/octet-stream');
     res.setHeader('Cache-Control',file==='sw.js'?'no-cache':'max-age=600');
     res.end(b);
@@ -49,7 +53,7 @@ const server=http.createServer((req,res)=>{
     const check=async text=>{await p.tap('#gateUpdate');await status(text);assert(await p.isEnabled('#gateUpdate'));console.log(text)};
     if(process.env.PW_OLD){
       fixture='old';await goto(base);await ready();
-      assert.equal(await p.locator('#gateUpdate').count(),0);
+      assert.notEqual(await p.locator('#gateVersion').allTextContents().then(a=>a[0]),'v'+version);
       await p.evaluate(async()=>{await caches.open('other-app');localStorage.pw_arcade_mode='offline'});
       console.log('old',await p.evaluate(()=>caches.keys()));
       fixture='current';
@@ -73,8 +77,8 @@ const server=http.createServer((req,res)=>{
       await p.setViewportSize({width,height});
       await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
       const dims=await p.evaluate(()=>{
-        const rects=['gateUpdate','gateOnline','gateOffline'].map(id=>document.getElementById(id).getBoundingClientRect());
-        const over=Math.max(...[...document.querySelectorAll('#modeGate,.gateCard,.gateBtn,#gateUpdate,.gateTx')].map(e=>e.scrollWidth-e.clientWidth));
+        const rects=['gateUpdate','gateOnline','gateOffline','gateDownload'].map(id=>document.getElementById(id).getBoundingClientRect());
+        const over=Math.max(...[...document.querySelectorAll('#modeGate,.gateCard,.gateBtn,#gateUpdate,#gateDownload,.gateTools,.gateTx')].map(e=>e.scrollWidth-e.clientWidth));
         const card=document.querySelector('.gateTitle').getBoundingClientRect();
         return {over,buttons:rects.map(r=>[r.width,r.height]),
           visible:rects.every(r=>r.top>=46&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth),
@@ -83,7 +87,7 @@ const server=http.createServer((req,res)=>{
       });
       console.log(width,JSON.stringify(dims));await snap('gate-'+width);
       assert.equal(dims.over,0);assert(dims.visible&&dims.clear&&dims.buttons.every(([w,h])=>w>=44&&h>=44));
-      assert.deepEqual(dims.atCentre,['gateUpdate','gateOnline','gateOffline']);
+      assert.deepEqual(dims.atCentre,['gateUpdate','gateOnline','gateOffline','gateDownload']);
     }
     await p.setViewportSize({width:390,height:844});
     fixture='error';await check('確認失敗・再試行');await snap('unavailable');
