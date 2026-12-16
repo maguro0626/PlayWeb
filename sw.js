@@ -1,10 +1,10 @@
-const CACHE_NAME = 'game-platform-cache-v248';
+const CACHE_NAME = 'game-platform-cache-v251';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
 const RUNTIME_CACHE = 'game-platform-runtime-v1';
 
-// 事前キャッシュはプラットフォームのコアだけ（約0.5MB）。
+// フロアを通信なしで描画できるようにコアを事前キャッシュする。
 // ⚠️ cache.addAll は原子的：リストのファイルが1つでも存在しないと
 // インストール全体が失敗する。実在するファイルだけを書くこと。
 // 各ゲームのHTML・乙女ゲームの画像/音声は事前キャッシュしない
@@ -21,13 +21,25 @@ const urlsToCache = [
   'pw_turn.js',
   'pw_realtime.js',
   'pw_rhythm.js',
-  'arcade_sound.js',
+  'arcade_sound.js?v=251',
   'arcade_gacha.js',
   'arcade_slot.js',
   'arcade_fun.js',
   'pw_currency.js',
   'arcade_specview.js',
-  'arcade_3d.js',
+  'arcade_3d.js?v=251',
+  'updates.js?v=251',
+  'arcade_art.js',
+  'arcade_avatar.js',
+  'arcade_hall.js',
+  'lib/arcade-a.webp',
+  'lib/arcade-b.webp',
+  'pw_render.js',
+  'pw_stage.js',
+  'lib/three185/three.core.min.js',
+  'lib/three185/three.module.min.js',
+  'lib/three185/examples/jsm/geometries/RoundedBoxGeometry.js',
+  'lib/three185/examples/jsm/utils/BufferGeometryUtils.js',
   'arcade_npcplay.js',
   'lib/pixi_loader.js',
   'lib/pixi.min.js.b64.1',
@@ -50,21 +62,21 @@ const urlsToCache = [
 const CORE_SET = new Set(urlsToCache.map(u => new URL(u, self.location.href).pathname));
 /* 任意キャッシュ: 失敗してもインストールを止めない（本体未配置でも安全） */
 const optionalToCache = [
-  'lib/three185/examples/jsm/environments/RoomEnvironment.js',
-  'lib/three185/examples/jsm/geometries/RoundedBoxGeometry.js'];
+  'lib/three185/examples/jsm/environments/RoomEnvironment.js'];
 
 // インストール時にコアだけを事前キャッシュする
 self.addEventListener('install', event => {
   // 新バージョンは待たずに即有効化する（ポータルの更新ボタンと連動）
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(urlsToCache)
-      .then(() => Promise.allSettled(optionalToCache.map(u => cache.add(u)))))
+    caches.open(CACHE_NAME).then(cache => cache.addAll(urlsToCache.map(u => new Request(u, {cache:'reload'})))
+      .then(() => Promise.allSettled(optionalToCache.map(u => cache.add(new Request(u, {cache:'reload'}))))))
   );
 });
 
 // ポータルの更新ボタンからの即時有効化リクエスト
 self.addEventListener('message', event => {
+  if (event.data?.type === 'GET_VERSION') event.ports[0]?.postMessage(CACHE_NAME.split('-').pop());
   if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
@@ -73,7 +85,7 @@ function isAssetRequest(url) {
 }
 
 /* push上限対策でHTMLから切り出したゲーム本体JS（v247）。
-   事前キャッシュには入れない（コア約0.5MB方針を維持）が、HTMLと同様に
+   事前キャッシュには入れないが、HTMLと同様に
    HTTPキャッシュ再検証＋更新時の実行時キャッシュ破棄の対象にする。
    これをしないと、新しいHTML＋古い本体JSの組み合わせで動く恐れがある。 */
 const GAME_BODY_JS = /\/(survivors_main[12]|taiko_(data|3d|main)|starrhythm_(data|main)|rpg_(main|3d|view))\.js$/i;
@@ -85,11 +97,17 @@ self.addEventListener('fetch', event => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // 外部（CDN・Firebase等）は素通し
 
+  // 更新確認を実行時キャッシュに残さない。オフライン時にも古い結果を使わない。
+  if (url.pathname === self.location.pathname) return;
+
   // コア：バージョンと同期したキャッシュ優先（なければネット→コアキャッシュへ）
   if (CORE_SET.has(url.pathname)) {
+    // 現在の版への直リンクもオフラインで開く。未来の版のURLはネットへ通す。
+    const currentPage = url.pathname.endsWith('/arcade.html') &&
+      CACHE_NAME.endsWith('-v' + url.searchParams.get('v'));
     event.respondWith(
       caches.open(CACHE_NAME).then(cache =>
-        cache.match(req).then(hit => hit || fetch(req).then(res => {
+        cache.match(req, {ignoreSearch:currentPage}).then(hit => hit || fetch(req).then(res => {
           if (res && res.ok) cache.put(req, res.clone());
           return res;
         }))
@@ -143,7 +161,7 @@ self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(cacheNames => {
       return Promise.all(
-        cacheNames.filter(name => name !== CACHE_NAME && name !== RUNTIME_CACHE)
+        cacheNames.filter(name => name.startsWith('game-platform-cache-') && name !== CACHE_NAME)
           .map(name => caches.delete(name))
       );
     }).then(() =>

@@ -208,7 +208,17 @@
     return null;
   }
 
-  function loadScript(src) {
+  // 圏外では保存済みの分割音源だけを読み、未取得の曲は復帰後に再試行する。
+  window.addEventListener('online', function () {
+    failedIds = {};
+    if (!current) playNextTrack(CROSSFADE);
+    else prefetchNext();
+  });
+
+  async function loadScript(src) {
+    if (!navigator.onLine && !(window.caches && await caches.match(src))) {
+      throw new Error('BGM part unavailable offline');
+    }
     return new Promise(function (resolve, reject) {
       var s = document.createElement('script');
       s.src = src;
