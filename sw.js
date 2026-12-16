@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v249';
+const CACHE_NAME = 'game-platform-cache-v250';
 /* 実行時キャッシュ（バージョンをまたいで保持する）。
    ゲーム本体や画像は「初めて開いた時」にここへ入り、更新のたびに
    消えることがない。更新で消えるのは下のコアキャッシュだけ。 */
@@ -18,7 +18,8 @@ const urlsToCache = [
   'arcade_net.js',
   'arcade_live.js',
   'pw_session.js',
-  'pw_render.js',
+  'pw_render.js', 'pw_stage.js',
+  'arcade_art.js', 'arcade_hall.js',
   'pw_music.js',
   'pw_music.css',
   'pw_turn.js',
@@ -37,9 +38,6 @@ const urlsToCache = [
   'lib/pixi.min.js.b64.2',
   'lib/three_loader.js',
   'lib/tex_data.js',
-  'lib/three.min.js.b64.1',
-  'lib/three.min.js.b64.2',
-  'lib/three.min.js.b64.3',
   'friends.js',
   'account.js',
   'praycraft.html',
@@ -52,7 +50,8 @@ const urlsToCache = [
 ];
 /* 任意キャッシュ: 失敗してもインストールを止めない（本体未配置でも安全） */
 const optionalToCache = [
-  'bandstage.svg',
+  'bandstage.svg', 'lib/arcade-a.webp', 'lib/arcade-b.webp',
+  'lib/three185/examples/jsm/utils/BufferGeometryUtils.js',
   'lib/summon-aurora.webp', 'lib/cover-leads.webp', 'lib/cover-songs.webp',
   'lib/three185/three.core.min.js', 'lib/three185/three.module.min.js',
   'lib/three185/examples/jsm/environments/RoomEnvironment.js',

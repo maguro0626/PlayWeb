@@ -1724,6 +1724,8 @@ function beginPlay(song) {
   bgParts = initBg(curSong.theme);
   pwCoinToken = 'starrhythm:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
   playing = true;
+  // 選曲グリッドの解除をMutationObserverより先に行い、演奏用の高さで測る。
+  wrapEl.classList.remove('shelf','matchShelf');
   wrapEl.classList.add('playing');
   wrapEl.classList.add('ingame');
   $('resultPanel').classList.add('hidden');
@@ -3539,7 +3541,7 @@ function drawJudgePop(t) {
   ctx.restore();
 }
 /* ================================================================
-   3D表示（Three.js r128 / lib/three_loader.js の PWLoadThree）
+   3D表示（Three.js r185 / lib/three_loader.js の PWLoadThree）
    技法出典（コード流用なし）:
    - ノーツ位置を曲時刻から毎フレーム再計算する方式
      https://paprika3d.com/docs/guides/make-a-rhythm-game
@@ -3642,7 +3644,7 @@ function sr3dBuild(THREE) {
   var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(1.75, window.devicePixelRatio || 1));
   renderer.shadowMap.enabled = false;
-  if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
+  if (THREE.SRGBColorSpace) renderer.outputColorSpace = THREE.SRGBColorSpace;
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(0x03020a);
   scene.fog = new THREE.Fog(0x04030e, 700, 2200);
@@ -3665,19 +3667,17 @@ function sr3dBuild(THREE) {
     var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
     draw(cv.getContext('2d'), w, h);
     var tx = new THREE.CanvasTexture(cv);
-    if (THREE.sRGBEncoding) tx.encoding = THREE.sRGBEncoding;
+    if (THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace;
     if (repX) { tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.repeat.set(repX, repY || repX); }
     tx.anisotropy = 2;
     return tx;
   }
   S.makeTex = makeTex;
-  /* ステージ材質は Phong（Standard より軽く、金属感は specular で出す。
-     ノーツ側の std() は従来どおり Standard のまま） */
+  // 鏡面のステージとマットなノーツは別の材質を維持。
   function envStd(col, rough, metal, emissive, ei, envI) {
-    return new THREE.MeshPhongMaterial({
-      color: col, emissive: emissive || 0x000000, emissiveIntensity: ei || 0,
-      shininess: 12 + (1 - rough) * 70,
-      specular: new THREE.Color(0x8f86c8).multiplyScalar(0.18 + metal * 0.55)
+    return new THREE.MeshStandardMaterial({
+      color:col, roughness:rough, metalness:metal, emissive:emissive||0,
+      emissiveIntensity:ei||0, envMapIntensity:envI??1
     });
   }
   /* 静的パーツを材質ごとに1メッシュへ統合（ドローコール削減） */
@@ -3964,7 +3964,7 @@ function sr3dBuild(THREE) {
   });
   S.screenCanvas = document.createElement('canvas'); S.screenCanvas.width = 512; S.screenCanvas.height = 288;
   S.screenTex = new THREE.CanvasTexture(S.screenCanvas);
-  if (THREE.sRGBEncoding) S.screenTex.encoding = THREE.sRGBEncoding;
+  if (THREE.SRGBColorSpace) S.screenTex.colorSpace = THREE.SRGBColorSpace;
   S.screenFrame = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 0.06), envStd(0x1c1738, 0.38, 0.7, 0x7c5cff, 0.05, 0.9));
   S.screenFrame.material.map = S.brushedTex;
   scene.add(S.screenFrame);
@@ -4774,7 +4774,7 @@ function sr3dRender(t, dt) {
     fx.scale.set(laneWidthAt(jy) * 0.80, CH * PILLAR_H, 1);
   }
   for (; fxi < S.fxPillars.length; fxi++) S.fxPillars[fxi].visible = false;
-  S.renderer.render(S.scene, S.camera);
+  PWStage.draw(window.THREE, S.renderer, S.scene, S.camera, 'starrhythm');
 }
 /* 切替ボタン（演奏中でも曲・判定・状態を失わずに切り替わる） */
 (function () {

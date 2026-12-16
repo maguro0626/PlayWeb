@@ -1772,7 +1772,7 @@ SvPixi.prototype._drawRadar = function(now){
   }).catch(function(){});
 })();
 
-/* ═══════════════ 3D描画層（Three.js r128） ═══════════════
+/* ═══════════════ 3D描画層（Three.js r185） ═══════════════
    描画だけを3D化する。ルール・当たり判定・セーブ・マルチ・入力は不変。
    モデル方針（2026-12-12 全面作り直し）:
    - 敵29種は種ごとに専用造形（耳・翼・尻尾・目・装備まで）をプリミティブから
@@ -2385,7 +2385,7 @@ SvPixi.prototype._drawRadar = function(now){
         }
       }
     }
-    var tex = new T.CanvasTexture(c);
+    var tex = new T.CanvasTexture(c); tex.colorSpace=T.SRGBColorSpace;
     tex.wrapS = tex.wrapT = T.RepeatWrapping; tex.repeat.set(14, 14);
     tex.anisotropy = 4;
     return tex;
@@ -3133,14 +3133,12 @@ SvPixi.prototype._drawRadar = function(now){
   }
   /* 部分アップロード: needsUpdateだけだと容量全体（敵29種×400等で毎フレーム約507KB、
      装飾再構築時は約693KB）がGPUへ再送され移動中のカクつきになる。使用分だけ
-     updateRangeで送る（r128 BufferAttribute.updateRange）。 */
+     addUpdateRangeでまとめて送る。 */
   function uploadInst(mesh, n){
-    mesh.instanceMatrix.updateRange.offset = 0;
-    mesh.instanceMatrix.updateRange.count = n * 16;
+    mesh.instanceMatrix.clearUpdateRanges(); mesh.instanceMatrix.addUpdateRange(0, n * 16);
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) {
-      mesh.instanceColor.updateRange.offset = 0;
-      mesh.instanceColor.updateRange.count = n * 3;
+      mesh.instanceColor.clearUpdateRanges(); mesh.instanceColor.addUpdateRange(0, n * 3);
       mesh.instanceColor.needsUpdate = true;
     }
   }
@@ -3539,10 +3537,10 @@ SvPixi.prototype._drawRadar = function(now){
       tmpC.set(pt2.color); pcol.setXYZ(pn, tmpC.r, tmpC.g, tmpC.b); pn++;
     }
     partPoints.geometry.setDrawRange(0, pn);
-    ppos.updateRange.offset = 0; ppos.updateRange.count = pn * 3; ppos.needsUpdate = true;
-    pcol.updateRange.offset = 0; pcol.updateRange.count = pn * 3; pcol.needsUpdate = true;
+    ppos.clearUpdateRanges(); ppos.addUpdateRange(0, pn * 3); ppos.needsUpdate = true;
+    pcol.clearUpdateRanges(); pcol.addUpdateRange(0, pn * 3); pcol.needsUpdate = true;
 
-    renderer.render(scene, camera);
+    PWStage.draw(window.THREE, renderer, scene, camera, 'survivors');
     drawOverlay(now);
   }
 

@@ -17,7 +17,11 @@
 <script src="arcade_fun.js"></script>
 <script src="arcade_specview.js"></script>
 <script src="lib/pixi_loader.js"></script>
-<script src="lib/three_loader.js"></script>
+<script type="importmap">{"imports":{"three":"./lib/three185/three.module.min.js"}}</script>
+<script src="pw_render.js"></script>
+<script src="pw_stage.js"></script>
+<script src="arcade_art.js"></script>
+<script src="arcade_hall.js"></script>
 <script src="arcade_3d.js"></script>
 <script src="arcade_npcplay.js"></script>
 <style>
@@ -449,6 +453,41 @@
     #hint { display:none; }
     #proxChip { bottom:calc(14px + env(safe-area-inset-bottom)); }
   }
+  .glRow .em.illustration { width:44px; height:33px; border-radius:5px; }
+  #pTile.illustration { width:68px; height:51px; border-radius:8px; }
+  #viewHall { flex:none;
+    z-index:5; color:#eefaff; padding:0 13px; height:46px; border:1px solid #abdafa88;
+    border-radius:24px; background:#090e21ed; font:bold 13px sans-serif; }
+  body.gate-open #viewHall,body:has(.sheet.open,.pop.open,#memberPanel.open,#mapBox:not(.collapsed)) #viewHall { display:none }
+  #mapBox.collapsed {padding-inline:5px}
+  #miniToggle {flex:none; height:44px; padding:0 11px; background:#162345; color:#d2f5ff;
+    border:1px solid #6697b4; border-radius:24px; font-size:13px; font-weight:800; cursor:pointer}
+  #mapBox:not(.collapsed){width:min(372px,calc(100% - 16px)); background:#101528;
+    backdrop-filter:none; -webkit-backdrop-filter:none; border-radius:17px}
+  #mapBox:not(.floorMap) :is(#mini,#warpBtns),#mapBox.floorMap #gameListWrap{display:none}
+  #mapBox .mapHead {gap:5px}
+  #mapBox:not(.collapsed) .mapHead{position:sticky;top:-9px;z-index:2;background:#101528;padding:4px 0}
+  #mapBox:not(.collapsed) #mapToggle {min-width:80px}
+  #mapBox:not(.collapsed) #glTools {margin:0}
+  #glFilters .wbtn {flex:1; padding:3px 4px; font-size:11px}
+  #gameList {max-height:none; overflow:visible}
+  #gameList .glRow {display:grid; grid-template-columns:56px minmax(0,1fr) auto 44px; gap:0 5px;
+    grid-template-areas:"art name play fav" "art state play fav";
+    border:0; border-bottom:1px solid #30364f; border-radius:0; padding:8px 0; margin:0; background:none}
+  #gameList .glRow:active {background:#202944}
+  .glRow .em {grid-area:art; text-align:center}
+  .glRow .em.illustration {width:56px; height:42px}
+  .glRow .tt {grid-area:name; font-size:13px}
+  .glRow .st {grid-area:state}
+  .glRow .fav {grid-area:fav}
+  .glRow .play {grid-area:play; padding:0 9px}
+  @media(max-width:359px){#mapToggle {min-width:0;padding-inline:7px} #viewHall {padding-inline:9px}}
+  @media(orientation:portrait){#mapBox:not(.collapsed){max-height:min(72dvh,calc(100dvh - 116px))}}
+  @media(max-height:520px) and (orientation:landscape){
+    #mapBox:not(.collapsed){width:min(345px,62vw)}
+    #glSearch {min-height:36px}
+    #glFilters .wbtn {min-height:32px}
+  }
 </style>
 </head>
 <body>
@@ -494,13 +533,14 @@
 
 <div id="mapBox" class="glass collapsed">
   <div class="mapHead">
-    <div class="cap">🗺️ ミニマップ・🎮 ゲーム一覧</div>
+    <button id="miniToggle" aria-controls="mini warpBtns" aria-expanded="false">マップ</button>
+    <button id="viewHall" hidden aria-pressed="false">俯瞰に切替</button>
     <button id="mapToggle" aria-expanded="false">🎮 一覧を開く</button>
   </div>
   <canvas id="mini" width="960" height="450"></canvas>
   <div id="warpBtns"></div>
   <div id="gameListWrap">
-    <div class="cap" style="margin-top:9px">🎮 ゲーム一覧</div>
+
     <div id="glTools" class="show">
       <input id="glSearch" type="search" placeholder="🔍 ゲームを検索">
       <div id="glFilters">
@@ -1219,7 +1259,7 @@ cv.addEventListener('pointerdown', e => {
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   joyShow(e.clientX, e.clientY);
   const w = toWorld(e.clientX, e.clientY);
-  tapStart = { x: e.clientX, y: e.clientY, t: Date.now(), wx: w.x, wy: w.y };
+  tapStart = { x: e.clientX, y: e.clientY, t: e.timeStamp, wx: w.x, wy: w.y };
 });
 cv.addEventListener('pointermove', e => {
   if (!joy.active || e.pointerId !== joy.pid) return;
@@ -1236,9 +1276,18 @@ function joyEnd(e) {
   if (!joy.active || e.pointerId !== joy.pid) return;
   joy.active = false; joy.pid = null; joy.dx = 0; joy.dy = 0;
   joyHide();
-  if (tapStart && Date.now() - tapStart.t < 500 &&
+  if (tapStart && e.type === "pointerup" && e.timeStamp - tapStart.t < 500 &&
       Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 12) {
-    tapSelect(tapStart.wx, tapStart.wy);
+    const hit=window.PWArcade3D?.active && PWArcade3D.pick(tapStart.x,tapStart.y);
+    if(hit?.player){
+      if(others[hit.player])openPlayerPop(hit.player,others[hit.player]);
+    }else if(hit?.cat)petCat();
+    else if(hit?.cabinet){
+      window.PWPixiFx?.cabBounce(hit.cabinet);
+      if(byId[hit.cabinet])openPanel(byId[hit.cabinet]);
+      else window.PWArcadeSlot?.openUnit(hit.cabinet);
+    }else if(hit)tapSelect(hit.x,hit.y);
+    else tapSelect(tapStart.wx,tapStart.wy);
   }
   tapStart = null;
 }
@@ -1566,7 +1615,7 @@ function usePhotoSpot() {
 /* インタラクト可能オブジェクト（近接チップ＋タップ共通） */
 const INTERACTS = [
   { id: 'gacha', x: OX + 2050, y: 1330, r: 150, label: '🎰 ガチャ', sub: '1,000コインで回せる', action: '🎰 回す', fn: openGachaUI },
-  { id: 'guide', x: DECOR.guideBoard.x, y: DECOR.guideBoard.y, r: 120, label: '🗺️ フロア案内', sub: '左端にスロットゾーン・中央にPrayCraftコーナー', action: '🗺️ 案内を見る', fn: () => { setMapCollapsed(false); refreshGameList(); sfx('open'); } },
+  { id: 'guide', x: DECOR.guideBoard.x, y: DECOR.guideBoard.y, r: 120, label: '🗺️ フロア案内', sub: '左端にスロットゾーン・中央にPrayCraftコーナー', action: '🗺️ 案内を見る', fn: () => { setMapCollapsed(false,true); sfx('open'); } },
   { id: 'pachiyaVending', x: DECOR.pachiyaVending.x, y: DECOR.pachiyaVending.y, r: 85, label: '🥤 自販機', sub: '100コインでスピードアップ', action: '🥤 買う', fn: useVending },
   { id: 'pachiyaRest', x: DECOR.pachiyaRest.x, y: DECOR.pachiyaRest.y, r: 95, label: '🪑 休憩スペース', sub: 'ひと休みできる', action: '🪑 座る', fn: () => sitBench(DECOR.pachiyaRest.x, DECOR.pachiyaRest.y) },
   { id: 'omikuji', x: DECOR.omikuji.x, y: DECOR.omikuji.y, r: 95, label: '⛩️ おみくじ', sub: '1日1回・無料', action: '⛩️ 引く', fn: openOmikuji },
@@ -2036,7 +2085,7 @@ function craneDraw3() {
   }
   c.camera.position.x = c.x * 0.16;
   c.camera.lookAt(c.x * 0.35, 52, 0);
-  c.renderer.render(c.scene, c.camera);
+  PWStage.draw(window.THREE,c.renderer,c.scene,c.camera,'arcade');
 }
 function craneDraw2DFallback() {
   const cv2 = document.getElementById('craneCv');
@@ -2148,19 +2197,26 @@ function openSheet(id) {
    開くボタンは「🎮 一覧を開く」と明示して導線を分かりやすく残す。 */
 const mapBox = document.getElementById('mapBox');
 const mapToggle = document.getElementById('mapToggle');
-function setMapCollapsed(c) {
-  mapBox.classList.toggle('collapsed', c);
-  mapToggle.textContent = c ? '🎮 一覧を開く' : '▼ たたむ';
-  mapToggle.setAttribute('aria-expanded', c ? 'false' : 'true');
+const miniToggle=document.getElementById('miniToggle');
+function setMapCollapsed(c,showMap=false) {
+  mapBox.classList.toggle('collapsed',c);
+  mapBox.classList.toggle('floorMap',!c&&showMap);
+  mapToggle.textContent=c||showMap?'🎮 一覧を開く':'閉じる';
+  miniToggle.textContent=c||!showMap?'マップ':'閉じる';
+  mapToggle.setAttribute('aria-expanded',String(!c&&!showMap));
+  miniToggle.setAttribute('aria-expanded',String(!c&&showMap));
+  mapBox.scrollTop=0;
 }
 setMapCollapsed(true);
-mapToggle.onclick = () => {
-  const c = !mapBox.classList.contains('collapsed');
-  setMapCollapsed(c);
-  if (!c) refreshGameList();
-  localStorage.setItem('pw_arcade_map_collapsed', c ? '1' : '0');
+function switchPane(showMap){
+  const close=!mapBox.classList.contains('collapsed')&&mapBox.classList.contains('floorMap')===showMap;
+  setMapCollapsed(close,showMap);
+  if(!close&&!showMap)refreshGameList();
+  localStorage.setItem('pw_arcade_map_collapsed',close?'1':'0');
   sfx('tap');
-};
+}
+mapToggle.onclick=()=>switchPane(false);
+miniToggle.onclick=()=>switchPane(true);
 function warpTo(x, y, after) {
   const fade = document.getElementById('fade'); fade.style.opacity = 1;
   sfx('warp');
@@ -2210,7 +2266,7 @@ function glRow(m) {
   const row = document.createElement('div');
   row.className = 'glRow';
   const st = machineState(m);
-  const em = document.createElement('span'); em.className = 'em'; em.textContent = m.emoji;
+  const em = document.createElement('span'); em.className = 'em'; ArcadeArt.tile(em,m);
   const tt = document.createElement('span'); tt.className = 'tt'; tt.textContent = m.title;
   const stEl = document.createElement('span'); stEl.className = 'st'; stEl.textContent = st.label; stEl.style.color = st.color;
   const fav = document.createElement('button');
@@ -2415,8 +2471,7 @@ function openPanel(m) {
   }
   panelMachine = m;
   sfx('open');
-  document.getElementById('pTile').textContent = m.emoji || '🎰';
-  document.getElementById('pTile').style.background = m.grad || '';
+  ArcadeArt.tile(document.getElementById('pTile'),m);
   document.getElementById('pTitle').textContent = m.title || m.name || m.id || '台';
   const corner = cornerByKey[m.corner];
   document.getElementById('pMeta').textContent = corner.icon + ' ' + corner.name + ' ／ ' +
@@ -5683,19 +5738,21 @@ function loadPixiFallback() {
   }).catch(() => { /* 読込失敗時は Canvas2D フォールバック */ });
 }
 if (window.PWLoadThree && window.PWArcade3D) {
-  window.PWLoadThree().then(THREE => {
+  Promise.all([PWLoadThree(), import('./lib/three185/examples/jsm/geometries/RoundedBoxGeometry.js'),
+    import('./lib/three185/examples/jsm/utils/BufferGeometryUtils.js')]).then(([THREE,{RoundedBoxGeometry},{mergeGeometries}]) => {
     try {
-      window.PWArcade3D.init(THREE, {
+      window.PWArcade3D.init(THREE, { RoundedBoxGeometry, mergeGeometries,
         world: WORLD, corners: CORNERS, machines: MACHINES,
         decor: DECOR, avatarDef: AV, pachiya: PACHIYA, zones: ZONES, ox: OX,
         islands: window.PW_ARCADE_ISLANDS || [], models: window.PW_ARCADE_SLOT_MODELS || {},
         slotUnits: window.PWArcadeSlot ? window.PWArcadeSlot.unitsInfo() : [],
         getMe: () => me,
       });
+      if (!window.PWArcade3D.active) { loadPixiFallback(); return; }
       window.PWPixiFx = window.PWArcade3D.fx;
       window.PWPixiFx.seatBurst(me.x, me.y);
       window.PWPixiFx.joinBurst(me.x, me.y);
-    } catch (e) { loadPixiFallback(); }
+    } catch (e) { document.getElementById('cv3D')?.remove(); console.warn('Floor error',e); loadPixiFallback(); }
   }).catch(loadPixiFallback);
 } else loadPixiFallback();
 /* SW更新チェック（古いキャッシュのまま開き続ける事故防止） */

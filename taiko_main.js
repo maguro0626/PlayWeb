@@ -3677,6 +3677,8 @@ function startSong() {
   mascotHopT = mascotSadT = mascotJoyT = -1e9; /* マスコットのリアクション状態も曲ごとにリセット */
   pwCoinToken = 'taiko:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
   playing = true;
+  // 選曲グリッドの解除をMutationObserverより先に行い、演奏用の高さで測る。
+  wrapEl.classList.remove('shelf','matchShelf');
   wrapEl.classList.add('playing');
   wrapEl.classList.add('ingame');
   $('resultPanel').classList.add('hidden');

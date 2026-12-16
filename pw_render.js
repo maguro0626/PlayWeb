@@ -37,6 +37,10 @@
     function reset() { since = undefined; frames = 0; }
     document.addEventListener('visibilitychange', reset);
     function render(scene, view) {
+      if(window.PWStage && !PWStage.stages.has(scene)){
+        const id=location.pathname.split("/").pop().split(".")[0];
+        if(["shogi","snake","slot","majosaba_slot"].includes(id))PWStage.setup(T,renderer,scene,id);
+      }
       const now = performance.now();
       if (since === undefined) since = now;
       else frames++;

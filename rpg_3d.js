@@ -1580,7 +1580,7 @@ function startEvolution(sp){
         o.a+=dt*o.speed;o.y+=dt*.32;if(o.y>3)o.y=0;
         o.p.position.set(Math.cos(o.a)*o.r,o.y,Math.sin(o.a)*o.r);o.p.rotation.y+=dt*3;
       });
-      renderer.render(scene,camera);
+      PWStage.draw(S.THREE, renderer, scene, camera, 'rpg');
       S.evo.raf=requestAnimationFrame(tick);
     };
     tick();
@@ -1772,7 +1772,7 @@ function startLoop(){
     updateCapture(t);
     updateParticles(t,dt);
     updateCamera(t,dt);
-    S.renderer.render(S.scene,S.camera);
+    PWStage.draw(S.THREE, S.renderer, S.scene, S.camera, 'rpg');
     S.stats.frames++;
     S.stats.drawCalls=S.renderer.info.render.calls;
     S.stats.triangles=S.renderer.info.render.triangles;
@@ -3033,7 +3033,7 @@ function fieldLoop(now){
   const sx=Math.round(wp.x*2)/2,sz=Math.round(wp.z*2)/2;
   F.sun.position.set(sx+11,17,sz+7);
   F.sun.target.position.set(sx,0,sz);
-  F.renderer.render(F.scene,F.camera);
+  PWStage.draw(S.THREE, F.renderer, F.scene, F.camera, 'rpg');
   F.stats.drawCalls=F.renderer.info.render.calls;
   F.stats.triangles=F.renderer.info.render.triangles;
   F.stats.frames++;
@@ -3210,7 +3210,7 @@ function showcaseLoop(now){
   else if(V.mode==='map')updateMapScene(dt);
   else if(V.mode==='view')updateViewScene(dt);
   resizeShowcase();
-  V.renderer.render(st.scene,st.camera);
+  PWStage.draw(S.THREE, V.renderer, st.scene, st.camera, 'rpg');
   V.stats[V.mode].drawCalls=V.renderer.info.render.calls;
   V.stats[V.mode].triangles=V.renderer.info.render.triangles;
 }
