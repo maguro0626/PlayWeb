@@ -70,6 +70,7 @@
  async function setWorld(){
    const token=++turn;
    if(!render)$('warming').hidden=false;
+   await CrepeArt.ready;if(token!==turn||!s)return;
    if(mode==='3d'&&!models['3d']){
      prefetch();const T=await three;if(token!==turn||!s)return;
      try{
@@ -115,7 +116,7 @@
  }
  $('back').onclick=()=>{
    if(match){modal('対戦から退出しますか？','ゲーセンに戻ります。',[['続ける',null,true],['退出する',match.exit]]);return}
-   if(s.phase==='result'||s.phase==='album'||(s.phase==='pour'&&!s.pour&&s.player===1))home();
+   if(s.phase==='result'||s.phase==='album'||s.phase==='weigh'||(!s.chef&&s.phase==='pour'&&!s.pour&&s.player===1))home();
    else modal('メニューに戻りますか？','作りかけのクレープは保存されません。',[['続ける',null,true],['メニューに戻る',home]])
  };
  function openAlbum(){
@@ -132,26 +133,219 @@
    const a=stored().album[i];if(!a)return home();
    albumIndex=i;begin(a.kind,a.order,1,a)
  }
- function begin(kind,order,player=1,replay){
+ const handsOn=['weigh','mix','pour','spread','bake','turn','decorate','wrap'];
+ function startCraft(copy={},base=0){
+   const {flour=100,milk=200,egg=2,sugar=15,portion=70,temp=180}=copy;
+   begin('free',null,1,null,{flour,milk,egg,sugar,portion,temp,blend:0,side:0,wx:0,wy:0},base)
+ }
+ function refresh(){dirty=true;animate()}
+ function slider(el,id,label,value,min,max,step,unit,cb,short=false){
+   const field=document.createElement('label');field.className='slider'+(short?' short':'');
+   field.innerHTML=label+'<input type="range" id="'+id+'" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'"><output>'+value+unit+'</output>';
+   const input=field.querySelector('input');
+   input.setAttribute('aria-label',label);
+   if(el.className==='measures')field.append(input);
+   input.oninput=()=>{field.querySelector('output').value=input.value+unit;cb(+input.value);refresh()};
+   el.append(field)
+ }
+ function choice(el,names,id,value,change){
+   names.forEach((name,i)=>{
+     const b=button(el,id+i,name,()=>{change(i);ui();refresh()},value===i?'picked':'');
+     b.setAttribute('aria-pressed',String(value===i))
+   })
+ }
+ // Relative hydration and areal density. More flour or a larger ladleful
+ // makes the centre thicker. Milk and mixing make it easier to spread.
+ function body(c){return clamp(3*c.flour/(c.milk+50*c.egg),.61,1.7)}
+ function density(c){return body(c)<.85?'さらさら':body(c)>1.2?'もったり':'なめらか'}
+ function craftHeader(el){
+   const c=s.chef,p=s.phase;
+   if(p==='slice'){
+     const counter=document.createElement('span');counter.className='readout';
+     counter.textContent=foods[s.active][0]+'　'+s.slices.length+' 枚';el.append(counter);
+     button(el,'recut','切り直す',()=>{s.slices=[];s.chop=0;ui();refresh()})
+   }else if(p==='weigh')choice(el,baseNames,'base',s.base,i=>s.base=i);
+   else if(p==='mix')el.innerHTML='<span class="summary">薄力粉 '+c.flour+' g　牛乳 '+c.milk+' ml<br>卵 '+c.egg+' 個　砂糖 '+c.sugar+' g</span>';
+   else if(p==='bake'||p==='turn'){
+     slider(el,'temp','鉄板',c.temp,135,225,5,'℃',v=>c.temp=v)
+   }else if(p==='pour'||p==='spread'||p==='lift'){
+     el.innerHTML='<span class="readout">'+baseNames[s.base]+'　・　'+density(c)+'　・　'+(c.portion<60?'薄焼き':c.portion>80?'厚め':'ふつう')+'</span>'
+   }else if(p==='decorate')editBar(el);
+   else if(p==='wrap'){
+     choice(el,['赤しま','ミント','カカオ'],'paper',s.paper,i=>s.paper=i);
+     button(el,'face',c.reverse?'裏を上':'表を上',()=>{c.reverse=!c.reverse;header();refresh()})
+   }
+   else el.innerHTML='<span class="summary">'+baseNames[s.base]+'　薄力粉 '+c.flour+' g　牛乳 '+c.milk+' ml<br>卵 '+c.egg+' 個　砂糖 '+c.sugar+' g　生地 '+c.portion+' ml</span>'
+ }
+ function craftUI(tools,act){
+   const c=s.chef,p=s.phase;
+   if(p==='slice'){
+     $('num').textContent='下ごしらえ';
+     const full=s.slices.length>=5;
+     info(full?'準備完了！　盛り付けよう':'果物を上から下になぞって切ろう');
+     slider(tools,'width','切る厚さ',s.thickness,3,12,1,' mm',v=>s.thickness=v);
+     act('cancelCut','戻る',()=>{s.chop=0;phase('decorate')});
+     act('chop','切る',cutFruit).disabled=full;
+     act('useCut','使う',()=>{
+       s.stock[s.active]=[...s.slices];s.chop=0;phase('decorate')
+     },true).disabled=!s.slices.length
+   }else if(p==='weigh'){
+     tools.className='measures';
+     const update=()=>info('配合を決めよう　・　'+density(c));update();
+     for(const [id,name,min,max,step,unit] of [
+       ['flour','薄力粉',70,150,5,' g'],['milk','牛乳',120,300,10,' ml'],
+       ['egg','卵',1,3,1,' 個'],['sugar','砂糖',0,40,5,' g']])
+       slider(tools,id,name,c[id],min,max,step,unit,v=>{c[id]=v;update()});
+     act('reset','基本の配合',()=>startCraft({},s.base));
+     act('mix',svg('whisk')+' 混ぜる',()=>phase('mix'),true)
+   }else if(p==='mix'){
+     info('ボウルの中で円を描いて混ぜよう');
+     meter();act('weigh','配合',()=>{c.blend=0;s.auto=0;phase('weigh')});
+     act('autoMix','おまかせ',()=>{s.auto=1;$('autoMix').disabled=true;animate()});
+     act('rest','鉄板へ',()=>{s.auto=0;phase('pour')},true);updateBlend()
+   }else if(p==='pour'){
+     info('お玉の量を決めて、鉄板をタップ');
+     slider(tools,'portion','生地',c.portion,40,110,5,' ml',v=>{if(!s.pouring){c.portion=v;header()}});
+     act('remix','混ぜ直す',()=>phase('mix'));
+     act('pour','生地を流す',pour,true)
+   }else if(p==='bake'){
+     info(c.side?'裏面を焼いて、お皿に移そう':'表面を焼いて、上に払って返そう');
+     meter(true);
+     if(c.side)act('stop','鉄板からおろす',lift,true);
+     else act('flip','裏返す ↑',flip,true)
+   }else if(p==='turn'){
+     info('ヘラで裏返しています…')
+   }else return false;
+   return true
+ }
+ function updateBlend(){
+   const q=s.chef.blend;
+   $('bar').style.width=q*100+'%';$('value').textContent=Math.round(q*100)+' %';
+   $('rest').disabled=q<.55;
+   if(q>=1){s.auto=0;$('autoMix').disabled=true;info('だまが消えて、とろりと均一に！')}
+   else if(q>=.55)info('もう少し混ぜると、だまが消えるよ')
+ }
+ function stir(x,y,work){
+   const c=s.chef,k=.73/max(.73,hypot(x,y)),old=c.blend;
+   c.wx=x*k;c.wy=y*k;
+   c.blend=clamp(c.blend+work/(12*body(c)**.45));
+   if(old<1&&c.blend>=1)note(930,.26);
+   if(work&&performance.now()-(s.whisk??-200)>140){rustle(950,.28,.19);s.whisk=performance.now()}
+   updateBlend();dirty=true
+ }
+ function flip(){
+   if(s.phase!=='bake'||s.chef.side)return;
+   s.chef.front=s.heat;s.turning=0;rustle(1800,.45);phase('turn')
+ }
+ function cutFruit(){
+   if(s.slices.length>=5||s.chop>0)return;
+   s.slices.push(s.thickness);s.chop=.001;rustle(700,.12,.23);note(182,.073,.03);
+   ui();refresh()
+ }
+ function craftInput(x,y,start){
+   const c=s.chef;
+   if(s.phase==='slice'){
+     if(start){pointer.y=y;pointer.x=x}
+     else if(!pointer.cut&&pointer.y-y>.46&&pointer.y>-.1&&y<.21&&Math.abs(pointer.x+.27)<.61){
+       pointer.cut=true;cutFruit()
+     }
+   }else if(s.phase==='mix'){
+     const length=start?0:min(.6,hypot(x-pointer.x,y-pointer.y));
+     if(hypot(x,y)<1.03)stir(x,y,length);
+     pointer.x=x;pointer.y=y
+   }else if(s.phase==='bake'&&!c.side){
+     if(start)pointer.y=y;else if(y-pointer.y>.42)flip()
+   }
+ }
+ function stove(){
+   const c=s.chef;
+   if(s.phase==='slice'&&s.chop){
+     s.chop+=fixed*3.2;if(s.chop>=1)s.chop=0;dirty=true
+   }else if(s.phase==='mix'&&s.auto){
+     stir(.54*cos(s.t*9),.54*sin(s.t*9),fixed*5)
+   }else if(s.phase==='turn'){
+     s.turning=min(1,s.turning+fixed*1.33);
+     if(s.turning>=1){
+       s.turning=0;c.side=1;s.heat=0;s.goal=.48;s.ready=false;
+       phase('bake');rustle(4300,.53,.13)
+     }
+   }else return false;
+   return true
+ }
+ function cookingSpeed(){
+   if(!s.chef)return 1/(s.kind==='free'||s.order<3?7.5:6);
+   const c=s.chef,thick=(c.portion/70)**.64*body(c)**.36/(.6+.4*s.cover);
+   return 1/(c.side?5.4:8.7)*2**((c.temp-180)/62)*(.86+c.sugar*.0095)/thick
+ }
+ function remember(){
+   if(!s.chef)return;
+   s.history.push(JSON.stringify(s.drops));if(s.history.length>24)s.history.shift()
+ }
+ function unselect(){s.selected=null;s.moving=false}
+ function editBar(el){
+   const d=s.selected;
+   button(el,'move',s.moving?'＋ のせる':'動かす',()=>{
+     s.moving=!s.moving;s.selected=s.moving?s.drops.at(-1):null;ui();refresh()
+   },s.moving?'picked':'');
+   const scale=d?.size??s.scale;
+   slider(el,'scale',d?.pts||(!d&&s.active>=6&&s.active<=8)?'太さ':'大きさ',Math.round(scale*100),50,180,5,'%',v=>{
+     if(d)d.size=v/100;else s.scale=v/100
+   },true);
+   if(d){
+     $('scale').onpointerdown=remember;
+     button(el,'rotate','回転',()=>{
+       remember();d.a+=PI/8;
+       if(d.pts)d.pts=d.pts.map(([x,y])=>[d.x+(x-d.x)*cos(PI/8)-(y-d.y)*sin(PI/8),d.y+(y-d.y)*cos(PI/8)+(x-d.x)*sin(PI/8)]);
+       ingredients();refresh()
+     })
+   }else if(!s.moving){
+     if(s.active>=1&&s.active<=3)button(el,'cut','包丁で切る',()=>{
+       s.slices=[];s.chop=0;phase('slice')
+     });
+     else if(!s.active)button(el,'pipe',s.pipe?'絞り線':'花しぼり',()=>{s.pipe=!s.pipe;header();ingredients()});
+     else button(el,'angle','角度 '+(s.angleStep*45)+'°',()=>{s.angleStep=(s.angleStep+1)%8;header()})
+   }
+ }
+ function moveFood(x,y,start){
+   if(start){
+     let best=.21;
+     s.selected=null;
+     for(const d of s.drops){
+       const length=d.pts?min(...d.pts.map(([u,v])=>hypot(u-x,v-y))):hypot(d.x-x,d.y-y);
+       if(length<=best){s.selected=d;best=length}
+     }
+     if(s.selected){remember();pointer.dx=x-s.selected.x;pointer.dy=y-s.selected.y}
+     header();ingredients();return
+   }
+   const d=s.selected;if(!d)return;
+   let u=x-pointer.dx,v=y-pointer.dy;
+   const factor=min(1,.94/max(.001,hypot(u,v)));u*=factor;v*=factor;
+   if(d.pts)d.pts=d.pts.map(([a,b])=>[a+u-d.x,b+v-d.y]);
+   d.x=u;d.y=v;dirty=true
+ }
+ function begin(kind,order,player=1,replay,chef,base=0){
    wake();note(640);note(840,.15,.09);popup('');resetClock();
    const v=stored();if(order==null)order=kind==='duel'?Math.floor(Math.random()*orders.length):v.count%orders.length;
-   s={kind,player,order,phase:'pour',t:0,pour:0,angle:PI/2,edge:new Array(64).fill(0),heat:0,base:0,cover:0,
+   s={kind,player,order,chef,scale:1,history:[],stock:{},thickness:6,paper:0,angleStep:0,spin:0,tilt:0,zoom:1,phase:chef?'weigh':'pour',t:0,pour:0,angle:PI/2,edge:new Array(64).fill(0),heat:0,base,cover:0,
      goal:kind==='free'?.64:[.64,.71,.55][order%3],zone:kind==='free'||order<3?.115:.075,
      serve:0,active:kind==='free'?0:orders[order][1][0],drops:[],fold:0,auto:0,born:Date.now(),coins:0};
    $('waiting')?.remove();if(box.open)box.close();
    if(replay&&kind==='online')Object.assign(s,replay);
-   else if(replay)Object.assign(s,replay,{phase:'album',fold:1,serve:1,pour:1,edge:replay.edge||new Array(64).fill(replay.cover)});
+   else if(replay)Object.assign(s,replay,{phase:'album',fold:replay.fold??1,serve:1,pour:1,edge:replay.edge||new Array(64).fill(replay.cover)});
    if(player===1)player1=null;
    $('home').hidden=true;$('kitchen').hidden=false;ui();setWorld()
  }
+ $('craft').onclick=()=>startCraft();
  $('start').onclick=()=>begin('shop');
  $('free').onclick=()=>begin('free');
  $('duel').onclick=()=>modal('ふたり対決','ひとつの端末で交代して、同じ注文に挑戦！ 生地・焼き色・トッピングの合計点で勝負します。',[['1人目からスタート',()=>begin('duel'),true],['戻る']]);
  function header(){
    const [name,need]=orders[s.order],free=s.kind==='free';
-   $('order').textContent=(['duel','online','watch'].includes(s.kind)&&s.phase!=='album'?s.player+'P　':'')+(free?'自由につくる':name);
+   $('order').textContent=(['duel','online','watch'].includes(s.kind)&&s.phase!=='album'?s.player+'P　':'')+(s.chef?({weigh:'粉からつくる',mix:'生地づくり',pour:'生地を流す',bake:s.chef.side?'裏面を焼く':'表面を焼く',decorate:'盛り付け',wrap:'仕上げ'}[s.phase]||'手作りクレープ'):free?'自由につくる':name);
    const done=new Set(s.drops.map(d=>d.i));
    const recipe=$('recipe');
+   recipe.className=s.chef?'skill':'';
+   if(s.chef){recipe.replaceChildren();craftHeader(recipe);return}
    recipe.innerHTML=(s.kind==='online'&&s.phase!=='album'?'<div id="rival">相手<br>'+(s.rival||'準備中')+'</div>':'<div class="face"></div>')+(free?
      '<span>'+baseNames[s.base]+'生地で、お好きな一枚を！</span>':
      '<div class="requirements">'+need.map(i=>'<span class="treat '+(done.has(i)?'done':'')+'">'+picture(i)+foods[i][0]+'</span>').join('')+'</div>');
@@ -170,7 +364,7 @@
      $('value').textContent=s.heat<s.goal-s.zone?'もう少し':s.heat<=s.goal+s.zone?'今だ！':s.heat<.94?'こんがり':'焦げそう'
    }else if(s.phase==='spread'){
      $('bar').style.width=s.cover*100+'%';$('value').textContent=Math.round(s.cover*100)+' %';
-     $('fire').disabled=s.cover<.97||!!s.auto;$('help').disabled=!!s.auto||s.cover>=.99
+     $('fire').disabled=s.cover<(s.chef?.62:.97)||!!s.auto;$('help').disabled=!!s.auto||s.cover>=.99
    }
  }
  function ui(){
@@ -184,6 +378,9 @@
      act('watch','もう一人を見る',()=>match.togglePlayer(),true);
      act('leave','退出',match.exit);return
    }
+   if(s.chef&&handsOn.includes(p))$('num').textContent='0'+(handsOn.indexOf(p)+1)+' / 08';
+   if(s.chef&&p==='lift')$('num').textContent='06 / 08';
+   if(s.chef&&craftUI(tools,act))return;
    if(p==='pour'){
      info('鉄板を押して、生地を流そう');
      baseNames.forEach((name,i)=>button(tools,'base'+i,name,()=>{if(s.pour===0){s.base=i;ui()}},s.base===i?'picked':''));
@@ -199,14 +396,24 @@
      info('お皿にうつしています…')
    }else if(p==='decorate'){
      tools.className='grid';
-     foods.forEach(([label],i)=>button(tools,'food'+i,picture(i)+label,()=>{s.active=i;ingredients()},'ing'));
-     act('undo',svg('undo')+'戻す',()=>{s.drops.pop();header();ingredients();dirty=true;animate()});
-     act('wrap','包む '+svg('next'),()=>{popup('');phase('wrap')},true);
+     foods.forEach(([label],i)=>button(tools,'food'+i,picture(i)+label,()=>{s.active=i;unselect();header();ingredients();refresh()},'ing'));
+     act('undo',svg('undo')+'戻す',()=>{
+       if(s.chef){if(s.history.length)s.drops=JSON.parse(s.history.pop());s.selected=null}
+       else s.drops.pop();
+       header();ingredients();refresh()
+     });
+     if(s.chef)act('remove','外す',()=>{
+       if(!s.selected)return;
+       remember();s.drops.splice(s.drops.indexOf(s.selected),1);s.selected=null;
+       header();ingredients();refresh()
+     });
+     act('wrap',(s.chef?'仕上げ':'包む')+svg('next'),()=>{unselect();popup('');phase('wrap')},true);
      ingredients()
    }else if(p==='wrap'){
-     info('左から右へスライドして包もう');
+     info(s.chef?'包み紙と焼き面を選ぼう':'左から右へスライドして包もう');
      act('edit','盛り直す',()=>{s.fold=0;s.rolling=false;phase('decorate')});
-     act('roll','くるっと包む',roll,true)
+     if(s.chef)act('plate','皿盛り',()=>{s.fold=0;s.rolling=false;finish()});
+     act('roll',s.chef?'包んで完成':'くるっと包む',roll,true)
    }else{
      const duel=s.kind==='duel',play=p==='result',free=s.kind==='free';
      info(free?'できあがり！':s.score+' 点　'+(s.score>=90?'大満足！':s.score>=70?'おいしい！':'できあがり！'));
@@ -217,14 +424,19 @@
        info(player1===s.score?'引き分け！':(player1>s.score?'1P':'2P')+' の勝ち！');
        desc='1P　'+player1+' 点　　2P　'+s.score+' 点'
      }
-     tools.innerHTML='<div class="stats"></div>';tools.firstChild.textContent=desc;
+     if(free){
+       info('完成！　指で回して眺めよう');
+       $('recipe').classList.add('showcase');
+       slider(tools,'zoom','拡大',100,85,180,5,'%',v=>s.zoom=v/100);
+       button(tools,'center','正面',()=>{s.spin=0;s.zoom=1;s.tilt=0;ui();refresh()})
+     }else {tools.innerHTML='<div class="stats"></div>';tools.firstChild.textContent=desc}
      const photo=act('photo',svg('camera'),snapshot);photo.className='photo';photo.setAttribute('aria-label','写真を保存');
      if(s.kind==='online'&&play){
        act('leave','ゲーセンに戻る',match.exit,true);
      }else if(play){
        if(!duel||s.player===2)act('menu','メニュー',home);
        if(duel&&s.player===1)act('other','2人目に交代',()=>{player1=s.score;begin('duel',s.order,2)},true);
-       else act('next',duel?'もう一戦':free?'もう一枚':'次の注文',()=>begin(s.kind),true)
+       else act('next',duel?'もう一戦':free?'もう一枚':'次の注文',()=>s.chef?startCraft(s.chef,s.base):begin(s.kind),true)
      }else{
        act('list','一覧',()=>{home();openAlbum()});
        act('more','次の一枚',()=>review((albumIndex+1)%stored().album.length),true)
@@ -234,25 +446,34 @@
  function ingredients(){
    const i=s.active;
    foods.forEach((_,n)=>{const b=$('food'+n);b.classList.toggle('picked',n===i);b.setAttribute('aria-pressed',String(n===i))});
-   $('undo').disabled=$('wrap').disabled=!s.drops.length;
+   if(s.chef){
+     $('undo').disabled=!s.history.length;$('remove').disabled=!s.selected;$('wrap').disabled=false;
+     if(s.moving){info(s.selected?foods[s.selected.i][0]+'をドラッグで移動':'動かす具材を選ぼう');return}
+     if(s.stock[i]?.length){info(foods[i][0]+'　'+s.stock[i][s.drops.filter(d=>d.i===i&&d.mm).length%s.stock[i].length]+' mm をのせよう');return}
+     if(i===0&&s.pipe){info('指でなぞってクリームを絞ろう');return}
+   }else $('undo').disabled=$('wrap').disabled=!s.drops.length;
    info(i>=6&&i<=8?foods[i][0]+'で線を描こう':foods[i][0]+(i===0?'をしぼろう':'をのせよう'))
  }
  function pour(){
    if(s.phase!=='pour'||s.pouring)return;
+   if(s.chef){$('remix').disabled=$('portion').disabled=true}
    s.pouring=true;$('pour').disabled=true;rustle(400,.65,.23);note(172,.32);animate()
  }
  function sweep(a){
    for(let j=0;j<s.edge.length;j++){
      const diff=Math.abs(atan2(sin(j*tau/64-a),cos(j*tau/64-a)));
-     s.edge[j]=max(s.edge[j],clamp((.94-diff)*1.76))
+     const viscosity=s.chef?body(s.chef)*(1.28-.28*s.chef.blend):1;
+     s.edge[j]=max(s.edge[j],clamp((.94/viscosity**.66-diff)*1.76*viscosity**.66))
    }
    const old=s.cover;s.cover=s.edge.reduce((a,b)=>a+b,0)/64;s.angle=a;
+   if(s.chef&&old<.62&&s.cover>=.62)info('好きな形で焼きはじめられます');
    if(old<.97&&s.cover>=.97){note(860);info('いい感じ！　火をつけよう')}
    updateMeter();dirty=true
  }
  function lift(){
    if(s.phase!=='bake')return;
    const miss=Math.abs(s.goal-s.heat);
+   if(s.chef)s.chef.back=s.heat;
    popup(miss<=s.zone?'焼き色ぴったり！':s.heat<s.goal?'ふんわり仕上げ':'香ばしい焼き色');
    rustle(1300,.3);note(780,.17,.15);phase('lift')
  }
@@ -268,27 +489,34 @@
    const {kind,order,base,heat,cover,drops,score}=s;
    const v=stored();
    if(kind==='shop'){v.count++;v.best=max(v.best,score)}
-   v.album.unshift({kind,order,base,heat,cover,drops,points,score,edge:s.edge.map(x=>+x.toFixed(3))});v.album.length=min(v.album.length,12);
+   v.album.unshift({kind,order,base,heat,cover,drops,points,score,chef:s.chef,fold:s.fold,paper:s.paper,edge:s.edge.map(x=>+x.toFixed(3))});v.album.length=min(v.album.length,12);
    if(!write(key,JSON.stringify(v)))popup('保存容量が足りません。写真を保存できます',3500);
    if(kind!=='free')s.coins=window.PWCurrency?.earnFromScore('crepe_biyori',score,'biyori:'+s.born)||0;
    if(kind!=='free'&&kind!=='online'&&window.PWLive?.machineId==='crepe_biyori')PWLive.result(score,'クレープ日和');
    s.finished=s.t;phase('result');chime()
  }
  function decorate(x,y,start){
-   const i=s.active,sauce=i>=6&&i<=8;
+   if(s.moving)return moveFood(x,y,start);
+   const i=s.active,sauce=(i>=6&&i<=8)||(i===0&&s.pipe);
    if(hypot(x,y)>1.04)return;
-   const a=atan2(y,x),j=Math.round((a/tau+1)*64)%64,limit=.29+.65*s.edge[j]-foods[i][2]*.71;
+   const a=atan2(y,x),j=Math.round((a/tau+1)*64)%64,limit=.29+.65*s.edge[j]-foods[i][2]*.71*s.scale;
    const ratio=min(1,limit/(hypot(x,y)||1));
    x=+(x*ratio).toFixed(3);y=+(y*ratio).toFixed(3);
    const last=s.drops.at(-1);
    if(!start&&lastDrag){
      if(hypot(lastDrag.x-x,lastDrag.y-y)<(sauce?.032:foods[i][2]*1.44))return;
-     if(sauce&&last?.i===i&&last.pts.length<104){
+     if(sauce&&last?.i===i&&last.pts?.length<104){
        last.pts.push([x,y]);lastDrag={x,y};dirty=true;animate();return
      }
    }
-   if(s.drops.length>=36){if(start)popup('トッピングは36個までです');return}
+   const cap=s.chef?64:36;
+   if(s.drops.length>=cap){if(start)popup('トッピングは'+cap+'個までです');return}
+   if(start)remember();
    let d={i,x,y,a:+((Math.random()-.5)*1.92).toFixed(2)};
+   if(s.chef){
+     d.size=s.scale;d.a=s.angleStep*PI/4;
+     if(s.stock[i]?.length)d.mm=s.stock[i][s.drops.filter(v=>v.i===i&&v.mm).length%s.stock[i].length]
+   }
    if(sauce)d.pts=[[x,y],[x+.008,y]];
    s.drops.push(d);lastDrag={x,y};
    if(i===0||sauce)rustle(2100,.16,.054);else note(280+i*33,.095,0,.04);
@@ -298,6 +526,11 @@
    if(!s||s.kind==='watch'||!R||!render||e.pointerId!==pointer?.id)return;
    const r=station.getBoundingClientRect(),x=(e.clientX-r.left-W/2)/R,y=-(e.clientY-r.top-H/2)/(R*CrepeScene.tilt);
    const a=atan2(y,x),distance=hypot(x,y);
+   if(s.chef)craftInput(x,y,start);
+   if(s.kind==='free'&&['result','album'].includes(s.phase)){
+     if(!start){s.spin+=x-pointer.x;s.tilt=clamp(s.tilt+y-pointer.y,-.52,.29)}
+     pointer.x=x;pointer.y=y
+   }
    if(s.phase==='pour'&&distance<1.1)pour();
    if(s.phase==='spread'&&!s.auto&&distance>.13){
      if(pointer.a!=null){
@@ -324,17 +557,17 @@
  station.onlostpointercapture=e=>{if(pointer?.id===e.pointerId){pointer=null;lastDrag=null}};
  const fixed=1/60;
  function simulation(){
-   s.t+=fixed;
+   s.t+=fixed;if(s.chef&&stove())return;
    if(s.phase==='pour'&&s.pouring){
      s.pour=min(1,s.pour+fixed*1.58);
      if(s.pour>=1)phase('spread')
    }else if(s.phase==='spread'&&s.auto){
      s.auto=max(0,s.auto-fixed);sweep(PI/2+(s.auto-1.6)*4.2);if(!s.auto){s.edge.fill(1);sweep(PI/2)}
    }else if(s.phase==='bake'){
-     s.heat=min(1,s.heat+fixed/(s.kind==='free'||s.order<3?7.5:6));
+     s.heat=min(1,s.heat+fixed*cookingSpeed());
      if(!s.ready&&s.heat>=s.goal-s.zone){s.ready=true;note(890,.23)}
      if(Math.floor(s.t*5)!==Math.floor((s.t-fixed)*5))rustle(3500+Math.random()*2000,.38,.046);
-     updateMeter();if(s.heat>=1)lift()
+     updateMeter();if(s.heat>=1){if(s.chef&&!s.chef.side)flip();else lift()}
    }else if(s.phase==='lift'){
      s.serve=min(1,s.serve+fixed*1.54);if(s.serve>=1)phase('decorate')
    }else if(s.phase==='wrap'&&s.rolling){
@@ -347,7 +580,12 @@
      g.lineWidth=4;g.strokeStyle='#fffde9';g.lineJoin=g.lineCap='round';g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.lineTo(x2-10,y2-10);g.moveTo(x2,y2);g.lineTo(x2-10,y2+10);g.stroke()
    };
    g.shadowColor='#7a311861';g.shadowBlur=5;
-   if(s.phase==='spread'&&s.cover<.97){
+   if(s.phase==='decorate'&&s.selected){
+     const d=s.selected;
+     g.strokeStyle='#13766a';g.lineWidth=3;g.setLineDash([5,4]);g.beginPath();
+     g.arc(d.x*R,-d.y*R*CrepeScene.tilt,max(15,(foods[d.i][2]*(d.size||1)+.05)*R),0,tau);
+     g.stroke();g.setLineDash([])
+   }else if(s.phase==='spread'&&s.cover<.97){
      g.scale(1,CrepeScene.tilt);g.strokeStyle='#fff2bcaf';g.lineWidth=2.3;
      g.setLineDash([5,7]);g.beginPath();g.arc(0,0,R*.79,0,tau);g.stroke();g.setLineDash([]);
      const a=s.t*1.94;CrepeArt.disk(g,R*.79*cos(a),R*.79*sin(a),7,'#fff9dd')
@@ -377,9 +615,9 @@
    while(delta>=fixed){if(s.kind!=='watch')simulation();delta-=fixed}
    $('warming').hidden=true;
    if(s.kind==='watch'){render.draw(s);prev=0;dirty=false;return}
-   const active=s.phase==='pour'&&s.pouring||['spread','bake','lift','wrap'].includes(s.phase)||s.phase==='result'&&s.t-s.finished<1.85;
+   const active=s.phase==='slice'&&s.chop||s.phase==='turn'||s.phase==='mix'&&s.auto||s.phase==='pour'&&s.pouring||['spread','bake','lift','wrap'].includes(s.phase)||s.phase==='result'&&s.t-s.finished<1.85;
    if(dirty||active){
-     const redraw=dirty||s.phase==='pour'||s.auto||s.rolling||s.phase==='bake'||s.phase==='lift';
+     const redraw=dirty||s.phase==='turn'||s.phase==='pour'||s.auto||s.rolling||s.phase==='bake'||s.phase==='lift';
      if(redraw){
        dirty=false;
        metrics.calls=render.draw(s);
@@ -394,7 +632,7 @@
      }
      overlay()
    }
-   if(active||dirty)animate();else{prev=0;delta=0;frames=elapsed=0;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,guide.width,guide.height)}
+   if(active||dirty)animate();else{prev=0;delta=0;frames=elapsed=0;if(s.selected)return;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,guide.width,guide.height)}
  }
  function snapshot(){
    if(!render)return;
@@ -411,7 +649,7 @@
    c.fillStyle='#236d6d';c.font='bold 33px sans-serif';c.fillText(s.kind==='free'?baseNames[s.base]+'  /  MY CRÊPE':orders[s.order][0]+'   '+s.score+' 点',540,1190);
    const a=document.createElement('a');a.href=c.canvas.toDataURL('image/png');a.download='crepe-biyori-'+Date.now()+'.png';a.click()
  }
- window.CrepeBiyori={info(){return {...metrics,mode,phase:s?.phase||'home',order:s?.order,cover:s?.cover,heat:s?.heat,score:s?.score,toppings:s?.drops.length,radius:R}}};
+ window.CrepeBiyori={info(){return {...metrics,mode,phase:s?.phase||'home',order:s?.order,cover:s?.cover,heat:s?.heat,score:s?.score,toppings:s?.drops.length,radius:R,recipe:s?.chef&&{...s.chef},fold:s?.fold,spin:s?.spin,scale:s?.zoom}}};
  function waitScreen(text){
    if(!$('waiting')){
      const node=document.createElement('section');node.id='waiting';node.innerHTML='<img src="lib/crepe.webp" alt=""><strong></strong><a href="arcade.html">ゲーセンに戻る</a>';

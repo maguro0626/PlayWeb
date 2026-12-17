@@ -54,9 +54,9 @@ window.CrepeArt=(()=>{
    }
    grain(c,25);return c.canvas
  }
- function paper(){
+ function paper(stripe='#e94037'){
    const c=canvas(512);c.fillStyle='#fff3d5';c.fillRect(0,0,512,512);
-   for(let i=-1;i<15;i++){c.fillStyle='#e94037';c.beginPath();c.moveTo(i*48,0);c.lineTo(i*48+24,0);c.lineTo(i*48-76,512);c.lineTo(i*48-100,512);c.fill()}
+   for(let i=-1;i<15;i++){c.fillStyle=stripe;c.beginPath();c.moveTo(i*48,0);c.lineTo(i*48+24,0);c.lineTo(i*48-76,512);c.lineTo(i*48-100,512);c.fill()}
    c.fillStyle='#ffe5a0';c.fillRect(0,0,512,12);c.fillStyle='#a05014';c.fillRect(0,12,512,4);
    return c.canvas
  }
@@ -124,19 +124,35 @@ window.CrepeArt=(()=>{
    }
    c.restore()
  }
- const icons=foods.map((_,i)=>{
+ function icon(i){
    const c=canvas(96);c.shadowColor='#a0542044';c.shadowBlur=3;c.shadowOffsetY=3;
    stamp(c,i,48,48,i===9?33:42,i===1?-.34:.15);return c.canvas.toDataURL()
- });
- let table,raw,brown,wrapper,sticker;
- function surfaces(){
-   return {table:table??=counter(),iron:raw??=iron(),brown:brown??=browning(),paper:wrapper??=paper(),seal:sticker??=seal()}
  }
+ const icons=foods.map((_,i)=>icon(i));
+ let table,raw,brown,wrapper,sticker,papers,skin;
+ // Keep the procedural maps as a fallback for interrupted / partial downloads.
+ async function loadMap(name,apply){
+   try{
+     const img=new Image();img.src='lib/crepe-'+name+'.webp';
+     await img.decode();apply(img)
+   }catch{}
+ }
+ const ready=Promise.all([loadMap('bake',img=>brown=img),loadMap('fruit',img=>{
+   for(let i=0;i<4;i++){
+     const c=canvas(512),w=img.width/2,h=img.height/2;
+     c.drawImage(img,(i%2)*w+3,(i>>1)*h+3,w-6,h-6,0,0,512,512);
+     if(i===3)skin=c.canvas;else {cuts[i+1]=c.canvas;icons[i+1]=icon(i+1)}
+   }
+ })]);
+ function surfaces(){
+   return {skin,papers:papers??=[wrapper??=paper(),paper('#188776'),paper('#78442d')],table:table??=counter(),iron:raw??=iron(),brown:brown??=browning(),paper:wrapper??=paper(),seal:sticker??=seal()}
+ }
+ function face(s){return (s.chef?.reverse?s.chef.back:s.chef?.front)??s.heat}
  function bake(c,s){
    const {width:w}=c.canvas;
    c.fillStyle=['#ffebae','#9f573a','#bad564'][s.base];c.fillRect(0,0,w,w);
-   c.globalAlpha=clamp(s.heat*1.5,.36*s.serve,1)*(s.base?.56:1);c.drawImage(brown,0,0,w,w);
-   c.globalAlpha=clamp((s.heat-.76)*2.1,0,.65);c.fillStyle='#632908';c.fillRect(0,0,w,w);c.globalAlpha=1
+   c.globalAlpha=clamp(face(s)*1.5,.36*s.serve,1)*(s.base?.56:1);c.drawImage(brown,0,0,w,w);
+   c.globalAlpha=clamp((face(s)-.76)*2.1,0,.65);c.fillStyle='#632908';c.fillRect(0,0,w,w);c.globalAlpha=1
  }
- return {canvas,rng,disk,clamp,foods,cuts,sprinkles,icons,surfaces,bake,stamp,tau}
+ return {ready,face,canvas,rng,disk,clamp,foods,cuts,sprinkles,icons,surfaces,bake,stamp,tau}
 })();
