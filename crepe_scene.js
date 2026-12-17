@@ -153,7 +153,7 @@ window.CrepeScene=(()=>{
    function spread(s){
      const f=s.fold;
      for(let j=0,k=0;j<=rows;j++)for(let i=0;i<=columns;i++,k++){
-       const u=i/columns,a=(u-.5)*tau,l=1-j/rows,r=rim(s,a)*l;
+       const u=i/columns,a=(u-.5)*tau,l=1-j/rows,r=rim(s,PI/2-a)*l;
        const x=sin(a)*r,y=cos(a)*r;
        let px=x,py=y,pz=.009+.004*sin(x*14+y*18)*sin(y*26)+.008*(l**6)*cos(a*27);
        if(s.chef){
@@ -432,6 +432,7 @@ window.CrepeScene=(()=>{
        })
      })
    }
+   const drawPan=CrepePan.three({T,moving,breadTex,mesh,group,mat,glossy,ball,ring,cylinder,metal,brass,shadow,spatula});
    const placed=new Map(),pool=group(moving);
    // Interpolate in the pastry plane first, then sample the height of the food
    // at each point. Overshooting a ridge would leave chocolate in mid-air.
@@ -513,8 +514,8 @@ window.CrepeScene=(()=>{
      pool.visible=!cut;chopping.visible=cut;if(cut)cutBoard(s);
      ingredients.visible=prep;if(prep)mixing(s);
      const lift=sin(s.serve*PI);
-     crust.visible=!cut&&s.pour>0;crust.position.z=lift*.43;crust.rotation.y=lift*.32;
-     toss(s);
+     crust.visible=!cut&&!s.pan&&s.pour>0;crust.position.z=lift*.43;crust.rotation.y=lift*.32;
+     toss(s);drawPan(s,quality);
      jacket.material.map=wrappers[s.paper||0];
      paper.visible=s.fold>.58;
      if(paper.visible){const t=clamp((s.fold-.58)/.42);paper.position.y=t-1;paper.scale.setScalar(t)}
@@ -529,16 +530,16 @@ window.CrepeScene=(()=>{
        const k=s.born+':'+s.pour+':'+s.cover+':'+s.fold+':'+(s.turning||0)+':'+!!s.chef?.reverse;
        if(prev!==k){spread(s);prev=k}
      }
-     ladle.visible=s.phase==='pour';stream.visible=ladle.visible&&s.pour>.001;
+     ladle.visible=s.phase==='pour'&&!s.pan?.butter;stream.visible=ladle.visible&&s.pour>.001;
      const a=s.angle;
-     if(ladle.visible){ladle.position.set(.15,.07,.33+.016*sin(s.t*4));ladle.rotation.y=-.25-s.pour*.85}
+     if(ladle.visible){const x=s.pan?.cx||0,y=s.pan?.cy||0;stream.position.set(x,y,.17);ladle.position.set(.15+x,.07+y,.33+.016*sin(s.t*4));ladle.rotation.y=-.25-s.pour*.85}
      tool.visible=s.phase==='spread';
-     if(tool.visible){tool.position.set(.49*cos(a),.49*sin(a),.054);tool.rotation.z=a}
-     bubbles.visible=s.phase==='bake'&&s.heat<.94&&!s.chef?.side;
+     if(tool.visible){const pt=s.pan?.tool;tool.position.set(pt?pt.x:.49*cos(a),pt?pt.y:.49*sin(a),.061);tool.rotation.z=pt?pt.a:a}
+     bubbles.visible=!s.pan&&s.phase==='bake'&&s.heat<.94&&!s.chef?.side;
      if(bubbles.visible){
        spots.forEach(([a,r,t,v],j)=>{
          const b=clamp(sin(PI*clamp((s.heat-.52*t)*2.6)));
-         const l=r*rim(s,PI/2-a);dummy.position.set(cos(a)*l,sin(a)*l,.009);dummy.scale.set(v*b,v*b,v*b*.48);dummy.updateMatrix();bubbles.setMatrixAt(j,dummy.matrix)
+         const l=r*rim(s,a);dummy.position.set(cos(a)*l,sin(a)*l,.009);dummy.scale.set(v*b,v*b,v*b*.48);dummy.updateMatrix();bubbles.setMatrixAt(j,dummy.matrix)
        });bubbles.instanceMatrix.needsUpdate=true
      }
      decorate(s);renderer.render(scene,cam);return batch+renderer.info.render.calls
@@ -551,6 +552,7 @@ window.CrepeScene=(()=>{
  // The light renderer uses the same pan coordinates, gestures and saved recipes.
  function create2D(el){
    const c=canvas(),screen=c.canvas,maps=CrepeArt.surfaces(),pie=canvas(512);el.replaceChildren(screen);
+   const drawPan=CrepePan.flat(maps);
    let w,h,r,dpr;
    function resize(W,H){w=W;h=H;r=size(w,h);dpr=Math.min(devicePixelRatio,2);screen.width=w*dpr;screen.height=h*dpr}
    function cutBoard(s){
@@ -595,7 +597,8 @@ window.CrepeScene=(()=>{
      disk(c,0,0,1.092,'#fff2d8');disk(c,0,0,1.065,s.serve<.5?'#737178':'#259e8e');disk(c,0,0,1.05,'#fff4de');
      if(s.serve<.5){c.save();c.beginPath();c.arc(0,0,1.038,0,tau);c.clip();c.drawImage(maps.iron,-1.04,-1.04,2.08,2.08);c.restore()}
      c.rotate(-(s.spin||0));
-     if(s.pour){
+     if(s.pan&&s.fold===0)drawPan(c,s);
+     else if(s.pour){
        surface(pie,s,maps);c.save();if(s.turning)c.scale(1,cos(s.turning*PI));c.beginPath();
        for(let i=0;i<=120;i++){
          const a=i*tau/120,r=rim(s,a),x=r*cos(a),y=r*sin(a);
@@ -604,15 +607,15 @@ window.CrepeScene=(()=>{
        }
        c.clip();c.drawImage(pie.canvas,-1,-1,2,2);c.restore()
      }
-     if(s.phase==='bake'&&!s.chef?.side)for(let i=1;i<46;i++){
+     if(!s.pan&&s.phase==='bake'&&!s.chef?.side)for(let i=1;i<46;i++){
        const v=Math.sqrt(i/54),u=Math.sin(Math.PI*clamp(2.5*(s.heat-(i*73%59)/115)));
        disk(c,cos(i*2.4)*v,sin(i*2.4)*v,.03*u,'#fff7b8aa')
      }
-     if(s.phase==='pour'){
-       c.lineWidth=.081;c.strokeStyle='#ab5533';c.beginPath();c.moveTo(.19,-.17);c.lineTo(1,-.54);c.stroke();
-       disk(c,.18,-.18,.21,'#d9d6df');disk(c,.18,-.18,.172,'#ffecaf')
+     if(s.phase==='pour'&&!s.pan?.butter){
+       c.save();c.translate(s.pan?.cx||0,-(s.pan?.cy||0));c.lineWidth=.081;c.strokeStyle='#ab5533';c.beginPath();c.moveTo(.19,-.17);c.lineTo(1,-.54);c.stroke();
+       disk(c,.18,-.18,.21,'#d9d6df');disk(c,.18,-.18,.172,'#ffecaf');c.restore()
      }else if(s.phase==='spread'){
-       c.save();c.rotate(-s.angle);c.fillStyle='#c07439';c.fillRect(.03,-.032,.9,.064);c.fillRect(.47,0,.062,.72);c.restore()
+       c.save();if(s.pan){const p=s.pan.tool;c.translate(p.x,-p.y);c.rotate(-p.a);c.translate(-.5,0)}else c.rotate(-s.angle);c.fillStyle='#c07439';c.fillRect(.03,-.032,.9,.064);c.fillRect(.47,0,.062,.72);c.restore()
      }
      if(s.fold>.42){
        c.save();c.globalAlpha=(s.fold-.42)/.58;
