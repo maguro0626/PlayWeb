@@ -88,6 +88,8 @@
   /* 戻る導線は account.js のホームボタン（🕹️→arcade.html）に一本化。
      ここで別ボタンを重ねると画面を塞ぐため出さない。 */
   if (!sessValid) return;
+  if (window.PW_GAME === 'crepe_biyori' &&
+      (sess.machineId !== 'crepe_biyori' || params.has('solo') || params.get('pw_role') === 'spectator')) return;
 
   function clientId() {
     try {
@@ -257,7 +259,7 @@
   var BOARD_GAMES = { minesweeper: 1, reversi: 1, shogi: 1, majan: 1, daihugou: 1, hanahuda: 1, uno: 1, caring: 1 };
   /* v246: GameSessionDO移行済み。セッション対戦中は状態投影が観戦の正で、
      Canvasフレーム中継はフォールバックへ降格(ソロ観戦時のみ使う)。 */
-  var SESSION_GAMES = { reversi: 1, tetris: 1, shogi: 1, majan: 1, uno: 1, daihugou: 1, hanahuda: 1,
+  var SESSION_GAMES = { crepe_biyori: 1, reversi: 1, tetris: 1, shogi: 1, majan: 1, uno: 1, daihugou: 1, hanahuda: 1,
     suica: 1, blockblast: 1, minesweeper: 1, breakout: 1, jump: 1, snake: 1, mofusen: 1,
     knockback: 1, survivors: 1, rpg: 1, caring: 1, bandstudio: 1,
     taiko: 1, starrhythm: 1 }; /* v247: 音ゲーも譜面再現観戦が正 */

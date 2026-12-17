@@ -62,7 +62,7 @@ const fs=require('node:fs');
     assert.ok(await p.isVisible('#mini'));
     await p.tap('#mapToggle');
     assert.ok(await p.isVisible('#glSearch'));
-    assert.equal(await p.locator('.glRow .illustration').count(),24);
+    assert.equal(await p.locator('.glRow .illustration').count(),25);
     for(const [width,height] of [[844,390],[320,568],[360,740],[375,812],[390,844],[393,852],[430,932],[1280,720]]){
       await p.setViewportSize({width,height});
       const dims=await p.evaluate(()=> {

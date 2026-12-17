@@ -89,6 +89,7 @@
     caring:      { k: 2,      min: 100, scoreCap: 2500 },
     mofusen:     { k: 0.2,    min: 100, scoreCap: 125000 },
     knockback:   { k: 2,      min: 100, scoreCap: 12500 },
+    crepe_biyori:{ k: 2,      min: 0,   scoreCap: 100 },
     asmr:        { k: 1,      min: 100, scoreCap: 5000 },
     slot:        { k: 0,      min: 0, max: 0 }
   };

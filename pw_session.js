@@ -267,6 +267,7 @@
       ws.onopen = function () {
         api.connected = true; api._tries = 0; api._lastPong = Date.now();
         getToken().then(function (token) {
+          if (api._ws !== ws || ws.readyState !== WebSocket.OPEN) return;
           try {
             ws.send(JSON.stringify({
               t: 'hello', game: game, machineId: opts.machineId || game,
@@ -280,6 +281,7 @@
         });
         if (api._pingTimer) clearInterval(api._pingTimer);
         api._pingTimer = setInterval(function () {
+          if (api._ws !== ws || ws.readyState !== WebSocket.OPEN) return;
           // ハートビート: pongが2回分来なければ半開きとみなし再接続
           if (Date.now() - api._lastPong > 45000) { try { ws.close(); } catch (e) {} return; }
           try { ws.send(JSON.stringify({ t: 'ping', ts: Date.now() })); } catch (e) {}

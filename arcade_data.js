@@ -98,6 +98,7 @@ window.PW_ARCADE_MACHINES = [
 { id: 'rpg', title: 'モンスターライズ', emoji: '⚔️', grad: 'linear-gradient(135deg,#dc2626,#7f1d1d)', path: 'rpg.html', corner: 'story', x: 180, y: 840, mode: 'both', seats: 2, spectate: true},
 { id: 'caring', title: '育成ゲーム', emoji: '🥚', grad: 'linear-gradient(135deg,#f9a8d4,#ec4899)', path: 'caring.html', corner: 'story', x: 430, y: 840, mode: 'coop', seats: 2, spectate: true},
 { id: 'asmr', title: 'ASMR工房', emoji: '🎧', grad: 'linear-gradient(135deg,#a78bfa,#f9a8d4 55%,#fde68a)', path: 'asmr.html', corner: 'story', x: 660, y: 840, mode: 'solo', seats: 1, spectate: false},
+{ id: 'crepe_biyori', title: 'クレープ日和', emoji: '🍓', grad: 'linear-gradient(135deg,#ff5252,#ffe5bf 60%,#0c9396)', path: 'crepe_biyori.html', corner: 'story', x: 180, y: 1140, mode: 'vs', seats: 2, spectate: true},
 /* ── 音ゲー・音楽 ── */
 { id: 'taiko', title: '太鼓の超人', emoji: '🥁', grad: 'linear-gradient(135deg,#e63946,#f59e0b)', path: 'taiko.html', corner: 'rhythm', x: 1000, y: 840, mode: 'both', seats: 2, spectate: true},
 { id: 'starrhythm', title: 'スターリズム', emoji: '⭐', grad: 'linear-gradient(135deg,#ff5d8f,#7c5cff)', path: 'starrhythm.html', corner: 'rhythm', x: 1275, y: 840, mode: 'both', seats: 2, spectate: true},
