@@ -2,15 +2,15 @@
 <html lang="ja">
 <head>
 <link rel="icon" href="icon-192.png">
-<script src="pw_stage.js"></script>
+<script src="pw_stage.js?v=258"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>スイカゲーム DX | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
-<script src="arcade_live.js"></script>
-<script src="pw_session.js"></script>
-<script src="pw_realtime.js"></script>
+<script src="arcade_live.js?v=258"></script>
+<script src="pw_session.js?v=258"></script>
+<script src="pw_realtime.js?v=258"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js?v=253"></script>
@@ -258,7 +258,7 @@ html,body{overscroll-behavior:none;}
    横長では左右の情報パネルを復活させ、ステージを高さ基準で最大化する。
    パネル側が入り切らない場合はパネル内スクロールにし、ページは固定。
    縦画面（max-width:900px のモバイル構成含む）には触れない。 */
-@media (orientation: landscape) and (min-width: 700px){
+@media (orientation: landscape) and (min-width: 560px){
   body{height:100vh;height:100dvh;overflow:hidden;display:flex;flex-direction:column;padding:2px 10px}
   header.top{flex:0 0 auto;flex-wrap:nowrap;margin-bottom:2px}
   .logo .mark{width:38px;height:38px;font-size:22px;border-radius:12px}
@@ -300,7 +300,7 @@ html,body{overscroll-behavior:none;}
 /* 低背横画面(844x390等): 左右パネルをスクロール頼みにせず一画面へ収める。
    HOW TOは省き、NEXT/図鑑を圧縮して下端切れをなくす（flex+min-height:0+
    100dvh基準の予約領域。タップ対象44pxは維持） */
-@media (orientation: landscape) and (min-width: 700px) and (max-height: 560px){
+@media (orientation: landscape) and (min-width: 560px) and (max-height: 560px){
   main.layout{align-items:stretch}
   .side{overflow:hidden;gap:6px;min-height:0}
   .side .card{padding:6px 10px;border-radius:13px}
@@ -336,7 +336,7 @@ html,body{overscroll-behavior:none;}
 /* QA229: 横画面(844x390)でスタート用オーバーレイが狭く、タイトルと
    モードボタンが縦に折り返して「▶ スタート」が画面外に隠れていた。
    説明文と進化チェーンを畳み、モードを縦積みにして一画面に収める */
-@media (orientation:landscape) and (min-width:700px) and (max-height:560px){
+@media (orientation:landscape) and (min-width:560px) and (max-height:560px){
   #startOverlay{padding:52px 10px 10px;gap:6px;justify-content:flex-start}
   #startOverlay .big{font-size:19px;white-space:nowrap}
   #startOverlay .mode-seg{flex-direction:column;width:100%;border-radius:16px;padding:4px;gap:4px}
@@ -355,8 +355,8 @@ html,body{overscroll-behavior:none;}
   .mobile-bar .best-num{white-space:nowrap}
   .mobile-bar .card div[style]{font-size:12px!important;white-space:nowrap}
 }
-</style></head>
-<body>
+</style><link rel="stylesheet" href="puzzle.css?v=258"></head>
+<body data-puzzle="suica">
 
 <header class="top">
   <div class="logo">
@@ -439,6 +439,7 @@ html,body{overscroll-behavior:none;}
     </div>
 
     <div class="stage-shell">
+      <div id="orchard" aria-label="フルーツの成長順"></div>
       <canvas id="game" width="440" height="660"></canvas>
       <canvas id="pixiCanvas"></canvas>
       <canvas id="threeCanvas"></canvas>
@@ -1018,6 +1019,28 @@ function drawFruitShape(c, x, y, r, tier, angle, scale, seed){
 // =========================================================
 //  物理演算（円同士の衝突・反発・摩擦・回転）
 // =========================================================
+// First contact with the current pile. The physics engine still determines
+// how far the fruit rolls or bounces after that point.
+let pathKey='';
+function firstContact(gx,r){
+  let y=H-FLOOR_H-r,match=false;
+  for(const f of fruits){
+    const d=r+f.r,x=gx-f.x;
+    if(f.dead||Math.abs(x)>=d)continue;
+    const top=f.y-Math.sqrt(d*d-x*x);
+    if(top<y){y=top;match=f.tier===curTier&&curTier<MAXT}
+  }
+  const key=curTier+':'+nextTier+':'+match;
+  if(key!==pathKey){
+    const row=$('orchard');
+    if(!row.children.length)for(const fruit of FRUITS){
+      const el=document.createElement('span');el.textContent=fruit.emoji;el.title=fruit.name;row.append(el);
+    }
+    [...row.children].forEach((el,i)=>el.className=i===curTier?(match?'aim pair':'aim'):i===nextTier?'upNext':'');
+    pathKey=key;
+  }
+  return {y:Math.max(DROP_Y,y),match};
+}
 function makeFruit(x, y, tier){
   const f = FRUITS[tier];
   return {
@@ -1520,6 +1543,7 @@ function draw(){
   if (gameState === "play"){
     const t = FRUITS[curTier];
     const gx = Math.max(WALL + t.r, Math.min(W - WALL - t.r, dropX));
+    const target=firstContact(gx,t.r);
     const coolOk = performance.now() - lastDrop >= DROP_COOL;
     ctx.save();
     // 落下ガイド: 濃茶の流れる点線＋着地点ゴースト＋床の輪（明るい地でも読める）
@@ -1527,14 +1551,14 @@ function draw(){
     ctx.lineDashOffset = -((performance.now()/45) % 13);
     ctx.strokeStyle = coolOk ? "rgba(110,69,26,.62)" : "rgba(110,69,26,.20)";
     ctx.lineWidth = 2.6;
-    ctx.beginPath(); ctx.moveTo(gx, DROP_Y + t.r + 4); ctx.lineTo(gx, H - FLOOR_H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(gx, DROP_Y + t.r + 4); ctx.lineTo(gx, target.y); ctx.stroke();
     ctx.setLineDash([]);
     ctx.globalAlpha = coolOk ? 0.22 : 0.09;
-    drawFruitShape(ctx, gx, H - FLOOR_H - t.r, t.r, curTier, 0, 1, 3);
+    drawFruitShape(ctx, gx, target.y, t.r, curTier, 0, 1, 3);
     ctx.globalAlpha = 1;
     ctx.strokeStyle = coolOk ? "rgba(216,31,54,.85)" : "rgba(216,31,54,.30)";
     ctx.lineWidth = 2.6;
-    ctx.beginPath(); ctx.ellipse(gx, H - FLOOR_H - 3, Math.max(12, t.r*0.72), 5.5, 0, 0, Math.PI*2); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(gx, target.y+t.r-3, Math.max(12, t.r*0.72), 5.5, 0, 0, Math.PI*2); ctx.stroke();
     ctx.globalAlpha = coolOk ? 1 : 0.5;
     const aimY = DROP_Y + Math.sin(performance.now()/300)*2.5;
     drawFruitShape(ctx, gx, aimY, t.r, curTier, 0, 1, 3);
@@ -1741,9 +1765,10 @@ ScPixi.prototype.draw = function(){
   if (gameState === "play"){
     const t = FRUITS[curTier];
     const gx = Math.max(WALL + t.r, Math.min(W - WALL - t.r, dropX));
+    const target=firstContact(gx,t.r);
     const coolOk = now - lastDrop >= DROP_COOL;
     gg.lineStyle(2.6, 0x6e451a, coolOk ? 0.62 : 0.20);
-    const startY = DROP_Y + t.r + 4, endY = H - FLOOR_H;
+    const startY = DROP_Y + t.r + 4, endY = target.y;
     const phase = (now / 45) % 13;
     for (let y0 = startY - phase; y0 < endY; y0 += 13){
       gg.moveTo(gx, Math.max(y0, startY)); gg.lineTo(gx, Math.min(y0 + 5, endY));
@@ -1752,11 +1777,11 @@ ScPixi.prototype.draw = function(){
     const tex = fruitTexture(curTier);
     this.ghostSprite.visible = true;
     this.ghostSprite.texture = tex;
-    this.ghostSprite.position.set(gx, H - FLOOR_H - t.r);
+    this.ghostSprite.position.set(gx, target.y);
     this.ghostSprite.width = this.ghostSprite.height = FRUIT_TEX_K * t.r;
     this.ghostSprite.alpha = coolOk ? 0.22 : 0.09;
-    gg.lineStyle(2.6, 0xd81f36, coolOk ? 0.85 : 0.30);
-    gg.drawEllipse(gx, H - FLOOR_H - 3, Math.max(12, t.r * 0.72), 5.5);
+    gg.lineStyle(2.6, target.match?0x00ab76:0xd81f36, coolOk ? 0.85 : 0.30);
+    gg.drawEllipse(gx, target.y+t.r-3, Math.max(12, t.r * 0.72), 5.5);
     gg.lineStyle(0);
     const aimY = DROP_Y + Math.sin(now / 300) * 2.5;
     this.aimSprite.visible = true;
@@ -2972,7 +2997,7 @@ function woodCanvas(base, dark, light, planks){
   });
 }
 function buildScene(THREE){
-  var renderer = new THREE.WebGLRenderer({ canvas: tcv, antialias: true });
+  var renderer = new THREE.WebGLRenderer({ canvas: tcv, antialias: !PWStage.lowGPU() });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -2985,30 +3010,7 @@ function buildScene(THREE){
   var camera = new THREE.PerspectiveCamera(38, W / H, 0.1, 60);
   var CAM = { x: 0, y: 4.45, z: 11.6, lx: 0, ly: 2.9, lz: 0 };
 
-  /* 環境反射: 空・太陽・緑の地面を描いた equirect を PMREM 化して
-     皮のクリアコートとガラスに映り込ませる（外部HDRI不要） */
-  (function(){
-    var envCv = makeCanvas(512, 256, function(g){
-      var gr = g.createLinearGradient(0, 0, 0, 256);
-      gr.addColorStop(0, '#7ec8f2'); gr.addColorStop(0.48, '#dff4ff');
-      gr.addColorStop(0.56, '#fff2cf'); gr.addColorStop(0.72, '#8fce62');
-      gr.addColorStop(1, '#4e8a3a');
-      g.fillStyle = gr; g.fillRect(0, 0, 512, 256);
-      var sg = g.createRadialGradient(356, 62, 2, 356, 62, 74);
-      sg.addColorStop(0, 'rgba(255,255,246,1)'); sg.addColorStop(0.18, 'rgba(255,236,170,.95)');
-      sg.addColorStop(1, 'rgba(255,236,170,0)');
-      g.fillStyle = sg; g.fillRect(262, 0, 188, 150);
-      g.fillStyle = 'rgba(255,255,255,.75)';
-      [[90, 52, 44], [170, 38, 30], [452, 84, 36]].forEach(function(cl){
-        g.beginPath(); g.ellipse(cl[0], cl[1], cl[2], cl[2] * 0.36, 0, 0, 7); g.fill(); });
-    });
-    var envTex = new THREE.CanvasTexture(envCv);
-    envTex.mapping = THREE.EquirectangularReflectionMapping;
-    var pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromEquirectangular(envTex).texture;
-    envTex.dispose(); pmrem.dispose();
-  })();
-
+  if(!PWStage.lowGPU())scene.environment=PWStage.environment(THREE,'suica');
   scene.add(new THREE.HemisphereLight(0xeaf7ff, 0x8a9a5a, 0.42));
   var sun = new THREE.DirectionalLight(0xfff2dc, 1.05);
   sun.position.set(4.6, 9.5, 6.8);
@@ -3666,11 +3668,15 @@ function buildScene(THREE){
         ghost.material.needsUpdate = true;
       }
       ghost.material.opacity = coolOk ? 0.3 : 0.13;
-      ghost.position.set(X(gx), Y(floorY - t.r), 0);
+      const target=firstContact(gx,t.r);
+      ghost.position.set(X(gx),Y(target.y),0);
+      guide.material.color.setHex(target.match?0x006545:0x8f4f25);
+      floorRing.material.color.setHex(target.match?0x00ec9f:0xff5a61);
+      floorRing.position.y=Y(target.y+t.r-3);
       ghost.scale.setScalar(t.r * 0.01);
       var gp = guideGeo.attributes.position;
       gp.setXYZ(0, X(gx), Y(aimY + t.r + 4), 0.95);
-      gp.setXYZ(1, X(gx), 0.02, 0.95);
+      gp.setXYZ(1, X(gx), Y(target.y), 0.95);
       gp.needsUpdate = true;
       guide.computeLineDistances();
       guide.material.opacity = coolOk ? 0.65 : 0.2;
@@ -3764,6 +3770,9 @@ function buildScene(THREE){
     projDraw: function(g, w, h, d){
       (d.fruits || []).forEach(function(f){
         g.fillStyle = ['#f87171','#fb923c','#facc15','#a3e635','#4ade80','#2dd4bf','#38bdf8','#818cf8','#e879f9','#f472b6','#22c55e'][f[2] % 11];
+        if(spectator&&FRUITS[f[2]]){
+          drawFruitShape(g,f[0]/440*w,24+f[1]/660*(h-28),f[3]/440*w,f[2],0,1,3);return;
+        }
         g.beginPath();
         g.arc(f[0] / 440 * w, 24 + f[1] / 660 * (h - 28), Math.max(3, f[3] / 440 * w), 0, Math.PI * 2);
         g.fill();

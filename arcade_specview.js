@@ -23,7 +23,7 @@
   'use strict';
 
   var CSS = [
-    '.pwsv{position:relative;background:#10101c;border:1px solid rgba(255,255,255,.12);border-radius:14px;overflow:hidden;color:#e8eaf6;font-family:inherit;min-height:180px}',
+    '.pwsv{position:relative;width:100%;min-width:0;box-sizing:border-box;background:#10101c;border:1px solid rgba(255,255,255,.12);border-radius:14px;overflow:hidden;color:#e8eaf6;font-family:inherit;min-height:180px}',
     '.pwsv-frame{position:relative;width:100%;aspect-ratio:4/3;background:#0a0a14;display:none}',
     '.pwsv-frame img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .12s linear}',
     '.pwsv-frame img.on{opacity:1}',
@@ -141,6 +141,8 @@
     if (!root || !imgDataUrl) return;
     var next = imgs[1 - imgFlip], cur = imgs[imgFlip];
     next.onload = function () {
+      frameBox.style.aspectRatio=next.naturalWidth+'/'+next.naturalHeight;
+      frameBox.style.maxHeight='56dvh';
       next.classList.add('on');
       cur.classList.remove('on');
       imgFlip = 1 - imgFlip;
@@ -160,11 +162,12 @@
     feedBox.scrollTop = feedBox.scrollHeight;
   }
 
-  function clear() {
+  function clear(reason) {
+    if(emptyBox)emptyBox.textContent=reason||"👀 観戦画面を待っています…";
     if (!root) return;
     boardBox.innerHTML = '';
     feedBox.innerHTML = '';
-    imgs.forEach(function (im) { im.removeAttribute('src'); im.classList.remove('on'); });
+    imgs.forEach(function (im) { im.onload=null;im.removeAttribute('src'); im.classList.remove('on'); });
     show('empty');
   }
 

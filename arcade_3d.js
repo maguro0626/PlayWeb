@@ -1127,6 +1127,9 @@
      位相遅れで羽ばたき、マントは肩留め＋減衰スウェイ（布シミュは重いので
      セグメント平面の曲げ＋回転で表現）。 */
   var OUTFITS = {
+    17: { body: 0xc10c2e, winter: true },
+    18: { body: 0xa75c30, winter: true },
+    19: { body: 0x00774f, winter: true },
     1: { body: 0x1f2430, belly: 0xffffff, collar: 0xffffff, belt: 0xffffff, skirt: 0x1f2430, apron: true },
     2: { body: 0x232a3d, belly: 0xf8fafc, collar: 0xf8fafc, belt: 0x111827, tie: 0xb91c1c },
     3: { body: 0x2dd4bf, belly: 0x99f6e4, collar: 0x0f766e, belt: 0x0f766e, hood: 0x14b8a6, pocket: true },
@@ -1884,7 +1887,7 @@
     }
     var legL = leg(-11), legR = leg(11);
     // 体
-    if (outfit) {
+    if (outfit && !outfit.winter) {
     var body = new T.Mesh(new T.SphereGeometry(27, 16, 14), mat(bodyCol));
     body.scale.set(1, 1.08, 0.88);
     body.position.y = 58;
@@ -2176,7 +2179,7 @@
     // 顔
     const [eyeL,eyeR]=characterArt.face(headG,av,hairCol,hairStyle);
     // アクセサリ
-    var accG = accMesh(av.acc || 0);
+    var accG = accMesh(outfit?.winter && av.acc !== 5 ? 0 : av.acc || 0);
     accG.position.y = -96;
     headG.add(accG);
 
@@ -2351,8 +2354,8 @@
     }
     room.add(figure);
     const bounds=new T.Box3().setFromObject(figure,true);
-    const height=closeUp?91:Math.max(153,bounds.max.y+17,(bounds.max.x-bounds.min.x+28)*h/w);
-    const mid=closeUp?97:(bounds.max.y+Math.min(0,bounds.min.y))*.5;
+    const height=closeUp?(OUTFITS[av.outfit]?.winter?136:91):Math.max(153,bounds.max.y+17,(bounds.max.x-bounds.min.x+28)*h/w);
+    const mid=closeUp?(OUTFITS[av.outfit]?.winter?106:97):(bounds.max.y+Math.min(0,bounds.min.y))*.5;
     camera.position.set(0,mid+29,360);camera.lookAt(0,mid,0);
     camera.top=height/2;camera.bottom=-camera.top;
     camera.right=camera.top*w/h;camera.left=-camera.right;
@@ -2576,13 +2579,14 @@
       // ラベル
       var icon = p.state === 'sit' ? ' 🎮' : p.state === 'afk' ? ' 💤' : '';
       var nameText = (p.npc ? '🤖 ' : '') + (p.name || '') + icon;
-      setLabel(obj, 'nameLb', p.id==='me' && !overview && !icon ? null : nameText, 152, 21, p.id === 'me' ? '#a5f3fc' : '#ffffff', 'rgba(10,14,34,.82)');
+      const hatRise = OUTFITS[p.avatar?.outfit]?.winter ? 30 : 0;
+      setLabel(obj, 'nameLb', p.id==='me' && !overview && !icon ? null : nameText, 152 + hatRise, 21, p.id === 'me' ? '#a5f3fc' : '#ffffff', 'rgba(10,14,34,.82)');
       var titleName = av.title && st.titleNames ? st.titleNames[av.title] : null;
-      setLabel(obj, 'titleLb', titleName ? '🏅 ' + titleName : null, 186, 26, '#fde68a', 'rgba(40,26,4,.82)');
+      setLabel(obj, 'titleLb', titleName ? '🏅 ' + titleName : null, 186 + hatRise, 26, '#fde68a', 'rgba(40,26,4,.82)');
       // スタンプ吹き出し
       var sfx = st.stampFx && st.stampFx[p.id];
       if (sfx && sfx.until > Date.now()) {
-        var bub = setLabel(obj, 'bubble', sfx.stamp, 196 + (titleName ? 34 : 0), 52, '#111827', 'rgba(255,255,255,.96)');
+        var bub = setLabel(obj, 'bubble', sfx.stamp, 196 + hatRise + (titleName ? 34 : 0), 52, '#111827', 'rgba(255,255,255,.96)');
         if (bub) {
           var age = (Date.now() - sfx.born) / 1000;
           var pop = age < 0.22 ? 0.5 + (age / 0.22) * 0.62 : 1.12 - Math.min(0.12, (age - 0.22) * 0.3);

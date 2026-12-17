@@ -44,10 +44,120 @@
       g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(idx);g.computeVertexNormals();
       part(p,g,0,0,0,color,'hair');
     }
+    // All decorations are baked on the appropriate joint, including the hat.
+    const snow=0xfff5e7,red=0xc10c2e,leaf=0x00774f,gold=0xffbf32;
+    function band(p,y,r,w,c,kind='seat',depth=.91){
+      const m=part(p,new T.TorusGeometry(r,w,7,32),0,y,0,c,kind,Math.PI/2);
+      m.scale.y=depth;
+    }
+    function bauble(p,x,y,z,r,c){
+      oval(p,x,y,z,r,r,r,c,'iris');
+      oval(p,x-r*.29,y+r*.38,z+r*.86,.22*r,.24*r,.16*r,snow,'neon',0,7);
+    }
+    function holly(p,x,y,z){
+      for(let i of [-1,1]){
+        oval(p,x+i*4,y+2,z,6,2.6,1.6,leaf,'seat',i*.64);
+        bauble(p,x+i*2,y-1,z+2,2.6,0xdc1730);
+      }
+      bauble(p,x,y+2,z+2.8,2.4,red);
+    }
+    function winterHat(head,id){
+      const h=group(head);
+      if(id===18){
+        oval(h,0,12,-6,34,26,31,0x95502a,'seat',0,24);
+        band(h,17,31,4.2,0xb76934,'seat',.97);
+        for(const s of [-1,1]){
+          oval(h,s*33,20,0,14,7,6,0xa95d33,'seat',.42*s);
+          oval(h,s*34,20,4,9.6,4.2,3,0xffbd99,'skin',.42*s);
+          const branch=(pts,r)=>{
+            const path=pts.map(([x,y,z])=>[x*s,y,z]);
+            stroke(h,path,r,0x613424);
+            oval(h,...path.at(-1),r,r,r,0x613424);
+          };
+          branch([[16,30,0],[21,39,0],[27,47,-1],[27,57,0]],3.4);
+          branch([[23,43,0],[34,46,0],[38,52,1]],2.9);
+          branch([[19,36,1],[15,42,2],[15,48,1]],2.6);
+          for(let j=0;j<3;j++)oval(h,s*(12+j*4),24+j%2*3,27-j*2.8,1.5,1.8,1.3,cream);
+        }
+        holly(h,-23,25,23);
+      }else if(id===17){
+        // Velvet cap with an asymmetric folded crown and a rolled shearling brim.
+        const cap=new T.LatheGeometry([[0,14],[32,14],[33,20],[30,30],[24,39],[16,45],[9,47],[0,47]].map(a=>new T.Vector2(...a)),32);
+        const v=cap.attributes.position;
+        for(let i=0;i<v.count;i++){
+          const k=(v.getY(i)-14)/33;
+          v.setXYZ(i,v.getX(i)+k*k*13,v.getY(i),v.getZ(i)*.98-2);
+        }
+        cap.computeVertexNormals();part(h,cap,0,0,0,red,'seat');
+        oval(h,25,35,0,20,10.5,12,red,'seat',-.65,20);
+        stroke(h,[[-19,19,24],[-14,30,25],[-6,40,17],[10,46,7]],.68,0xff5c60);
+        band(h,17,31.3,5.9,snow,'seat',.99);
+        for(let j=0;j<30;j++){
+          let a=j*Math.PI/15;
+          oval(h,32*Math.sin(a),17+Math.sin(a*4),32*Math.cos(a),5.9,6.2,5.6,snow,'seat',0,8);
+        }
+        oval(h,40,18,3,10,10.8,10,snow,'seat',0,16);
+        holly(h,-19,18,31);
+      }else{
+        for(let i=0;i<3;i++){
+          const r=37-i*9,y=15+10*i;
+          cyl(h,0,y+8,-1,i===2?1:r-12,r,16,[0x005c48,leaf,0x10925a][i],'seat',0,24);
+          band(h,y,r-1,1.15,gold,'metal',1);
+          for(let j=0;j<12;j++){
+            const a=(j+i*.5)*Math.PI/6;
+            bauble(h,(r-1)*Math.sin(a),y+1,(r-1)*Math.cos(a)-1,3,[red,gold,0x2bc6ea,snow][(j+i)%4]);
+          }
+        }
+        const star=new T.Shape();
+        for(let i=0;i<10;i++){
+          const r=i%2?5:11,a=i*Math.PI/5;
+          star[i?'lineTo':'moveTo'](Math.sin(a)*r,Math.cos(a)*r);
+        }
+        star.closePath();
+        part(h,new T.ExtrudeGeometry(star,{depth:3,bevelSegments:1,bevelSize:1,bevelThickness:1}),0,52,6,gold,'metal');
+        bauble(h,0,52,10,3.7,0xffd940);
+      }
+      batch(h);
+    }
+    function winterCoat(layer,id,body){
+      const tree=id===19,deer=id===18,r=tree?35:29;
+      const geo=new T.LatheGeometry([[0,27],[r-3,27],[r,30],[26,50],[27,58],[26,65],[21,73],[0,77]].map(a=>new T.Vector2(...a)),26);
+      const coat=part(layer,geo,0,0,0,body,'seat');coat.scale.z=.89;
+      band(layer,31,r-1,3.6,tree?gold:snow);
+      if(deer){
+        oval(layer,0,48,17,16,18,9,0xffdfa9);
+        oval(layer,0,39,-26,7,8,7,snow);
+      }else if(tree){
+        for(let i=-3;i<=3;i++){
+          let a=i*.48;
+          bauble(layer,31*Math.sin(a),37,28*Math.cos(a),3.2,i%2?red:gold);
+        }
+      }else{
+        box(layer,0,51,22,7,32,6,snow,'seat',2);
+        for(let i=0;i<2;i++)bauble(layer,0,53+8*i,26,2.5,gold);
+        const belt=cyl(layer,0,43,0,28.3,29.4,8,ink,'seat',0,24);belt.scale.z=.94;
+        box(layer,0,43,28,13,10,3,gold,'metal',1.4);
+        box(layer,0,43,30,8,5,1.5,ink,'seat',.65);
+        box(layer,3,43,31,5,1.5,1,gold,'metal');
+      }
+      band(layer,69,23,5.6,id===17?snow:red);
+      if(id!==17){
+        box(layer,-12,54,23,10,25,6,red,'seat',2,0,-.22);
+        for(let j=0;j<2;j++)box(layer,-14,45+4*j,26,10,1.7,1.5,snow,'seat',0,0,-.22);
+        bauble(layer,0,61,27,6.6,gold);
+        stroke(layer,[[-4,60,32],[0,60,33],[4,60,32]],.74,ink);
+        oval(layer,0,58,33,1,2,1,ink);
+      }
+    }
     function crown(head,hair,style,av){
       const layers=group(head),shade=mix(hair,0x25152d,.36);
       const light=mix(hair,0xffc488,.14),edge=mix(hair,0xffdab8,.25);
-      const clipped=av.acc===10||av.acc===7||av.acc===3||style==='cap';
+      const winter=av.outfit>=17&&av.outfit<=19;
+      if(winter){
+        if(['cap','bun','spacebuns','mohawk','afro','regent'].includes(style))style='normal';
+        winterHat(head,av.outfit);
+      }
+      const clipped=winter||av.acc===10||av.acc===7||av.acc===3||style==='cap';
       const cap=style==='cap', short=style==='short';
       const base=oval(layers,0,6,-6,29.5,short?24:26,25.4,shade,'hair',0,20);
       if(cap)base.scale.y=19;
@@ -162,7 +272,7 @@
         if(cap){fringe.scale.y=.48;fringe.scale.z=.89;fringe.position.y=1}
         batch(fringe);
       }
-      if(style==='normal'&&!av.acc){
+      if(style==='normal'&&!av.acc&&!winter){
         // Stereo headset with padded cups, polished bezels and a lit star.
         for(const [r,sz,c,kind] of [[34,3.1,midnight,'seat'],[36.3,1.35,0xffda7d,'metal']]){
           part(layers,new T.TorusGeometry(r,sz,7,30,Math.PI),0,1,-3,c,kind,-.04);
@@ -221,6 +331,7 @@
       }
       oval(features,0,-4.6,26,1.8,1.22,1.58,0xfab288,'skin');
       stroke(features,[[-4.3,-8.05,24.91],[-2.1,-9.72,24.6],[0,-10.16,24.5],[2.3,-9.45,24.7],[4.25,-7.85,24.98]],.85,0x6f2830);
+      if(av.outfit===18)bauble(features,0,-4.5,27.8,4.5,0xe20c22);
       batch(features);
       crown(head,hair,style,av);
       return eyes;
@@ -228,6 +339,8 @@
     function wardrobe(inner,limbs,av,body){
       const cloth=mix(body,midnight,.38),denim=mix(body,midnight,.89);
       const layer=group(inner);
+      const winter=av.outfit>=17&&av.outfit<=19;
+      if(winter)winterCoat(layer,av.outfit,body);
       if(!av.outfit){
         // Loose jacket with contrasting lining and a curved ribbed waistband.
         const contour=[[0,31],[20,31],[24,33],[25,38],[28,42],[28,52],[26,64],[23,71],[15,77],[0,78]];
@@ -270,8 +383,12 @@
         oval(arm,0,-11,0,9.4,17,9.5,body);
         cyl(arm,0,-23,0,8.6,8.2,7,cloth,'seat');
         for(let j=0;j<2;j++)cyl(arm,0,-20+j*2.8,0,9.3,9.2,1.6,cream,'seat');
-        oval(arm,0,-31,1,7.5,8.3,7.5,skin,'skin');
-        oval(arm,-side*3.7,-30,6.6,3.2,4.4,3.3,peach,'skin',side*.35);
+        if(winter){
+          cyl(arm,0,-24,0,10,9.7,7,snow,'seat');
+          cyl(leg,0,-14,0,10,10,5,snow,'seat');
+        }
+        oval(arm,0,-31,1,7.5,8.3,7.5,winter?red:skin,'skin');
+        oval(arm,-side*3.7,-30,6.6,3.2,4.4,3.3,winter?red:peach,'skin',side*.35);
         batch(foot);batch(leg);batch(arm);
       }
       batch(layer);

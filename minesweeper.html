@@ -2,15 +2,15 @@
 <html lang="ja">
 <head>
 <link rel="icon" href="icon-192.png">
-<script src="pw_stage.js"></script>
+<script src="pw_stage.js?v=258"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>マインスイーパ - PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
 <script src="account.js"></script>
-<script src="arcade_live.js"></script>
-<script src="pw_session.js"></script>
-<script src="pw_realtime.js"></script>
+<script src="arcade_live.js?v=258"></script>
+<script src="pw_session.js?v=258"></script>
+<script src="pw_realtime.js?v=258"></script>
 <script src="pw_currency.js"></script>
 <style>
   :root{ --bg:#0b0e1a; --panel:rgba(255,255,255,.05); --line:rgba(255,255,255,.1); --txt:#eef0ff; --sub:#98a0c3; }
@@ -391,8 +391,8 @@ body{background:
 @media (orientation:landscape) and (max-height:560px){
   #hintBar span{padding:2px 10px;font-size:11px}
 }
-</style></head>
-<body>
+</style><link rel="stylesheet" href="puzzle.css?v=258"></head>
+<body data-puzzle="minesweeper">
 <header>
   <div class="logo">💣 MINESWEEPER</div>
   <div style="display:flex;gap:8px">
@@ -419,10 +419,10 @@ body{background:
     <div class="lcdWrap"><span class="lcdLabel">タイム</span><div class="lcd blue" id="timer">000</div></div>
   </div>
   <div id="boardWrap"><div id="board"></div><div id="board3d"></div><div id="fxLayer"></div><canvas id="boomFx"></canvas></div>
-  <div id="hintBar"><span id="panHint">↔ ドラッグで盤面を移動</span><span id="hint3d">🤏 ピンチで拡大・ドラッグで移動</span></div>
+  <div id="hintBar"><output id="survey"></output><span id="panHint">↔ ドラッグで盤面を移動</span><span id="hint3d">🤏 ピンチで拡大・ドラッグで移動</span></div>
   <div class="msg" id="msg"></div>
   <div class="best" id="best"></div>
-  <div class="modeRow"><button class="hbtn" id="flagMode">🚩 フラグモード: OFF</button><span id="pwPillSlot"></span><button class="hbtn" id="pwGachaBtn" type="button">🎁 スキンガチャ</button></div>
+  <div class="modeRow"><button class="hbtn" id="flagMode" aria-label="旗モードを切り替える" aria-pressed="false">⛏ 開く</button><span id="pwPillSlot"></span><button class="hbtn" id="pwGachaBtn" type="button">🎁 スキンガチャ</button></div>
 
   <div class="onlinePanel" id="onlinePanel">
     <div class="orow">
@@ -984,13 +984,24 @@ function juiceHitstop(ms){
   setTimeout(()=>document.body.classList.remove('jhitstop'), ms);
 }
 
+// Describe only exposed squares. Never inspect the mine field here.
+function survey(c){
+  const el=$('survey'),total=W*H-M;
+  const near=c?.open&&c.n?neighbors(c):null;
+  const left=near?c.n-near.filter(n=>n.flag).length:0;
+  const text=near?(left<0?'周りの旗が '+(-left)+' 本多い':left?'周りの旗はあと '+left+' 本':'周りの旗がそろったよ'):
+    flagMode?'旗を置く ・ もう一度で外す':opened?'開いたマス  '+opened+' / '+total:'好きなマスからスタート';
+  el.textContent=text;
+  el.style.setProperty('--done',100*opened/total+'%');
+  el.classList.toggle('placing',flagMode);
+}
 function init(){
   window.__pwMsPlayToken='minesweeper:'+Date.now()+':'+Math.random().toString(36).slice(2,9); /* 共通コイン二重付与防止 */
   const d=DIFFS[diff]; W=d.w; H=d.h; M=d.mines;
   cells=[]; started=false; over=false; won=false; flags=0; opened=0; seconds=0; timerT0=0; firstClickDone=false;
   if(!raceActive) rngFn=Math.random;
   clearInterval(timerInt);
-  $('timer').textContent='000';
+  survey();$('timer').textContent='000';
   $('mineCount').textContent=String(M).padStart(3,'0');
   $('face').textContent='😊'; $('msg').textContent='';
   const bd=$('board');
@@ -1156,6 +1167,7 @@ window.addEventListener('beforeunload', ()=>saveGame());
 const SAVE_KEY='ms_save_v1';
 function clearSave(){ try{ localStorage.removeItem(SAVE_KEY); }catch(e){} }
 function saveGame(){
+  survey();
   if(over){ clearSave(); return; }
   if(raceActive || netMode!=='solo' || !firstClickDone) return;
   try{
@@ -1193,7 +1205,7 @@ function restoreGame(){
   $('mineCount').textContent=String(Math.max(-99,M-flags)).padStart(3,'0');
   seconds=Math.min(999, Math.max(0, s.seconds|0));
   if(s.started) startTimer(); else renderTimer();
-  $('msg').textContent='▶ つづきから再開しました';
+  survey();$('msg').textContent='▶ つづきから再開しました';
   return true;
 }
 function onCell(c){
@@ -1238,7 +1250,13 @@ function openCell(c){
 function chord(c){
   if(over||!c.open||c.n===0) return;
   const ns=neighbors(c);
-  if(ns.filter(n=>n.flag).length!==c.n) return;
+  if(ns.filter(n=>n.flag).length!==c.n){
+    survey(c);
+    for(const n of ns)if(!n.open){
+      n.el.animate?.([{outline:'2px solid #ffdaa5',outlineOffset:'-3px'},{outline:'2px solid transparent',outlineOffset:'-3px'}],{duration:680});
+    }
+    return;
+  }
   ns.forEach(n=>{ if(!n.flag&&!n.open) openCell(n); });
 }
 function toggleFlag(c){
@@ -1336,7 +1354,7 @@ document.querySelectorAll('#diffSeg button').forEach(b=>{
 });
 $('face').onclick=()=>{ if(netMode==='online') return; clearSave(); init(); };
 $('soundBtn').onclick=()=>{ soundOn=!soundOn; $('soundBtn').textContent=soundOn?'🔊 サウンド':'🔇 ミュート'; };
-$('flagMode').onclick=()=>{ flagMode=!flagMode; $('flagMode').textContent='🚩 フラグモード: '+(flagMode?'ON':'OFF'); $('flagMode').classList.toggle('on',flagMode); };
+$('flagMode').onclick=()=>{ flagMode=!flagMode; $('flagMode').textContent=flagMode?'🚩 旗を置く':'⛏ 開く'; $('flagMode').classList.toggle('on',flagMode);$('flagMode').setAttribute('aria-pressed',flagMode);survey(); };
 
 /* ============================================================
    オンライン対戦「レースモード」（PeerJS / WebRTC P2P）
@@ -1870,7 +1888,7 @@ function canvasTex(key, size, draw, linear){
   draw(cv.getContext('2d'), size);
   var t=new THREE.CanvasTexture(cv);
   if(!linear) t.colorSpace=THREE.SRGBColorSpace;
-  t.anisotropy=renderer?Math.min(8,renderer.capabilities.getMaxAnisotropy()):4;
+  t.anisotropy=PWStage.lowGPU()?1:renderer?Math.min(8,renderer.capabilities.getMaxAnisotropy()):4;
   texCache[key]=t; return t;
 }
 function canvasTexWH(key, w, h, draw){
@@ -1878,7 +1896,7 @@ function canvasTexWH(key, w, h, draw){
   var cv=document.createElement('canvas'); cv.width=w; cv.height=h;
   draw(cv.getContext('2d'), w, h);
   var t=new THREE.CanvasTexture(cv); t.colorSpace=THREE.SRGBColorSpace;
-  t.anisotropy=renderer?Math.min(8,renderer.capabilities.getMaxAnisotropy()):4;
+  t.anisotropy=PWStage.lowGPU()?1:renderer?Math.min(8,renderer.capabilities.getMaxAnisotropy()):4;
   texCache[key]=t; return t;
 }
 /* ベベル付きタイル上面のUVは形状座標(-0.46..0.46)なので、テクスチャ全体へ写す */
@@ -1910,8 +1928,8 @@ function steelTopTex(alt){
   return tileUV(canvasTex('steel'+alt,256,function(g,s){
     var r=rng(alt?12345:6789);
     var gr=g.createLinearGradient(0,0,alt?0:s,s);
-    if(alt){ gr.addColorStop(0,'#556b8f'); gr.addColorStop(.45,'#3a4e6e'); gr.addColorStop(1,'#27364e'); }
-    else{ gr.addColorStop(0,'#45597a'); gr.addColorStop(.45,'#2f405c'); gr.addColorStop(1,'#1f2b40'); }
+    if(alt){ gr.addColorStop(0,'#6dbcca'); gr.addColorStop(.45,'#287282'); gr.addColorStop(1,'#194457'); }
+    else{ gr.addColorStop(0,'#56a4b8'); gr.addColorStop(.45,'#236176'); gr.addColorStop(1,'#12384d'); }
     g.fillStyle=gr; g.fillRect(0,0,s,s);
     var hl=g.createRadialGradient(s*.3,s*.24,8,s*.3,s*.24,s*.85);
     hl.addColorStop(0,'rgba(255,255,255,.11)'); hl.addColorStop(.55,'rgba(255,255,255,.02)');
@@ -2209,7 +2227,7 @@ function topMat(kind, alt, n, boom){
   var m;
   if(kind==='steel'){
     m=new THREE.MeshPhysicalMaterial({ map:steelTopTex(alt), bumpMap:steelBumpTex(alt), bumpScale:.3,
-      roughnessMap:steelRoughTex(alt), roughness:1, metalness:.72,
+      roughnessMap:steelRoughTex(alt), roughness:.75, metalness:.34,
       clearcoat:.2, clearcoatRoughness:.42, envMapIntensity:.68 });
   }else{
     m=new THREE.MeshStandardMaterial({ map:soilTex(n,boom), bumpMap:soilBumpTex(n,boom), bumpScale:.8,
@@ -2228,7 +2246,7 @@ function beveledPlateGeo(w,h,height,rad,bev){
   sh.lineTo(x+rad,y+h); sh.quadraticCurveTo(x,y+h,x,y+h-rad);
   sh.lineTo(x,y+rad); sh.quadraticCurveTo(x,y,x+rad,y);
   var g=new THREE.ExtrudeGeometry(sh,{ depth:height-bev*2, bevelEnabled:true,
-    bevelThickness:bev, bevelSize:bev, bevelSegments:3, curveSegments:7, steps:1 });
+    bevelThickness:bev, bevelSize:bev, bevelSegments:PWStage.lowGPU()?1:3, curveSegments:PWStage.lowGPU()?3:7, steps:1 });
   g.rotateX(-Math.PI/2); g.translate(0,bev,0);
   return g;
 }
@@ -2350,7 +2368,7 @@ function clothMaterial(gray){
 }
 
 function buildScene(){
-  renderer=new THREE.WebGLRenderer({ antialias:true, alpha:true });
+  renderer=new THREE.WebGLRenderer({ antialias:!PWStage.lowGPU(), alpha:true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 1.75));
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.08;
@@ -2359,26 +2377,7 @@ function buildScene(){
   holder.appendChild(renderer.domElement);
   scene=new THREE.Scene();
   scene.fog=new THREE.Fog(0x0b0d11, 26, 60);
-  /* 手続き生成の環境マップ（作業場のソフトボックス＋暖色/寒色の反射板）。
-     金属の映り込みがこれで決まる。外部HDRファイルは使わない */
-  try{
-    var env=new THREE.Scene();
-    var room=new THREE.Mesh(new THREE.BoxGeometry(30,18,30),
-      new THREE.MeshBasicMaterial({ side:THREE.BackSide }));
-    room.material.color.setRGB(.10,.12,.16); env.add(room);
-    function softbox(w,h,r,g2,b,x,y,z,rx,ry){
-      var p=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial());
-      p.material.color.setRGB(r,g2,b); p.position.set(x,y,z); p.rotation.set(rx,ry,0);
-      env.add(p);
-    }
-    softbox(16,9, 5.2,4.8,4.1, -3,8.6,2, Math.PI/2,0);      /* 天井の主光源 */
-    softbox(12,5, 2.6,1.25,.38, 13,3,4, 0,-Math.PI/2);      /* 暖色の反射板 */
-    softbox(12,5, .45,.85,2.0, -13,2.5,-3, 0,Math.PI/2);    /* 寒色の反射板 */
-    softbox(18,3, .55,.6,.75, 0,2,-14, 0,0);                 /* 奥の弱い帯光 */
-    var pm=new THREE.PMREMGenerator(renderer);
-    scene.environment=pm.fromScene(env,.03).texture;
-    pm.dispose();
-  }catch(e){ /* 環境マップ無しでもライトのみで成立する */ }
+  if(!PWStage.lowGPU())scene.environment=PWStage.environment(THREE,'minesweeper');
   /* fov 42→28: 透視の歪み（手前と奥のタイルの大きさ差）を減らし、ほぼ平行投影寄りにして
      数字の大きさを盤面全体で均一に。手前の膨らみが減る分フィット距離の無駄も減りタイルが大きくなる */
   camera=new THREE.PerspectiveCamera(28, 1, .1, 200);
@@ -2388,7 +2387,7 @@ function buildScene(){
   /* 影は旗・地雷・リベットだけが落とす（タイルは受ける側のみ）ので
      シャドウマップの描画は数メッシュで済み、fpsへの影響は小さい */
   sun.castShadow=true;
-  sun.shadow.mapSize.set(2048,2048);
+  sun.shadow.mapSize.set(1024,1024);
   sun.shadow.bias=-0.0004; sun.shadow.normalBias=.02;
   sun.shadow.camera.near=2; sun.shadow.camera.far=60;
   scene.add(sun); scene.add(sun.target); sunLight=sun;
@@ -3153,6 +3152,10 @@ window.__pwMsSkins={pool:SKINS,applySkin:applySkin};
         var x = (i % cw) * s, y = 24 + ((i / cw) | 0) * s;
         g.fillStyle = v === 10 ? '#f43f5e' : v > 0 ? 'rgba(125,211,252,.75)' : 'rgba(255,255,255,.14)';
         g.fillRect(x + 1, y + 1, s - 2, s - 2);
+        if(v>1&&v<10&&s>12){
+          g.fillStyle='#080e1a';g.font='900 '+Math.round(s*.68)+'px sans-serif';
+          g.fillText(v-1,x+s*.29,y+s*.75);
+        }
       });
     },
     projText: function(d){ return '進捗 ' + d.pct + '%（' + d.opened + 'マス）'; },

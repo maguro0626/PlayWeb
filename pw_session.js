@@ -103,7 +103,22 @@
       if (chip) chip.label.textContent = text;
       if (opts.onStatus) try { opts.onStatus(text, api); } catch (e) {}
     }
+    var curtain;
     function refreshChip() {
+      if (spectator && !api.specAllowed) {
+        if (!curtain) {
+          curtain = document.createElement('div');
+          curtain.id = 'pwSpecPaused';
+          curtain.setAttribute('role','status');
+          curtain.style.cssText = 'position:fixed;inset:0;z-index:2147483646;display:grid;align-content:center;justify-items:center;gap:24px;padding:16px;text-align:center;font:bold 16px/1.8 sans-serif;color:#fff;background:#10192e';
+          curtain.textContent = 'プレイヤーが観戦をオフにしています。再開すると自動で映ります。';
+          var back = document.createElement('a');
+          back.href = 'arcade.html'; back.textContent = 'ゲーセンに戻る';
+          back.style.cssText = 'padding:12px 24px;background:#ffd34d;color:#192340;border-radius:24px;text-decoration:none';
+          curtain.appendChild(back);
+          document.body.appendChild(curtain);
+        }
+      } else if (curtain) { curtain.remove(); curtain = null; }
       if (!chip) return;
       chip.spec.textContent = '👀 ' + api.spectators + '人 ' + (api.specAllowed ? '観戦OK' : '観戦OFF');
       chip.spec.style.display = spectator ? 'none' : '';
@@ -137,6 +152,7 @@
     };
     api.leave = function () { send({ t: 'leave' }); api.close(); };
     api.close = function () {
+      if (curtain) { curtain.remove(); curtain = null; }
       api._closed = true;
       if (api._pingTimer) clearInterval(api._pingTimer);
       try { if (api._ws) api._ws.close(); } catch (e) {}
@@ -247,7 +263,7 @@
           return;
         case 'spec_off':
           api.specAllowed = msg.on !== false;
-          if (spectator && !api.specAllowed) status('観戦OFFになりました');
+          if (spectator) status(api.specAllowed ? '👀 観戦中' : '観戦OFFになりました');
           refreshChip();
           return;
         case 'spec_count':

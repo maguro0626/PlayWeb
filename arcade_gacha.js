@@ -64,6 +64,9 @@
     { id: 'cape4',   name: '星空マント',       emoji: '🌌', rarity: 'SR',  type: 'cape',   cape: 4 },
     { id: 'cape1',   name: '赤マント',         emoji: '🧣', rarity: 'R',   type: 'cape',   cape: 1 },
     /* ---- 服（avatar.outfit） ---- */
+    { id: 'outfit17', name: 'サンタさん', emoji: '🎅', rarity: 'SR', type: 'outfit', outfit: 17, source: 'gacha' },
+    { id: 'outfit18', name: '赤鼻のトナカイ', emoji: '🦌', rarity: 'SR', type: 'outfit', outfit: 18, source: 'gacha' },
+    { id: 'outfit19', name: '星降るツリー', emoji: '🎄', rarity: 'SSR', type: 'outfit', outfit: 19, source: 'gacha' },
     { id: 'outfit5', name: 'プリンセスドレス', emoji: '👗', rarity: 'SSR', type: 'outfit', outfit: 5 },
     { id: 'outfit7', name: 'アイドル衣装',     emoji: '🎤', rarity: 'SSR', type: 'outfit', outfit: 7 },
     { id: 'outfit1', name: 'メイド服',         emoji: '🖤', rarity: 'SR',  type: 'outfit', outfit: 1 },

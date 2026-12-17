@@ -61,6 +61,24 @@
         body.style.display = hidden ? '' : 'none';
         tg.textContent = hidden ? '−' : '＋';
       };
+      if(spectator){
+        panel.style.cssText='position:fixed;inset:0;top:calc(48px + env(safe-area-inset-top,0px));z-index:9997;background:radial-gradient(ellipse at top,#192940,#090e20 75%);color:white;text-align:center;display:flex;align-items:center;justify-content:center;flex-direction:column;padding:46px 8px 8px;font:700 14px system-ui;box-sizing:border-box;overflow:auto';
+        panelTitle.textContent='観戦中';
+        panelTitle.style.cssText='color:#78f5d6;letter-spacing:.12em;margin:0 0 6px';
+        body.style.cssText='display:flex;flex-direction:column;align-items:center;min-height:0;max-width:100%;gap:6px';
+        panelCv.style.cssText='display:block;max-width:100%;border-radius:10px';
+        tg.textContent='ゲーセンへ';tg.setAttribute('aria-label','観戦を終えてゲーセンへ');
+        tg.style.cssText='position:absolute;right:10px;top:5px;min-height:36px;border:1px solid #7794ad;background:#182e49;border-radius:12px;color:white;padding:0 9px;font-size:12px';
+        tg.onclick=()=>{sess.leave();location.href='arcade.html'};
+        panelText.style.cssText='color:#f7f2dd;line-height:1.55;font-size:clamp(11px,3.5vw,14px)';
+        const fit=()=>{
+          const wide=innerWidth>innerHeight;
+          panelCv.width=wide?1000:500;panelCv.height=wide?462:924;
+          panelCv.style.width='min(96vw,'+(wide?'calc((100dvh - 176px)*2.16)':'calc((100dvh - 212px)*.54)')+',900px)';
+          drawPanel();
+        };
+        addEventListener('resize',fit);fit();
+      }
       panelTitle.appendChild(tg);
       panel.appendChild(panelTitle); panel.appendChild(body);
       document.body.appendChild(panel);
@@ -75,14 +93,23 @@
       var texts = [];
       seats.forEach(function (seat, i) {
         var d = projBySeat[seat];
-        var y0 = spectator ? i * (H / 2) : 0;
-        var hh = spectator ? H / 2 : H;
-        g.save(); g.translate(0, y0);
+        var wide=spectator&&W>H;
+        var hh=spectator&&!wide?H/2:H,ww=wide?W/2:W;
+        g.save(); g.translate(wide?i*ww:0,wide?0:i*hh);
+        g.beginPath();g.rect(0,0,ww,hh);g.clip();
+        if(spectator){g.fillStyle=i?'#191d38':'#0c2534';g.fillRect(3,3,ww-6,hh-6);g.translate(10,12);hh-=22;ww-=20}
         g.fillStyle = 'rgba(255,255,255,.85)';
-        g.font = 'bold 20px sans-serif';
+        g.font = spectator?'bold 24px sans-serif':'bold 20px sans-serif';
         g.fillText(spectator ? (seat === 0 ? 'ホスト' : 'ゲスト') : 'あいて', 6, 22);
         if (d && opts.projDraw) {
-          try { opts.projDraw(g, W, hh, d); } catch (e) {}
+          try {
+            if(spectator){
+              const ratio={suica:2/3,blockblast:1,minesweeper:(d.w||9)/(d.h||9)}[opts.game];
+              g.translate(0,12);hh-=12;
+              if(ratio){const w=Math.min(ww,(hh-26)*ratio);g.translate((ww-w)/2,0);ww=w;hh=w/ratio+26}
+            }
+            opts.projDraw(g,ww,hh,d);
+          } catch (e) {g.fillText('次の更新を待っています',6,54)}
         } else if (!d) {
           g.fillStyle = 'rgba(255,255,255,.5)';
           g.font = '18px sans-serif';
@@ -131,6 +158,7 @@
             opts.onHostResume) opts.onHostResume(sess, msg);
       },
       onStart: function (msg) {
+        if(panelText)panelText.textContent='盤面を受信中…';
         Object.keys(projBySeat).forEach(function (k) { delete projBySeat[k]; });
         if (opts.onStart) opts.onStart(sess, msg);
         drawPanel();
@@ -139,13 +167,12 @@
         if (spectator && opts.onSpectatorStart) opts.onSpectatorStart(sess, msg);
       },
       onSnapshot: function (msg) {
-        if (msg.data && msg.data.p) applyMsg(msg.data.p, msg.from);
-        else if (msg.snapBySeat) {
+        if (msg.snapBySeat) {
           Object.keys(msg.snapBySeat).forEach(function (k) {
             var d = msg.snapBySeat[k];
             if (d && d.p) applyMsg(d.p, Number(k));
           });
-        }
+        } else if (msg.data && msg.data.p) applyMsg(msg.data.p, msg.from);
       },
       onEvent: function (msg) {
         if (msg.data && msg.data.p) applyMsg(msg.data.p, msg.from);
@@ -157,7 +184,7 @@
       },
       onFinished: function (msg) {
         if (window.PWLive && PWLive.finish) try { PWLive.finish(); } catch (e) {}
-        if (panelText) panelText.textContent = '対戦終了（再戦は上のボタンから）';
+        if (panelText) panelText.textContent = spectator?'対戦終了 ・ 再戦を待っています':'対戦終了（再戦は上のボタンから）';
         if (opts.onFinished) opts.onFinished(sess, msg);
       },
       onPromoted: function (msg) {

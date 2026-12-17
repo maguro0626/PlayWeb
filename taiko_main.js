@@ -689,12 +689,55 @@ var SE_IMPL = {
   light: { don: donLight, katsu: katsuLight },
   heavy: { don: donHeavy, katsu: katsuHeavy }
 };
+var toneKits=window.PWTaikoTones;
+toneKits.kits.forEach(function(k){
+  SE_SETS.push({id:k[0],label:k[1]});
+  function sample(rim){
+    return function(t,v){toneKits.play(AC,seDestNode||master,k[0],rim,t,v)};
+  }
+  SE_IMPL[k[0]]={don:sample(false),katsu:sample(true)};
+});
+var hitLevel=1, hitBus=null;
+try {
+  var savedHitLevel=localStorage.getItem('taiko_hit_level');
+  if(savedHitLevel!==null&&Number.isFinite(+savedHitLevel))hitLevel=clamp(+savedHitLevel,0,2.5);
+} catch(_){}
+function prepareHitBus(){
+  if(!AC)return;
+  toneKits.prepare(AC,seSet);
+  if(hitBus)return;
+  hitBus=AC.createGain();hitBus.gain.value=hitLevel;
+  // Zero look-ahead. Leave quiet hits linear and round off loud transients
+  // independently from the music, preview and spoken countdown.
+  var soft=AC.createWaveShaper(),curve=new Float32Array(2049);
+  var headroom=AC.createGain();headroom.gain.value=.2;
+  for(var i=0;i<curve.length;i++){
+    var v=(i/1024-1)*5,a=Math.abs(v);
+    curve[i]=a<=.64?v:Math.sign(v)*(.64+.33*Math.tanh((a-.64)/.33));
+  }
+  soft.curve=curve;hitBus.connect(headroom);headroom.connect(soft);soft.connect(master);
+}
+function setHitLevel(n){
+  hitLevel=clamp(n,0,2.5);
+  if(hitBus)hitBus.gain.setTargetAtTime(hitLevel,AC.currentTime,.004);
+  $('hitLevel').value=Math.round(hitLevel*100);
+  $('hitReadout').textContent=Math.round(hitLevel*100)+'%';
+  try{localStorage.setItem('taiko_hit_level',String(hitLevel))}catch(_){}
+}
+function kitHit(type,t,v){
+  if(!AC||hitLevel===0)return;
+  if(!hitBus)prepareHitBus();
+  var dest=seDestNode;
+  seDestNode=dest||hitBus;
+  try{SE_IMPL[seSet][type](t,v)}finally{seDestNode=dest}
+}
 var SE_SET_KEY = 'taiko_se_set';
-var seSet = 'standard';
+var seSet = 'hide';
 try { var savedSeSet = localStorage.getItem(SE_SET_KEY); if (savedSeSet && SE_IMPL[savedSeSet]) seSet = savedSeSet; } catch (e) {}
 function setSeSet(id) {
   if (!SE_IMPL[id]) return false;
   seSet = id;
+  prepareHitBus();
   try { localStorage.setItem(SE_SET_KEY, id); } catch (e) {}
   try { var sel = document.getElementById('seSetSel'); if (sel) sel.value = id; } catch (e) {}
   return true;
@@ -703,13 +746,14 @@ function setSeSet(id) {
 function previewSeSet() {
   ensureAudio();
   if (!AC) return;
+  prepareHitBus();
   var t = AC.currentTime;
   donAt(t, 0.8);
   katsuAt(t + 0.22, 0.65);
 }
 /* 打撃SEの入口：選択中のセットへ振り分ける（伴奏からは呼ばない） */
-function donAt(t, vol) { SE_IMPL[seSet].don(t, vol); }
-function katsuAt(t, vol) { SE_IMPL[seSet].katsu(t, vol); }
+function donAt(t, vol) { kitHit('don',t,vol); }
+function katsuAt(t, vol) { kitHit('katsu',t,vol); }
 /* 和風曲の伴奏専用：大太鼓（ドンより低く長く、打面のスナップがない柔らかい胴鳴り）と
    鈴（カツと無関係な高域の純音の重なり。拍子木や締太鼓のようなクリック系は使わない） */
 function oodaikoAt(t, vol) { toneAt(104, t, 0.40, 'sine', vol, 38); }
@@ -772,7 +816,7 @@ function edSeBusReady() {
       edSeComp.attack.value = 0.002;
       edSeComp.release.value = 0.12;
       edSeIn.connect(edSeComp);
-      edSeComp.connect(master);
+      prepareHitBus();edSeComp.connect(hitBus);
     } catch (e) { edSeIn = null; edSeComp = null; return false; }
   }
   return true;
@@ -1699,7 +1743,7 @@ function diagTick(now) {
       var rel = realAudio[curSong.id];
       if (rel && rel.el) {
         ars = rel.el.readyState; apz = rel.el.paused ? 1 : 0;
-        act = realStarted ? rel.el.currentTime : (performance.now() - realStartPerf) / 1000;
+        act = realStarted ? rel.el.currentTime : realLeadTime();
       }
     } else if (AC) {
       act = AC.currentTime - startCtx;
@@ -2205,7 +2249,7 @@ function ensureCanvasSize() {
    診断ログに残すだけで適用しない（曲が終わればピン自体が解除される） */
 function recheckStartSize() {
   if (!playing || !wrapEl.classList.contains('ingame')) return;
-  if (songTime > 1) return; /* カウントダウン（実音源/シンセとも約3.2秒）の範囲だけ */
+  if (songTime > playStartPos + 1) return; /* カウントダウン（実音源/シンセとも約3.2秒）の範囲だけ */
   var sw = $('stageWrap');
   if (!sw) return;
   var r = sw.getBoundingClientRect();
@@ -2711,7 +2755,6 @@ var ed = null; /* {songId, diff, notes:[[step,type]], tool, snap, cellW, undo:[]
 var edPlay = { playing: false, time: 0, raf: 0, timer: null, fromStep: 0, t0: 0, nextStep: 0, follow: true, followSL: 0, seNotes: null, seIdx: 0, startSL: null }; /* startSL: 再生を始めた時の表示位置（停止時に戻るため） */
 var edPlayPan = null; /* 再生中のキャンバスドラッグ（パン）候補 {x, sl, moved} */
 var edSeCount = { don: 0, katsu: 0 }; /* エディタのプレビュー/テストプレイで鳴らした打撃SE数（検証用） */
-var testSePtr = 0; /* テストプレイ中のSE発音ポインタ（chart の添字） */
 var ED_ZOOMS = [10, 16, 24, 36];
 function edSong() { return songById(ed.songId); }
 function edData() { return buildSongData(edSong()); }
@@ -3611,6 +3654,7 @@ setTimeout(renderSongList, 2000); setTimeout(renderSongList, 5000);
 function startSong() {
   ensureAudio();
   ensureDisplayFont();
+  prepareHitBus();
   warmPlayuiSprites(); /* 判定文字・数字・舞台等の焼き込みを演奏前に済ませる */
   if (!AC) return;
   stopPreview();
@@ -3645,7 +3689,6 @@ function startSong() {
      同じテスト譜面で始まり、テストセッションが終わるまで保持される */
   var et120 = (edSession && edTestData && selSong === edSession.songId && selDiff === edSession.diff) ? edTestData : null;
   testPlayActive = !!et120;
-  testSePtr = 0; /* 改善1: テストプレイのSE発音ポインタとカウンタを初期化 */
   edSeCount = { don: 0, katsu: 0 };
   if (et120) chart = notesFromSteps(curSong, et120.notes);
   else chart = resolvePlayChart(curSong, selDiff);
@@ -3676,6 +3719,7 @@ function startSong() {
   popups = []; hitFx = []; bursts = []; flyNotes = []; drumWaves = []; comboShown = 0; particles = initParticles(curSong.theme);
   mascotHopT = mascotSadT = mascotJoyT = -1e9; /* マスコットのリアクション状態も曲ごとにリセット */
   pwCoinToken = 'taiko:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
+  laneTime = songTime = playStartPos - 3.2;
   playing = true;
   // 選曲グリッドの解除をMutationObserverより先に行い、演奏用の高さで測る。
   wrapEl.classList.remove('shelf','matchShelf');
@@ -3696,6 +3740,13 @@ function startSong() {
      縮んだ寸法が固定されるのを防ぐ。カウントダウン中にだけ効く） */
   setTimeout(recheckStartSize, 400);
   setTimeout(recheckStartSize, 1200);
+  // 初回の舞台生成・シェーダー準備は曲時計を動かす前に済ませる。
+  if (pwView3D() && CW && CH) {
+    try {
+      if (pwSkin3dDirty) pwSkinApply3D();
+      pw3dRender(performance.now()/1000, 0, laneGeom(), 'normal', curSong.theme, true);
+    } catch (err) { pw3dFail(err); }
+  }
   playStartVoice(); /* 開始ボイス：カウントダウン待機の開始時点で鳴らす（曲本体は待機が終わるまで鳴らない） */
   if (curSong.real) {
     /* 実音源：カウントダウン後に HTMLAudio を再生し、時計は audio.currentTime に切り替える。
@@ -3713,7 +3764,7 @@ function startSong() {
     try { rr.el.currentTime = playStartPos; } catch (e) {}
     primeRealEl(rr.el);
     if (realPlayTimer) clearTimeout(realPlayTimer);
-    realPlayTimer = setTimeout(fireRealStart, 3200);
+    realPlayTimer = setTimeout(fireRealStart, Math.max(0,realStartPerf - performance.now()));
   } else {
     /* シンセ：スケジューラの開始位置を開始位置ぶんずらす（songTime が開始位置から始まる） */
     startCtx = AC.currentTime + 3.2 - playStartPos; /* 3秒カウントダウン */
@@ -3732,11 +3783,12 @@ function fireRealStart() {
   var rr = realAudio[curSong.id];
   if (!rr || !rr.el) return;
   realStarted = true;
-  /* 待機ゲートを開けるのはここだけ：開始位置へ戻し、無音固定を解除して
-     から再生する（シーク→解除→再生の順で、最初の音が開始位置になる）。
-     プライム等で再生位置が進んでいても開始位置から始まる */
+  // 同じ位置への再シークは再生開始時に復号済みバッファを捨てる。
+  // 待機中に位置が変化した場合だけ補正する。
   ungateRealEl();
-  try { rr.el.currentTime = playStartPos; } catch (e) {}
+  if (Math.abs(rr.el.currentTime - playStartPos) > .002) {
+    try { rr.el.currentTime = playStartPos; } catch (e) {}
+  }
   unsilenceRealEl(rr.el);
   var p = null;
   try { p = rr.el.play(); } catch (e) {}
@@ -4019,7 +4071,7 @@ function judgeTimeNow() {
     var rel = realAudio[curSong.id];
     if (realFrozen) t = songTime;
     else if (realStarted && rel && rel.el) t = rel.el.currentTime;
-    else t = (performance.now() - realStartPerf) / 1000;
+    else t = realLeadTime();
   } else if (AC) {
     t = AC.currentTime - startCtx;
   } else t = songTime;
@@ -4031,6 +4083,7 @@ function hit(type) {
   if (!playing || paused) return;
   ensureAudio();
   playHit(type, false);
+  if (testPlayActive) edSeCount[type]++;
   lastHitType = type;
   drumPulse[type] = 1;
   zoneFlash[type] = 1;
@@ -4065,6 +4118,9 @@ function applyJudge(nt, res) {
     gauge = clamp(gauge + gaugeDelta(res, chart.length), 0, 100);
     spawnPopup(nt, res);
     spawnHitFx(nt, res);
+    if(res==='good'&&$('soulCircle').animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+      $('soulCircle').animate([{transform:'scale(1)'},{transform:'scale(1.15) rotate(5deg)',offset:.22},{transform:'scale(1)'}],{duration:220});
+    }
     /* マスコット「にゃん太」のリアクション（updateMascotAnim が拾う） */
     mascotHopT = performance.now();
     if (combo > 0 && combo % 50 === 0) mascotJoyT = mascotHopT; /* 50コンボごとの喜びモーション */
@@ -4081,18 +4137,6 @@ function applyJudge(nt, res) {
   sendProg();
 }
 
-/* 改善1: テストプレイ中は、ノーツが判定位置に来たら打撃SEを鳴らす
-   （プレイヤーが叩いて判定済みのノーツはタップ音が鳴っているので重ねない）。
-   sweepMiss より先に呼ぶことで、見逃し判定されたノーツも含めて全ノーツが対象になる */
-function testPlaySeSweep() {
-  if (!testPlayActive || !playing || paused) return;
-  while (testSePtr < chart.length) {
-    var nt = chart[testSePtr];
-    if (nt.t > songTime) break;
-    if (!nt.judged) { playHit(nt.type); edSeCount[nt.type]++; }
-    testSePtr++;
-  }
-}
 function sweepMiss() {
   if (!playing || songTime < 0) return;
   if (window.__pwSpectating) return; /* v247: 観戦はホスト判定列で進む */
@@ -4248,6 +4292,12 @@ document.querySelectorAll('#modeSeg button').forEach(function (b) { b.addEventLi
 setMuted(muted);
 var seSelEl = $('seSetSel');
 if (seSelEl) {
+  for(const [id,name] of toneKits.kits.slice().reverse())seSelEl.insertBefore(new Option(name,id),seSelEl.firstChild);
+  setHitLevel(hitLevel);
+  $('hitLevel').oninput=function(){setHitLevel(+this.value/100)};
+  $('hitLevel').onchange=previewSeSet;
+  $('tryDon').onclick=function(){ensureAudio();playHit('don')};
+  $('tryKat').onclick=function(){ensureAudio();playHit('katsu')};
   seSelEl.value = seSet;
   seSelEl.addEventListener('change', function () { if (setSeSet(seSelEl.value)) previewSeSet(); });
 }
@@ -4318,6 +4368,23 @@ function initParticles(theme) {
   for (var i = 0; i < n; i++) arr.push({ x: Math.random(), y: Math.random(), s: 0.4 + Math.random() * 0.9, ph: Math.random() * 6.28, sp: 0.02 + Math.random() * 0.05 });
   return arr;
 }
+// Some media clocks repeat the same sample position for the first few
+// callbacks. Only interpolate the lane. Judgement always reads the device.
+var laneTime = 0;
+function followStartClock(dt) {
+  var d=songTime-playStartPos;
+  if (!playing || paused || realFrozen || !curSong.real || d<-.55 || d>.4 || dt>.09) {
+    laneTime=songTime;return;
+  }
+  if (!realStarted) {
+    laneTime=songTime-.024*clamp(1+d/.55,0,1);
+  } else {
+    var fade=clamp(1-Math.max(0,d)/.4,0,1);
+    var expected=laneTime + dt;
+    var correction=clamp((songTime-expected)*.23,-dt*.55,dt*.55);
+    laneTime=clamp(expected+correction,songTime-.024*fade,songTime+.022*fade);
+  }
+}
 var lastFrame = performance.now();
 function draw() {
   requestAnimationFrame(draw);
@@ -4335,20 +4402,19 @@ function draw() {
     var rel = realAudio[curSong.id];
     if (realFrozen) { /* songTime は据え置き */ }
     else if (realStarted && rel && rel.el) { songTime = rel.el.currentTime; ctSample(rel.el.currentTime, dt); /* v156: 曲時計の増分異常を数える */ }
-    else songTime = (performance.now() - realStartPerf) / 1000;
+    else songTime = realLeadTime();
     autoAdvance();
-    testPlaySeSweep();
     sweepMiss();
     setProgFrac(songTime / curData.duration);
     if (songTime > curData.duration + 0.9) { finishSong(); }
   } else if (playing && AC) {
     songTime = AC.currentTime - startCtx;
     autoAdvance();
-    testPlaySeSweep();
     sweepMiss();
     setProgFrac(songTime / curData.duration);
     if (songTime > curData.duration + 0.9) { finishSong(); }
   }
+  followStartClock(rawDt);
   drumPulse.don = Math.max(0, drumPulse.don - dt * 5);
   drumPulse.katsu = Math.max(0, drumPulse.katsu - dt * 5);
   if (playing && !paused) diagTick(now); /* v136: 診断ハートビート（約5秒間隔・内部で間引き） */
@@ -4958,10 +5024,9 @@ function drawScene(t, dt) {
   var dancerH = clamp(CH * 0.105, 34, 66);
   var floorLine = stageTop + (CH - stageTop) * 0.80;
   var beatPh = 0;
-  if (playing && curData && songTime >= 0) {
+  if (playing && curData) {
     var stepF2 = (curSong && curSong.real) ? gridStepAt(curSong, songTime) : (songTime / curData.stepDur);
-    if (stepF2 < 0) stepF2 = 0;
-    beatPh = (stepF2 / 4) % 1;
+    beatPh = stepF2 / 4 - Math.floor(stepF2 / 4);
   } else beatPh = (t * 1.6) % 1;
   for (var di = 0; di < dancerN; di++) {
     var dsp = getDancerSprite(di % 2);
@@ -4982,12 +5047,15 @@ function drawScene(t, dt) {
   pwSkinLaneFrame(laneY, laneH);
   /* 判定枠は音符より先に描く（音符が枠に隠れないように） */
   drawDrum(judgeX, laneY, laneH, playState);
+  }
+  // 重い端末では描画済みの立体舞台を保持し、ノーツは毎フレーム手前で動かす。
+  if (!use3d || pw3d.holdStage) {
   /* 流れる音符（常に太鼓より手前に描く） */
   if (playing || chart.length) {
     for (var i = 0; i < chart.length; i++) {
       var nt = chart[i];
       if (nt.judged) continue;
-      var remain = nt.t - songTime;
+      var remain = nt.t - laneTime;
       if (remain < -0.25) continue;
       if (remain > curApproach) break;
       var x = judgeX + (remain / curApproach) * (CW - judgeX + 40);
@@ -4996,6 +5064,34 @@ function drawScene(t, dt) {
     }
   }
   } /* !use3d（2D描画）ここまで。以降は3D／2D共通のオーバーレイ演出 */
+  // Paired paper fans frame the festival stage. Never enter the note lane.
+  if (playing && CH>340 && CW>260) {
+    ctx.save();
+    for (var side=-1;side<=1;side+=2) {
+      ctx.save();ctx.translate(side<0?0:CW,stageTop+10);ctx.scale(-side,1);
+      var fan=Math.min(CW*.19,CH*.125);
+      for (var j=0;j<10;j++) {
+        var rad=j*Math.PI/20;
+        ctx.fillStyle=j%2?'#c43726':'#f1c66f';
+        ctx.beginPath();ctx.arc(0,0,fan,rad,rad+.159);ctx.arc(0,0,fan*.32,rad+.159,rad,true);ctx.closePath();ctx.fill();
+        ctx.lineWidth=1.6;ctx.strokeStyle='#642933';
+        ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(fan*Math.cos(rad),fan*Math.sin(rad));ctx.stroke();
+      }
+      ctx.strokeStyle='#ffdc80';ctx.lineWidth=3;
+      ctx.beginPath();ctx.arc(0,0,fan*.91,0,1.57);ctx.stroke();ctx.restore();
+    }
+    ctx.restore();
+  }
+  if (playing && use3d && pw3d.holdStage && drumWaves.length) {
+    var bd=bigDrumGeom(),ms=performance.now();
+    ctx.save();
+    for(var wv of drumWaves){
+      var k=(ms-wv.t0)/310;if(k<0||k>1)continue;
+      ctx.strokeStyle='rgba('+wv.col+','+(.85*(1-k))+')';ctx.lineWidth=4+5*(1-k);
+      ctx.beginPath();ctx.arc(bd.x,bd.y,bd.R*(.34+.52*Math.sqrt(k)),0,Math.PI*2);ctx.stroke();
+    }
+    ctx.restore();
+  }
   /* ヒットリング。生存フィルタは filter() の新規配列割り当てをやめ、
      順序を保ったままその場で詰め直す（毎フレームの GC 圧を下げる） */
   var nowMs = performance.now();
@@ -5669,7 +5765,7 @@ var __pw3d = window.__PW_TAIKO_3D__({
   get CW() { return CW; }, get CH() { return CH; },
   get curSong() { return curSong; }, get curData() { return curData; },
   get chart() { return chart; }, get playing() { return playing; },
-  get songTime() { return songTime; }, get combo() { return combo; },
+  get laneTime() { return laneTime; }, get songTime() { return songTime; }, get combo() { return combo; },
   get curApproach() { return curApproach; }, get drumWaves() { return drumWaves; },
   get drumPulse() { return drumPulse; }, get hitFx() { return hitFx; },
   get wrapEl() { return wrapEl; }
@@ -6309,13 +6405,17 @@ var practiceMode = false, autoMode = false, paused = false, pausedSongTime = 0, 
 var judgeDts = []; /* {dt, res} dt = ノーツ時刻 − 判定時刻（+ = 早押し FAST / − = 遅押し LATE）。lastJudgeDt と同じ符号規約 */
 var lastPrevBest = null, lastBestDiff = 0;
 function isPracticePlay() { return practiceMode && mode === 'solo'; }
-function isAutoPlay() { return autoMode && mode === 'solo'; }
+function isAutoPlay() { return autoMode && !testPlayActive && mode === 'solo'; }
 function recordsSuppressed() { return isPracticePlay() || isAutoPlay() || testPlayActive || customPlayActive || !!window.__pwSpectating; }
 function practiceStartPos(song) {
   if (song.chorus && song.chorus.length) return song.chorus[0][0];
   return buildSongData(song).duration * 0.3;
 }
-function countdownEndPos() { return (curSong && curSong.real) ? 0 : playStartPos; }
+function countdownEndPos() { return playStartPos; }
+// 読み込み負荷で発火が遅れても、譜面だけが先行して巻き戻らないようにする。
+function realLeadTime() {
+  return playStartPos + Math.min(0, (performance.now() - realStartPerf) / 1000);
+}
 function fastLateStats() {
   var g = { fast: 0, late: 0 }, o = { fast: 0, late: 0 }, bins = [0, 0, 0, 0, 0, 0, 0, 0];
   judgeDts.forEach(function (e) {
@@ -6987,7 +7087,7 @@ window.__taiko = {
   gridTime: gridTime, gridStepAt: gridStepAt, songSegs: songSegs, songTotalSteps: songTotalSteps,
   judgeGeom: function () { var lg = laneGeom(); return { r: judgeRadius(lg.h), noteR: noteRadius(lg.h), x: lg.judgeX, y: lg.y, laneH: lg.h }; },
   playui: { stats: playuiStats, state: playStateNow, fontReady: function () { return displayFontReady; } },
-  state: function () { return { playing: playing, songTime: songTime, score: score, combo: combo, maxCombo: maxCombo, gauge: gauge, counts: counts, chartLen: chart.length, lastHit: lastHitType, practice: practiceMode, auto: autoMode, paused: paused, startPos: playStartPos, vocal: vocalHits, song: curSong ? curSong.id : selSong, diff: selDiff, genre: selGenre, real: curSong ? !!curSong.real : !!songById(selSong).real, chorus: (playing && curSong) ? inChorus(curSong, songTime) : false }; },
+  state: function () { return { playing: playing, songTime: songTime, laneTime: laneTime, score: score, combo: combo, maxCombo: maxCombo, gauge: gauge, counts: counts, chartLen: chart.length, lastHit: lastHitType, practice: practiceMode, auto: autoMode, paused: paused, startPos: playStartPos, vocal: vocalHits, song: curSong ? curSong.id : selSong, diff: selDiff, genre: selGenre, real: curSong ? !!curSong.real : !!songById(selSong).real, chorus: (playing && curSong) ? inChorus(curSong, songTime) : false }; },
   bigDrum: function () { var bd = bigDrumGeom(); return { x: bd.x, y: bd.y, R: bd.R, top: bd.top }; },
   tapTypeAt: tapTypeAt,
   realInfo: function (songId) { var s = songById(songId || selSong); if (!s.real) return null; var r = realAudio[s.id]; return { state: r ? r.state : 'none', duration: r && r.el ? r.el.duration : null, currentTime: r && r.el ? r.el.currentTime : null, muted: r && r.el ? !!r.el.muted : null, paused: r && r.el ? !!r.el.paused : null, volume: r && r.el ? r.el.volume : null, started: realStarted }; },

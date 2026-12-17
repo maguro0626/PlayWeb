@@ -448,7 +448,7 @@ function pw3dMakeLantern(r, mat) {
 function pw3dInit(THREE) {
   pw3d.THREE = THREE;
   var canvas = $('cv3d');
-  var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false });
+  var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: !PWStage.lowGPU(), alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.shadowMap.enabled = false;
   /* 質感の底上げ: sRGB出力＋ACESトーンマップ。ただしノーツ・判定・レーン帯は
@@ -1300,13 +1300,14 @@ function pw3dBuildLayout() {
 }
 var pw3dTmpV = null;
 var pw3dPr = 1.75, pw3dFrameEma = 16, pw3dSlowFrames = 0;
-function pw3dRender(t, dt, lg, playState, theme) {
+function pw3dRender(t, dt, lg, playState, theme, warm) {
   var THREE = pw3d.THREE;
   if (!pw3dTmpV) pw3dTmpV = new THREE.Vector3();
   /* 選曲画面ではステージ自体が隠れているので描かない（負荷ゼロ） */
   if (!deps.wrapEl.classList.contains('ingame')) return;
   var renderT0 = performance.now();
   var key = Math.round(deps.CW) + 'x' + Math.round(deps.CH);
+  if (pw3d.holdStage && key === pw3d.builtKey && !warm) return;
   if (key !== pw3d.builtKey) {
     pw3d.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pw3dPr));
     pw3d.renderer.setSize(deps.CW, deps.CH, false);
@@ -1331,10 +1332,9 @@ function pw3dRender(t, dt, lg, playState, theme) {
   }
   /* 拍パルス（フロア・レール・提灯が拍で呼吸する） */
   var beatPh = 0;
-  if (deps.playing && deps.curData && deps.songTime >= 0) {
+  if (deps.playing && deps.curData) {
     var stepF = (deps.curSong && deps.curSong.real) ? gridStepAt(deps.curSong, deps.songTime) : (deps.songTime / deps.curData.stepDur);
-    if (stepF < 0) stepF = 0;
-    beatPh = (stepF / 4) % 1;
+    beatPh = stepF / 4 - Math.floor(stepF / 4);
   } else beatPh = (t * 1.6) % 1;
   var pulse = Math.pow(1 - beatPh, 2.2);
   /* コンボ段階で舞台の熱量だけ上げる（譜面側の明度・位置は不変）。
@@ -1407,11 +1407,11 @@ function pw3dRender(t, dt, lg, playState, theme) {
      出現から判定到達まで2Dと同一の平面配置・実寸31px・無回転。
      判定を過ぎたノーツも2D同様に同じ大きさで左へ抜ける */
   var used = 0;
-  if (deps.playing || deps.chart.length) {
+  if (!warm && !pw3d.holdStage && (deps.playing || deps.chart.length)) {
     for (var i = 0; i < deps.chart.length && used < pw3d.notes.length; i++) {
       var nt = deps.chart[i];
       if (nt.judged) continue;
-      var remain = nt.t - deps.songTime;
+      var remain = nt.t - deps.laneTime;
       if (remain < -0.25) continue;
       if (remain > deps.curApproach) break;
       var u = remain / deps.curApproach;
@@ -1497,17 +1497,33 @@ function pw3dRender(t, dt, lg, playState, theme) {
   pw3d.camera.position.set(0, 0, PW3D_D);
   pw3d.camera.lookAt(0, 0, 0);
   PWStage.draw(window.THREE, pw3d.renderer, pw3d.scene, pw3d.camera, 'taiko');
-  /* 動的解像度：上限1.75から始め、描画が重い環境では段階的に下げて
-     譜面のフレームレート（＝読みやすさ）を守る。実機GPUでは下がらない */
-  var frameMs = performance.now() - renderT0;
-  pw3dFrameEma = pw3dFrameEma * 0.85 + frameMs * 0.15;
-  if (pw3dFrameEma > 26 && pw3dPr > 1.0) {
-    if (++pw3dSlowFrames >= (frameMs > 120 ? 1 : 12)) {
-      pw3dSlowFrames = 0;
-      pw3dPr = Math.max(1.0, pw3dPr - 0.25);
-      pw3d.builtKey = ''; /* 次フレームで setPixelRatio＋setSize をやり直す */
+  // 解像度変更時の舞台再構築（全ジオメトリ破棄）を廃止。
+  // 初回以外はGPU待ちも含むフレーム間隔を使用。音源開始時には負荷を足さない。
+  var cost = performance.now() - renderT0;
+  if (!warm && pw3d.holdStage) {
+    window.PWLive?.keepLayer?.(pw3d.renderer.domElement,true);
+    return;
+  }
+  if (warm) {
+    pw3dFrameEma = 16; pw3dSlowFrames = 0;
+    if (cost > 480 || PWStage.lowGPU()) pw3d.holdStage = true;
+    if (pw3d.holdStage) window.PWLive?.keepLayer?.(pw3d.renderer.domElement,true);
+    return;
+  }
+  var frameMs = Math.max(cost, Math.min(120, (t - (pw3d.lastT || t)) * 1000));
+  pw3d.lastT = t;
+  pw3dFrameEma += (frameMs - pw3dFrameEma) * .18;
+  if (pw3dFrameEma > 31 && ++pw3dSlowFrames >= 6) {
+    pw3dSlowFrames = 0;
+    if (pw3d.renderer.getPixelRatio() > 1.01) {
+      pw3dPr = Math.max(1, pw3d.renderer.getPixelRatio() * .72);
+      pw3d.renderer.setPixelRatio(pw3dPr);
+    } else if (pw3dFrameEma > 46) {
+      // ノーツが残像にならないよう、次の一枚を舞台だけで描く。
+      pw3d.holdStage = true;
+      pw3dRender(t,0,lg,playState,theme,true);
     }
-  } else pw3dSlowFrames = 0;
+  } else if (pw3dFrameEma <= 31) pw3dSlowFrames = 0;
 }
 (function pw3dSetupToggle() {
   document.querySelectorAll('.viewToggleBtn').forEach(function (b) {

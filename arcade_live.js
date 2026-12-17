@@ -87,7 +87,10 @@
 
   /* 戻る導線は account.js のホームボタン（🕹️→arcade.html）に一本化。
      ここで別ボタンを重ねると画面を塞ぐため出さない。 */
-  if (!sessValid) return;
+  // A spectator joins the session read-only. Never send a floor sit or
+  // publish the spectator's screen, even after a refresh.
+  if (!sessValid || params.get('pw_role') === 'spectator' || params.get('pw_spectate') === '1') return;
+  if (params.get('pw_machine') && params.get('pw_machine') !== sess.machineId) return;
   if (window.PW_GAME === 'crepe_biyori' &&
       (sess.machineId !== 'crepe_biyori' || params.has('solo') || params.get('pw_role') === 'spectator')) return;
 
@@ -114,6 +117,7 @@
       send({ t: 'join', id: clientId(), name: sess.name || 'ゲスト', avatar: sess.avatar || { hair: 0, body: 1, style: 0 }, x: 0, y: 0 });
       send({ t: 'sit', machineId: sess.machineId, recruiting: !!sess.recruiting,
              session: new URLSearchParams(location.search).get('pw_room') || undefined });
+      if (!specAllowed) send({t:'spec_allow',machineId:sess.machineId,on:false});
       if (pendingFinish) { pendingFinish = false; api.finish(); }
     };
     ws.onclose = function () { open = false; stopCapture(); schedule(); };
@@ -240,18 +244,18 @@
      見つかったグループだけを合成する。空グループは「最大の表示中
      canvas を自動選択」を意味する） */
   var CANVAS_TABLE = {
-    tetris:     [['.tt-pixi'], ['#board', '#hold', '#next', '#oppBoard']],
-    suica:      [['#pixiCanvas', '#nextPixiCanvas'], ['#game', '#nextCanvas']],
-    blockblast: [['#cv', '#oppCv']],
+    tetris:     [['#tt3dCanvas','#tt3dFx'], ['.tt-pixi'], ['#board', '#hold', '#next', '#oppBoard']],
+    suica:      [['#threeCanvas'], ['#pixiCanvas', '#nextPixiCanvas'], ['#game', '#nextCanvas']],
+    blockblast: [['#pw3dCv'], ['#cv', '#oppCv']],
     rpg:        [['[id^="mr3d-"] canvas'], []],
-    taiko:      [['#cv']],
-    starrhythm: [['#cv']],
-    bandstudio: [['#stagePixiCv', '#scorePixiCv'], ['#stageCv', '#scoreCv']],
-    survivors:  [['#pixiCanvas'], ['#game']],
-    blockzushi: [['#pixiCanvas'], ['#gameCanvas']],
-    jump:       [['#pixiCanvas'], ['#gameCanvas']],
-    snake:      [['#pixiCanvas'], ['#cv']],
-    mofusen:    [['#pixiCanvas'], ['#cv']],
+    taiko:      [['#cv3d','#cv'], ['#cv']],
+    starrhythm: [['#cv3d','#cv'], ['#cv']],
+    bandstudio: [['#bs3dCv'], ['#stagePixiCv', '#scorePixiCv'], ['#stageCv', '#scoreCv']],
+    survivors:  [['#sv3dCanvas','#sv3dOverlay'], ['#pixiCanvas'], ['#game']],
+    blockzushi: [['#threeCanvas'], ['#pixiCanvas'], ['#gameCanvas']],
+    jump:       [['#threeCanvas'], ['#pixiCanvas'], ['#gameCanvas']],
+    snake:      [['#threeCanvas'], ['#pixiCanvas'], ['#cv']],
+    mofusen:    [['#threeCanvas'], ['#pixiCanvas'], ['#cv']],
     knockback:  [['#glCanvas', '#cv']],
     slot:       [[]],
     breakout:   [[]],
@@ -291,7 +295,7 @@
     specN = n;
     api.specCount = n;
     refreshSpecChip();
-    if (n > 0) {
+    if (n > 0 && specAllowed && !(SESSION_GAMES[gameId()] && inSession())) {
       startCapture();
       /* 途中参加者へ強制1枚/1状態(F2暫定): 静止画面でも真っ黒にしない */
       if (n > was) { lastFrameHash = ''; lastBoardJson = ''; captureFrame(); pollBoard(); }
@@ -299,7 +303,7 @@
   }
 
   function startCapture() {
-    if (gameId() === 'asmr') return;
+    if (!specAllowed || gameId() === 'asmr') return;
     if (SESSION_GAMES[gameId()] && inSession()) return; /* 状態投影観戦が正 */
     if (isFrameGame() && !frameTimer) {
       lastFrameHash = '';
@@ -329,6 +333,10 @@
 
   /* 表示中の canvas 群を集める */
   function visibleCanvases() {
+    function visible(c){
+      const style=getComputedStyle(c);
+      return style.visibility!=='hidden' && style.display!=='none' && style.opacity!=='0';
+    }
     var groups;
     if (mountOpts && mountOpts.canvases) groups = [mountOpts.canvases];
     else groups = CANVAS_TABLE[gameId()] || [[]];
@@ -340,14 +348,14 @@
         document.querySelectorAll('canvas').forEach(function (c) {
           var r = c.getBoundingClientRect();
           var area = r.width * r.height;
-          if (r.width >= 80 && r.height >= 80 && area > bestArea) { best = c; bestArea = area; }
+          if (visible(c) && r.width >= 80 && r.height >= 80 && area > bestArea) { best = c; bestArea = area; }
         });
         if (best) found = [best];
       } else {
         var seen = new Set();
         sels.forEach(function (sel) {
           document.querySelectorAll(sel).forEach(function (c) {
-            if (c.tagName !== 'CANVAS' || seen.has(c)) return;
+            if (c.tagName !== 'CANVAS' || seen.has(c) || !visible(c)) return;
             var r = c.getBoundingClientRect();
             if (r.width >= 24 && r.height >= 24) { seen.add(c); found.push(c); }
           });
@@ -385,6 +393,23 @@
     return s.length + ':' + h;
   }
 
+  // Copy the public game plane before WebGL discards the colour buffer.
+  // No GPU readback on the normal path without an audience. A retained
+  // taiko stage only draws once, so it needs its own small poster.
+  var liveLayers=new WeakMap(),sessionView=inSession();
+  function keepLayer(c,once){
+    if ((!specN&&!once)||!specAllowed||sessionView||!isFrameGame()||!c.width||!c.height)return;
+    var item=liveLayers.get(c),now=performance.now();
+    if(item&&!once&&now-item.at<(FAST_FPS[gameId()]?110:205))return;
+    const scale=Math.min(1,480/Math.max(c.width,c.height));
+    if(!item)item={surface:document.createElement('canvas')};
+    var dst=item.surface;
+    dst.width=Math.round(c.width*scale);dst.height=Math.round(c.height*scale);
+    try{
+      dst.getContext('2d').drawImage(c,0,0,dst.width,dst.height);
+      item.at=now;item.once=once;liveLayers.set(c,item);
+    }catch(_){}
+  }
   var captureQueued = false;
   function captureFrame() {
     /* F2暫定修正: WebGL(Pixi)はpreserveDrawingBuffer無効だと合成後に
@@ -430,7 +455,9 @@
       /* まず直接drawImage(rAF直後ならWebGLでも掴める)。失敗時のみ
          captureStream+video経路へフォールバックする。 */
       try {
-        ctx.drawImage(c, (r.left - minX) * scale, (r.top - minY) * scale, r.width * scale, r.height * scale);
+        var layer=liveLayers.get(c);
+        var source=layer&&(layer.once||performance.now()-layer.at<1800)?layer.surface:c;
+        ctx.drawImage(source, (r.left - minX) * scale, (r.top - minY) * scale, r.width * scale, r.height * scale);
         drew++;
         return;
       } catch (e) {}
@@ -727,6 +754,7 @@
     },
     /* 観戦キャプチャの明示登録。ゲームページ側が canvas セレクタや
        公開状態の取得関数を渡せる（未登録でも machineId で自動判定）。 */
+    keepLayer: keepLayer,
     mount: function (opts) {
       mountOpts = opts || {};
       if (specN > 0) { stopCapture(); startCapture(); }
