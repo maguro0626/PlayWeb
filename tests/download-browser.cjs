@@ -75,6 +75,23 @@ const server=http.createServer((req,res)=>{
  });
  console.log('offline',proof);
  assert(proof[0].every(([,s,n])=>s===200&&n>100));assert.equal(proof[1],206);assert.equal(proof[2],200);
+ // A fresh navigation must not rely on the login scripts being in the HTTP cache.
+ const sdk=()=>p.evaluate(()=>[PWAccount.sdkState(),PWAccount.gateState(),document.querySelectorAll('script[src*="gstatic.com/firebasejs/"]').length]);
+ const offline=['unavailable','sdk-down',0];
+ assert.deepEqual(await sdk(),offline);
+ await p.goto(new URL('crepe_biyori.html?solo=1',p.url()).href,{waitUntil:'domcontentloaded'});
+ await p.waitForSelector('#start');
+ assert.deepEqual(await sdk(),offline);
+ await p.tap('#view');await p.tap('#start');await p.tap('#pour');await p.tap('#help');
+ await p.tap('#fire');await p.waitForFunction(()=>CrepeBiyori.info().heat>.55);await p.tap('#stop');
+ await p.tap('#food1');await p.tap('#station');await p.tap('#wrap');await p.tap('#roll');await p.waitForSelector('#photo');
+ const outcome=()=>p.evaluate(()=>[CrepeBiyori.info().phase,CrepeBiyori.info().score,PWCurrency.balance(),localStorage.getItem('crepe_biyori_v1')]);
+ const before=await outcome();assert.equal(before[0],'result');assert.equal(JSON.parse(before[3]).album.length,1);
+ await snap('crepe-offline');
+ await p.context().setOffline(false);await p.waitForFunction(()=>PWAccount.gateState()==='guest');
+ await p.context().setOffline(true);await p.context().setOffline(false);await p.waitForTimeout(500);
+ const restored=await sdk();console.log('offline, restored',offline,restored,before.slice(0,3));
+ assert.deepEqual(restored,['ready','guest',2]);assert.deepEqual(await outcome(),before);
  const assets=requests.filter(f=>f!=='sw.js');
  console.log('asset requests on revisit',assets,'errors',errors);
  assert.deepEqual(assets,[]);assert.deepEqual(errors,[]);

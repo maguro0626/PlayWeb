@@ -23,7 +23,7 @@ window.CrepeScene=(()=>{
  function size(w,h){return Math.min(w/2.34,h/2.23)}
  function surface(c,s,maps){const k=s.base+':'+Math.round(s.heat*34)+':'+(s.serve===1);if(k===c.last)return false;c.last=k;CrepeArt.bake(c,s);return true}
  function create3D(T,el){
-   const maps=CrepeArt.surfaces(),pie=canvas(640);
+   const maps=CrepeArt.surfaces();
    const renderer=new T.WebGLRenderer({alpha:true,antialias:false,powerPreference:'high-performance',preserveDrawingBuffer:!!window.PWLive?.active&&!window.PW_MATCH});
    const screen=renderer.domElement;
    // Capture the lit station on changes to layout or cookware only. A second
@@ -76,7 +76,50 @@ window.CrepeScene=(()=>{
    const plate=group(fixed);
    cylinder(plate,1.116,1,.103,porcelain,0,0,-.058,112);
    ring(plate,1.07,.014,aqua,0,0,-.002);ring(plate,1.104,.01,brass,0,0,.002);
-   const breadTex=tex(pie.canvas),breadMat=mat('white',{map:breadTex,side:T.DoubleSide,roughness:.82});
+   // Upload a single baked pattern. Browning only updates the recipe uniforms,
+   // without copying the canvas and regenerating its mipmaps during every bake.
+   const breadTex=tex(maps.brown);
+   const batter={value:new T.Color()},toast={value:0},char={value:0};
+   const crustGLSL=`
+     uniform vec3 batter;
+     uniform float toast, darken;
+     vec3 bakeColor(vec3 pattern){
+       vec3 cooked = mix(sqrt(batter), sqrt(pattern), toast);
+       cooked = mix(cooked, vec3(.353,.132,.047), darken);
+       return cooked*cooked;
+     }
+   `;
+   const breadMat=mat('white',{map:breadTex,side:T.DoubleSide,roughness:.82});
+   breadMat.onBeforeCompile=shader=>{
+     Object.assign(shader.uniforms,{batter,toast,darken:char});
+     shader.fragmentShader=crustGLSL+shader.fragmentShader.replace('#include <map_fragment>',
+       'diffuseColor.rgb *= bakeColor(texture2D(map, vMapUv).rgb);')
+   };
+   // Use the same lit, deformable geometry on slow devices. Compute diffuse
+   // light once per vertex on the hotplate. The finished dish always uses PBR.
+   const panMat=new T.ShaderMaterial({
+     uniforms:{pattern:{value:breadTex},batter,toast,darken:char},
+     vertexShader:`
+       varying vec2 sampleUV;
+       varying vec3 irradiance;
+       void main(){
+         vec3 n = normalize(normalMatrix * normal);
+         float key = max(dot(n, normalize(vec3(-3.,6.,5.4))),0.);
+         float fill = max(dot(n, normalize(vec3(2.,-2.54,1.88))),0.);
+         irradiance = vec3(.54,.51,.51) + vec3(.65,.59,.48)*key + vec3(.21,.18,.18)*fill;
+         sampleUV = uv;
+         gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
+       }`,
+     fragmentShader:crustGLSL+`
+       varying vec2 sampleUV;
+       varying vec3 irradiance;
+       uniform sampler2D pattern;
+       void main(){
+         gl_FragColor=vec4(bakeColor(texture2D(pattern,sampleUV).rgb)*irradiance,1.);
+         #include <tonemapping_fragment>
+         #include <colorspace_fragment>
+       }`
+   });
    const columns=112,rows=27,grid=new T.PlaneGeometry(1,1,columns,rows);
    const pos=grid.attributes.position,uv=grid.attributes.uv;
    const crust=mesh(moving,grid,breadMat);crust.frustumCulled=false;
@@ -236,7 +279,10 @@ window.CrepeScene=(()=>{
      paper.visible=s.fold>.58;
      if(paper.visible){const t=clamp((s.fold-.58)/.42);paper.position.y=t-1;paper.scale.setScalar(t)}
      if(crust.visible){
-       if(surface(pie,s,maps))breadTex.needsUpdate=true;
+       crust.material=quality>=2&&s.serve===0?panMat:breadMat;
+       batter.value.setHex([0xffebae,0x9f573a,0xbad564][s.base]);
+       toast.value=clamp(s.heat*1.5,.36*s.serve,1)*(s.base?.56:1);
+       char.value=clamp((s.heat-.76)*2.1,0,.65);
        const k=s.born+':'+s.pour+':'+s.cover+':'+s.fold;
        if(prev!==k){spread(s);prev=k}
      }

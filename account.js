@@ -3542,6 +3542,23 @@
       });
     } catch (e) {}
     applyMemberOnlyVisibility();
+    startAccountWhenOnline();
+  }
+  // Installed games can start without a connection. Keep the existing guest
+  // state and wait for connectivity before requesting the external SDK.
+  function startAccountWhenOnline() {
+    if (!sdkReady() && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      sdkState = 'unavailable';
+      setGate('sdk-down');
+      updatePill(); updateModal();
+      window.addEventListener('online', startAccountWhenOnline, { once: true });
+      return;
+    }
+    if (sdkState === 'unavailable') {
+      sdkState = 'loading';
+      setGate('pending');
+      updatePill(); updateModal();
+    }
     initFirebase().then(function (ok) {
       if (ok) startAuth();
       else { sdkState = 'unavailable'; setGate('sdk-down'); updatePill(); updateModal(); }
