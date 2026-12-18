@@ -1907,10 +1907,32 @@ SvPixi.prototype._drawRadar = function(now){
         g.computeVertexNormals();
         push(g, c, 0, 0, 0, 1, 1, 1, 0, 0, 0); return k;
       },
-      build:function(){
+      // Keep the shared vertices of curved surfaces on player models. Other
+      // geometry consumers (including instanced enemies) keep their prior layout.
+      iris:function(c,x,y,z,w,h,d){
+        const lens=new T.SphereGeometry(1,22,16);
+        const color=[],p=lens.attributes.position,base=col(c);
+        const shade=new T.Color('#261833'),light=new T.Color('#fff1bc');
+        for(let i=0;i<p.count;i++){
+          const dy=p.getY(i),t=base.clone();
+          t.lerp(shade,Math.min(1,Math.max(0,.44+dy*.92)));
+          t.lerp(light,Math.max(0,-dy-.36)*.82);
+          t.lerp(shade,Math.max(0,.58-p.getZ(i))*1.16);
+          color.push(t.r,t.g,t.b);
+        }
+        lens.setAttribute('color',new T.Float32BufferAttribute(color,3));
+        push(lens,c,x,y,z,w,h,d);return k;
+      },
+      build:function(indexed=false){
+        const indices=[];
         var posA = [], norA = [], colA = [], m4 = new T.Matrix4(), q = new T.Quaternion(), e = new T.Euler();
         parts.forEach(function(p){
-          var g = p.geo.index ? p.geo.toNonIndexed() : p.geo;
+          var g = !indexed && p.geo.index ? p.geo.toNonIndexed() : p.geo;
+          if(indexed){
+            const offset=posA.length/3,src=g.index;
+            const n=src?src.count:g.attributes.position.count;
+            for(let j=0;j<n;j++)indices.push(offset+(src?src.getX(j):j));
+          }
           e.set(p.rx, p.ry, p.rz); q.setFromEuler(e);
           m4.compose(new T.Vector3(p.x, p.y, p.z), q, new T.Vector3(p.sx, p.sy, p.sz));
           g.applyMatrix4(m4);
@@ -1918,7 +1940,9 @@ SvPixi.prototype._drawRadar = function(now){
           for (var i = 0; i < pa.count; i++) {
             posA.push(pa.getX(i), pa.getY(i), pa.getZ(i));
             norA.push(na.getX(i), na.getY(i), na.getZ(i));
-            colA.push(cc.r, cc.g, cc.b);
+            const colors=g.attributes.color;
+            if(colors)colA.push(colors.getX(i),colors.getY(i),colors.getZ(i));
+            else colA.push(cc.r, cc.g, cc.b);
           }
           if (g !== p.geo) g.dispose();
           p.geo.dispose();
@@ -1927,6 +1951,7 @@ SvPixi.prototype._drawRadar = function(now){
         out.setAttribute('position', new T.Float32BufferAttribute(posA, 3));
         out.setAttribute('normal', new T.Float32BufferAttribute(norA, 3));
         out.setAttribute('color', new T.Float32BufferAttribute(colA, 3));
+        if(indexed)out.setIndex(indices);
         return out;
       }
     };
@@ -2474,7 +2499,7 @@ SvPixi.prototype._drawRadar = function(now){
     var iris = ch.eye || ch.band || '#ffd94d';
     var anim = {}; v.anim = anim;
     function mesh(k, parent, mat){
-      var m = new T.Mesh(k.build(), mat || fabric);
+      var m = new T.Mesh(k.build(true), mat || fabric);
       (parent || v.inner).add(m); return m;
     }
     function group(x, y, z, parent){
@@ -2500,7 +2525,7 @@ SvPixi.prototype._drawRadar = function(now){
         k.box('#8a94a6', 0, 20, 9.8, 12, 2.2, 1.2);
         k.octa('#bfe9ff', 0, 30, 10.8, 1.7, 2.3, 1);
       }
-      k.sph(skin, 0, 42, 1, 12.5, 12, 11.5);
+      k.round(skin, 0, 42, 1, 12.5, 12, 11.5);
       if (human === 'rua') { /* 黒髪ボブ */
         k.sph(hair, 0, 46, -3.5, 13.6, 13, 12);
         k.sph(hair, 0, 51, 5.5, 12.2, 6.5, 8);
@@ -2512,14 +2537,23 @@ SvPixi.prototype._drawRadar = function(now){
           k.sph(hair, c[0], c[1], c[2], c[3], c[3] * .92, c[3]);
         });
       }
-      /* 人型の顔 */
-      [-1, 1].forEach(function(s){
-        k.sph('#ffffff', s * 4.8, 43, 11.6, 2.3, 3.1, 1.3);
-        k.sph(human === 'rua' ? '#7a3a5c' : '#2b3a55', s * 4.8, 42.8, 12.6, 1.35, 2, .8);
-        k.sph('#ffffff', s * 4.1, 44.1, 13.2, .55, .55, .3);
-        k.box(hair, s * 4.8, 47.4, 11.8, 4.6, .8, .8, 0, 0, s * -.12);
-        k.sph('#ffb3c8', s * 8.6, 39.4, 10.4, 2.6, 1.5, 1);
-      });
+      const gaze=kit();
+      for(const s of [-1,1]){
+        const x=4.9*s;
+        gaze.round('#fff6ee',x,0,0,2.93,3.74,1.61);
+        gaze.iris(human==='rua'?'#a75180':'#3967ab',x*.95,.2,.7,2.49,3.4,1.52);
+        gaze.round('#22182b',x*.95,.56,1.22,1.49,2.34,1.36);
+        gaze.sph('#ffffff',x*.95-.86,1.93,2.26,.79,.86,.39);
+        gaze.sph('#fff6d4',x*.95+.78,-.96,2.37,.42,.42,.24);
+        gaze.curve(hair,[[x-2.8,1.2,.3],[x-1.7,3.1,.8],[x,3.6,1],[x+1.7,3.1,.8],[x+2.8,1.2,.3]],.34);
+        gaze.curve(hair,[[x+s,3.4,.9],[x+s*2.55,2.8,.7],[x+s*3.52,3.6,.38]],.32);
+        k.sph('#ffb3c8',s*8.2,39.4,9.55,2.4,1.18,.74,0,.55*s);
+        if(human==='rua'){
+          k.sph(hair,s*7.3,50.6,10.8,2.6,5.2,2.7,0,0,s*.47);
+          k.curve('#544565',[[s*4,54.4,12.6],[s*6.7,52.3,13.46],[s*8.6,48.2,13.04]],.22);
+        }
+      }
+      anim.gaze=mesh(gaze);anim.gaze.position.set(0,42.3,11.53);
       k.torus('#c25e7e', 0, 38.6, 12.2, 1.9, .5, .3, 0, Math.PI, Math.PI);
     } else {
       /* 猫型: ドレス＋お腹＋頭 */
@@ -2558,13 +2592,24 @@ SvPixi.prototype._drawRadar = function(now){
         const x=s*5.75;
         gaze.round('#181328',x,0,-.4,4.55,5.4,2.45);
         gaze.round('#fff4e5',x,-.45,0,4.24,4.8,2.46);
-        gaze.round(iris,x*.96,.12,.8,3.9,4.74,2.48);
+        gaze.iris(iris,x*.96,.12,.8,3.93,4.74,2.48);
         gaze.round('#231733',x*.96,.5,1.58,2.45,3.77,2.23);
         gaze.sph('#ffffff',x*.96-1.1,2.3,3.32,1.32,1.36,.72);
-        gaze.sph('#ffe8ac',x*.96+1.12,-1.4,3.2,.68,.68,.47);
+        gaze.sph('#fff4d5',x*.96+1.12,-1.4,3.34,.58,.58,.47);
+        gaze.curve('#fff2cd',[[x*.96-1.65,-3,2.32],[x*.96,-3.59,2.46],[x*.96+1.65,-3,2.32]],.21);
+        gaze.curve('#201529',[[x+s*1.8,4.6,1],[x+s*3.55,3.12,1],[x+s*5.11,3.9,.26]],.42);
         gaze.curve('#201529',[[x-3.9,1.7,.6],[x-2.5,4.2,.88],[x,5,1],[x+2.5,4.2,.88],[x+3.9,1.7,.6]],.5);
       }
-      anim.gaze=mesh(gaze);anim.gaze.position.set(0,43.2,13.2);
+      // Wrap the lenses around the cheeks at the temples. Flattening the
+      // outer edge keeps the eye in the face in three-quarter views.
+      anim.gaze=mesh(gaze);
+      const eyes=anim.gaze.geometry,points=eyes.attributes.position;
+      for(let i=0;i<points.count;i++){
+        const dx=points.getX(i),z=points.getZ(i);
+        points.setZ(i,z*.73+(33-dx*dx)*.032);
+      }
+      eyes.computeVertexNormals();
+      anim.gaze.position.set(0,43.2,13.38);
       if (ch.fox) k.sph('#ffd94d', 0, 31.5, 12, 2.7, 2.7, 2.2);
     }
     // The felt brim and crown have different profiles, with an asymmetric fold.
@@ -2695,24 +2740,56 @@ SvPixi.prototype._drawRadar = function(now){
       var sleeve = human ? (human === 'rua' ? '#23232e' : '#2e3444') : ch.cape;
       var paw = human ? skin : ch.belly;
       ak.cone(sleeve, side * 2.4, -6, .8, 5.4, 13, 5.4, .25, 0, side * .32);
-      ak.sph(paw, side * 4.4, -12.6, 3.4, 3.6, 3.4, 3.6);
+      ak.cylT(ch.band,side*3.75,-10.2,2.07,4.2,4.75,2.2,.25,0,side*.32);
+      ak.cylT('#ffe6a1',side*4,-11.22,2.42,4.76,4.8,.55,.25,0,side*.32);
+      ak.round(paw,side*4.56,-13.42,2.46,3.59,3.65,3.6);
+      if(!human&&side<0){
+        ak.sph('#fa93ad',-4.56,-14.02,5.79,1.48,1.19,.47);
+        for(let i=-1;i<=1;i++)ak.sph('#ffb6c9',-4.56+i*1.62,-12.28-i*i*.53,5.76-i*i*.35,.63,.72,.42);
+      }
       if (side > 0) {
         if (human === 'taichi') { /* 黒雷の太刀 */
           ak.cyl('#17171f', 5.2, -11, 4.4, 1.1, 9, 1.1, .9, 0, -.5);
           ak.box('#d7e3f2', 9.5, -3.5, 10.5, 1.1, 26, 3.4, .9, 0, -.5);
           ak.cyl('#8a94a6', 6.6, -8.2, 6.4, 2.6, 1.1, 2.6, .9, 0, -.5);
         } else { /* 星の杖 */
-          ak.cyl('#8a5a2b', 6.4, -4, 5.6, 1.35, 27, 1.35, .55, 0, -.42);
-          ak.torus('#ffd94d', 9.8, 5.6, 10.6, 4.6, .85, .4, .3);
+          ak.cyl('#673759',5.94,-5.42,4.93,1.23,22,1.23,.55,0,-.42);
+          for(let i=-2;i<=2;i++){
+            const t=i*2.55;
+            ak.cyl('#ffce69',5.94+.408*t,-5.42+.779*t,4.93+.477*t,1.32,.7,1.32,.55,0,-.42);
+          }
+          ak.octa('#ffd279',1.48,-14,-.3,1.86,2.6,1.86,.55,0,-.42);
+          ak.sph('#ffd279',8.27,-.13,8.3,2.36,2.7,2.36);
         }
       }
       mesh(ak, g);
       if (side > 0 && human !== 'taichi') {
-        v.wandStar = new T.Mesh(new T.OctahedronGeometry(awakened ? 7.6 : 5.9), basicMat({ color:0xffe94d }));
-        v.wandStar.position.set(10.4, 7.6, 11.4); v.wandStar.scale.y = 1.45; g.add(v.wandStar);
-        v.wandGlow = new T.Mesh(new T.SphereGeometry(10.5, 14, 10),
-          basicMat({ color:0xffd94d, transparent:true, opacity:.16, depthWrite:false }));
-        v.wandGlow.position.copy(v.wandStar.position); g.add(v.wandGlow);
+        // A convex facet runs down each ray. Close the back so the gem is
+        // legible from both sides while the player turns or casts.
+        const crystal=kit(),orbit=kit(),r=awakened?6.94:6.1;
+        const ray=(i,scale,z)=>{
+          const a=Math.PI/2+i*Math.PI/5,d=r*scale*(i%2?.485:1);
+          return [d*Math.cos(a),d*Math.sin(a),z];
+        };
+        for(let j=0;j<10;j++){
+          const a=ray(j,1,0),b=ray(j+1,1,0);
+          const c=ray(j,.83,.65),d=ray(j+1,.83,.65);
+          crystal.fan(j%2?'#ffad41':'#fffcc3',[a,b,d,c]);
+          crystal.fan(j%2?'#ffce54':'#fff695',[[0,0,2.52],c,d]);
+          crystal.fan(j%2?'#fff4a0':'#ffa945',[[0,0,-2.26],b,a]);
+        }
+        crystal.octa('#fffdeb',0,0,2.55,1.03,1.37,.68);
+        orbit.torus('#dc8437',0,0,-.65,r+1.2,.69);
+        orbit.torus('#fff0a4',0,0,-.28,r+1.24,.48);
+        for(let j=0;j<5;j++){
+          const [x,y]=ray(2*j+1,2.48,0);
+          orbit.octa('#ffe69f',x,y,0,1.29,1.61,1,0,0,2*j*Math.PI/5);
+          orbit.octa(awakened?'#fe82c8':'#64edff',x,y,.72,.84,1.14,.7,0,0,2*j*Math.PI/5);
+        }
+        v.wandStar=mesh(crystal,g,vcBasic());
+        v.wandStar.position.set(10.4,7.6,11.4);
+        v.wandGlow=mesh(orbit,g,vcBasic());
+        v.wandGlow.position.copy(v.wandStar.position);
       } else if (side > 0) { v.wandStar = null; v.wandGlow = null; }
       return g;
     }
@@ -3580,8 +3657,11 @@ SvPixi.prototype._drawRadar = function(now){
       if (pl.hurtT > 0) v.inner.scale.multiplyScalar(1.07);
       if (v.ringG) v.ringG.rotation.y = now / 1900;
       v.ring.material.opacity = pl.alive ? .55 + .3 * Math.sin(now / 300) : .2;
-      if (v.wandStar) { v.wandStar.rotation.y = now / 260; v.wandStar.rotation.x = now / 340; }
-      if (v.wandGlow) v.wandGlow.scale.setScalar(1 + Math.sin(now / 240) * .18);
+      if(v.wandStar){
+        v.wandStar.rotation.set(-.32+.16*Math.sin(now/550),.38*Math.sin(now/670),.14*Math.sin(now/470));
+        v.wandGlow.rotation.copy(v.wandStar.rotation);
+        v.wandGlow.scale.setScalar(1+.045*Math.sin(now/320));
+      }
       /* 関節アニメーション: 歩行の腕脚・詠唱の杖・尻尾・耳・帽子・翼 */
       var an = v.anim || {}, walk = Math.sin(now / 130), idle = Math.sin(now / 480);
       if (an.armL) an.armL.rotation.x = pl.moving ? walk * .8 : idle * .1;
@@ -3806,7 +3886,10 @@ SvPixi.prototype._drawRadar = function(now){
     fillPlayerView(view,{char:id});
     view.inner.rotation.y=yaw;
     view.anim.armR.rotation.x=-.33;view.anim.armL.rotation.z=-.2;
-    if(view.wandStar)view.wandStar.rotation.y=.47;
+    if(view.wandStar){
+      view.wandStar.rotation.set(.26,.08,-.14);
+      view.wandGlow.rotation.copy(view.wandStar.rotation);
+    }
     root.environment=scene.environment;root.environmentIntensity=.36;
     const previous=renderer.getRenderTarget(),color=renderer.getClearColor(new T.Color());
     const alpha=renderer.getClearAlpha();

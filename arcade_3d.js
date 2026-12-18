@@ -23,7 +23,7 @@
   var glowTex = null, shadowTex = null;
   var camPos = null, camTarget = null;
   var opts = {};
-  var clock = 0, hall, characterArt, drawHall, overview=false;
+  var clock = 0, hall, characterArt, crowdArt, drawHall, overview=false;
 
   function wx(x) { return x - W / 2; }
   function wz(y) { return y - H / 2; }
@@ -2174,10 +2174,13 @@
     var headG = new T.Group();
     headG.position.y = 96;
     inner.add(headG);
-    characterArt.wardrobe(inner,[legL,legR,armL,armR],av,bodyCol);
+    // A lower tessellation for the crowd retains their colors and loadouts.
+    // Pick the rig once to avoid rebuilding bodies as the camera moves.
+    const art=p.id==='me'?characterArt:crowdArt;
+    art.wardrobe(inner,[legL,legR,armL,armR],av,bodyCol);
     var hairStyle = def.hairStyles[av.style || 0] || 'normal';
     // 顔
-    const [eyeL,eyeR]=characterArt.face(headG,av,hairCol,hairStyle);
+    const [eyeL,eyeR]=art.face(headG,av,hairCol,hairStyle);
     // アクセサリ
     var accG = accMesh(outfit?.winter && av.acc !== 5 ? 0 : av.acc || 0);
     accG.position.y = -96;
@@ -2320,14 +2323,14 @@
   // Reuse the GPU resources of the actual player, including equipped items.
   // The studio only runs on an input event. It never starts another game loop.
   let studio;
-  function previewAvatar(av,canvas,yaw,closeUp){
+  function previewAvatar(av,canvas,yaw,closeUp,pose=0){
     if(!renderer || !drawHall)return false;
     const player=syncAvatar({id:'me',avatar:av});
     if(!studio){
       const room=new T.Scene();
-      room.environment=scene.environment;room.environmentIntensity=.48;
-      room.add(new T.HemisphereLight(0xfff8ef,0xb6b6fa,1.34));
-      for(const [color,power,x,y,z] of [[0xffedd3,2,-4,6,6],[0x90ceff,1.12,4,1,4],
+      room.environment=scene.environment;room.environmentIntensity=.36;
+      room.add(new T.HemisphereLight(0xfff8ef,0xffdbf8,1.18));
+      for(const [color,power,x,y,z] of [[0xffedd3,1.92,-4,6,6],[0x90ceff,.78,4,1,4],
         [0xff88b9,3.8,2,4,-4],[0x47faff,3,-4,1,-3]]){
         const lamp=new T.DirectionalLight(color,power);
         lamp.position.set(x,y,z);room.add(lamp);
@@ -2338,23 +2341,48 @@
       studio={room,target,camera,pixels:new Uint8Array(576*496*4)};
     }
     const {room,target,camera,pixels}=studio, w=target.width,h=target.height;
-    const figure=player.inner.clone(true);
+    // Keep the studio rig separate so preview poses never change gameplay.
+    // Reuse the clone during a drag. Materials and buffers belong to the avatar.
+    if(studio.source!==player){
+      studio.source=player;
+      studio.figure=player.inner.clone(true);
+    }
+    const figure=studio.figure;
+    const cheer=pose===2,wave=pose===1;
     figure.rotation.set(0,yaw,0);figure.position.set(0,0,0);
     for(const [part,angle] of [[player.headG,0],[player.legL,0],[player.legR,0],[player.armL,-.195],[player.armR,.195]]){
       const copy=figure.children[player.inner.children.indexOf(part)];
       copy.rotation.set(0,0,angle);
-      if(part===player.headG)for(const eye of [player.eyeL,player.eyeR]){
-        const look=copy.children[part.children.indexOf(eye)];
-        look.scale.y=1;look.position.y=.4;
+      if(part===player.headG){
+        copy.rotation.z=wave?.135:cheer?-.12:0;
+        copy.rotation.y=wave?-.11:0;
+        for(const eye of [player.eyeL,player.eyeR]){
+          const look=copy.children[part.children.indexOf(eye)];
+          characterArt.expression(look,cheer||wave&&eye===player.eyeR?0:1);
+        }
+        for(const tail of player.tails){
+          const swing=copy.children[part.children.indexOf(tail)];
+          swing.rotation.set(.06,0,tail.userData.side*(cheer?.4:.06));
+        }
+      }
+      if(part===player.armR&&wave)copy.rotation.set(-.85,0,2.04);
+      if(cheer){
+        if(part===player.armL||part===player.armR)copy.rotation.set(-.38,0,part===player.armL?-2.19:2.19);
+        if(part===player.legL)copy.rotation.set(.65,0,-.35);
+        if(part===player.legR)copy.rotation.set(-.13,0,.14);
       }
       if(part.footJoint){
         const foot=copy.children[part.children.indexOf(part.footJoint)];
         foot.position.y=-22;foot.rotation.x=0;
       }
     }
+    if(player.capeObj){
+      const cape=figure.children[player.inner.children.indexOf(player.capeObj.group)];
+      if(cape)cape.rotation.set(cheer?.32:.08,0,0);
+    }
     room.add(figure);
     const bounds=new T.Box3().setFromObject(figure,true);
-    const height=closeUp?(OUTFITS[av.outfit]?.winter?136:91):Math.max(153,bounds.max.y+17,(bounds.max.x-bounds.min.x+28)*h/w);
+    const height=closeUp?(OUTFITS[av.outfit]?.winter?141:Math.max(96,bounds.max.y-45)):Math.max(153,bounds.max.y+17,(bounds.max.x-bounds.min.x+28)*h/w);
     const mid=closeUp?(OUTFITS[av.outfit]?.winter?106:97):(bounds.max.y+Math.min(0,bounds.min.y))*.5;
     camera.position.set(0,mid+29,360);camera.lookAt(0,mid,0);
     camera.top=height/2;camera.bottom=-camera.top;
@@ -2368,7 +2396,7 @@
       renderer.render(room,camera);
       renderer.readRenderTargetPixels(target,0,0,w,h,pixels);
       if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
-      const ctx=canvas.getContext('2d'),img=ctx.createImageData(w,h);
+      const ctx=canvas.getContext('2d'),img=studio.image||(studio.image=ctx.createImageData(w,h));
       for(let y=0;y<h;y++)img.data.set(pixels.subarray(y*w*4,(y+1)*w*4),(h-1-y)*w*4);
       ctx.putImageData(img,0,0);
       return true;
@@ -2379,6 +2407,7 @@
     }
   }
   function releaseAvatar(obj){
+    if(studio?.source===obj){studio.source=null;studio.figure=null}
     scene.remove(obj.group);
     // Material batches, sprite quads and the glow/shadow textures are shared.
     const resources=new Set();
@@ -2548,12 +2577,6 @@
         obj.wingObj.pivots[1].rotation.z = -0.12 - flap;
         obj.wingObj.outers[0].rotation.z = flapLag;
         obj.wingObj.outers[1].rotation.z = -flapLag;
-      }
-      if (obj.capeObj) {
-        var lift = moving ? 0.34 : dancing ? 0.5 : 0.06;
-        obj.capeObj.group.rotation.x =
-          lift + Math.sin(clock * (moving ? 6.5 : 2.1) + seed) * (moving ? 0.09 : 0.045);
-        obj.capeObj.group.rotation.z = Math.sin(clock * 1.7 + seed) * 0.04;
       }
       var ea = obj.extraAnim || {};
       if (ea.tailSegs) {
@@ -2761,6 +2784,7 @@
     });
     hall=ArcadeHall(T,opts,scene,renderer,{wx,wz,canvasTex,glowSprite,blobShadow});
     characterArt=PWAvatarArt(T,opts,hall);
+    crowdArt=PWAvatarArt(T,opts,hall,true);
     buildWalls(opts.corners);
     buildPachiya();
     /* スロットは代表エントリの筐体を置かず、パチ屋の島に実台を並べる */

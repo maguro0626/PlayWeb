@@ -36,7 +36,7 @@
       const material=kind==='neon'?new T.MeshBasicMaterial({vertexColors:true}):
         new T.MeshStandardMaterial({vertexColors:true,
           metalness:metal?.82:iris||skin||hair||cloth?0:.28,
-          roughness:metal?.2:iris?.24:hair?.43:skin?.62:cloth?.78:.33});
+          roughness:metal?.2:iris?.39:hair?.52:skin?.72:cloth?.78:.33});
       material.userData.shared=true;
       batches.set(kind,material);return material;
     }
@@ -56,7 +56,7 @@
       }
     }
     let constructing=true;
-    function batch(group,includeProps=false,exclude=[]){
+    function batch(group,includeProps=false,exclude=[],indexed=false){
       const groups=new Map();
       for(const mesh of group.children.slice()){
         const m=mesh.material;
@@ -65,7 +65,13 @@
           m.emissive.getHex()===0?'shell':null);
         if(!k)continue;
         mesh.updateMatrix();
-        const g=mesh.geometry.index?mesh.geometry.toNonIndexed():mesh.geometry.clone();
+        // Keep shared vertices on moving joints. All parts in a batch must
+        // have the same index and attribute layout.
+        const g=!indexed&&mesh.geometry.index?mesh.geometry.toNonIndexed():mesh.geometry.clone();
+        if(indexed){
+          if(!g.index)g.setIndex(Array.from({length:g.attributes.position.count},(_,i)=>i));
+          g.deleteAttribute('uv'); // untextured, vertex-colored avatar finishes
+        }
         g.applyMatrix4(mesh.matrix);
         const color=m.color.clone().multiplyScalar(k==='neon'?2.6:1);
         if(!g.attributes.color){
@@ -545,7 +551,10 @@
       renderer.shadowMap.autoUpdate=false;
       const pipeline=PWRender(renderer,opts.economy);
       let sx,sz,prev='',mirrorDraws=0,mirrorTime=-Infinity;
+      const dressing=document.getElementById('dressPop');
       return function draw(camera,focus,me,dt){
+        // The deliberate cap behind the fitting room is not a performance sample.
+        if(dressing?.classList.contains('open'))pipeline.reset();
         const x=wx(me.x),z=wz(me.y);
         const nx=Math.round(x/450)*450,nz=Math.round(z/450)*450;
         if(sx!==nx||sz!==nz){
