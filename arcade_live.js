@@ -109,10 +109,14 @@
   var ws = null, open = false, tries = 0, lastStateAt = 0, pendingFinish = false;
   function send(obj) { if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(obj)); } catch (e) {} } }
 
+  var suspended = false, retryTimer = null;
   function connect() {
+    if (suspended || ws) return;
     try { ws = new WebSocket(WORKER_URL + '?floor=' + (sess.floor || 1)); }
     catch (e) { return schedule(); }
+    var current = ws;
     ws.onopen = function () {
+      if (ws !== current) return;
       open = true; tries = 0;
       send({ t: 'join', id: clientId(), name: sess.name || 'ゲスト', avatar: sess.avatar || { hair: 0, body: 1, style: 0 }, x: 0, y: 0 });
       send({ t: 'sit', machineId: sess.machineId, recruiting: !!sess.recruiting,
@@ -120,9 +124,13 @@
       if (!specAllowed) send({t:'spec_allow',machineId:sess.machineId,on:false});
       if (pendingFinish) { pendingFinish = false; api.finish(); }
     };
-    ws.onclose = function () { open = false; stopCapture(); schedule(); };
-    ws.onerror = function () { try { ws.close(); } catch (e) {} };
+    ws.onclose = function () {
+      if (ws !== current) return;
+      ws = null; open = false; stopCapture(); setSpecCount(0); schedule();
+    };
+    ws.onerror = function () { try { current.close(); } catch (e) {} };
     ws.onmessage = function (ev) {
+      if (ws !== current) return;
       var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
       /* プレイ中に届いた対戦・乱入の申込は、最小限のトーストで受ける/断る。
          受諾した乱入は、このゲームの result()/finish() で発火する。 */
@@ -168,15 +176,22 @@
     };
   }
   function schedule() {
-    if (tries >= 99) return;                // pagehide 後のみ停止
-    tries++;
-    setTimeout(connect, Math.min(1000 * tries, 8000));
+    if (suspended || retryTimer !== null) return;
+    retryTimer = setTimeout(function () {
+      retryTimer = null;
+      connect();
+    }, Math.min(1000 * ++tries, 8000));
   }
-  /* 遷移時は BFCache 残存で接続が二重化しないよう明示的に閉じる */
   window.addEventListener('pagehide', function () {
-    tries = 99;
-    stopCapture();
-    try { if (ws) ws.close(); } catch (e) {}
+    suspended = true;
+    clearTimeout(retryTimer); retryTimer = null;
+    var previous = ws;
+    ws = null; open = false; stopCapture(); setSpecCount(0);
+    try { if (previous) previous.close(); } catch (e) {}
+  });
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted || !suspended) return;
+    suspended = false; tries = 0; connect();
   });
 
   function showToastLive(text) {

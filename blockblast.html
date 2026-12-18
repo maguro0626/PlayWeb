@@ -7,11 +7,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>ブロック数独 - PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="account.js"></script>
-<script src="arcade_live.js?v=258"></script>
-<script src="pw_session.js?v=258"></script>
-<script src="pw_realtime.js?v=258"></script>
-<script src="pw_currency.js"></script>
+<script src="account.js?v=259"></script>
+<script src="arcade_live.js?v=259"></script>
+<script src="pw_session.js?v=259"></script>
+<script src="pw_realtime.js?v=259"></script>
+<script src="pw_currency.js?v=259"></script>
 <style>
   :root{ --bg:#17100a; --walnut:#2b1c10; --walnut2:#3d2817; --line:rgba(232,196,138,.22); --txt:#f7ecd8; --sub:#c9b18c; --acc:#e8a83e; --brass:#c9963c; }
   *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -167,7 +167,23 @@ html,body{overscroll-behavior:none;}
   #modeOv h2{font-size:22px}
   #modeOv .plaqueArt,#modeOv p{display:none}
 }
-</style><link rel="stylesheet" href="puzzle.css?v=258"></head>
+</style><link rel="stylesheet" href="puzzle.css?v=258"><style>
+@media(max-height:760px),(max-width:380px){
+  body #stage .overlay{position:fixed;inset:calc(var(--pw-header-h,46px) + 10px) 10px calc(10px + env(safe-area-inset-bottom));width:auto;max-width:460px;max-height:none;height:auto;margin-inline:auto;z-index:40;padding:14px;gap:10px;overflow:auto;justify-content:safe center;box-shadow:0 0 0 100vmax #09081866,0 16px 52px #0006;overscroll-behavior:contain}
+  body #stage .overlay>*{flex-shrink:0}
+}
+@media(max-height:450px){
+  body #stage .overlay{gap:6px;padding:8px 14px}
+  body #stage .overlay p{line-height:1.45;font-size:12px}
+}
+@media(max-width:480px) and (max-height:785px){footer{display:none}}
+@media(max-height:460px){
+ #modeOv .plaqueArt,#modeOv p:last-of-type{display:none}
+ #modeOv .btnRow button{min-height:42px;padding-block:8px!important}
+ #modeOv h2{font-size:20px}
+}
+</style>
+</head>
 <body data-puzzle="blockblast">
 <header id="gameHeader">
   <div class="logo"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>ブロック数独</div>
@@ -348,7 +364,7 @@ const SHAPES = [
 const SHAPE_TOTAL_W = SHAPES.reduce((a,b)=>a+b.w,0);
 /* 乱数ソース: 通常は Math.random、オンライン対戦中はシード付きRNGに差し替える */
 let rngFn = Math.random;
-let seedState = 0;
+let seedState = 0, traySeed = 0;
 function srand(seed){ seedState = seed >>> 0; }
 function srandom(){
   seedState = (seedState + 0x6D2B79F5) >>> 0;
@@ -394,6 +410,7 @@ function anyPlacement(bd, sh){
 }
 function genTray(){
   if(mode === 'online'){
+    traySeed = seedState;
     /* 対戦中: 盤面依存の再試行をすると両者で乱数消費がずれてピース列が食い違うため、
        ウェイト付きの純シード生成にする（同じ順序で同じピースを受け取る） */
     return [newPiece(0), newPiece(90), newPiece(180)];
@@ -1725,7 +1742,18 @@ function flatCells(){
   for(let y = 0; y < N; y++) for(let x = 0; x < N; x++) a.push(board[y][x]);
   return a;
 }
-function netSendBoard(){ netSend({t: 'board', cells: flatCells(), score, lines: linesTotal}); }
+function boardState(){
+  return {cells:flatCells(),score,lines:linesTotal,seed:battleSeed,streak,maxStreak,piecesPlaced,
+    traySeed,used:tray.map(p=>!!p.used),over:myOver};
+}
+let boardSyncTimer;
+function netSendBoard(){
+  // 短時間に連続で置いた手も最後の状態をまとめて送る。
+  clearTimeout(boardSyncTimer);
+  boardSyncTimer = setTimeout(()=>{
+    if (battleActive) netSend({t:'board', ...boardState()});
+  }, 65);
+}
 function netSendScore(){ netSend({t: 'score', score, lines: linesTotal}); }
 
 /* ---------- 相手ミニ盤面 ---------- */
@@ -1780,7 +1808,7 @@ function onlineAfterMove(){
   const anyLeft = tray.some(p => p && !p.used && anyPlacement(board, p.shape));
   if(!anyLeft){
     myOver = true; gameOver = true;
-    netSend({t: 'over', score, lines: linesTotal});
+    netSend({t: 'over', score, lines: linesTotal, cells:flatCells()});
     if(oppOver) showBattleResult();
     else setOppStatus('あなたは終了！相手のフィニッシュを待っています…');
   }
@@ -1847,8 +1875,10 @@ function handleBattleData(msg){
     updateOppInfo();
   }
   else if(msg.t === 'over'){
+    if(Array.isArray(msg.cells) && msg.cells.length===81){ oppCells=msg.cells.slice(); drawOppBoard(); }
     if(typeof msg.score === 'number') oppScore = msg.score;
     if(typeof msg.lines === 'number') oppLines = msg.lines;
+    if(oppOver) return;
     oppOver = true;
     updateOppInfo();
     if(myOver) showBattleResult();
@@ -2111,6 +2141,13 @@ $('onlineBackBtn').addEventListener('click', ()=>{
 $('battleExitBtn').addEventListener('click', ()=>{ sfx.click(); exitOnline(); });
 $('battleLeaveBtn').addEventListener('click', ()=>{ sfx.click(); exitOnline(); });
 $('rematchBtn').addEventListener('click', ()=>{
+  if (window.__pwSession) {
+    if (__pwSession.phase === 'finished') {
+      __pwSession.rematch();
+      $('battleWait').textContent = '再戦を申し込みました';
+    }
+    return;
+  }
   sfx.click();
   if(isHost){
     startBattle((Math.random() * 0xffffffff) >>> 0, true);
@@ -3297,15 +3334,26 @@ if(window.PWCurrency){
   PWRealtime.attach({
     game: 'blockblast', machineId: 'blockblast',
     setSend: function(f){ netSend = f; },
-    handle: function(msg){
-      if (spectator && msg.t === 'board') return; /* 観戦は投影パネルが正 */
+    handle: function(msg, fromSeat){
+      if (spectator || fromSeat === window.__pwSession?.seat) return; /* 観戦は投影パネルが正 */
       handleBattleData(msg);
+    },
+    toProjection: function(p){
+      if ((p.t === 'over' || p.t === 'board') && p.cells?.length === 81)
+        return {...p, count:p.cells.filter(Boolean).length};
+    },
+    onProjection: function(d, fromSeat){
+      if (spectator || !battleActive || fromSeat === window.__pwSession?.seat) return;
+      if (d.over && !oppOver) handleBattleData({...d,t:'over'});
+      else if (!oppOver && (d.score !== oppScore || d.lines !== oppLines || d.cells?.some((v,i)=>v!==oppCells[i])))
+        handleBattleData({...d,t:'board'});
     },
     hello: function(){ return { t: 'hello' }; },
     snapshotTypes: ['board'],
     proj: function(){
-      return { score: score || 0, lines: linesTotal || 0,
-        cells: board ? flatCells() : [], count: board ? flatCells().filter(Boolean).length : 0 };
+      if (!battleActive) return null;
+      const state = boardState();
+      return {...state, count:state.cells.filter(Boolean).length};
     },
     projDraw: function(g, w, h, d){
       var s = Math.min(w, h - 26) / 9;
@@ -3327,11 +3375,19 @@ if(window.PWCurrency){
       if (!spectator && msg.phase === 'playing' && !battleActive){
         /* 再接続復元: 自分の投影から盤面を戻す */
         var mine = (msg.snapBySeat || {})[sess.seat];
-        startBattle(12345, false);
+        startBattle(mine?.p?.seed ?? 12345, false);
         if (mine && mine.p && Array.isArray(mine.p.cells)){
           for (var y = 0; y < 9; y++) for (var x = 0; x < 9; x++)
             board[y][x] = mine.p.cells[y * 9 + x] || 0;
           score = mine.p.score || 0; linesTotal = mine.p.lines || 0;
+          const saved = mine.p;
+          if (Number.isInteger(saved.traySeed) && saved.used?.length === 3) {
+            srand(saved.traySeed); tray = genTray();
+            tray.forEach((p,i)=>{ p.used=!!saved.used[i]; });
+            streak=saved.streak||0; maxStreak=saved.maxStreak||0; piecesPlaced=saved.piecesPlaced||0;
+            myOver=gameOver=!!saved.over;
+            if(myOver) setOppStatus('あなたは終了！相手のフィニッシュを待っています…');
+          }
           updateHUD();
         }
       }

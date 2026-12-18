@@ -6,13 +6,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>リバーシ | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="account.js"></script>
-<script src="arcade_live.js"></script>
-<script src="pw_session.js"></script>
+<script src="account.js?v=259"></script>
+<script src="arcade_live.js?v=259"></script>
+<script src="pw_session.js?v=259"></script>
 <script src="match.js"></script>
 <script src="lib/tex_data.js"></script>
 <script src="lib/three_loader.js?v=253"></script>
-<script src="pw_currency.js"></script>
+<script src="pw_currency.js?v=259"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='44' fill='%2314532d'/%3E%3Ccircle cx='38' cy='38' r='15' fill='%23111'/%3E%3Ccircle cx='62' cy='62' r='15' fill='%23f5f5f5'/%3E%3C/svg%3E">
 <style>
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -247,7 +247,7 @@ html,body{overscroll-behavior:none;}
    横長では盤面を左に正方形で最大化し、スコア・形勢・操作・設定パネルを
    右カラムに積む（.board-area を display:contents にして main のグリッドへ
    子要素を直接配置する）。盤面サイズは高さ基準。縦画面は不変。 */
-@media (orientation: landscape) and (min-width: 700px){
+@media (orientation: landscape) and (min-width:560px){
   html,body{height:100%}
   body{height:100dvh;overflow:hidden}
   #app{height:calc(100dvh - 46px);display:flex;flex-direction:column;padding:8px 12px 10px;max-width:1180px}
@@ -383,7 +383,7 @@ select{min-height:48px;background:#17100a;border:1px solid var(--plate-line);bor
   .scorebar .player{flex:1 1 40%;justify-content:center}
   .turn-msg{order:3;flex:1 1 100%;min-height:0;padding-top:1px}
 }
-@media (orientation: landscape) and (min-width: 700px){
+@media (orientation: landscape) and (min-width:560px){
   #boardWrap{width:min(600px,calc(100dvh - 98px))}
   .player .cnt{font-size:23px}
 }
@@ -437,7 +437,7 @@ select{min-height:48px;background:#17100a;border:1px solid var(--plate-line);bor
   .panel{min-height:0}
   footer{display:none}
 }
-@media (orientation:landscape) and (min-width:700px){
+@media (orientation:landscape) and (min-width:560px){
   #app{height:calc(100dvh - var(--pw-header-h,46px));padding:6px 12px 8px;max-width:1180px}
   #app>header{flex-wrap:nowrap;padding:0 0 6px}
   #app>header h1{font-size:19px;white-space:nowrap}
@@ -451,6 +451,36 @@ select{min-height:48px;background:#17100a;border:1px solid var(--plate-line);bor
   .controls{flex-wrap:nowrap;gap:8px}
   .controls button{white-space:nowrap}
   .panel{min-height:0}
+}
+</style>
+<style>
+@media(max-width:840px){#undoBtn span{display:none}}
+@media(orientation:portrait) and (max-height:705px){
+ #app{padding:4px 8px;overflow-y:auto}
+ #app>header h1{display:none}
+ #app>header{justify-content:center}
+ .board-area{flex-shrink:0}
+ .scorebar .player{padding:5px}
+ .controls button{font-size:11.5px;min-height:42px}
+}
+@media(orientation:landscape) and (max-width:699px){
+ body #app{padding:4px 6px}
+ #app>header h1,.record{display:none}
+ #boardWrap{width:min(42vw,calc(100dvh - 115px));min-width:0}
+ #app main{column-gap:8px}
+ .controls button{font-size:11.5px}
+}
+</style>
+<style>
+#statusMsg{white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+@media(max-width:375px){#statusMsg{font-size:12px;letter-spacing:0}}
+</style>
+<style>
+@media(orientation:landscape) and (max-width:699px){
+ #app>header{padding:0;gap:3px}
+ #app>header .record{display:none}
+ #boardWrap{width:min(40vw,calc(100dvh - 124px))}
+ .controls button{padding-block:5px}
 }
 </style>
 </head>
@@ -483,7 +513,7 @@ select{min-height:48px;background:#17100a;border:1px solid var(--plate-line);bor
       </div>
       <div class="controls">
         <button id="newBtn">はじめから</button>
-        <button id="undoBtn" class="ghost">待った（1手戻す）</button>
+        <button id="undoBtn" class="ghost" aria-label="待った（1手戻す）">待った<span>（1手戻す）</span></button>
         <button id="viewBtn" class="ghost" type="button" aria-label="3Dと2Dの表示を切り替える">2Dにする</button>
         <div class="spacer"></div>
         <button id="soundBtn" class="ghost">🔊 音 ON</button>
@@ -918,12 +948,24 @@ let isHost = false, roomCode = '', onlineActive = false;
 /* 現在の手番をこの端末のプレイヤーが打てるかどうか */
 function isLocalTurn(){
   if (mode === 'local') return true;
-  if (mode === 'online') return onlineActive && turn === myColor;
+  if (mode === 'online') return onlineActive && !window.__pwSession?.spectator && turn === myColor;
   return turn === human;
 }
 
 /* 仮表示が今も有効か検証する（手番交代・相手着手・盤面同期で古くなったら捨てる）。
    3D層もこの結果を使ってゴースト石と反転リングを同期する */
+// Compute threats on a copy. Never advance the AI, clocks or move history.
+function lesson(move){
+  const preview=copyBoard(board);
+  applyMove(preview,move,turn);
+  const options=legalMoves(preview,opp(turn));
+  const corner=({r,c})=>(r===0||r===7)&&(c===0||c===7);
+  if(!options.length) return legalMoves(preview,turn).length ? '相手はパス' : '終局';
+  const threat=options.find(corner);
+  if(threat) return '相手が角'+coordName(threat.r,threat.c)+'を取れます';
+  if(corner(move)) return '角は返されません';
+  return '相手の候補 '+options.length+'手';
+}
 function validPending(){
   if (!pendingMove) return null;
   if (gameOver || thinking || passing || !isLocalTurn() || pendingMove.player !== turn){
@@ -1156,8 +1198,8 @@ function render(){
     els.blackWho.textContent = '1P';
     els.whiteWho.textContent = '2P';
   } else if (mode === 'online'){
-    els.blackWho.textContent = myColor === BLACK ? 'あなた' : '相手';
-    els.whiteWho.textContent = myColor === WHITE ? 'あなた' : '相手';
+    els.blackWho.textContent = window.__pwSession?.spectator ? '先手' : myColor === BLACK ? 'あなた' : '相手';
+    els.whiteWho.textContent = window.__pwSession?.spectator ? '後手' : myColor === WHITE ? 'あなた' : '相手';
   } else {
     els.blackWho.textContent = human === BLACK ? 'あなた' : 'CPU';
     els.whiteWho.textContent = human === WHITE ? 'あなた' : 'CPU';
@@ -1171,13 +1213,17 @@ function render(){
   else if (thinking){ msg = 'CPUが考え中…'; thinkingCls = true; }
   else if (mode === 'local') msg = `${colorName(turn)}（${turn === BLACK ? '1P' : '2P'}）の番です`;
   else if (mode === 'online'){
-    if (!onlineActive) msg = 'オンライン対戦の接続待ちです';
+    if (window.__pwSession?.spectator) msg = colorName(turn) + 'の手番です';
+    else if (!onlineActive) msg = 'オンライン対戦の接続待ちです';
     else if (turn === myColor) msg = `あなたの番です（${colorName(myColor)}）`;
     else msg = '相手の手番です';
   }
   else if (turn === human) msg = `あなたの番です（${colorName(human)}）`;
   else msg = 'CPUの番です';
   if (pending) msg = `${coordName(pending.r, pending.c)}に置く？ もう1回タップで確定（${pending.flips.length}枚返ります）`;
+  if (pending && mode==='cpu') {
+    msg=coordName(pending.r,pending.c)+'・'+pending.flips.length+'枚 ／ '+lesson(pending)+' ／ 再タップで確定';
+  }
   els.statusMsg.textContent = msg;
   els.statusMsg.className = 'turn-msg' + (thinkingCls ? ' thinking' : '');
   els.thinking.classList.toggle('hidden', !thinking);
@@ -3580,8 +3626,9 @@ else init();
     render();
   }
   var sess = PWSession.join({ game: 'reversi', machineId: 'reversi',
-    onWelcome: function(msg){ setup(msg); if (msg.snapshot) applySnap(msg.snapshot); },
+    onWelcome: function(msg){ spectator = msg.spectator; setup(msg); if (msg.snapshot) applySnap(msg.snapshot); },
     onStart: function(msg){
+      spectator = sess.spectator;
       setup({ seat: sess.seat, phase: 'playing' });
       gameOver = false;
       if (els.modal) els.modal.classList.add('hidden');
@@ -3589,8 +3636,9 @@ else init();
       showToast(spectator ? '👀 観戦開始' : '対戦開始！');
     },
     onState: function(msg){ applySnap(msg.snapshot); },
+    onRotated: function(){ spectator = true; onlineActive = false; render(); },
     onRejected: function(msg){ if (msg.snapshot) applySnap(msg.snapshot); showToast(msg.reason || 'その手は打てません'); },
-    onFinished: function(){ if (window.PWLive) PWLive.finish(); },
+    onFinished: function(){ onlineActive = false; gameOver = true; render(); if (window.PWLive) PWLive.finish(); },
   });
   if (!sess) return;
   window.__pwSession = sess;

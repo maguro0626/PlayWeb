@@ -3,19 +3,20 @@
 <head>
 <link rel="icon" href="icon-192.png">
 <meta charset="UTF-8">
+<script src="pw_input.js?v=259"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>スネークアリーナ | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="account.js"></script>
-<script src="arcade_live.js"></script>
-<script src="pw_session.js"></script>
-<script src="pw_realtime.js"></script>
+<script src="account.js?v=259"></script>
+<script src="arcade_live.js?v=259"></script>
+<script src="pw_session.js?v=259"></script>
+<script src="pw_realtime.js?v=259"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script type="importmap">{"imports":{"three":"./lib/three185/three.module.min.js"}}</script>
 <script src="pw_stage.js"></script>
 <script src="pw_render.js?v=253"></script>
-<script src="pw_currency.js"></script>
+<script src="pw_currency.js?v=259"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   :root {
@@ -208,10 +209,10 @@
     <div class="gameTitle">スネークアリーナ</div>
     <div class="gameSub">広大なアリーナにヘビが蔓延る、生存競争バトル！<br>オーブを食べて長く太く育ち、ライバルの体に頭をぶつけさせて倒そう。<br>自分の頭が他のヘビの体や壁に触れるとアウトだよ。</div>
     <button class="bigBtn" id="soloBtn">▶ ソロプレイ</button>
-    <button class="subBtn" id="mpBtn">🤝 フレンドと対戦</button>
+    <button class="subBtn" id="mpBtn">🌐 オンライン対戦</button>
     <button class="subBtn" id="helpBtn">📖 あそびかた</button>
     <div style="display:flex;justify-content:center;margin-top:12px"><span id="pwPillSlot"></span></div>
-    <button class="subBtn" id="pwGachaBtn" type="button">🎁 スキンガチャ（1回 🪙100）</button>
+    <button class="subBtn" id="pwGachaBtn" type="button">🎁 スキンガチャ（1回 🪙1,000）</button>
     <div class="note center" id="bestBox"></div>
     <div class="note">🌟 大きなオーブは倒れたヘビの残骸。囲い込むように追い込むと大物も仕留められる。<br>🚀 ブースト中は長さを少しずつ落として加速するよ。</div>
   </div>
@@ -280,7 +281,7 @@
     </div>
     <button class="bigBtn" id="retryBtn">🔄 もう一度</button>
     <button class="bigBtn" id="rematchBtn" style="display:none">🔁 最初から再戦</button>
-    <button class="subBtn" id="pwGachaBtn2" type="button">🎁 スキンガチャ（1回 🪙100）</button>
+    <button class="subBtn" id="pwGachaBtn2" type="button">🎁 スキンガチャ（1回 🪙1,000）</button>
     <button class="subBtn" id="overTitleBtn">タイトルへ</button>
   </div>
 </div>
@@ -2367,7 +2368,9 @@ window.addEventListener('pointermove', e => {
 const stickRelease = e => { if (joy.active && e.pointerId === joy.id) stickEnd(); };
 window.addEventListener('pointerup', stickRelease);
 window.addEventListener('pointercancel', stickRelease);
+window.PWInput?.onReset(() => { keyBoost=false; endBoost(); stickEnd(); });
 window.addEventListener('keydown', e => {
+  if (window.PWInput?.blocked(e)) return;
   const k = e.key;
   if (k === ' ' || k === 'Shift') { keyBoost = true; initAudio(); e.preventDefault(); }
   const dirs = { ArrowUp: -Math.PI / 2, ArrowDown: Math.PI / 2, ArrowLeft: Math.PI, ArrowRight: 0, w: -Math.PI / 2, s: Math.PI / 2, a: Math.PI, d: 0 };
@@ -2512,13 +2515,16 @@ function togglePause() {
 }
 
 /* ═══════════════ メインループ ═══════════════ */
-let lastT = performance.now(), hudT = 0;
+const WORLD_STEP = 1 / 60;
+let lastT = performance.now(), hudT = 0, remainder = 0, lastWorld;
+document.addEventListener('visibilitychange', () => { lastT = performance.now(); remainder = 0; });
 function frame(now) {
   requestAnimationFrame(frame);
   if (joy.active && !stickPlaying()) stickEnd();   /* 死亡・ポーズ・画面遷移でスティックを残さない */
   let dt = (now - lastT) / 1000; lastT = now;
-  if (dt > 0.06) dt = 0.06;
-  const dtReal = dt;
+  // Carry fractional steps across frames. Ignore time spent in a background tab.
+  dt = clamp(dt, 0, 1);
+  const dtReal = Math.min(.1, dt);
   if (!paused) {
     /* 01 ヒットストップ／14 スローモーション：シミュレーションの時計だけを止める・遅くする。
        演出（パーティクル等）は実時間で動き続けるので、止まった間も画面は死なない */
@@ -2533,8 +2539,12 @@ function frame(now) {
           playerSnake.targetAng = localTargetAngle();
           playerSnake.boostHeld = localBoost();
         }
-        let rest = dt;
-        while (rest > 0) { const step = Math.min(rest, 1 / 60); stepWorld(S, step); rest -= step; }
+        if (lastWorld !== S) { lastWorld = S; remainder = 0; }
+        remainder += dt;
+        while (remainder >= WORLD_STEP) {
+          stepWorld(S, WORLD_STEP);
+          remainder -= WORLD_STEP;
+        }
         drainKillEvents();
       }
     } else if (mode === 'guest') {
@@ -2893,7 +2903,7 @@ function guestOnData(msg) {
     NET.myId = msg.yourId; NET.hostId = msg.hostId;
     if (!NET.inGame || msg.fresh) {
       /* fresh=再戦：前の対戦を記録してから表示状態をまっさらにして入り直す */
-      if (NET.inGame) recordMyMatch();
+      if (NET.inGame && !window.__pwSession?.spectator) recordMyMatch();
       NET.inGame = true; NET.recorded = false; NET.rematchWanted = false;
       guestView = { snakes: [], orbs: [], topList: [], myRank: '-', myId: NET.myId, time: 0 };
       playerSnake = null;
@@ -3005,6 +3015,11 @@ window.PW_SNAKE_NET = {
   onRespawnRequest() { if (NET.role === 'guest' && NET.inGame) sendNet({ t: 'respawn' }); },
   onRematchAction() {
     if (!NET.inGame) return;
+    if (window.__pwSession) {
+      if (__pwSession.phase === 'finished') __pwSession.rematch();
+      else document.getElementById('pwEndRound')?.click();
+      return;
+    }
     if (NET.role === 'host') startRematch();
     else if (NET.role === 'guest') {
       /* ゲストはホスト権威なので申し込みだけ送り、ホストの開始を待つ */
@@ -3189,19 +3204,40 @@ window.__pwSnakeSkins={pool:SKINS,applySkin:applySkin,tick:tick};
       guestView = guestView || { snakes: [], orbs: [], topList: [], myRank: '-', myId: 0, time: 0 };
       enterMatchUI();
       $('netStatus').textContent = '👀 観戦中';
-    } else {
+    } else if (!NET.inGame) {
+      // ホストの開始通知がローカルの開始時刻より先に届く場合もある。
       showScr('lobbyScr');
       setLobbyStatus(NET.role === 'host' ? '相手の参加を待っています…' : '接続しました！まもなく対戦開始…');
     }
   }
   PWRealtime.attach({
     game: 'snake', machineId: 'snake',
+    endRound: {
+      title: '対戦終了',
+      confirm: '2人の対戦をここで終了しますか？ 終了後、2人が再戦を選ぶと新しいワールドで遊べます。',
+      summary: function(){
+        paused = true;
+        clearInterval(NET.inputTimer);
+        clearInterval(NET.snapTimer);
+        if (!spectator) recordMyMatch();
+        var lead = NET.role === 'host' && S ? S.snakes.filter(function(s){ return s.alive; })
+          .sort(function(a,b){ return b.mass-a.mass; })[0] : null;
+        var top = guestView && guestView.topList[0];
+        return lead ? '1位　' + lead.name + '　長さ ' + Math.floor(lead.mass)
+          : top ? '1位　' + top.n + '　長さ ' + top.m : 'おつかれさまでした';
+      }
+    },
     setSend: function(f){ sendNet = f; },
     handle: function(msg){ handleNetData(msg); },
     hello: function(){ return { t: 'hello', name: myName() }; },
     snapshotTypes: ['state'],
     panel: false,
     onWelcome: function(sess, msg){
+      // 切断前の試合がこのタブに残っていれば、ロビーでゲーム画面を覆わない。
+      if (!spectator && NET.inGame && msg.phase !== 'waiting') {
+        NET.role = sess.seat === sess.hostSeat ? 'host' : 'guest';
+        return;
+      }
       setup(sess);
       if (!spectator && msg.phase === 'playing' && NET.role === 'host' && !NET.inGame)
         startMatch(false); /* ホスト再接続: 新ワールドで再開しゲストへ同期 */

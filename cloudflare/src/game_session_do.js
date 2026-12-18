@@ -200,8 +200,19 @@ export class GameSessionDO {
           this.log = Array.isArray(saved.log) ? saved.log.slice(-LOG_KEEP) : [];
           this.rev = saved.rev || null; this.specOff = !!saved.specOff;
           this.turn = saved.turn || null; this.queued = Array.isArray(saved.queued) ? saved.queued : [];
-          this.hostSeat = saved.hostSeat | 0; this.migrateAt = 0;
-          for (const s of this.seats) s.connected = false;
+          this.hostSeat = saved.hostSeat | 0;
+          this.migrateAt = saved.migrateAt || 0;
+          this.barrierDeadline = saved.barrierDeadline || 0;
+          this.hostStart = !!saved.hostStart;
+          // Hibernation keeps sockets alive. Rebuild volatile membership from attachments.
+          for (const s of this.seats) if (s) s.connected = false;
+          for (const { att } of this.listSockets()) {
+            if (att.spectator) this.spectators.set(att.id, { name: att.name });
+            else if (this.seats[att.seat]?.id === att.id) {
+              this.seats[att.seat].connected = true;
+              this.seats[att.seat].holdUntil = 0;
+            }
+          }
         }
       } catch { /* 復元失敗時は新規 */ }
     });
@@ -215,6 +226,7 @@ export class GameSessionDO {
         snapshot: this.snapshot, snapBySeat: this.snapBySeat,
         log: this.log.slice(-LOG_KEEP), rev: this.rev, specOff: this.specOff,
         turn: this.turn, queued: this.queued, hostSeat: this.hostSeat,
+        migrateAt: this.migrateAt, barrierDeadline: this.barrierDeadline, hostStart: this.hostStart,
       });
     } catch { /* 保存失敗で対戦を止めない */ }
   }
@@ -663,7 +675,9 @@ export class GameSessionDO {
   }
 
   onRematch(ws, att) {
-    if (att.seat < 0 || !this.seats[att.seat]) return;
+    if (this.phase !== "finished" || att.seat < 0 || this.seats[att.seat]?.id !== att.id) return;
+    this.seats[att.seat].connected = true;
+    this.seats[att.seat].holdUntil = 0;
     this.seats[att.seat].rematch = true;
     const filled = this.seats.filter(Boolean);
     this.broadcast({ t: "rematch_vote", from: att.seat,
@@ -757,6 +771,7 @@ export class GameSessionDO {
   }
 
   async webSocketClose(ws) {
+    try { ws.close(1000, "closed"); } catch {}
     let att = null;
     try { att = ws.deserializeAttachment(); } catch { /* ignore */ }
     if (!att || !att.joined) return;
@@ -768,7 +783,7 @@ export class GameSessionDO {
       this.broadcast(this.presence());
       return;
     }
-    if (att.seat >= 0 && this.seats[att.seat]) {
+    if (att.seat >= 0 && this.seats[att.seat]?.id === att.id) {
       // 切断=即離席にせず60秒保持。相手・観戦者へ再接続待ち表示
       this.seats[att.seat].connected = false;
       this.seats[att.seat].holdUntil = Date.now() + SEAT_HOLD_MS;

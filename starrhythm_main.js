@@ -412,7 +412,7 @@ function buildAudioChart(song, diffKey) {
   }
   var counts = { tap: 0, long: 0, flick: 0 };
   var totalWeight = 0;
-  notes.forEach(function (n) { counts[n.type]++; n.weight = n.type === 'long' ? 2 : 1; totalWeight += n.weight; });
+  notes.forEach(function (n) { counts[n.type]++; n.weight = 1; totalWeight += n.weight; });
   return { notes: notes, counts: counts, totalWeight: Math.max(1, totalWeight), data: data };
 }
 /* 判定：dt秒ずれ → 'PERFECT'|'GREAT'|'GOOD'|null */
@@ -2244,7 +2244,9 @@ stageWrap.addEventListener('lostpointercapture', pointerEnd); /* キャプチャ
    対象はキャンバスだけ：ポーズ画面等のボタンは click が必要なため止めない */
 stageWrap.addEventListener('touchstart', function (e) { if (e.target === cv) e.preventDefault(); }, { passive: false });
 stageWrap.addEventListener('touchmove', function (e) { if (e.target === cv) e.preventDefault(); }, { passive: false });
+window.PWInput?.onReset(() => { heldLane.fill(0); keyHeld={}; pointers={}; virtHoldUntil.fill(0); });
 document.addEventListener('keydown', function (e) {
+  if (window.PWInput?.blocked(e)) return;
   var tag = (document.activeElement && document.activeElement.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   var k = (e.key || '').toLowerCase();
@@ -5358,7 +5360,7 @@ function buildFromSteps(song, diff, arr) {
   }
   var counts = { tap: 0, long: 0, flick: 0 };
   var totalWeight = 0;
-  notes.forEach(function (n) { counts[n.type]++; n.weight = n.type === 'long' ? 2 : 1; totalWeight += n.weight; });
+  notes.forEach(function (n) { counts[n.type]++; n.weight = 1; totalWeight += n.weight; });
   return { notes: notes, counts: counts, totalWeight: Math.max(1, totalWeight), data: data };
 }
 function resolvePlayChart(song, diff) {

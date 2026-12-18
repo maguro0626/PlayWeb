@@ -30,6 +30,36 @@
     var snapTypes = opts.snapshotTypes || ['state', 'snap', 'board'];
     var specTypes = opts.specHandleTypes || snapTypes.concat(['start', 'end', 'final', 'over', 'result', 'sync']);
     var projBySeat = {};
+    // start 受信から共通の開始時刻までは、前のゲームの終了フラグが残る。
+    // タイマーではなく、実際に新しいラウンドを初期化した時点で送信を許可する。
+    var activeRound = null, finishArmed = false;
+    // 終了条件のない共同育成、何度でも復活できるスネーク用。
+    // 全員の終了画面はサーバーの確定通知を受けてから表示する。
+    var endButton, summary, endedRound = null;
+    function finishScreen(sess) {
+      if (!opts.endRound || endedRound === sess.round) return;
+      endedRound = sess.round;
+      if (endButton) endButton.hidden = true;
+      summary = document.createElement('div');
+      summary.id = 'pwRoundSummary';
+      summary.style.cssText = 'position:fixed;inset:calc(env(safe-area-inset-top,0px) + 48px) 0 0;display:grid;place-content:center;z-index:9996;color:white;text-align:center;padding:18px;background:rgba(8,12,26,.84);font:600 15px/1.9 system-ui';
+      var title = document.createElement('strong'), detail = document.createElement('div');
+      title.style.cssText = 'font-size:24px;color:#ffdb88';
+      title.textContent = opts.endRound.title;
+      detail.textContent = opts.endRound.summary(sess);
+      summary.append(title, detail, spectator ? '次のゲームを待っています' : 'もう一度遊ぶには、上の「再戦」を押します');
+      document.body.appendChild(summary);
+    }
+    function activateRound(sess) {
+      if (endButton) endButton.hidden = spectator;
+      activeRound = sess.round;
+      finishArmed = false;
+      if (opts.finishedCheck) {
+        try { finishArmed = !opts.finishedCheck(sess); } catch (e) {}
+      }
+      var rematch = document.getElementById('rematchBtn');
+      if (rematch && rematch.textContent === '再戦を申し込みました') rematch.textContent = '再戦する';
+    }
     var stats = { recv: 0, sent: 0, lastT: '', lastFrom: -1, projAt: 0 };
     var panel = null, panelCv = null, panelText = null, panelTitle = null;
 
@@ -125,9 +155,18 @@
     function applyMsg(p, fromSeat) {
       if (!p || typeof p !== 'object') return;
       stats.recv++; stats.lastT = p.t || ''; stats.lastFrom = fromSeat;
+      if (opts.toProjection && p.t !== '__proj') {
+        var projected = opts.toProjection(p);
+        if (projected) {
+          projBySeat[fromSeat] = projected;
+          stats.projAt = Date.now();
+          drawPanel();
+        }
+      }
       if (p.t === '__proj') {
         projBySeat[fromSeat] = p;
         stats.projAt = Date.now();
+        if (opts.onProjection) opts.onProjection(p, fromSeat);
         drawPanel();
         return;
       }
@@ -142,6 +181,7 @@
     var sess = PWSession.join({
       game: opts.game, machineId: opts.machineId || opts.game,
       onWelcome: function (msg) {
+        spectator = msg.spectator;
         var bySeat = msg.snapBySeat || {};
         Object.keys(bySeat).forEach(function (k) {
           var d = bySeat[k];
@@ -151,6 +191,9 @@
           applyMsg(msg.snapshot.p, msg.hostSeat || 0);
         drawPanel();
         if (opts.onWelcome) opts.onWelcome(sess, msg);
+        if (msg.phase === 'finished') finishScreen(sess);
+        else if (summary && sess.round !== endedRound) summary.remove();
+        if (msg.phase === 'playing' && !spectator) activateRound(sess);
         // 途中参加(協力)/再接続: ゲストはhelloでホストから現在状態をもらう
         if (!spectator && msg.phase === 'playing' && sess.seat !== (msg.hostSeat || 0))
           sendHello();
@@ -160,7 +203,9 @@
       onStart: function (msg) {
         if(panelText)panelText.textContent='盤面を受信中…';
         Object.keys(projBySeat).forEach(function (k) { delete projBySeat[k]; });
+        if (summary) summary.remove();
         if (opts.onStart) opts.onStart(sess, msg);
+        if (!spectator) activateRound(sess);
         drawPanel();
         // 開始バリア成立後、ゲストのhelloがホストの開始合図になる
         if (!spectator && sess.seat !== sess.hostSeat) sendHello();
@@ -183,8 +228,11 @@
         if (msg.snapshot && msg.snapshot.p) applyMsg(msg.snapshot.p, msg.hostSeat);
       },
       onFinished: function (msg) {
+        activeRound = null;
+        finishArmed = false;
         if (window.PWLive && PWLive.finish) try { PWLive.finish(); } catch (e) {}
         if (panelText) panelText.textContent = spectator?'対戦終了 ・ 再戦を待っています':'対戦終了（再戦は上のボタンから）';
+        finishScreen(sess);
         if (opts.onFinished) opts.onFinished(sess, msg);
       },
       onPromoted: function (msg) {
@@ -209,6 +257,19 @@
     });
     if (!sess) return null;
     window.__pwSession = sess;
+    if (opts.endRound && !spectator) {
+      endButton = document.createElement('button');
+      endButton.type = 'button';
+      endButton.id = 'pwEndRound';
+      endButton.hidden = true;
+      endButton.textContent = '終了';
+      endButton.style.cssText = 'min-height:36px;border-radius:18px;border:1px solid #f4bd80;background:#211c20;color:#ffcf99';
+      endButton.onclick = function () {
+        if (sess.phase === 'playing' && sess.connected && confirm(opts.endRound.confirm))
+          sess.finish({ endedByPlayer: true });
+      };
+      document.getElementById('pwSessionChip').appendChild(endButton);
+    }
 
     function sendHello() {
       if (!opts.hello) return;
@@ -218,7 +279,7 @@
     }
 
     function sendObj(obj) {
-      if (!obj || spectator) return;
+      if (!obj || spectator || (opts.endRound && sess.phase === 'finished')) return;
       if (obj.t === 'ping') return;
       stats.sent++;
       if (obj.t === 'rematch' || obj.t === 'rematchReq') { sess.rematch(); return; }
@@ -235,7 +296,7 @@
     // ホスト権威系の本体スナップショットはゲーム側タイマーが送る。
     if (opts.proj && !spectator) {
       setInterval(function () {
-        if (sess.phase !== 'playing') return;
+        if (sess.phase !== 'playing' || activeRound !== sess.round || spectator) return;
         var d;
         try { d = opts.proj(sess); } catch (e) { return; }
         if (!d) return;
@@ -247,10 +308,13 @@
     // 終了検知: ゲーム側の終了状態をDOへ確定させる(乱入発火・再戦表示)
     if (opts.finishedCheck && !spectator) {
       setInterval(function () {
-        if (sess.phase !== 'playing') return;
+        if (sess.phase !== 'playing' || activeRound !== sess.round || spectator) return;
         var fin = false;
         try { fin = !!opts.finishedCheck(sess); } catch (e) {}
-        if (fin) {
+        // ホストの開始通知を待つ間は前回の結果が表示されたままのことがある。
+        if (!fin) { finishArmed = true; return; }
+        if (finishArmed) {
+          finishArmed = false;
           var sc = 0;
           try { sc = opts.score ? opts.score() | 0 : 0; } catch (e) {}
           sess.finish({ score: sc });

@@ -7,11 +7,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>にゃんこ小戦争 | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="account.js"></script>
-<script src="arcade_live.js"></script>
-<script src="pw_session.js"></script>
-<script src="pw_realtime.js"></script>
-<script src="pw_currency.js"></script>
+<script src="account.js?v=259"></script>
+<script src="arcade_live.js?v=259"></script>
+<script src="pw_session.js?v=259"></script>
+<script src="pw_realtime.js?v=259"></script>
+<script src="pw_currency.js?v=259"></script>
 <script src="lib/pixi_loader.js"></script>
 <script src="lib/pw_pixi.js"></script>
 <script src="lib/three_loader.js?v=253"></script>
@@ -503,7 +503,7 @@ body{color:var(--ink)}
     <button class="subBtn" id="btnGacha">🎰 ガチャ</button>
     <button class="subBtn" id="btnUp">⬆️ ユニット強化</button>
     <div id="mfCoinRow" style="display:flex;justify-content:center;margin-top:10px"></div>
-    <button class="subBtn" id="mfSkinGachaBtn" style="min-height:48px">🎁 部隊スキンガチャ（🪙100）</button>
+    <button class="subBtn" id="mfSkinGachaBtn" style="min-height:48px">🎁 部隊スキンガチャ（🪙1,000）</button>
     <div class="gameSub" style="font-size:11.5px;opacity:.85">ステージをクリアして「にぼし」を集めると<br>ユニットを永続強化できます。</div>
   </div>
 </div>
@@ -4287,7 +4287,7 @@ function finishSolo(won) {
     $('resNext').style.display = 'none';
     sfx('lose');
   }
-  setTimeout(function () { $('resultOv').classList.add('show'); }, 650);
+  setTimeout(function () { if (battleDone) $('resultOv').classList.add('show'); }, 650);
 }
 function endBattleToTitle() {
   stopLoop(); battle = null; uiMode = 'idle'; battleDone = false; paused = false;
@@ -4496,6 +4496,7 @@ function applySnapshot(msg) {
   guestPrev = news.map(function (u) { return { type: u.type, side: u.side, x: u.x, hp: u.hp, walkPh: u.walkPh, boss: u.boss }; });
   battle.units = news;
   stepEffects(battle, 0.1);
+  battle.over = msg.over || 0;
   if (msg.over && !battleDone) finishBattle(msg.over);
 }
 function handleNetData(msg) {
@@ -4503,6 +4504,12 @@ function handleNetData(msg) {
   if (msg.t === 'ping') return;
   if (NET.role === 'host') {
     if (msg.t === 'hello') {
+      if (NET.inGame && battle && !battleDone) {
+        // 再接続は城・ユニット・所持金・時計を維持して再送する。
+        netSend({ t: 'start' });
+        sendSnapshot();
+        return;
+      }
       NET.guestLv = msg.lv || null;
       NET.guestOwned = msg.owned || {};
       setLobbyStatus('相手が参加しました！対戦開始！');
@@ -4532,7 +4539,8 @@ function handleNetData(msg) {
     } else if (msg.t === 'snap' && uiMode === 'vs-guest') {
       applySnapshot(msg);
     } else if (msg.t === 'end' && battle && !battleDone) {
-      finishBattle(msg.winner);
+      if (msg.final) applySnapshot(msg.final);
+      if (!battleDone) finishBattle(msg.winner);
     }
   }
 }
@@ -4544,16 +4552,21 @@ function finishVersus(won) {
   if (NET.role === 'host') {
     if (NET.snapTimer) { clearInterval(NET.snapTimer); NET.snapTimer = 0; }
     sendSnapshot();
-    netSend({ t: 'end', winner: battle.over });
+    netSend({ t: 'end', winner: battle.over, final: makeSnapshot() });
   }
   NET.inGame = false;
-  recordVs(won);
+  if (!window.__pwSession?.spectator) recordVs(won);
   var title = $('resultTitle');
   title.textContent = won ? '🎉 勝利！' : '💦 敗北…';
   title.className = won ? 'win' : 'lose';
   $('resultDetail').innerHTML = 'オンライン対戦<br>タイム ' + fmtTime(battle.t) + '／あなたの撃破数 ' + battle.kills[mySide()];
   $('resNext').style.display = 'none';
   $('resRetry').textContent = '🔁 再戦する';
+  if (window.__pwSession?.spectator) {
+    title.textContent = (won ? 'ゲスト' : 'ホスト') + 'の勝利！';
+    $('resultDetail').textContent = 'タイム ' + fmtTime(battle.t);
+    $('resRetry').style.display = 'none';
+  }
   $('resMap').textContent = '🏠 タイトルへもどる';
   if (won) sfx('win'); else sfx('lose');
   setTimeout(function () { $('resultOv').classList.add('show'); }, 650);
@@ -4593,6 +4606,13 @@ function init() {
     if (uiMode === 'solo' && curStage && STAGE_BY_ID[curStage.id + 1]) startSolo(curStage.id + 1);
   };
   $('resRetry').onclick = function () {
+    if (window.__pwSession) {
+      if (__pwSession.phase === 'finished') {
+        __pwSession.rematch();
+        $('resRetry').textContent = '再戦を申し込みました';
+      }
+      return;
+    }
     $('resultOv').classList.remove('show');
     if (uiMode === 'solo') startSolo(curStage.id);
     else if (uiMode === 'vs-host') startVersusHost();
@@ -4635,7 +4655,7 @@ function init() {
         showBattle(); startLoop();
       }
       showMsg('👀 観戦中', 1500);
-    } else {
+    } else if (!NET.inGame) {
       showScr('lobbyScr');
       setLobbyStatus(NET.role === 'host' ? '相手の参加を待っています…' : '接続しました。まもなく対戦開始…');
     }

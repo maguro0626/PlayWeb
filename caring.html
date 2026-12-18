@@ -13,11 +13,11 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&display=swap" rel="stylesheet">
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="account.js"></script>
-<script src="arcade_live.js"></script>
-<script src="pw_session.js"></script>
-<script src="pw_realtime.js"></script>
-<script src="pw_currency.js"></script>
+<script src="account.js?v=259"></script>
+<script src="arcade_live.js?v=259"></script>
+<script src="pw_session.js?v=259"></script>
+<script src="pw_realtime.js?v=259"></script>
+<script src="pw_currency.js?v=259"></script>
 <script>
 /* 2D/3D表示切替（表示層のみ。育成状態・セーブ・マルチには触れない）
    初期値は3D。選択は localStorage 'pw_view_caring' に保存する */
@@ -686,6 +686,19 @@ html[data-pw-view="2d"] body.c3d-on #sleep-overlay .moon{font-size:52px}
   #extra-bar #xb-coins{flex:0 0 auto}
   #extra-bar .xb-btn{flex:1 1 0;font-size:10.5px;padding:4px 0;white-space:nowrap}
   #xb-coins .pwc-pill{padding:2px 7px!important;font-size:12px!important;min-height:28px!important}
+}
+</style>
+<style>
+@media(max-width:359px){
+ #extra-bar{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+ #extra-bar .xb-btn{font-size:12px;white-space:normal}
+}
+</style>
+<style>
+@media(max-width:359px){
+ #extra-bar{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #extra-bar .xb-btn{width:100%;min-width:0}
+ #extra-bar #xb-bond,#extra-bar #xb-coins{grid-column:auto}
 }
 </style>
 </head>
@@ -2006,6 +2019,7 @@ function startTick() {
   tickTimer = setInterval(gameTick, TICK_MS);
 }
 function gameTick() {
+  if (window.__pwSession?.phase === 'finished' && coPlaying) return;
   if (netMode === 'guest') return; /* ゲストはホストの状態が正 */
   if (!G.isAlive) return;
   tickCount++;
@@ -3748,6 +3762,7 @@ function joinRoom(codeArg) {
   else window.addEventListener('load', kick);
 })();
 function leaveOnline() {
+  if (window.__pwSession) { document.getElementById('pwEndRound')?.click(); return; }
   if (netMode === 'host') sendOnline({t:'event', kind:'end'});
   if (netMode === 'guest') sendOnline({t:'bye'});
   endCoOp('オンラインを終了しました。ソロ育成に戻ります。');
@@ -6284,6 +6299,7 @@ setInterval(function(){try{if(typeof G==='undefined')return;
 (function(){
   if (!window.PW_MATCH || window.PW_MATCH.npc || !window.PWRealtime) return;
   var spectator = window.PW_MATCH.role === 'spectator';
+  var coSync = null;
   function setup(sess){
     caIsHost = !spectator && sess.seat === sess.hostSeat;
     netMode = caIsHost ? 'host' : 'guest';
@@ -6298,30 +6314,30 @@ setInterval(function(){try{if(typeof G==='undefined')return;
     handle: function(msg){ handleCaData(msg); },
     hello: function(){ return { t: 'hello', name: myNetName('プレイヤー2') }; },
     snapshotTypes: ['state'],
-    proj: function(){
-      return { stage: G ? G.stage : '', tick: tickCount,
-        alive: G ? !!G.isAlive : false,
-        hunger: G ? Math.round(G.hunger || 0) : 0,
-        happy: G ? Math.round(G.happiness || G.happy || 0) : 0 };
+    panel: false,
+    endRound: {
+      title: '共同育成を終了しました',
+      confirm: '2人の共同育成を終了しますか？ ソロの育成はそのまま残り、再戦は新しいたまごから始まります。',
+      summary: function(){
+        clearInterval(coSync);
+        coSync = null;
+        if (!spectator && coPlaying && window.PWFriends && PWFriends.recordMatch)
+          PWFriends.recordMatch('coop', { cleared: !!coReachedFinal });
+        return G ? G.age + '日目　おなか ' + G.hunger + '　ごきげん ' + G.happy : '';
+      }
     },
-    projDraw: function(g, w, h, d){
-      g.fillStyle = '#f9a8d4';
-      g.beginPath(); g.arc(w / 2, h / 2 + 10, 26, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#fff'; g.font = 'bold 18px sans-serif';
-      g.fillText(String(d.stage || ''), 8, h - 8);
-    },
-    projText: function(d){ return '段階 ' + d.stage + '／おなか ' + d.hunger; },
     onWelcome: function(sess, msg){
       setup(sess);
       if (!spectator && msg.phase === 'playing' && caIsHost && !coPlaying) startCoOpHost();
-      if (caIsHost) broadcastCoState();
+      if (caIsHost && msg.phase === 'playing') broadcastCoState();
     },
     onStart: function(sess){
       setup(sess);
       if (caIsHost){
-        if (!coPlaying) startCoOpHost();
+        if (!coPlaying || sess.round > 1) startCoOpHost();
         broadcastCoState();
-        setInterval(function(){ if (netMode === 'host' && coPlaying) broadcastCoState(); }, 2000);
+        clearInterval(coSync);
+        coSync = setInterval(function(){ if (netMode === 'host' && coPlaying) broadcastCoState(); }, 2000);
       }
     },
     onHostMigrated: function(sess){

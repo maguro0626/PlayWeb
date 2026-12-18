@@ -40,7 +40,7 @@
     window.__pwSpectating = spectator;
     var isHost = window.PW_MATCH.role === 'host';
     var progBySeat = {}, finBySeat = {};
-    var startInfo = null, hostSel = null, myFin = null;
+    var startInfo = null, hostSel = null, myFin = null, beginTimer = null;
     var finishedSent = false, leaving = false, begunRound = 0;
     var judgeQueue = [], pendingProg = null, progTimer = null, lastProgAt = 0;
     var selSentKey = '';
@@ -58,23 +58,23 @@
       panel.setAttribute('data-testid', 'pw-rhythm-panel');
       panel.style.cssText = 'position:fixed;right:8px;top:calc(env(safe-area-inset-top,0px) + 104px);z-index:9997;width:196px;max-width:62vw;background:rgba(16,18,34,.92);color:#fff;border:1px solid rgba(255,211,77,.65);border-radius:14px;padding:8px 10px;font-size:12px;font-weight:700;line-height:1.55;box-shadow:0 8px 24px rgba(0,0,0,.4)';
       var title = document.createElement('div');
-      title.textContent = '👀 観戦（譜面再現・ホスト判定）';
       title.style.cssText = 'display:flex;justify-content:space-between;align-items:center';
       var tg = document.createElement('button');
-      tg.type = 'button'; tg.textContent = '−';
-      tg.setAttribute('aria-label', '観戦パネルを折りたたむ');
+      tg.type = 'button'; tg.textContent = '観戦スコア ＋';
+      tg.setAttribute('aria-expanded', 'false');
       tg.style.cssText = 'min-width:36px;min-height:36px;border-radius:999px;border:1px solid #888;background:transparent;color:#fff;font-weight:800;cursor:pointer';
       panelBody = document.createElement('div');
       panelBody.setAttribute('data-testid', 'pw-rhythm-body');
-      panelBody.textContent = '開始を待っています…';
+      panelBody.textContent = '開始を待っています…'; panelBody.style.display = 'none';
       tg.onclick = function () {
         var hidden = panelBody.style.display === 'none';
         panelBody.style.display = hidden ? '' : 'none';
-        tg.textContent = hidden ? '−' : '＋';
+        tg.textContent = hidden ? '観戦スコア −' : '観戦スコア ＋';
+        tg.setAttribute('aria-expanded', String(hidden));
       };
       title.appendChild(tg);
       panel.appendChild(title); panel.appendChild(panelBody);
-      document.body.appendChild(panel);
+      (document.getElementById('ctrlRow') || document.body).prepend(panel);
     }
     function countsText(c) {
       if (!c) return '';
@@ -140,6 +140,10 @@
 
     /* ---- 同時開始(サーバー時刻予約) ---- */
     function scheduleBegin(o, seekPos) {
+      // start はイベントと復旧用スナップショットの両方で届く。同じ演奏を二重に開始しない。
+      if (o.round && o.round !== sess.round) return;
+      if (beginTimer !== null || opts.isPlaying() || (spectator && !sess.specAllowed)) return;
+      var round = sess.round;
       startInfo = o;
       stats.startAtServer = o.startAt || 0;
       stats.song = o.song; stats.diff = o.diff;
@@ -157,8 +161,10 @@
         delay = 0;
       }
       status(spectator ? '👀 観戦開始！譜面を再現します' : '対戦開始！まもなく始まります…');
-      setTimeout(function () {
-        if (leaving) return;
+      beginTimer = setTimeout(function () {
+        beginTimer = null;
+        if (leaving || round !== sess.round || sess.phase !== 'playing' ||
+            opts.isPlaying() || (spectator && !sess.specAllowed)) return;
         stats.localBeginAt = Date.now();
         begunRound = sess.round;
         if (typeof seekPos === 'number' && seekPos > 0) {
@@ -178,7 +184,7 @@
     /* 途中参加/再接続: snapshotの開始時刻から曲位置を逆算してシーク復帰。
        本体カウントダウン3.2秒ぶん先へシークし、復帰時点の曲位置に合わせる。 */
     function maybeResume() {
-      if (!startInfo || opts.isPlaying()) return false;
+      if (!startInfo || opts.isPlaying() || beginTimer !== null || (spectator && !sess.specAllowed)) return false;
       if (!spectator && finBySeat[mySeat()]) return false;
       var elapsedSec = (sess.serverNow() - (startInfo.startAt || 0)) / 1000;
       var songPos = elapsedSec - COUNTDOWN_SEC - (spectator ? SPEC_DELAY_MS / 1000 : 0);
@@ -265,7 +271,11 @@
       if (p.t === 'prep') {
         /* 音源readyバリア: 両者の音源読込完了を確認してから開始予約する。
            読込未完のまま始めると pendingStart で片側だけ遅れてズレるため */
-        if (spectator || replay || fromSeat === mySeat()) return;
+        if (replay || fromSeat === mySeat()) return;
+        if (spectator) {
+          if (opts.preload) opts.preload(p.song);
+          return;
+        }
         opts.applySel(p.song, p.diff);
         if (opts.preload) opts.preload(p.song);
         status('音源を準備しています…');
@@ -324,6 +334,7 @@
     var sess = PWSession.join({
       game: opts.game, machineId: opts.machineId || opts.game,
       onWelcome: function (msg) {
+        spectator = msg.spectator;
         setHost(msg.seat === (msg.hostSeat || 0));
         opts.setConn({ open: true });
         var bySeat = msg.snapBySeat || {};
@@ -345,15 +356,27 @@
         startInfo = null; selSentKey = ''; prepReady = {}; prepInFlight = false;
         var rp = document.getElementById('resultPanel');
         if (rp) rp.classList.add('hidden');
-        if (opts.isPlaying()) opts.stopSong();
+        // 結果画面は playing=false の後もステージ用のCSSを保持する。
+        clearTimeout(beginTimer); beginTimer = null;
+        clearTimeout(progTimer); progTimer = null; pendingProg = null; judgeQueue = [];
+        if (opts.isPlaying() || document.querySelector('#wrapEl.playing,#wrapEl.ingame')) opts.stopSong();
+        opts.resetVs(); opts.setPendingVs(null);
+        hostSel = null; begunRound = 0;
         ensureOnlineMode();
         if (spectator) status('👀 観戦中（ホストの選曲を待っています）');
         else if (isHost) {
           var b = document.getElementById('vsStartBtn');
           if (b) b.classList.remove('hidden');
-          status('相手が参加しました！曲を選んで「対戦スタート」を押してください。');
+          status('対戦相手が参加しました。選曲できます。');
         } else status('接続しました。ホストの選曲・開始を待っています…');
         updatePanel();
+      },
+      onSpectateChange: function (on) {
+        if (!spectator || on) return;
+        clearTimeout(beginTimer); beginTimer = null;
+        startInfo = null; progBySeat = {}; finBySeat = {};
+        if (opts.isPlaying()) opts.stopSong();
+        status('観戦OFF'); updatePanel();
       },
       onSnapshot: function (msg) {
         if (msg.data && msg.data.p) applyIncoming(msg.data.p, msg.from, false);
@@ -497,8 +520,9 @@
     }
     function finishOnline(res, totalScore, isBest) {
       if (spectator) { updatePanel(); status('👀 対戦終了（結果はパネルに表示）'); return; }
+      clearTimeout(progTimer); progTimer = null;
+      if (pendingProg) sendProgNow(); // fin の後に古い演奏状態を上書きしない
       if (opts.origFinishOnline) opts.origFinishOnline(res, totalScore, isBest);
-      if (pendingProg) sendProgNow(); // 最終判定バッチを即送
       maybeFinish();
     }
     function wrapApplyJudge(orig) {

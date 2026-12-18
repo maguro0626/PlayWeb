@@ -2,10 +2,11 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
+<script src="pw_input.js?v=259"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>フォールガンナー | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="account.js"></script>
+<script src="account.js?v=259"></script>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
 html, body { width:100%; height:100%; overflow:hidden; background:#0b0714;}
@@ -95,6 +96,18 @@ padding:8px 18px; border-radius:999px; opacity:0; transition:opacity.2s; white-s
 #goalBanner.t1 { font-size:clamp(26px,7vw,40px); font-weight:900; color:#ffd76e; text-shadow:0 0 24px rgba(255,180,40,.9), 0 3px 0 #7a3c10;}
 #goalBanner.t2 { font-size:14px; font-weight:800; color:#fff; margin-top:4px; text-shadow:0 1px 6px #000;}
 </style>
+<style>
+#dailyBtn{background:linear-gradient(115deg,#163650,#302558);border:1px solid #79dbef88;color:#aff6ff}
+#dailyBest{font-size:12px;display:block;margin-top:3px;color:#efe6ff}
+#depthBox .lbl,#scoreBox .lbl{font-size:10px;letter-spacing:.14em;color:#c2b3ff}
+#hpBox .off,#ammoPips .off{color:#ffffff40}
+#comboBox .mult{font-size:12px;color:#ffb3c8;margin-left:6px}
+#dailyRun{background:#100b2ce6;border:1px solid #89ffff75;color:#aff6ff;border-radius:9px;font-size:11px;font-weight:800;padding:5px 9px;float:right;margin-top:6px}
+#titleOv .card{background:radial-gradient(ellipse at top,#34234d,#120f27 65%);border-color:#9573ce8a}
+#titleOv .gameTitle{font-size:clamp(21px,6.4vw,35px)}
+.ov{overflow:auto;justify-content:safe center}
+@media(max-width:360px){#hpBox{font-size:14px;padding-inline:5px}#scoreBox{min-width:82px}#depthBox{min-width:70px}}
+</style>
 </head>
 <body>
 <div id="stage">
@@ -107,6 +120,7 @@ padding:8px 18px; border-radius:999px; opacity:0; transition:opacity.2s; white-s
 <div class="hudBox" id="depthBox"><div class="lbl">DEPTH</div><div id="depthVal">0m</div></div>
 <div class="hudBox" id="scoreBox"><div class="lbl">SCORE</div><div id="scoreVal">0</div><div id="gemVal">◆ 0</div></div>
 </div>
+<div id="dailyRun" hidden></div>
 <div class="hudBox" id="ammoBox"><span id="ammoPips"></span></div>
 <div id="comboBox"><span id="comboVal">0 COMBO</span><span class="mult" id="comboMult"></span></div>
 </div>
@@ -127,6 +141,7 @@ padding:8px 18px; border-radius:999px; opacity:0; transition:opacity.2s; white-s
 <p class="gameSub">落ちながら撃て。踏んで跳ねて、井戸の底を目指せ。<br>空中に居続けるほどコンボで稼げるけど、着地点を見失うと終わる。</p>
 <div id="bestLine">ベスト: ---</div>
 <button class="bigBtn" id="startBtn">▶ 潜る（ソロ）</button>
+<button class="subBtn" id="dailyBtn">今日の縦穴を潜る<span id="dailyBest"></span></button>
 <button class="subBtn" id="onlineBtn">🌐 オンライン対戦（フレンド招待制）</button>
 <button class="subBtn" id="soundBtn">🔊 サウンド: ON</button>
 <div class="howto">
@@ -333,7 +348,9 @@ const sfx = {
 /* ================= 入力 ================= */
 const keys = {};
 let pointerDown = false, pointerX = null; /* pointerX はステージpx座標 */
+window.PWInput?.onReset(() => { for (const k in keys) keys[k] = false; pointerDown=false; pointerX=null; });
 window.addEventListener('keydown', e => {
+  if (window.PWInput?.blocked(e)) return;
   keys[e.key.toLowerCase()] = true;
   if(['arrowleft','arrowright',' '].includes(e.key.toLowerCase()) || e.key.startsWith('Arrow')) e.preventDefault();
 });
@@ -449,10 +466,28 @@ function activateRow(row){
 </script>
 <script>
 /* ================= ゲーム進行 ================= */
+// Freeze the course date while playing, including across midnight. Only keep the latest record.
+let dailyKey='', topChain=0;
+function courseDate(){
+  const t=new Date(Date.now()+9*3600000);
+  return t.toISOString().slice(0,10).replaceAll('-','');
+}
+function dailyScore(day){
+  try {const best=JSON.parse(localStorage.getItem('fg_daily_v1'));return best?.day===day ? Number(best.score)||0 : 0;}
+  catch {return 0;}
+}
+function refreshDaily(){
+  const best=dailyScore(courseDate());
+  $('dailyBest').textContent=best ? '本日の自己ベスト　'+best.toLocaleString()+' 点' : '毎日 0 時更新（日本時間）・同じ地形で再挑戦';
+}
 function resetRun(seed, gameMode){
   runSeed = seed >>> 0;
   rng = mulberry32(runSeed);
   mode = gameMode;
+  if(mode!=='solo') dailyKey='';
+  topChain=0;
+  $('dailyRun').hidden=!dailyKey;
+  $('dailyRun').textContent='今日の縦穴　'+dailyKey.slice(4,6)+'/'+dailyKey.slice(6);
   rows = []; genGapX = 50;
   enemies = []; bullets = []; parts = []; pickups = [];
   score = 0; killPts = 0; gems = 0; kills = 0;
@@ -520,7 +555,7 @@ function fireBullets(){
 function killEnemy(e, byStomp){
   e.dead = true;
   kills++;
-  player.combo++;
+  player.combo++; topChain=Math.max(topChain,player.combo);
   const pts = Math.round(ENEMY_DEF[e.type].score * comboMult());
   killPts += pts;
   score = curScore();
@@ -570,6 +605,14 @@ function finishDeath(){
     '到達深度 <b>' + dm + 'm</b>' + (goalReached ? '（底到達！）' : '') + '<br>' +
     '撃破 <b>' + kills + '</b> ／ ジェム <b>' + gems + '</b><br>' +
     'ベスト <b>' + Math.max(best, sc).toLocaleString() + '</b>';
+  const target = dm<150 ? 150 : dm<350 ? 350 : dm<500 ? 500 : (Math.floor(dm/100)+1)*100;
+  $('overStats').innerHTML+='<br>最大コンボ <b>'+topChain+'</b>　次の深度 <b>'+target+'m</b>';
+  if(dailyKey){
+    const old=dailyScore(dailyKey);
+    if(sc>old) try{localStorage.setItem('fg_daily_v1',JSON.stringify({day:dailyKey,score:sc}));}catch{}
+    $('overStats').innerHTML+='<br>今日の縦穴　'+(sc>old?'記録更新！':'自己ベスト ')+Math.max(sc,old).toLocaleString()+' 点';
+  }
+  $('retryBtn').textContent=dailyKey?'同じ縦穴に再挑戦':'↻ すぐもう一度（リトライ）';
   $('newBestLine').classList.toggle('hidden', !isNew);
   showOv('overOv');
   $('hud').classList.remove('show');
@@ -577,6 +620,7 @@ function finishDeath(){
 function loadBest(){ try { return parseInt(localStorage.getItem('fallgunner_best') || '0', 10) || 0; } catch(e){ return 0; } }
 function saveBest(v){ try { localStorage.setItem('fallgunner_best', String(v)); } catch(e){} }
 function refreshBestLine(){
+  refreshDaily();
   const b = loadBest();
   $('bestLine').textContent = b > 0 ? ('ベスト: ' + b.toLocaleString() + '点') : 'ベスト: ---（初挑戦！）';
 }
@@ -823,7 +867,7 @@ const ZONE_COL = [
   { wall:'#4d2430', wallD:'#33141e', plat:'#6e4a3a', platT:'#c47b52', bg:[30,10,18] },
 ];
 function zoneBlend(depth){
-  const z = zoneOf(depth);
+  const z = depth < 170 ? 0 : depth < 370 ? 1 : 2;
   const zn = Math.min(2, z + 1);
   let f = 0;
   if(z === 0) f = clamp((depth - 130) / 40, 0, 1);
@@ -847,6 +891,74 @@ function rr(x, y, w, h, r){
 }
 function W2S(wx, wy){ return [wellX + wx * pxU, (wy - camY) * pxU]; }
 
+// Static rock faces and glints share a repeatable tile. Drawing never advances the course RNG.
+const shaftTiles = new Map();
+const shaftPaint = [
+  ['#0b0b24','#281f53','#433974','#5ddcec','#8461ff'],
+  ['#040f21','#103854','#16567a','#a0fcea','#2d98f2'],
+  ['#230d21','#501c30','#77323d','#ffbb67','#ff5a38']
+];
+function shaftTile(zone) {
+  if (shaftTiles.has(zone)) return shaftTiles.get(zone);
+  const canvas = document.createElement('canvas');
+  canvas.width = 480; canvas.height = 768;
+  const g = canvas.getContext('2d'), rand = mulberry32(1667), pal = shaftPaint[zone];
+  function face(col, ...v) {
+    g.fillStyle = col; g.beginPath(); g.moveTo(v[0],v[1]);
+    for(let i=2;i<v.length;i+=2) g.lineTo(v[i],v[i+1]);
+    g.closePath(); g.fill();
+  }
+  const fog = g.createLinearGradient(0,0,480,0);
+  fog.addColorStop(0,pal[0]);fog.addColorStop(.55,pal[1]);fog.addColorStop(1,pal[0]);
+  g.fillStyle = fog; g.fillRect(0,0,480,768);
+  for (let j=0;j<3;j++){
+    const x=110+rand()*260,y=95+255*j;
+    const glow = g.createRadialGradient(x,y,0,x,y,154);
+    glow.addColorStop(0,pal[4]+'65');glow.addColorStop(1,pal[4]+'00');
+    g.fillStyle=glow;
+    for(const off of [-768,0,768]){g.save();g.translate(0,off);g.fillRect(x-154,y-154,308,308);g.restore();}
+  }
+  for(let side=0;side<2;side++){
+    g.save(); if(side){g.translate(480,0);g.scale(-1,1);}
+    // A distant chain bridge, cut facets and mineral clusters.
+    g.strokeStyle=pal[0]+'ac';g.lineWidth=3;g.beginPath();
+    g.moveTo(0,80);g.quadraticCurveTo(128,139,240,139);g.stroke();
+    for(let i=0;i<36;i++){
+      const x=96+rand()*140,y=rand()*768;
+      g.fillStyle=pal[3]+'44';g.fillRect(x,y,1.8,1.8);
+    }
+    for(let j=0;j<12;j++){
+      const y=j*64, w=52+rand()*72;
+      face(pal[0]+'7d',0,y,w,y+25,w+16,y+73,0,y+141);
+      face(pal[2]+'45',w,y+25,w+16,y+73,w-26,y+93);
+      if(j%3===1){
+        for(let n=0;n<4;n++){
+          const x=19+rand()*48, len=18+rand()*38;
+          face(pal[4]+'90',x,y+18,x+len,y-len,x+13,y+24);
+          face(pal[3]+'88',x+len,y-len,x+20,y+29,x+13,y+24);
+        }
+      }
+      face(pal[0],0,y,22,y,44,y+20,22,y+64,0,y+64);
+      face(pal[2]+'8a',22,y,44,y+20,38,y+25,16,y+4);
+    }
+    g.restore();
+  }
+  shaftTiles.set(zone,canvas); return canvas;
+}
+function drawShaft(zb) {
+  const z=ZONE_COL.indexOf(zb.a), width=pxU*100, height=width*1.6;
+  if (!(height>0)) return;
+  const offset=(camY*pxU*.36)%height;
+  for(let y=-offset; y<stageH; y+=height) {
+    ctx.drawImage(shaftTile(z),wellX,y,width,height+1);
+    if(zb.f>0){
+      ctx.globalAlpha=zb.f;
+      ctx.drawImage(shaftTile(z+1),wellX,y,width,height+1);
+      ctx.globalAlpha=1;
+    }
+  }
+}
+
 function draw(){
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const zb = zoneBlend(depthM());
@@ -860,17 +972,7 @@ function draw(){
   ctx.save();
   ctx.translate(shX, shY);
   const vh = viewHU();
-  /* 背景の岩盤模様（決定的な簡易パターン） */
-  ctx.fillStyle = 'rgba(255,255,255,0.03)';
-  const bgOff = Math.floor(camY / 26);
-  for(let i = -1; i < vh / 26 + 2; i++){
-    const wy = (bgOff + i) * 26;
-    const hx = ((wy * 7919) % 61 + 61) % 61;
-    const [bx, by] = W2S(6 + hx * 0.4, wy);
-    ctx.fillRect(bx, by, 3.2 * pxU, 1.1 * pxU);
-    const [bx2, by2] = W2S(70 + ((wy * 104729) % 40 + 40) % 40 * 0.5, wy + 12);
-    ctx.fillRect(bx2, by2, 2.4 * pxU, 0.9 * pxU);
-  }
+  drawShaft(zb);
   /* 側壁 */
   const wallW = Math.max(0, wellX);
   ctx.fillStyle = mixCol(zb.a.wallD, zb.b.wallD, zb.f);
@@ -900,6 +1002,13 @@ function draw(){
       rr(sx, sy, sw, sh, 0.5 * pxU); ctx.fill();
       ctx.fillStyle = mixCol(zb.a.platT, zb.b.platT, zb.f);
       rr(sx, sy, sw, 0.8 * pxU, 0.4 * pxU); ctx.fill();
+      ctx.fillStyle='#150c2890'; ctx.fillRect(sx,sy+sh-.45*pxU,sw,.65*pxU);
+      for(let k=2;k<sw/pxU-1;k+=6){
+        ctx.fillStyle='#26133889';ctx.fillRect(sx+k*pxU,sy+pxU,.6*pxU,.8*pxU);
+      }
+      ctx.fillStyle=row.rest?'#80ffcb':'#ffe1a3';
+      ctx.fillRect(sx,sy,pxU*1.6,pxU*.95);
+      ctx.fillRect(sx+sw-pxU*1.6,sy,pxU*1.6,pxU*.95);
       if(row.rest){
         ctx.fillStyle = 'rgba(255,255,255,0.10)';
         ctx.fillRect(sx, sy + sh, sw, 0.35 * pxU);
@@ -982,7 +1091,9 @@ function drawPlayer(){
     ctx.beginPath(); ctx.arc(w * 0.21, h * 0.58, w * 0.1, 0, Math.PI * 2); ctx.fill();
   }
   /* 体 */
-  ctx.fillStyle = '#ff8c42';
+  const suit = ctx.createLinearGradient(-w/2,0,w/2,0);
+  suit.addColorStop(0,'#a3374b');suit.addColorStop(.38,'#ff9d34');suit.addColorStop(.8,'#ff642d');suit.addColorStop(1,'#b73356');
+  ctx.fillStyle=suit;
   rr(-w * 0.42, -h * 0.5, w * 0.84, h * 0.82, w * 0.22); ctx.fill();
   ctx.fillStyle = '#ffd76e';
   rr(-w * 0.42, -h * 0.08, w * 0.84, h * 0.14, w * 0.06); ctx.fill();
@@ -1364,14 +1475,16 @@ function copyRoomCode(){
 }
 
 /* ================= UI配線 ================= */
-function startSolo(){
+$('dailyBtn').addEventListener('click',()=>{ sfx.click(); startSolo(courseDate()); });
+function startSolo(day=''){
+  dailyKey=day;
   ensureAudio();
   hideOv();
   teardownNet();
-  resetRun((Math.random() * 0xffffffff) >>> 0, 'solo');
+  resetRun(day ? Math.imul(Number(day),0x9E3779B1)>>>0 : (Math.random()*0xffffffff)>>>0, 'solo');
 }
 $('startBtn').addEventListener('click', () => { sfx.click(); startSolo(); });
-$('retryBtn').addEventListener('click', () => { sfx.click(); startSolo(); });
+$('retryBtn').addEventListener('click', () => { sfx.click(); startSolo(dailyKey); });
 $('overTitleBtn').addEventListener('click', () => { sfx.click(); endRunToTitle(); });
 $('onlineBtn').addEventListener('click', () => {
   if (window.PWSolo) return; /* ソロモード時はマルチ無効 */

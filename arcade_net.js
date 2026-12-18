@@ -170,11 +170,27 @@
       return (ids || []).filter(Boolean).filter(function (id) { return !isNpcId(id); })
         .map(function (id) { return id === myServerId ? 'me' : id; });
     }
+    // Register once per floor client, including after reconnects and floor changes.
+    var restoreOnline = false;
+    window.addEventListener('pagehide', function () {
+      restoreOnline = wantConnected;
+      wantConnected = serverLive = false;
+      clearTimeout(reconnectTimer); reconnectTimer = null;
+      var old = ws; ws = null;
+      try { if (old) old.close(); } catch (e) {}
+    });
+    window.addEventListener('pageshow', function (e) {
+      if (!e.persisted || !restoreOnline) return;
+      restoreOnline = false;
+      if (mode === 'ws' && !wantConnected) { wantConnected = true; connectWS(); }
+    });
     function connectWS() {
       return new Promise(function (resolve) {
         try { ws = new WebSocket(WORKER_URL + (WORKER_URL.indexOf('?') >= 0 ? '&' : '?') + 'floor=' + wsFloor); }
         catch (e) { mode = 'local'; startLocal(); return resolve(api); }
+        var current = ws;
         ws.onopen = function () {
+          if (ws !== current) return resolve(api);
           wsSend({ t: 'join', id: clientId(), name: me.name, avatar: me.avatar, x: Math.round(me.x), y: Math.round(me.y) });
           // 再接続時は着席・観戦の希望状態を復元する
           if (me.machineId) wsSend({ t: 'sit', machineId: me.machineId, recruiting: !!recruitWanted[me.machineId] });
@@ -185,6 +201,7 @@
           resolve(api);
         };
         ws.onmessage = function (ev) {
+          if (ws !== current) return;
           var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
           if (msg.t === 'snapshot') {
             serverLive = true;
@@ -254,6 +271,9 @@
           else if (msg.t === 'log') emit('log', { entries: (msg.entries || []).filter(function (e) { return !NPC_NAMES_SET[e.name]; }) });
         };
         ws.onclose = function () {
+          resolve(api);
+          if (ws !== current) return;
+          ws = null;
           serverLive = false;
           emit('conn', { live: false });
           // 自動再接続（サーバー更新・回線切替・スリープ復帰で切れても戻る）
@@ -265,21 +285,7 @@
             reconnectDelay = Math.min(8000, reconnectDelay * 2);
           }
         };
-        ws.onerror = function () { try { ws.close(); } catch (e) {} };
-        /* ページ遷移時に BFCache へ残ると接続が生き続けて二重化するため、
-           pagehide で明示的に閉じる（サーバー側でも同一IDは後継が畳む）。
-           BFCacheから戻ったら再接続する。 */
-        window.addEventListener('pagehide', function () {
-          wantConnected = false;
-          if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-          try { ws.close(); } catch (e) {}
-        });
-        window.addEventListener('pageshow', function (e) {
-          if (e.persisted && mode === 'ws' && !wantConnected) {
-            wantConnected = true;
-            connectWS();
-          }
-        });
+        ws.onerror = function () { try { current.close(); } catch (e) {} };
       });
     }
     /* ---------- オフラインNPC ----------

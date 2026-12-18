@@ -75,9 +75,27 @@
     rematch.id = 'pwSessionRematchBtn';
     rematch.style.cssText = 'display:none;min-height:36px;border-radius:999px;border:0;background:#ffd34d;color:#222;padding:0 14px;font-weight:800;cursor:pointer';
     rematch.textContent = '↻ 再戦';
-    rematch.onclick = function () { api.rematch(); rematch.textContent = '再戦を申し込み中…'; };
+    rematch.onclick = function () { api.rematch(); rematch.textContent = '申込済'; };
     box.appendChild(label); box.appendChild(spec); box.appendChild(rematch);
+    // Reuse the header row so the HUD never covers the board or music chart.
+    function dock() {
+      var header = document.getElementById('pwHeader');
+      if (!header || !box.isConnected) return;
+      header.insertBefore(box, header.querySelector('.pw-tabs'));
+      var css = document.createElement('style');
+      css.textContent = [
+        '#pwHeader:has(#pwSessionChip){gap:5px;padding-inline:5px}',
+        '#pwHeader:has(#pwSessionChip) .pw-gtitle{display:none}',
+        '#pwHeader #pwSessionChip{position:static!important;transform:none!important;flex:1;min-width:0;padding:0!important;gap:4px!important;background:none!important;box-shadow:none!important;border:none!important}',
+        '#pwSessionStatus{min-width:0;flex:1;line-height:1.24;font-size:12px;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
+        '#pwHeader #pwSessionChip button{flex:none;min-width:0;width:auto;white-space:nowrap;padding:0 7px!important;font-size:12px!important}',
+        '@media(max-width:600px){#pwHeader:has(#pwSessionChip) #pwTabMain{display:none}#pwHeader:has(#pwSessionChip) #pwTabAccount{font-size:0;padding:0;width:34px}#pwHeader:has(#pwSessionChip) #pwTabAccount:before{content:"人";font-size:14px}}'
+      ].join('');
+      document.head.appendChild(css);
+    }
     document.body.appendChild(box);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', dock);
+    else dock();
     return { label: label, spec: spec, rematch: rematch };
   }
 
@@ -100,7 +118,8 @@
     };
     var chip = null;
     function status(text) {
-      if (chip) chip.label.textContent = text;
+      if (spectator && !api.specAllowed && api.connected) text = '観戦OFF';
+      if (chip) { chip.label.textContent = text; chip.label.title = text; }
       if (opts.onStatus) try { opts.onStatus(text, api); } catch (e) {}
     }
     var curtain;
@@ -121,15 +140,18 @@
       } else if (curtain) { curtain.remove(); curtain = null; }
       if (!chip) return;
       chip.spec.textContent = '👀 ' + api.spectators + '人 ' + (api.specAllowed ? '観戦OK' : '観戦OFF');
-      chip.spec.style.display = spectator ? 'none' : '';
-      chip.rematch.style.display = (!spectator && api.phase === 'finished') ? '' : 'none';
+      chip.spec.disabled = spectator;
+      chip.spec.style.display = '';
+      if (spectator) chip.spec.textContent = '👀 ' + api.spectators + '人';
+      chip.rematch.style.display = (!spectator && api.phase === 'finished' && !document.getElementById('pwTurn')) ? '' : 'none';
       if (api.phase !== 'finished') chip.rematch.textContent = '↻ 再戦';
     }
     chip = mountChip(api, opts);
     refreshChip();
 
     function send(obj) {
-      if (api._ws && api._ws.readyState === 1) {
+      if (api._closed || suspended) return false;
+      if (api.connected && api._ws && api._ws.readyState === 1) {
         try { api._ws.send(JSON.stringify(obj)); return true; } catch (e) {}
       }
       if (obj.t !== 'snapshot') api._queue.push(obj); // スナップショットは最新だけでよい
@@ -154,8 +176,8 @@
     api.close = function () {
       if (curtain) { curtain.remove(); curtain = null; }
       api._closed = true;
-      if (api._pingTimer) clearInterval(api._pingTimer);
-      try { if (api._ws) api._ws.close(); } catch (e) {}
+      disposeLink();
+      api._queue = [];
     };
 
     api.serverNow = function () { return Date.now() + api.serverOffset; };
@@ -163,27 +185,40 @@
       if (msg.seq && msg.seq > api.seq) api.seq = msg.seq;
       if (typeof msg.serverNow === 'number')
         api.serverOffset = msg.serverNow - Date.now();
+      // Older relays may include the winner's hand in a result snapshot.
+      if (opts.game === 'majan' && msg.snapshot?.result &&
+          (spectator || msg.snapshot.result.winner !== api.seat)) {
+        delete msg.snapshot.result.hand;
+      }
       switch (msg.t) {
         case 'pong': api._lastPong = Date.now(); return;
         case 'welcome': {
+          api.connected = true; api._tries = 0;
+          var backlog = api._queue; api._queue = [];
+          if (msg.round === api.round) backlog.forEach(function (o) { send(o); });
+          spectator = api.spectator = !!msg.spectator;
           api.seat = msg.seat; api.phase = msg.phase; api.round = msg.round;
           if (typeof msg.hostSeat === 'number') api.hostSeat = msg.hostSeat;
           if (msg.capacity) api.capacity = msg.capacity;
           api.spectators = msg.spectators || 0;
           api.specAllowed = !msg.specOff;
-          status(spectator ? '👀 観戦中' :
+          status(msg.phase === 'finished' ? '対戦終了' : spectator ? '観戦中' :
             msg.phase === 'playing' ? '対戦中（再接続しました）' : '相手の参加を待っています…');
           refreshChip();
           if (opts.onWelcome) opts.onWelcome(msg, api);
           // ログ再送分を順に適用
           (msg.log || []).forEach(function (e) {
-            handle({ t: e.kind === 'start' ? 'start' : 'event', seq: e.seq,
+            // The welcome snapshot already includes the start barrier. Replaying
+            // it here would clear the board and lose the resumed round number.
+            if (e.kind === 'start') return;
+            handle({ t: 'event', seq: e.seq,
                      from: e.from, kind: e.kind, data: e.data, replay: true });
           });
           if (!spectator && opts.autoReady !== false) api.ready();
           return;
         }
         case 'promoted': {
+          role = api.role = msg.seat === api.hostSeat ? 'host' : 'guest';
           spectator = false; api.spectator = false; api.seat = msg.seat;
           status('乱入成立！次のゲームから参加します');
           refreshChip();
@@ -232,8 +267,13 @@
           api.phase = 'playing'; api.round = msg.round;
           status(spectator ? '👀 観戦中' : '対戦開始！');
           refreshChip();
-          var wait = Math.max(0, (msg.startAt || 0) - Date.now());
-          setTimeout(function () { if (opts.onStart) opts.onStart(msg, api); }, Math.min(wait, 1500));
+          var wait = Math.max(0, (msg.startAt || 0) - api.serverNow());
+          var socket = api._ws;
+          setTimeout(function () {
+            if (!api.connected || api._ws !== socket || api.phase !== 'playing' || api.round !== msg.round ||
+                (api.spectator && !api.specAllowed)) return;
+            if (opts.onStart) opts.onStart(msg, api);
+          }, Math.min(wait, 1500));
           return;
         }
         case 'action': if (opts.onAction) opts.onAction(msg, api); return;
@@ -255,6 +295,17 @@
         }
         case 'rematch_vote':
           status('再戦の申し込み ' + msg.votes + '/' + msg.need);
+          // A sleeping relay can forget that both players are still connected.
+          // Renew the existing seats once if the unanimous vote did not start a round.
+          if (msg.votes === msg.need && !spectator && api.phase === 'finished') {
+            var votedRound = api.round, votedLink = api._ws;
+            setTimeout(function () {
+              if (!api.connected || api._ws !== votedLink || api.round !== votedRound ||
+                  api.phase !== 'finished' || api._closed || suspended) return;
+              status('再戦の準備中…');
+              try { votedLink.close(1000, 'renew seat'); } catch (e) {}
+            }, 3000);
+          }
           return;
         case 'barrier_timeout':
           api.phase = 'waiting';
@@ -263,7 +314,8 @@
           return;
         case 'spec_off':
           api.specAllowed = msg.on !== false;
-          if (spectator) status(api.specAllowed ? '👀 観戦中' : '観戦OFFになりました');
+          if (spectator) status(api.specAllowed ? '観戦中' : '観戦OFF');
+          if (opts.onSpectateChange) opts.onSpectateChange(api.specAllowed, api);
           refreshChip();
           return;
         case 'spec_count':
@@ -274,55 +326,88 @@
       }
     }
 
+    var retry = null, suspended = false;
+    function disposeLink() {
+      clearTimeout(retry); retry = null;
+      clearInterval(api._pingTimer); api._pingTimer = null;
+      var old = api._ws;
+      api._ws = null; api.connected = false;
+      if (old) {
+        old.onopen = old.onmessage = old.onerror = old.onclose = null;
+        try { old.close(); } catch (e) {}
+      }
+    }
+    function schedule() {
+      if (api._closed || suspended || retry !== null) return;
+      var base = Math.min(1000 * Math.pow(2, api._tries++), 8000);
+      retry = setTimeout(function () { retry = null; connect(); }, base * (.5 + Math.random()));
+    }
     function connect() {
-      if (api._closed) return;
+      if (api._closed || suspended || api._ws) return;
       var url = WORKER_URL.replace(/\/?$/, '') + '/ws/session?id=' + encodeURIComponent(room);
       var ws;
       try { ws = new WebSocket(url); } catch (e) { return schedule(); }
       api._ws = ws;
+      function lost() {
+        if (api._ws !== ws) return;
+        disposeLink();
+        status('接続が切れました。再接続しています…');
+        schedule();
+      }
+      // Browsers may wait ~30s for the closing handshake. Do not spend
+      // half of the 60s seat reservation waiting for the close event.
+      var began = Date.now(), pingAt = began;
+      api._lastPong = began;
+      api._pingTimer = setInterval(function () {
+        if (api._ws !== ws) return;
+        var now = Date.now();
+        if (ws.readyState >= 2 || (!api.connected && now - began > 20000) ||
+            now - api._lastPong > 45000) return lost();
+        if (api.connected && now - pingAt >= 20000) {
+          pingAt = now;
+          try { ws.send(JSON.stringify({ t: 'ping', ts: now })); } catch (e) { lost(); }
+        }
+      }, 1000);
       ws.onopen = function () {
-        api.connected = true; api._tries = 0; api._lastPong = Date.now();
-        getToken().then(function (token) {
+        // Firebase restores its user asynchronously on each navigation.
+        var account = window.PWAccount;
+        var local = /^ws:\/\/(localhost|127\.0\.0\.1):/.test(WORKER_URL);
+        var authReady = !spectator && !local && account && account.gateState?.() === 'pending'
+          ? new Promise(function (resolve) { account.onGateChange(function (s) { if (s !== 'pending') resolve(); }); })
+          : Promise.resolve();
+        authReady.then(getToken).catch(function () { return null; }).then(function (token) {
           if (api._ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-          try {
-            ws.send(JSON.stringify({
-              t: 'hello', game: game, machineId: opts.machineId || game,
-              role: role, spectate: spectator, name: myName(),
-              clientId: clientId(), token: token || undefined,
-              lastSeq: api.seq || 0,
-            }));
-          } catch (e) {}
-          var q = api._queue; api._queue = [];
-          q.forEach(function (o) { send(o); });
-        });
-        if (api._pingTimer) clearInterval(api._pingTimer);
-        api._pingTimer = setInterval(function () {
-          if (api._ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-          // ハートビート: pongが2回分来なければ半開きとみなし再接続
-          if (Date.now() - api._lastPong > 45000) { try { ws.close(); } catch (e) {} return; }
-          try { ws.send(JSON.stringify({ t: 'ping', ts: Date.now() })); } catch (e) {}
-        }, 20000);
+          ws.send(JSON.stringify({
+            t: 'hello', game: game, machineId: opts.machineId || game,
+            role: role, spectate: role === "spectator" || params.get("pw_spectate") === "1", name: myName(),
+            clientId: clientId(), token: token || undefined,
+            lastSeq: api.seq || 0,
+          }));
+        }).catch(lost);
       };
       ws.onmessage = function (ev) {
+        if (api._ws !== ws) return;
         var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
         api._lastPong = Date.now();
         handle(msg);
       };
-      ws.onclose = function () {
-        api.connected = false;
-        if (api._pingTimer) clearInterval(api._pingTimer);
-        if (!api._closed) { status('接続が切れました。再接続しています…'); schedule(); }
+      ws.onclose = function (ev) {
+        if (ev.code === 4001 || ev.code === 4002) { api.close(); status(ev.code === 4001 ? '参加にはログインが必要です' : '接続が終了しました'); return; }
+        if (ev.reason === 'replaced') {
+          api.close(); status('別の画面で対戦が開かれました'); return;
+        }
+        lost();
       };
-      ws.onerror = function () { try { ws.close(); } catch (e) {} };
+      ws.onerror = lost;
     }
-    function schedule() {
-      if (api._closed) return;
-      api._tries++;
-      // バックオフ+ジッタ(再接続雪崩防止)
-      var base = Math.min(1000 * Math.pow(2, api._tries - 1), 8000);
-      setTimeout(connect, base * (0.5 + Math.random()));
-    }
-    window.addEventListener('pagehide', function () { api._closed = true; });
+    window.addEventListener('pagehide', function () {
+      suspended = true;
+      disposeLink();
+    });
+    window.addEventListener('pageshow', function (e) {
+      if (!e.persisted || !suspended || api._closed) return;
+      suspended = false; connect();
+    });
     connect();
     return api;
   }

@@ -118,7 +118,9 @@
   }
   function writeWallet(w) {
     var s = ls();
-    try { if (s) s.setItem(WALLET_KEY, JSON.stringify(w)); } catch (e) {}
+    if (!s) return false;
+    try { s.setItem(WALLET_KEY, JSON.stringify(w)); return true; }
+    catch (e) { return false; }
   }
   /* ゲーセン側モジュールが同居している場合はそちらのメモリ状態を
      正として委譲し、二重管理（表示の食い違い）を防ぐ。 */
@@ -158,7 +160,7 @@
     else {
       var w = ensureWallet();
       if (w.coins < n) return false;
-      w.coins -= n; writeWallet(w); ok = true;
+      w.coins -= n; ok = writeWallet(w);
     }
     if (ok) notify(reason || 'spend', -n);
     return ok;
@@ -229,6 +231,8 @@
   /* token: 結果ごとに一意な文字列（例 gameId+':'+開始時刻）。
      同一tokenの再呼び出しは加算せず0を返す。省略時は自動生成。 */
   function earnFromScore(gameId, score, token) {
+    // 観戦側にも同じ結果イベントが届く。記録用トークンを作る前に除外。
+    if (window.__pwSession && window.__pwSession.spectator) return 0;
     var coins = scoreToCoins(gameId, score);
     if (coins <= 0) return 0;
     token = token || (gameId + ':' + Date.now() + ':' + Math.random().toString(36).slice(2, 8));
@@ -618,30 +622,15 @@
   })();
 
   /* ============================================================
-     まじょさば内経済 v229（本人指定 2026-12-13）
-     「1プレイ平均200コイン分の価値・内ガチャもその分安く」
-     survivors.html は715KBで push 上限(404,048B)を超えるため、
-     数値はここから window.__surv のオブジェクトを上書き注入する。
-     設計: ほしのかけら経済を全体に 1/10 へ再デノミネーション
-       ガチャ単発 ⭐1,000→100（共通コインガチャ100枚と同水準）
-       典型クリアラン獲得 約1,550⭐→約155⭐（＋共通コイン44枚≒200）
-       ショップ/キャラ/実績/ミッション/返還も同率 1/10
-       既存残高・累計も 1/10（実質価値は不変・一度だけ移行）
-     あわせて倍率の暴走を圧縮: 旧はステージ×難易度(段階複利)×時間
-       ×継承×星屑あつめ×ラッキーで最大約586倍（30分）まで膨らみ、
-       高難度周回で1ラン数百連分が手に入った。新はステージ最大1.7×
-       難易度最大1.9×時間0.1（時間モードの二重取り廃止）で、
-       継承等を全部盛っても基礎ジェムの約0.93倍が上限。
-     const の GACHA_COST1/10 は上書きできないため、ガチャボタンだけ
-     こちらの抽選（天井・確率・限界突破・返還は本体の部品を再利用）に
-     差し替える。survivors.html を編集できるようになったら本体へ移すこと。
-     移行マーカーは meta.lb.__econ229（loadMeta のホワイトリストで
-     未知フィールドが消えるため、保存に残る既存オブジェクト内へ置く。
-     lb はキャラidでしか引かれず、転生でも消えない）。 */
+     キャラガチャと衣装ガチャの価格は共通コインで統一する。
+     ほしのかけらはショップ用。獲得量・強化価格・重複時の返還は
+     従来の調整を維持し、既存の残高・所持品・累計を減らさない。
+     ガチャの抽選とボタンは survivors_main2.js に一本化。
+     古いクライアントが残高を再計算しないよう互換マーカーのみ残す。 */
   var SURV_ECON = {
-    gachaCost1: 100, gachaCost10: 1000, scale: 0.1, timeShard: 0.1,
+    gachaCost1: gachaPrice(), gachaCost10: 10 * gachaPrice(), scale: 0.1, timeShard: 0.1,
     stageShard: { grass: 1, beach: 1.1, bamboo: 1.2, volcano: 1.3,
-                  snow: 1.4, void: 1.5, sakura: 1.6, tenku: 1.7 },
+                  snow: 1.4, void: 1.5, sakura: 1.6, tenku: 1.7, aurora: 1.8 },
     diffShard: { normal: 1, hard: 1.3, hell: 1.6, abyss: 1.9 }
   };
   function survScaled(v) { return v > 0 ? Math.max(1, Math.round(v * SURV_ECON.scale)) : 0; }
@@ -671,7 +660,6 @@
     for (id in sv.MISSION_TIER_REWARD)
       sv.MISSION_TIER_REWARD[id] = survScaled(sv.MISSION_TIER_REWARD[id]);
     for (id in sv.CHARS) if (sv.CHARS[id].cost > 0) sv.CHARS[id].cost = survScaled(sv.CHARS[id].cost);
-    for (id in sv.GACHA_REFUND) sv.GACHA_REFUND[id] = survScaled(sv.GACHA_REFUND[id]);
     for (id in SURV_ECON.stageShard) if (sv.STAGES[id]) sv.STAGES[id].shard = SURV_ECON.stageShard[id];
     for (id in SURV_ECON.diffShard) if (sv.DIFFS[id]) {
       sv.DIFFS[id].shard = SURV_ECON.diffShard[id];
@@ -680,99 +668,16 @@
     for (id in sv.TIME_MODES) sv.TIME_MODES[id].shard = SURV_ECON.timeShard;
     /* クリアボーナス(bonus)は乗算前加算のため据え置きで実効 5/10/15 になる */
 
-    /* 既存残高の移行（一度だけ・実質価値不変） */
     var meta = sv.meta;
     if (meta && meta.lb && !meta.lb.__econ229) {
-      var sh = Math.round((meta.shards || 0) * SURV_ECON.scale);
-      var earned = Math.round(((meta.stats && meta.stats.shardsEarned) || 0) * SURV_ECON.scale);
-      var spent = earned - sh;
-      if (spent < 0) { earned = sh; spent = 0; }
-      meta.shards = sh;
-      if (meta.stats) { meta.stats.shardsEarned = earned; meta.stats.shardsSpent = spent; }
       meta.lb.__econ229 = 1;
       if (sv.saveMeta) sv.saveMeta();
     }
 
-    /* ガチャ: const 価格を避けてボタン側を差し替える */
-    function fixGachaButtons() {
-      var b1 = document.getElementById('gacha1Btn');
-      var b10 = document.getElementById('gacha10Btn');
-      if (b1) { b1.textContent = '1回引く ⭐' + SURV_ECON.gachaCost1; b1.disabled = meta.shards < SURV_ECON.gachaCost1; }
-      if (b10) { b10.textContent = '10連 ⭐' + SURV_ECON.gachaCost10.toLocaleString(); b10.disabled = meta.shards < SURV_ECON.gachaCost10; }
-    }
-    function resolveChar(rarity) {
-      var pool = sv.GACHA_POOLS[rarity];
-      var cid = pool[Math.floor(Math.random() * pool.length)];
-      if (meta.unlocked.indexOf(cid) < 0) { meta.unlocked.push(cid); return { id: cid, rarity: rarity, kind: 'new', refund: 0, lb: 0 }; }
-      var lb = sv.lbOf(cid);
-      if (lb < sv.LB_MAX) {
-        var nlb = lb + 1; meta.lb[cid] = nlb;
-        return { id: cid, rarity: rarity, kind: 'lb', refund: 0, lb: nlb, awaken: rarity === 'UR' && nlb >= sv.LB_MAX };
-      }
-      var refund = sv.GACHA_REFUND[rarity];
-      meta.shards += refund;
-      if (meta.stats) meta.stats.shardsEarned += refund;
-      return { id: cid, rarity: rarity, kind: 'refund', refund: refund, lb: lb };
-    }
-    function draw(count) {
-      var cost = count >= 10 ? SURV_ECON.gachaCost10 : SURV_ECON.gachaCost1 * count;
-      if (meta.shards < cost) return null;
-      meta.shards -= cost;
-      if (meta.stats) meta.stats.shardsSpent += cost;
-      var rarities = [];
-      for (i = 0; i < count; i++) rarities.push(sv.rollGachaRarity());
-      if (count >= 10 && !rarities.some(function (r) { return r !== 'R'; }))
-        rarities[rarities.length - 1] = 'SR';
-      var results = rarities.map(resolveChar);
-      if (sv.saveMeta) sv.saveMeta();
-      if (sv.updateShardUI) sv.updateShardUI();
-      return results;
-    }
-    function renderResults(results) {
-      var wrap = document.getElementById('gachaResults');
-      if (!wrap) return;
-      wrap.innerHTML = '';
-      results.forEach(function (r) {
-        var ch = sv.CHARS[r.id];
-        var d = document.createElement('div');
-        d.className = 'gachaCard rar' + r.rarity;
-        d.dataset.gachaChar = r.id; d.dataset.rarity = r.rarity;
-        var resTxt = r.awaken ? '🌟 フル覚醒！ イラストが変化した！'
-          : r.kind === 'new' ? '✨ NEW！ 解放'
-          : r.kind === 'lb' ? '⬆ 限界突破 ' + r.lb + '凸'
-          : '⭐ ' + r.refund + ' 返還（5凸済）';
-        if (r.awaken) d.classList.add('awaken');
-        d.innerHTML = '<div class="gRar">' + r.rarity + '</div><canvas width="104" height="104"></canvas>' +
-          '<div class="gName">' + ch.name + '</div><div class="gRes">' + resTxt + '</div>';
-        if (sv.drawCharIcon) sv.drawCharIcon(d.querySelector('canvas'), r.id);
-        wrap.appendChild(d);
-      });
-    }
-    function onDraw(count) {
-      var res = draw(count);
-      if (!res) { fixGachaButtons(); return; }
-      if (sv.renderGacha) sv.renderGacha(); /* 天井・残高表示を更新（結果欄は消える） */
-      renderResults(res);
-      fixGachaButtons();
-      if (sv.showUrGachaFx) sv.showUrGachaFx(res);
-      if (sv.renderTitleMeta) sv.renderTitleMeta();
-    }
-    var b1 = document.getElementById('gacha1Btn');
-    var b10 = document.getElementById('gacha10Btn');
-    if (b1) b1.onclick = function () { onDraw(1); };
-    if (b10) b10.onclick = function () { onDraw(10); };
-    var tabBtn = document.getElementById('gachaBtn');
-    if (tabBtn && tabBtn.onclick) {
-      var origTab = tabBtn.onclick;
-      tabBtn.onclick = function (e) { var r = origTab.call(this, e); fixGachaButtons(); return r; };
-    }
-    var rates = document.querySelector('.gachaRates');
-    if (rates) rates.innerHTML = survScaleText(rates.innerHTML);
-
     if (sv.updateShardUI) sv.updateShardUI();
     if (sv.renderTitleMeta) sv.renderTitleMeta();
     if (sv.renderShop) sv.renderShop();
-    fixGachaButtons();
+    if (sv.renderGacha) sv.renderGacha();
     return true;
   }
   (function watchSurvivorsEcon() {

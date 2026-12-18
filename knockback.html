@@ -4,14 +4,15 @@
 <link rel="icon" href="icon-192.png">
 <script src="pw_stage.js"></script>
 <meta charset="UTF-8">
+<script src="pw_input.js?v=259"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>ふっとばしアリーナ | PlayWeb</title>
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="account.js"></script>
-<script src="arcade_live.js"></script>
-<script src="pw_session.js"></script>
-<script src="pw_realtime.js"></script>
-<script src="pw_currency.js"></script>
+<script src="account.js?v=259"></script>
+<script src="arcade_live.js?v=259"></script>
+<script src="pw_session.js?v=259"></script>
+<script src="pw_realtime.js?v=259"></script>
+<script src="pw_currency.js?v=259"></script>
 <script type="importmap">
 {"imports":{"three":"./lib/three185/three.module.min.js"}}
 </script>
@@ -418,6 +419,9 @@ body:has(.ov.show) #viewToggleBtn { left:auto; right:10px; top:2px; bottom:auto;
   .charCard, .stageCard, .pCard .pctNum { transition:none; }
 }
 </style>
+<style>
+@media(max-width:420px){.ov.show .gameTitle{font-size:clamp(19px,6.3vw,26px)}.ov.show{padding-top:49px;justify-content:safe center}}
+</style>
 </head>
 <body>
 <div id="stage">
@@ -469,7 +473,7 @@ body:has(.ov.show) #viewToggleBtn { left:auto; right:10px; top:2px; bottom:auto;
 <button class="subBtn" id="soundBtn">🔊 サウンド: ON</button>
 </div>
 <div id="kbCoinRow" style="display:flex;justify-content:center;margin-top:10px"></div>
-<button class="subBtn" id="kbSkinGachaBtn" style="min-height:48px">🎁 ファイタースキンガチャ（🪙100）</button>
+<button class="subBtn" id="kbSkinGachaBtn" style="min-height:48px">🎁 ファイタースキンガチャ（🪙1,000）</button>
 <div class="howto">
 <b>かんたん操作</b>　スマホ: 左スティックで移動（上に倒してジャンプ）、右下の大きな「攻撃」が主力。スティックの方向で技が変わる。「必殺」は切り札、「盾」は長押しでシールド。<br>
 PC: ←→ 移動、↑ ジャンプ、Z 攻撃、X スマッシュ（長押しで溜め）、B 必殺、C シールド、G つかみ。くわしくは「あそびかた」へ。
@@ -2102,7 +2106,9 @@ function makeEdgeGen(opts) {
   };
 }
 const keysDown = {};
+window.PWInput?.onReset(() => { for (const k in keysDown) keysDown[k]=false; for (const k in touchRaw) touchRaw[k]=k==='mx'?0:false; });
 window.addEventListener('keydown', e => {
+  if (window.PWInput?.blocked(e)) return;
   if (e.repeat) return;
   keysDown[e.code] = true;
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
@@ -3396,7 +3402,16 @@ function handleNetData(d, isHost) {
   if (!d || !d.t) return;
   if (d.t === 'ping') return;
   if (isHost) {
-    if (d.t === 'hello') { NET.guestChar = clamp(d.char | 0, 0, CHARS.length - 1); startNetMatch(); }
+    if (d.t === 'hello') {
+      // 再接続では現在の対戦を維持し、ゲストへキャラと最新の状態を送り直す。
+      if (NET.inGame && G && !G.over) {
+        NET.conn.send({ t: 'start', chars: [selCharNet, NET.guestChar], stage: selStageNet });
+        sendSnapshot();
+      } else {
+        NET.guestChar = clamp(d.char | 0, 0, CHARS.length - 1);
+        startNetMatch();
+      }
+    }
     else if (d.t === 'input') { if (d.raw) NET.guestRaw = d.raw; }
     else if (d.t === 'rematch') { if (G && G.over) startNetMatch(); }
   } else {
@@ -3489,12 +3504,17 @@ function showResult() {
   } else {
     const mySide = mode === 'host' ? 0 : 1;
     playerWon = w === mySide;
-    if (!NET.recorded) {
+    if (!NET.recorded && !window.__pwSession?.spectator) {
       NET.recorded = true;
       if (window.PWFriends && PWFriends.recordMatch) { try { PWFriends.recordMatch(playerWon ? 'win' : 'lose'); } catch (e) {} }
     }
     $('resultTitle').textContent = w === -1 ? '引き分け' : (playerWon ? '勝ち！' : '負け…');
     note = forfeitWin ? '相手が切断したため不戦勝です。' : (playerWon ? 'ナイスふっとばし！' : '次はふっとばしてやろう。');
+    if (window.__pwSession?.spectator) {
+      $('resultTitle').textContent = w < 0 ? '引き分け' : (w === 0 ? 'ホスト' : 'ゲスト') + 'の勝利！';
+      $('againBtn').style.display = 'none';
+      note = '観戦中';
+    }
     forfeitWin = false;
     $('nextBtn').style.display = 'none';
     $('againBtn').textContent = mode === 'host' ? '再戦する' : '再戦を申し込む';
@@ -3767,6 +3787,13 @@ function initUI() {
     updateSoundBtn(); if (soundOn) { ensureAudio(); sfx.click(); }
   });
   $('againBtn').addEventListener('click', () => {
+    if (window.__pwSession) {
+      if (__pwSession.phase === 'finished') {
+        __pwSession.rematch();
+        $('againBtn').textContent = '再戦を申し込みました';
+      }
+      return;
+    }
     ensureAudio(); sfx.click();
     if (mode === 'solo') startSoloMatch(curStage);
     else if (mode === 'host') { if (NET.conn && NET.conn.open) startNetMatch(); }
@@ -5893,7 +5920,8 @@ window.__kb3dDraw = function (snap) {
     if (spectator){
       if (!G) startGuestMatch([0, 1], 0);
       netStatus('👀 観戦中');
-    } else {
+    } else if (!NET.inGame) {
+      // ホストの開始通知がローカルの開始時刻より先に届く場合もある。
       showOv('onlineOv');
       netStatus(NET.role === 'host' ? '相手の参加を待っています…' : '接続しました。まもなく対戦開始…');
     }
@@ -5908,6 +5936,11 @@ window.__kb3dDraw = function (snap) {
     finishedCheck: function(){ return !!(G && G.over); },
     score: function(){ return G ? G.f[0].stocks : 0; },
     onWelcome: function(sess, msg){
+      // 切断前の試合がこのタブに残っていれば、ロビーでゲーム画面を覆わない。
+      if (!spectator && NET.inGame && msg.phase !== 'waiting') {
+        NET.role = sess.seat === sess.hostSeat ? 'host' : 'guest';
+        return;
+      }
       setup(sess);
       if (!spectator && msg.phase === 'playing' && NET.role === 'host' && !NET.inGame)
         startNetMatch();

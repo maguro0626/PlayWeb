@@ -1259,7 +1259,7 @@ function initAudioDl() {
     dlDismissed = true;
     m.classList.add('hidden');
     if (!dlRunning) showDlNotice();
-    toast('更新をやめました。演奏スタートで選んだ曲だけ読み込んで始められます');
+    toast('選んだ曲は演奏時に読み込みます');
   });
   var noticeBtn = $('dlNoticeBtn');
   if (noticeBtn) noticeBtn.addEventListener('click', function () {
@@ -4269,6 +4269,7 @@ stageWrap.addEventListener('pointerdown', function (e) {
   hit(tapTypeAt(e.clientX - r.left, e.clientY - r.top));
 });
 document.addEventListener('keydown', function (e) {
+  if (window.PWInput?.blocked(e)) return;
   if (e.repeat) return;
   var tag = (document.activeElement && document.activeElement.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;

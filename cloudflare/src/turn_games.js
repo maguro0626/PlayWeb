@@ -54,6 +54,7 @@ export function projectTurn(st, viewer) {
       delete p.options; delete p.decisions; delete p.cpuDecisions;
     }
     delete out.uraInd; delete out.furitenTiles;
+    if (out.result && viewer !== out.result.winner) delete out.result.hand;
     out.myFuriten = viewer >= 0 ? !!st.furiten[viewer] : false;
     if (viewer !== st.turn) out.drawn = null; // ツモ牌は本人だけ
   }

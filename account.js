@@ -190,6 +190,27 @@
     return f.replace(/\.html$/, '');
   }
   var MY_GAME = inferGame();
+  if (!document.querySelector('link[rel="icon"]')) {
+    var icon = document.createElement('link');
+    icon.rel = 'icon'; icon.href = 'icon-192.png'; document.head.appendChild(icon);
+  }
+  // Only explicit online entry controls; pass-through for local two-player games.
+  var onlineEntry = '#mpBtn,#onlineBtn,#coopBtn,#mode-online,#modeOnline,#modeOnlineBtn,#vsBtn,' +
+    'button[data-m="online"],button[data-mode="online"],button[onclick="openOnline()"]';
+  document.addEventListener('click', function (event) {
+    if (!event.isTrusted || !event.target.closest(onlineEntry) || MY_GAME === 'arcade') return;
+    if (window.PW_MATCH && !window.PW_MATCH.npc && gateState === 'member') return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (gateState === 'member') { location.href = 'arcade.html'; return; }
+    openModal();
+    var notice = document.getElementById('pwLoginNotice');
+    if (!notice && document.getElementById('pwDrawer')) {
+      notice = document.createElement('p'); notice.id = 'pwLoginNotice';
+      notice.style.cssText = 'padding:12px;color:#ffe090;background:#252038;font-weight:700;font-size:14px;margin:0';
+      notice.textContent = 'オンラインで遊ぶにはログインしてください。ログイン後、ゲーセンの台で募集・参加できます。';
+      document.getElementById('pwDrawer').prepend(notice);
+    }
+  }, true);
 
   /* ---------------- ピンチ拡縮の抑止（v55〜・全ページ共通） ----------------
      各ページの viewport メタ（maximum-scale=1.0, user-scalable=no）に加え、
@@ -234,7 +255,7 @@
         var st = document.createElement('style');
         st.id = 'pwLongPressStyle';
         st.textContent =
-          'html{-webkit-touch-callout:none !important}' +
+          'html{-webkit-touch-callout:none !important}html,body{overscroll-behavior:none}' +
           'body{-webkit-user-select:none;user-select:none}' +
           'input,textarea,select,[contenteditable="true"]{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}';
         (document.head || document.documentElement).appendChild(st);
@@ -378,6 +399,7 @@
   var gateCbs = [];
   function setGate(state) {
     gateState = state;
+    if (state === 'member') document.getElementById('pwLoginNotice')?.remove();
     pushGateToFriends();
     gateCbs.slice().forEach(function (cb) { try { cb(state); } catch (e) {} });
     applyMemberOnlyVisibility();
@@ -2204,7 +2226,7 @@
     reaction: 'はんしゃテスト', mash: 'れんだバトル', numguess: 'かずあて',
     janken: 'じゃんけんバトル', calc: 'けいさんダッシュ', memory: 'しんけいすいじゃく',
     mole: 'もぐらパニック', simon: 'いろメモリ', timing: 'タイミングストップ',
-    arcade:'ゲーセン', dice: 'ダイスレース', taiko: '太鼓の超人', snake: 'スネークアリーナ',
+    arcade:'ゲーセン', fallgunner:'フォールガンナー', praycraft:'PrayCraft', dice: 'ダイスレース', taiko: '太鼓の超人', snake: 'スネークアリーナ',
     starrhythm: 'スターリズム', mofusen: 'にゃんこ小戦争', knockback: 'ふっとばしアリーナ', asmr: 'ASMR工房', bandstudio: 'みんなのバンドスタジオ', slot: 'スロットホール'
   };
   function pageTitle() {
