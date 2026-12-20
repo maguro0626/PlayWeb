@@ -79,6 +79,11 @@ const server=http.createServer((req,res)=>{
  const sdk=()=>p.evaluate(()=>[PWAccount.sdkState(),PWAccount.gateState(),document.querySelectorAll('script[src*="gstatic.com/firebasejs/"]').length]);
  const offline=['unavailable','sdk-down',0];
  assert.deepEqual(await sdk(),offline);
+ await p.goto(new URL('rakko.html?solo=1',p.url()).href,{waitUntil:'domcontentloaded'});
+ await p.waitForFunction(()=>window.Rakko?.info().stats.frames>0);
+ assert.equal(await p.evaluate(()=>Rakko.info().view),'3d');
+ await p.tap('#begin');await p.waitForFunction(()=>Rakko.info().score>0);
+ console.log('offline dive',await p.evaluate(()=>[Rakko.info().view,Rakko.info().score]));
  await p.goto(new URL('crepe_biyori.html?solo=1',p.url()).href,{waitUntil:'domcontentloaded'});
  await p.waitForSelector('#start');
  assert.deepEqual(await sdk(),offline);

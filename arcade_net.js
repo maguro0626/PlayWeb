@@ -56,7 +56,7 @@
     s = {};
     machines.forEach(function (m, i) {
       // The new recipe game starts without a fabricated high score.
-      if (m.id === 'crepe_biyori') { normStats(s,m.id); return; }
+      if (m.id === 'crepe_biyori' || m.id === 'rakko') { normStats(s,m.id); return; }
       var base = 40 + ((i * 137) % 900);
       s[m.id] = {
         plays: base,

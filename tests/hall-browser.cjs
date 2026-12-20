@@ -17,7 +17,7 @@ const fs=require('node:fs');
     p.on('pageerror',e=>errors.push(e.message));
     p.on('console',m=>{if(m.type()==='error'||m.text().includes('Floor error'))errors.push(m.text().slice(0,200))});
     const snap=async name=>{if(out)await p.screenshot({path:out+'/'+name+'.png'})};
-    await p.goto('http://127.0.0.1:3032/arcade.html',{waitUntil:'domcontentloaded'});
+    await p.goto((process.env.PW_BASE||'http://127.0.0.1:3032/')+'arcade.html',{waitUntil:'domcontentloaded'});
     await p.tap('#gateOffline');
     await p.waitForFunction(()=>window.PWArcade3D?.active&&PWArcade3D.info().calls>0);
     assert.equal(await p.evaluate(()=>THREE.REVISION),'185');
@@ -62,7 +62,7 @@ const fs=require('node:fs');
     assert.ok(await p.isVisible('#mini'));
     await p.tap('#mapToggle');
     assert.ok(await p.isVisible('#glSearch'));
-    assert.equal(await p.locator('.glRow .illustration').count(),25);
+    assert.equal(await p.locator('.glRow .illustration').count(),26);
     for(const [width,height] of [[844,390],[320,568],[360,740],[375,812],[390,844],[393,852],[430,932],[1280,720]]){
       await p.setViewportSize({width,height});
       const dims=await p.evaluate(()=> {
@@ -78,6 +78,10 @@ const fs=require('node:fs');
     await p.fill('#glSearch','スターリズム');
     await p.waitForFunction(()=>document.querySelectorAll('.glRow').length===1);
     assert.equal(await p.locator('.glRow .illustration').count(),1);
+    await p.fill('#glSearch','ラッコダイブ');await p.waitForFunction(()=>document.querySelectorAll('.glRow').length===1);
+    await p.setViewportSize({width:390,height:844});await snap('list-rakko');
+    await p.tap('.glRow .play');await p.waitForSelector('#sitBtn');await snap('seat-rakko');
+    await p.tap('#sitBtn');await p.waitForURL(/rakko.html.*solo=1/);await p.waitForSelector('#begin');
     console.log('errors',errors);assert.deepEqual(errors,[]);
   } finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

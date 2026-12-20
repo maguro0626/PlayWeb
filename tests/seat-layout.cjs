@@ -17,7 +17,7 @@ Object.defineProperty(window,'PW_ARCADE_WORKER_URL',{get:()=> 'ws://127.0.0.1:87
 sessionStorage.setItem('pw_arcade_session',JSON.stringify({machineId:machine,name:'QA',floor:1,ts:Date.now()}));
 for(const k of [id,machine])localStorage.setItem('pw_view_'+k,'2d');
 },id);
-await p.goto('http://127.0.0.1:3032/'+id+'.html'+(id==='slot'?'?arcade=1&unit=slot1&no=1&setting=5':''),{waitUntil:'domcontentloaded'});
+await p.goto((process.env.PW_BASE||'http://127.0.0.1:3032/')+id+'.html'+(id==='slot'?'?arcade=1&unit=slot1&no=1&setting=5':''),{waitUntil:'domcontentloaded'});
 await p.waitForTimeout(650);
 if(music)await p.evaluate(()=>document.getElementById('dlCancelBtn')?.click());
 await p.waitForTimeout(music?2100:240);
@@ -29,13 +29,31 @@ const report=await p.evaluate(()=>{
  const r=rect(chip),inter=b=>Math.max(0,Math.min(b.right,r.right)-Math.max(b.left,r.left))*Math.max(0,Math.min(b.bottom,r.bottom)-Math.max(b.top,r.top));
  const top=e=>{const b=rect(e);return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
  const others=[...document.querySelectorAll('button,a,input,select,canvas,[role=button]')].filter(e=>e!==chip&&e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&inter(rect(e))>2).map(name);
- const ob=[...document.querySelectorAll('#startBtn,#optBtn,#diffSeg button,#musicTools,#favBtn,#pwTabAccount,.pw-home')].filter(e=>rect(e).width&&!top(e)).map(name)
+ const ob=[...document.querySelectorAll('#startBtn,#optBtn,#diffSeg button,#title-menu button,#musicTools,#favBtn,#pwTabAccount,.pw-home')].filter(e=>e.checkVisibility({checkVisibilityCSS:true})&&rect(e).width&&!top(e)).map(name)
  return {chip:[r.x,r.y,r.width,r.height].map(Math.round),head:!!header?.contains(chip),tap:top(chip),over:others,ob,doc:document.documentElement.scrollWidth-innerWidth,list:document.getElementById('songList')?.clientHeight};
 });
 console.log(id,width,JSON.stringify(report));
 if(!report.tap||report.chip[3]<24||report.doc>0||(!report.head&&id!=='slot')||
- (music&&(report.ob.length||report.list<70)))throw Error('Controls obstructed '+id+' '+width);
+ (['blockzushi','rpg'].includes(id)&&report.ob.length)||(music&&(report.ob.length||report.list<70)))throw Error('Controls obstructed '+id+' '+width);
 if((music&&[390,320,568,844].includes(width))||width===390)await p.screenshot({path:out+'/seat-'+id+'-'+width+'.jpg',quality:90,scale:'css'});
+}
+if(id==='blockzushi'){
+ await p.setViewportSize({width:320,height:568});
+ await p.tap('#diffSeg button[data-d=hard]');
+ if(!(await p.locator('#diffSeg button[data-d=hard]').evaluate(b=>b.classList.contains('on'))))throw Error('difficulty selection');
+ await p.tap('#startBtn');await p.waitForSelector('#titleOv',{state:'hidden'});
+ if(!await p.locator('#controls #diffSeg').count())throw Error('missing selector after launch');
+ console.log(id,'hard start OK');
+}
+if(id==='rpg'){
+ await p.setViewportSize({width:568,height:320});
+ await p.tap('#title-menu button:first-child');await p.waitForSelector('#slot-panel');
+ await p.tap('#slot-panel > button:last-child');await p.waitForSelector('#title-menu');
+ await p.evaluate(()=>{localStorage.setItem('mrise_unified_v1',JSON.stringify({name:'QA',badges:[],party:[]}));refreshContBtn()});
+ await p.tap('#btn-cont');await p.waitForSelector('#slot-panel');
+ if(await p.isVisible('#title-menu'))throw Error('overlapping save slots');
+ await p.tap('#slot-panel > button:last-child');await p.waitForSelector('#title-menu');
+ console.log(id,'slots OK');
 }
 if(music){
 await p.setViewportSize({width:390,height:844});await p.waitForTimeout(320);
