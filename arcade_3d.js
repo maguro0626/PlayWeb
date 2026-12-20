@@ -140,10 +140,10 @@
         g.beginPath(); g.arc(28 + i * 41.5, 112, 4.5, 0, 7); g.fill();
       }
       g.textAlign = 'center'; g.textBaseline = 'middle';
-      var title = m.title, fs = 62;
+      var title = m.title, fs = 73;
       g.font = '900 ' + fs + 'px sans-serif';
       while (g.measureText(title).width > 472 && fs > 24) {
-        fs -= 4; g.font = '900 ' + fs + 'px sans-serif';
+        fs -= 2; g.font = '900 ' + fs + 'px sans-serif';
       }
       g.lineWidth = Math.max(4, fs / 9); g.strokeStyle = 'rgba(0,0,0,.85)';
       g.strokeText(title, 256, 66);
@@ -2327,9 +2327,9 @@
     const player=syncAvatar({id:'me',avatar:av});
     if(!studio){
       const room=new T.Scene();
-      room.environment=scene.environment;room.environmentIntensity=.36;
-      room.add(new T.HemisphereLight(0xfff8ef,0xffdbf8,1.18));
-      for(const [color,power,x,y,z] of [[0xffedd3,1.92,-4,6,6],[0x90ceff,.78,4,1,4],
+      room.environment=scene.environment;room.environmentIntensity=.52;
+      room.add(new T.HemisphereLight(0xfff8ef,0xedd4ed,1.04));
+      for(const [color,power,x,y,z] of [[0xffedd3,2.28,-4,6,6],[0x90ceff,.78,4,1,4],
         [0xff88b9,3.8,2,4,-4],[0x47faff,3,-4,1,-3]]){
         const lamp=new T.DirectionalLight(color,power);
         lamp.position.set(x,y,z);room.add(lamp);
@@ -2608,7 +2608,9 @@
       var titleName = av.title && st.titleNames ? st.titleNames[av.title] : null;
       setLabel(obj, 'titleLb', titleName ? '🏅 ' + titleName : null, 186 + hatRise, 26, '#fde68a', 'rgba(40,26,4,.82)');
       if(p.npc){
-        const alpha=overview?1:.78*(1-T.MathUtils.smoothstep(Math.hypot(me.x-p.x,me.y-p.y),65,144));
+        // Close view already offers profiles on tap. Reserve overhead
+        // space for human players and actual messages.
+        const alpha=overview?1:0;
         for(const tag of [obj.nameLb,obj.titleLb]){
           if(tag){tag.visible=alpha>0;tag.material.opacity=alpha}
         }

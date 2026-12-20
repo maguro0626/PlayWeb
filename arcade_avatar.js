@@ -33,12 +33,12 @@
         const depth=dir.clone().cross(guide).normalize(),width=depth.clone().cross(dir).normalize();
         // Molded ridges and a narrow band of shine that follows the curve.
         const r=.018+Math.pow(Math.sin(Math.PI*Math.pow(t,.78)),.72);
-        const sheen=Math.exp(-(((t-.43)*15)**2));
+        const sheen=Math.exp(-(((t-.43)*13)**2));
         for(let j=0;j<around;j++){
           const a=2*Math.PI*j/around;
           const v=pt.clone().addScaledVector(width,w*r*Math.cos(a)).addScaledVector(depth,d*r*Math.sin(a)*(1+.09*Math.cos(a*4+t)));
-          const value=(.57+.57*Math.sin(Math.PI*t))*(.91+.13*Math.sin(5*a+t));
-          tint.copy(base).multiplyScalar(value).lerp(gloss,.078*sheen*(1+.6*Math.cos(a*4)));
+          const value=(.57+.57*Math.sin(Math.PI*t))*(.89+.17*Math.sin(5*a+t));
+          tint.copy(base).multiplyScalar(value).lerp(gloss,.135*sheen*(1+.68*Math.cos(a*4)));
           tints.push(tint.r,tint.g,tint.b);
           pos.push(v.x,v.y,v.z);uv.push(j/around,t);
           if(i<count){
@@ -297,6 +297,11 @@
           const cup=group(layers,31*s,-.5,-1);cup.rotation.z=-s*Math.PI/2;
           cyl(cup,0,0,0,12.7,12.7,7,midnight,'seat',0,22);
           cyl(cup,0,5,0,11,12,5,0xb6d4e8,'metal',0,22);
+          if(!compact){
+            for(const [y,r,c] of [[3.77,11.9,amber],[6,11.6,midnight],[7.2,11.15,cream]]){
+              part(cup,new T.TorusGeometry(r,.42,5,24),0,y,0,c,'metal',Math.PI/2);
+            }
+          }
           cyl(cup,0,8,0,9.7,10.5,2,sky,'neon',0,22);
           cyl(cup,0,10,0,8.8,9.5,3,midnight,'shell',0,22);
           part(cup,new T.TorusGeometry(7.54,.38,5,22),0,11.63,0,amber,'metal',Math.PI/2);
@@ -436,9 +441,20 @@
         oval(layer,0,68.4,-13,25.4,11.8,17.5,panel,'seat',0,24);
         oval(layer,0,72.3,-14,23.8,10.2,16,body,'seat',0,24);
         stroke(layer,[[-24,72,-17],[-19,66,-23],[0,60.6,-28],[19,66,-23],[24,72,-17]],1.22,trim,'seat',18);
-        for(const [radius,tube,y,c] of [[20,5.8,72,midnight],[21,3.85,74,trim],[21,2.95,75,cream]]){
+        for(const [radius,tube,y,c] of [[20,5.8,72,midnight],[21,3.6,73,trim],[19.5,3.88,74.7,panel]]){
           const hood=part(layer,new T.TorusGeometry(radius,tube,7,32),0,y,0,c,'seat',Math.PI/2+.16);
           hood.scale.y=.92;
+        }
+        // Dark ribbed inside lining sits under the chin. Anchor the draw
+        // cords with metal grommets instead of a bright ring under the face.
+        if(!compact){
+          for(let s of [-1,1]){
+            part(layer,new T.TorusGeometry(1.48,.49,5,12),s*6.5,67.6,23.85,amber,'metal',-.14);
+            for(let i=0;i<6;i++){
+              const x=s*(9+i*1.9),z=Math.sqrt(23.4**2-x*x)*.92;
+              stroke(layer,[[x,70,z-.4],[x,71.5,z+.28],[x,73,z-.4]],.29,trim,'seat',3);
+            }
+          }
         }
         stroke(layer,[[0,33,22.6],[0,45,24.3],[0,56,23.55],[0,69,20.4]],1.55,midnight);
         if(!compact)for(let j=0;j<13;j++){

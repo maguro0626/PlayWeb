@@ -36,23 +36,60 @@
       const material=kind==='neon'?new T.MeshBasicMaterial({vertexColors:true}):
         new T.MeshStandardMaterial({vertexColors:true,
           metalness:metal?.82:iris||skin||hair||cloth?0:.28,
-          roughness:metal?.2:iris?.39:hair?.52:skin?.72:cloth?.78:.33});
+          roughness:metal?.23:iris?.29:hair?.42:skin?.68:cloth?.76:.31});
+      if(hair||skin||cloth){
+        // A grazing sheen follows the rounded surface as the figure turns.
+        // No screen-space halo. The silhouette and the depth buffer agree.
+        material.defines={PW_SHEEN:hair?'0.28':skin?'0.12':'0.16'};
+        material.onBeforeCompile=shader=>{
+          shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
+            float edgeLight = 1. - clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+            edgeLight *= edgeLight;
+            vec3 bounce = mix(vec3(.23,.66,1.),vec3(1.,.31,.13),normal.x*.5+.5);
+            outgoingLight += PW_SHEEN * edgeLight * bounce * (.72+.28*normal.y);
+            #include <opaque_fragment>
+          `);
+        };
+      }
       material.userData.shared=true;
       batches.set(kind,material);return material;
     }
     // Use the normals of fixed meshes to bake soft key, sky and reflected
     // neon into the vertices. Animated character joints retain their PBR rig.
     const fixed=new T.MeshBasicMaterial({vertexColors:true});
-    const normal=new T.Vector3(),sun=new T.Vector3(-.41,.78,.48).normalize();
-    function illuminate(geo,kind){
+    // The mobile pass keeps one draw per object. Per-vertex reflectance
+    // lets the metal, enamel and fabric in that draw respond differently.
+    fixed.onBeforeCompile=shader=>{
+      shader.vertexShader='attribute float gloss;\n'+shader.vertexShader.replace('#include <color_vertex>',`
+        #include <color_vertex>
+        vec3 n=normalize(mat3(modelMatrix)*normal);
+        vec3 v=normalize(cameraPosition-(modelMatrix*vec4(position,1.)).xyz);
+        vec3 r=reflect(-v,n);
+        float edge=1.-abs(dot(n,v));
+        vec3 strip=mix(vec3(.12,.58,1.),vec3(1.,.23,.09),.5+.5*r.x);
+        float bar=1.-smoothstep(.0,.38,abs(r.y-.29));
+        float roof=max(0.,1.-abs(r.y-.75)*4.);
+        vColor.rgb+=gloss*(strip*(bar*bar+edge*edge*.56)+vec3(.93,.86,.74)*roof);
+      `);
+    };
+    const normal=new T.Vector3(),sun=new T.Vector3(-.43,.74,.53).normalize();
+    function illuminate(geo,kind,emission){
+      const {normal:n,color:c,position:p}=geo.attributes;
+      const glossy=new Float32Array(c.count);
+      geo.setAttribute('gloss',new T.BufferAttribute(glossy,1));
       if(kind==='neon')return;
-      const {normal:n,color:c}=geo.attributes;
+      const metal=kind==='metal',cloth=kind==='seat';
+      glossy.fill(metal?.57:cloth?.018:.052);
       for(let i=0;i<c.count;i++){
         normal.fromBufferAttribute(n,i);
-        const light=.54+.35*normal.y+.71*Math.max(0,normal.dot(sun));
-        const spec=kind==='metal'?.16*Math.pow(Math.abs(normal.y),5):.009;
-        const blue=Math.max(0,-normal.x)*.055,red=Math.max(0,normal.x)*.048;
-        c.setXYZ(i,c.getX(i)*light+red+spec,c.getY(i)*light+blue*.6+spec,c.getZ(i)*(light+.14)+blue+spec);
+        const height=p.getY(i);
+        const ao=.52+.48*T.MathUtils.smoothstep(height,0,53);
+        const key=Math.max(0,normal.dot(sun));
+        const light=(.37+.28*normal.y+.9*key)*ao;
+        const blue=Math.max(0,-normal.x)*.071,red=Math.max(0,normal.x)*.062;
+        c.setXYZ(i,c.getX(i)*light*1.08+red+(emission?.r||0),
+          c.getY(i)*light+blue*.58+(emission?.g||0),
+          c.getZ(i)*(light*.88+.19)+blue+(emission?.b||0));
       }
     }
     let constructing=true;
@@ -62,7 +99,7 @@
         const m=mesh.material;
         if(!mesh.isMesh||!m||Array.isArray(m)||m.transparent||m.map||exclude.includes(mesh))continue;
         const k=m.userData.finish||(includeProps&&m.isMeshStandardMaterial&&
-          m.emissive.getHex()===0?'shell':null);
+          (opts.economy||m.emissive.getHex()===0)?'shell':null);
         if(!k)continue;
         mesh.updateMatrix();
         // Keep shared vertices on moving joints. All parts in a batch must
@@ -80,7 +117,7 @@
           g.setAttribute('color',new T.BufferAttribute(a,3));
         }
         const bake=constructing&&opts.economy&&group!==mirrors;
-        if(bake)illuminate(g,k);
+        if(bake)illuminate(g,k,m.emissive);
         const key=bake?'baked':k;
         if(!groups.has(key))groups.set(key,[]);
         groups.get(key).push(g);
@@ -97,7 +134,18 @@
       const sp=glowSprite(c,w,o);sp.position.set(x,y,z);g.add(sp);return sp;
     }
     function plate(g,map,x,y,z,w,h,rx=0){
-      const face=new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({map,toneMapped:false}));
+      // Shallow convex diffuser in front of the metal housing. Emission
+      // keeps type legible while the surface catches the hall lights.
+      const glass=new T.PlaneGeometry(w,h,8,1),pos=glass.attributes.position;
+      for(let i=0;i<pos.count;i++){
+        const u=2*pos.getX(i)/w;
+        pos.setZ(i,Math.min(1.65,w*.009)*(1-u*u));
+      }
+      glass.computeVertexNormals();
+      const face=new T.Mesh(glass,new T.MeshStandardMaterial({
+        map,color:0x64657a,emissiveMap:map,emissive:0xffffff,emissiveIntensity:.82,
+        roughness:.34,metalness:.24,envMapIntensity:.45,toneMapped:false
+      }));
       face.rotation.x=rx;face.position.set(x,y,z);g.add(face);
     }
     function cabinet(m,g,color,color2,marquee){
@@ -183,6 +231,7 @@
       batch(g);
     }
     function stand(g,tint){
+      g.userData.stand=true;
       for(let s of [-1,1]){
         box(g,s*74,41,43,5,78,4,gold,'metal');
         box(g,s*77,92,48,3,10,3,gold,'neon');
@@ -200,7 +249,17 @@
     function jukebox(g){
       box(g,0,41,29,66,58,5,black,'shell',2);
       for(let j=0;j<11;j++)box(g,(j-5)*5.5,41,32,2,52,3,gold,'metal');
+      // Radiused enamel sides, gold fenders and a fluted speaker cabinet.
+      box(g,0,5,0,99,10,64,black,'shell',3);
+      box(g,0,11,0,95,3,62,gold,'metal',1);
       for(let s of [-1,1]){
+        box(g,s*46,54,0,3,82,44,0x720d37,'shell',1);
+        box(g,s*48,54,0,2,78,37,iron,'metal');
+        for(let j=-2;j<=2;j++){
+          box(g,s*49,46,j*6,2,58-Math.abs(j)*6,2,j?gold:ice,j?'metal':'neon');
+        }
+        box(g,s*46,54,-26,5,86,4,gold,'metal',1);
+        box(g,s*46,53,25,5,85,5,0xffb351,'metal',1);
         for(let j=0;j<3;j++)box(g,s*(37+j*4),53,30,3,95,3,[gold,ice,rose][j],'neon');
       }
       for(let j=0;j<3;j++)part(g,new T.TorusGeometry(37+j*4,1.75,6,22,Math.PI),0,100,30,[gold,ice,rose][j],'neon');
@@ -209,6 +268,13 @@
       batch(g);
     }
     function shrine(g){
+      for(let s of [-1,1]){
+        const tip=box(g,s*85,189,0,32,9,28,black,'shell',2,0,s*.16);
+        tip.position.y+=3;
+        box(g,s*85,186,0,32,2,28,gold,'metal',0,0,s*.16);
+        cyl(g,s*52,5,0,16,18,9,iron,'metal');
+        cyl(g,s*52,10,0,15,15,2,gold,'metal');
+      }
       box(g,0,190,0,183,11,26,black,'shell',4);
       box(g,0,184,0,180,3,26,gold,'metal');
       box(g,0,156,11,29,42,6,0xfbb83d,'metal');
@@ -266,6 +332,13 @@
       for(const side of [-1,1]){
         box(g,side*40,106,28,5,107,12,blue,'metal');
         box(g,side*39,111,35,1.5,95,1,ice,'neon');
+        box(g,side*43,99,-6,1,116,40,0x09285a,'shell');
+        box(g,side*43.8,98,-6,.8,108,35,0x1267ae,'metal');
+        for(let j=-1;j<=1;j++){
+          box(g,side*45,98+j*15,-6,1.3,8,37,j?white:ice,j?'shell':'neon',0,.48);
+        }
+        box(g,side*43,94,19,2,142,3,iron,'metal');
+        box(g,side*44,93,18,2,116,1.8,white,'neon');
         // Recessed louvers in both side panels.
         for(let j=0;j<5;j++)box(g,side*43,24+j*3,-2,1,1.5,26,iron);
       }
@@ -404,6 +477,10 @@
         box(p,j*11,h-58,0,6,39,5,iron,'metal');
       }
       box(p,0,h-77,3,396,3,6,0xc78243,'metal');
+      for(let j=-12;j<=12;j++){
+        const n=10-Math.abs(j)*.55,color=j<0?0x118ac7:j>0?0xbe2458:gold;
+        box(p,j*15,h-58,6,7,1.5*n,4,color,'neon');
+      }
       for(const s of [-1,1]){
         box(p,0,h+s*43,22,386,5,9,gold,'metal',2);
         box(p,s*192,h,25,7,81,10,gold,'metal',3);
@@ -438,7 +515,7 @@
           box(p,xx,36,1,42,72,40,black,'shell',4);
           for(let a=0;a<3;a++)box(p,xx,52-a*6,22,35,2,3,gold,'neon');
           reflect(x+xx,h/2,z,10,h,16,tint);
-          for(let j=0;j<3;j++){
+          if(!music)for(let j=0;j<3;j++){
             box(p,s*(w/2-95-j*30),h,16,14,32,6,tint,'neon',0,0,-s*.38);
           }
         }
@@ -455,9 +532,10 @@
           ctx.font=music?'italic 1000 128px sans-serif':'900 84px sans-serif';
           ctx.fillStyle=music?'#ffe5f0':'#fff6e5';
           if(music){
+            const letters=ctx.createLinearGradient(0,0,W,0);
+            letters.addColorStop(.508,'#fff6df');letters.addColorStop(.509,'#74feff');
             ctx.fillStyle='#cb2762';ctx.fillText('PlayWeb',512,85,528);
-            ctx.fillStyle='#fff4d7';ctx.fillText('Play',400,77,280);
-            ctx.fillStyle='#70faff';ctx.fillText('Web',655,77,252);
+            ctx.fillStyle=letters;ctx.fillText('PlayWeb',512,77,528);
           }else ctx.fillText(c.name,W/2,101,936);
           if(music){
             ctx.font='800 34px sans-serif';ctx.fillStyle='#8dffff';
@@ -526,6 +604,18 @@
           const c=(m.grad||'').match(/#[a-f\d]{6}/i)?.[0]||'#ff6030';
           pool(m.x,m.y+82,185,278,c,.5);
           pool(m.x-15,m.y,148,86,'#000002',.97);
+        }
+        // Low bounced light and static occlusion out to the edge of each
+        // fixture. Shape the footprint in floor coordinates, independently
+        // of the camera-projected mirror.
+        const d=opts.decor;
+        for(const [obj,tint,width] of [[d.jukebox,'#ff1e74',53],[d.vending,'#09dfff',47],[d.omikuji,'#ff6221',72]]){
+          if(!obj)continue;
+          const {x,y}=obj;
+          pool(x,y+53,width*2.3,141,tint,.37);
+          for(let s of [-1,1])pool(x+s*(width-7),y+45,14,110,tint,.51);
+          pool(x,y+19,width*1.7,68,'#00000b',1);
+          pool(x,y+27,width*1.32,31,'#000007',.96);
         }
         const middle=opts.ox+1275;
         // A brass compass set into the main aisle.
@@ -603,6 +693,8 @@
             c+=r*(.10+.29*fres*fres)*(.8+grit*.25);
             c*=.46+.54*seam;
             c+=.023*(1.-smoothstep(.0,d,abs(edge-.014)));
+            c+=vec3(.051,.044,.059)*(1.-smoothstep(.0,.009+d,abs(edge-.026)))
+              *smoothstep(.72,1.,fract(coord.y));
             gl_FragColor=vec4(c,1.);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -614,10 +706,10 @@
     function lighting(){
       scene.background=new T.Color(0x32274d);
       scene.environment=PWStage.environment(T,'arcade');
-      scene.environmentIntensity=.76;
+      scene.environmentIntensity=.88;
       scene.fog=new T.FogExp2(0x201e43,.00052);
-      scene.add(new T.HemisphereLight(0xa4c5ff,0x674792,1.32));
-      const key=new T.DirectionalLight(0xffe5bc,2.18);
+      scene.add(new T.HemisphereLight(0xaccdff,0x804b90,1.14));
+      const key=new T.DirectionalLight(0xffdfb7,2.36);
       key.position.set(-420,880,420);
       key.shadow.mapSize.set(1024,1024);
       Object.assign(key.shadow.camera,{left:-790,right:790,top:790,bottom:-790,near:12,far:2450});
@@ -628,7 +720,7 @@
       const shade=new T.Mesh(new T.PlaneGeometry(1400,1400),
         new T.ShadowMaterial({opacity:.46,depthWrite:false}));
       shade.receiveShadow=true;shade.rotation.x=-Math.PI/2;scene.add(shade);
-      const fill=new T.DirectionalLight(0x739cff,1.35);
+      const fill=new T.DirectionalLight(0x75ceff,2.25);
       fill.position.set(3,2,-3);scene.add(fill);
       const lamps=[ice,rose].map(c=>new T.PointLight(c,78000,630,2));
       scene.add(...lamps);
@@ -738,6 +830,7 @@
         const faded=src.map(m=>{
           const f=m.clone();
           f.transparent=true;f.depthWrite=false;
+          if(m===fixed)f.onBeforeCompile=m.onBeforeCompile;
           // Preserve animation of status lamps and marquee colours.
           if(m.color)f.color=m.color;
           if(m.emissive)f.emissive=m.emissive;
@@ -756,7 +849,10 @@
       fading.push(b);
       for(const p of b.parts){
         p.o.material=p.material;
-        for(let i=0;i<p.faded.length;i++)p.faded[i].opacity=p.src[i].opacity*a;
+        // A translucent stand otherwise stacks its roof, bulbs and back
+        // wall over the same pixel. Suppress those layers together.
+        const fade=g.userData.stand?a*a:a;
+        for(let i=0;i<p.faded.length;i++)p.faded[i].opacity=p.src[i].opacity*fade;
       }
     }
     function fadeForeground(camera,me,elapsed){
