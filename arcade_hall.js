@@ -127,6 +127,18 @@
       }
       box(g,0,72,57,161,18,49,iron,'shell',7,.12);
       box(g,0,68,82,148,2.5,3,accent,'neon');
+      box(g,0,12,55,133,3,3,accent,'neon');
+      for(const s of [-1,1]){
+        box(g,s*70,131,43,2,100,4,0xa9cde6,'metal',0,-.116);
+        box(g,s*53,42,44,24,33,4,black,'shell',2);
+        for(let j=-2;j<=2;j++)box(g,s*53,42+j*5,47,19,1.8,3,0x6a789a,'metal',0,.36);
+        box(g,s*78,205,56,6,40,7,accent,'shell',2);
+        for(let j=-1;j<=1;j++)box(g,s*78,205+j*10,60,3,6,2,j?accent:gold,'neon');
+        if(beat){
+          box(g,s*81,128,31,3,99,6,gold,'metal',1,-.116);
+          box(g,s*78,129,43,3,115,4,accent,'neon',1,-.116);
+        }
+      }
       box(g,0,34,43,48,50,6,black,'shell',3);
       for(let s of [-10,10]){
         box(g,s,41,47,12,17,4,0x808aa5,'metal');
@@ -343,6 +355,73 @@
       addGlow(g,0,175,45,rose,150,.24);
       reflect(g.position.x,136,g.position.z+32,107,56,8,rose);
     }
+    // Flush, inlaid dance stage. A single instanced set of glass tiles
+    // receives the moving lights. Its top stays below contact shadows (1.2).
+    function dance(g){
+      const deck=new T.Group();
+      g.add(deck);
+      box(deck,0,-1,0,294,2.5,236,black,'shell');
+      for(const s of [-1,1]){
+        box(deck,0,.33,s*116,292,.14,2,gold,'metal');
+        box(deck,s*145,.33,0,2,.14,234,gold,'metal');
+        box(deck,s*141,.34,0,1.3,.14,224,s<0?ice:rose,'neon');
+        box(deck,0,.34,s*112,280,.14,1.3,s<0?ice:rose,'neon');
+      }
+      const tiles=new T.InstancedMesh(new RoundedBoxGeometry(53,1.4,53,1,.62),
+        new T.MeshStandardMaterial({roughness:.28,metalness:.32}),20);
+      const pose=new T.Matrix4(),inks=[],light=new T.Color();
+      for(let i=0;i<20;i++){
+        const x=i%5*56-112,z=Math.floor(i/5)*56-84;
+        tiles.setMatrixAt(i,pose.makeTranslation(x,.05,z));
+        inks.push(new T.Color([0x00bddd,0x366ce2,0x8253dc,0xe2389e,0xff4169][i%5]));
+        // Directional arrows cut from rim-lit inlay.
+        const angle=i%5<2?-Math.PI/2:i%5>2?Math.PI/2:0;
+        for(const side of [-1,1]){
+          for(const j of [0,1]){
+            const dx=side*7,dz=j*10-6;
+            const line=box(deck,x+dx*Math.cos(angle)+dz*Math.sin(angle),.9,z+dz*Math.cos(angle)-dx*Math.sin(angle),
+              21,.18,3,j?0x6f668f:0xccecff,j?'metal':'shell');
+            line.rotation.y=angle-side*.68;
+          }
+        }
+      }
+      batch(deck);
+      tiles.receiveShadow=true;g.add(tiles);
+      g.userData.pulse=t=>{
+        for(let i=0;i<20;i++){
+          const wave=.5+.5*Math.cos(t*3.8+Math.floor(i/5)*1.55+Math.abs(i%5-2)*.58);
+          tiles.setColorAt(i,light.copy(inks[i]).multiplyScalar(.22+.54*wave*wave));
+        }
+        tiles.instanceColor.needsUpdate=true;
+      };
+      g.userData.pulse(0);
+    }
+    function musicSign(p,h){
+      // The acoustic baffle masks the lettering in the next room from
+      // the approach, leaving the actual passage underneath open.
+      box(p,0,h-58,-10,397,46,16,black,'shell',4);
+      for(let j=-17;j<=17;j++){
+        box(p,j*11,h-58,0,6,39,5,iron,'metal');
+      }
+      box(p,0,h-77,3,396,3,6,0xc78243,'metal');
+      for(const s of [-1,1]){
+        box(p,0,h+s*43,22,386,5,9,gold,'metal',2);
+        box(p,s*192,h,25,7,81,10,gold,'metal',3);
+        box(p,s*187,h,30,2,76,3,ice,'neon');
+        for(let j=0;j<7;j++){
+          const height=[13,28,41,22,35,18,9][j];
+          box(p,s*(113+10*j),h,30,5,height,6,[ice,ice,0x8777ff,rose,rose,gold,gold][j],'neon',2);
+        }
+        for(let j=0;j<7;j++){
+          const y=h-31+j*10;
+          cyl(p,s*193,y,31,2.25,2.75,4,0xffca76,'neon',Math.PI/2,8);
+        }
+        for(let j=0;j<3;j++){
+          box(p,s*(211+j*22),h,23,16,52-j*9,12,black,'shell',4,0,s*.44);
+          box(p,s*(211+j*22),h,30,8,42-j*9,6,j===1?rose:ice,'neon',3,0,s*.44);
+        }
+      }
+    }
     function architecture(){
       // Lit structural bays behind each row. Leave all navigable aisles clear.
       for(const c of opts.corners){
@@ -368,25 +447,32 @@
         box(p,0,h+25,13,w-24,3,4,ice,'neon');
         reflect(x,h,z,w,10,10,tint);
         const label=canvasTex(1024,192,(ctx,W,H)=>{
-          ctx.fillStyle='#100e26';ctx.fillRect(0,0,W,H);
+          const enamel=ctx.createLinearGradient(0,0,0,H);
+          enamel.addColorStop(0,'#382145');enamel.addColorStop(.56,'#16112d');enamel.addColorStop(1,'#080e26');
+          ctx.fillStyle=enamel;ctx.fillRect(0,0,W,H);
           ctx.textAlign='center';ctx.textBaseline='middle';
-          ctx.shadowColor='#'+tint.toString(16).padStart(6,'0');ctx.shadowBlur=20;
+          ctx.shadowColor='#'+tint.toString(16).padStart(6,'0');ctx.shadowBlur=music?9:16;
           ctx.font=music?'italic 1000 128px sans-serif':'900 84px sans-serif';
           ctx.fillStyle=music?'#ffe5f0':'#fff6e5';
-          ctx.fillText(music?'PlayWeb':c.name,W/2,music?81:101,936);
+          if(music){
+            ctx.fillStyle='#cb2762';ctx.fillText('PlayWeb',512,85,528);
+            ctx.fillStyle='#fff4d7';ctx.fillText('Play',400,77,280);
+            ctx.fillStyle='#70faff';ctx.fillText('Web',655,77,252);
+          }else ctx.fillText(c.name,W/2,101,936);
           if(music){
             ctx.font='800 34px sans-serif';ctx.fillStyle='#8dffff';
-            ctx.fillText('★     M U S I C    A R C A D E     ★',512,161);
+            ctx.fillText('★    M U S I C    A R C A D E    ★',512,161);
           }
         });
         box(p,0,h,16,396,90,19,0x626083,'metal',6);
         for(const side of [-1,1]){
           box(p,0,h+side*39,25,378,2,3,side>0?tint:ice,'neon');
-          for(let n=0;n<4;n++){
+          if(!music)for(let n=0;n<4;n++){
             box(p,side*(208+n*20),h,22,9,45-n*8,7,n%2?tint:ice,'neon',1,0,side*.45);
           }
           addGlow(p,side*187,h,24,side>0?tint:ice,180,.28);
         }
+        if(music)musicSign(p,h);
         plate(p,label,0,h,26,380,74);
         for(let j=0;j<18;j++){
           const xx=(j-8.5)*21;
@@ -694,7 +780,7 @@
         }
         // Spatial feathering plus a time-based easing prevents popping while
         // strafing and avoids a sudden return as the player turns around.
-        const wanted=1-covered;
+        const wanted=(1-covered)*(1-covered*.82);
         const k=1-Math.exp(-dt*(wanted<b.a?18:12));
         b.a+=(wanted-b.a)*k;
         if(b.a<.006)b.a=0;
@@ -731,6 +817,6 @@
       }
       return lighting();
     }
-    return {cabinet,seat,setup,batch,floorMarks,obstacles,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
+    return {cabinet,dance,seat,setup,batch,floorMarks,obstacles,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
   };
 })();

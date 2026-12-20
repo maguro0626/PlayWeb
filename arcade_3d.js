@@ -678,7 +678,7 @@
       var lb = labelSprite('🎵 BGM', 30, '#ffffff', 'rgba(10,14,34,.88)');
       lb.position.y = 176; g.add(lb);
       var gl = glowSprite(0xf472b6, 260, 0.3); gl.position.y = 90; g.add(gl);
-      g.add(blobShadow(66, 44, 0.5));
+      g.add(blobShadow(91, 69, .89));
       hall.jukebox(g);
       g.userData.disc = disc;
       decorAnim.push(g);
@@ -699,13 +699,13 @@
       var lb = labelSprite('おみくじ', 34, '#b91c1c', 'rgba(254,243,199,.95)');
       lb.position.set(0, 46, 30); g.add(lb);
       hall.shrine(g);
-      g.add(blobShadow(84, 40, 0.45));
+      g.add(blobShadow(119, 66, .88));
     })();
     // 自販機
     (function () {
       var g = grp(d.vending.x, d.vending.y);
       hall.vending(g);
-      g.add(blobShadow(60, 44, 0.5));
+      g.add(blobShadow(85, 69, .94));
     })();
     // クレーン
     (function () {
@@ -765,25 +765,23 @@
     // ダンスフロア（光るタイル＋ミラーボール）
     (function () {
       var g = grp(d.dance.x, d.dance.y);
-      var tileCols = [0xec4899, 0x22d3ee, 0xfbbf24, 0xa78bfa, 0x4ade80, 0xf87171];
-      var tiles = [];
-      for (var i = 0; i < 5; i++) for (var j = 0; j < 4; j++) {
-        var tile = new T.Mesh(new opts.RoundedBoxGeometry(52,5,52,1,2),
-          mat(tileCols[(i + j) % tileCols.length], { emissive: tileCols[(i + j) % tileCols.length], transparent: true, opacity: 0.82 }));
-        tile.position.set(-112 + i * 56, 2.5, -84 + j * 56);
-        g.add(tile);
-        tiles.push(tile);
+      hall.dance(g);
+      const facets = new T.IcosahedronGeometry(31,4);
+      const count=facets.attributes.position.count,colors=new Float32Array(count*3);
+      const palette=[0x74eeff,0x7691ec,0x3f437e,0xe96aa7,0xade6ff,0xffdfab,0x5c4d9c];
+      for(let f=0;f<count;f+=3){
+        const tint=new T.Color(palette[(f*157+Math.floor(f/17))%palette.length]);
+        for(let j=0;j<3;j++)tint.toArray(colors,(f+j)*3);
       }
-      var ball = new T.Mesh(new T.SphereGeometry(30, 18, 14),
-        mat(0xe2e8f0, { emissive: 0x64748b }));
-      ball.position.y = 385; ball.material.metalness=.94;ball.material.roughness=.14;ball.material.flatShading=true;
-      g.add(ball);
-      var wire = new T.Mesh(new T.CylinderGeometry(1.8, 1.8, 150, 5), mat(0x0a0e22));
-      wire.position.y = 469;
-      g.add(wire);
-      var gl = glowSprite(0xf472b6, 340, 0.3); gl.position.y = 382; g.add(gl);
-      g.userData.tiles = tiles;
-      g.userData.ball = ball;
+      facets.setAttribute('color',new T.BufferAttribute(colors,3));
+      const ball = new T.Mesh(facets,new T.MeshStandardMaterial({
+        vertexColors:true,flatShading:true,metalness:.68,roughness:.16,envMapIntensity:1.9
+      }));
+      ball.position.y=440;g.add(ball);
+      var wire = new T.Mesh(new T.CylinderGeometry(1.8,1.8,60,5),mat(0x0a0e22));
+      wire.position.y=495;g.add(wire);
+      var gl=glowSprite(0xbd82ff,230,.24);gl.position.y=440;g.add(gl);
+      g.userData.ball=ball;
       decorAnim.push(g);
     })();
     // 掲示板
@@ -842,6 +840,7 @@
       em.position.set(0, 128, 46); g.add(em);
       var lb = labelSprite(s.name, 34, '#ffffff', 'rgba(10,14,34,.88)');
       lb.position.y = 238; g.add(lb);
+      standLabels.push({x:s.x,y:s.y,lb});
       var gl = glowSprite(col, 300, 0.24); gl.position.y = 110; g.add(gl);
       g.add(blobShadow(100, 60, 0.5));
     });
@@ -866,7 +865,7 @@
       cg.add(blobShadow(48, 34, 0.5));
     }
   }
-  var decorAnim = [];
+  var decorAnim = [], standLabels = [];
 
   /* ── キャラ（3Dちび） ── */
   var SKIN = 0xffd9b3;
@@ -2187,7 +2186,7 @@
     headG.add(accG);
 
     // 影・ラベル・吹き出し
-    var sh = blobShadow(43, 33, 0.85);
+    var sh = blobShadow(45, 37, .94);
     g.add(sh);
     var nameLb = null, titleLb = null, bubble = null;
     scene.add(g);
@@ -2490,15 +2489,17 @@
       } else cab.group.scale.set(1, 1, 1);
     });
 
+    // Avoid signs from the next row floating on top of nearer cabinets.
+    for (const {x,y,lb} of standLabels){
+      const a = overview?1:1-T.MathUtils.smoothstep(Math.hypot(me.x-x,me.y-y),270,475);
+      lb.visible=a>0;lb.material.opacity=a;
+    }
     // 装飾アニメ
     decorAnim.forEach(function (g) {
       if (g.userData.disc) g.userData.disc.rotation.z += dt * 2.4;
       if (g.userData.claw) g.userData.claw.position.x = 18 + Math.sin(clock * 0.7) * 34;
-      if (g.userData.tiles) {
-        var phase = Math.floor(clock * 2.2);
-        g.userData.tiles.forEach(function (tile, i) {
-          tile.material.opacity = .28 + .23 * Math.sin(clock*3.8 + i*.82);
-        });
+      if (g.userData.pulse) {
+        g.userData.pulse(clock);
         g.userData.ball.rotation.y += dt * 0.9;
       }
     });
@@ -2606,6 +2607,12 @@
       setLabel(obj, 'nameLb', p.id==='me' && !overview && !icon ? null : nameText, 152 + hatRise, 21, p.id === 'me' ? '#a5f3fc' : '#ffffff', 'rgba(10,14,34,.82)');
       var titleName = av.title && st.titleNames ? st.titleNames[av.title] : null;
       setLabel(obj, 'titleLb', titleName ? '🏅 ' + titleName : null, 186 + hatRise, 26, '#fde68a', 'rgba(40,26,4,.82)');
+      if(p.npc){
+        const alpha=overview?1:.78*(1-T.MathUtils.smoothstep(Math.hypot(me.x-p.x,me.y-p.y),65,144));
+        for(const tag of [obj.nameLb,obj.titleLb]){
+          if(tag){tag.visible=alpha>0;tag.material.opacity=alpha}
+        }
+      }
       // スタンプ吹き出し
       var sfx = st.stampFx && st.stampFx[p.id];
       if (sfx && sfx.until > Date.now()) {
