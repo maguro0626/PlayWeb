@@ -807,7 +807,5 @@
  });
  if(window.PWLive?.active&&!match){
    PWLive.mount({game:'crepe_biyori',label:'クレープ日和',canvases:['#world canvas','#guide'],fps:3});
-   const positionChip=()=>{const chip=$('pwLiveSpecChip');if(chip)$('shop').appendChild(chip)};
-   document.addEventListener('DOMContentLoaded',positionChip)
  }
 })();

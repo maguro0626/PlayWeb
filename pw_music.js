@@ -22,6 +22,16 @@ document.addEventListener('DOMContentLoaded', () => {
     node.setAttribute('aria-hidden','true');
   }
   wrap.classList.add(taiko ? 'matsuri' : 'orbit');
+  // A message shares the library column with the scrolling tiles. The
+  // bottom row is reserved for difficulty, start and options at all times.
+  if(taiko && el('toast')){
+    const area=document.createElement('div');
+    area.id='musicLibrary';
+    const list=el('songList'),notice=el('toast');
+    notice.setAttribute('role','status');
+    list.before(area);
+    area.append(list,notice);
+  }
   const session = !!(window.PW_MATCH && !window.PW_MATCH.npc);
   if (session) {
     const actions = document.createElement('div');

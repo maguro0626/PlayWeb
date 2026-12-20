@@ -212,19 +212,45 @@
     if (document.getElementById('pwLiveSpecChip')) return;
     chipEl = document.createElement('div');
     chipEl.id = 'pwLiveSpecChip';
-    chipEl.style.cssText = 'position:fixed;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);z-index:9997';
+    // Keep the audience control in the navigation row. Floating controls
+    // obscure play, options and rotation buttons on touchscreens.
+    var style=document.createElement('style');
+    style.textContent = [
+      '#pwHeader:has(#pwLiveSpecChip){padding-inline:7px;gap:6px}',
+      '#pwHeader #pwLiveSpecChip{position:static;flex:none;margin-left:auto;display:flex;align-items:center}',
+      '#pwHeader #pwLiveSpecChip+.pw-tabs{margin-left:0}',
+      '#pwHeader:has(#pwSessionChip) #pwLiveSpecChip{display:none!important}',
+      '#pwHeader #pwLiveSpecChip button{display:block;position:static;width:auto;height:35px;min-width:0;max-width:none;margin:0;padding:0 10px;border:1px solid #efce70;border-radius:20px;background:#292334;color:#fff2bc;font:bold 12px/1.15 system-ui;white-space:nowrap;cursor:pointer;box-shadow:none;letter-spacing:0}',
+      '#pwHeader #pwLiveSpecChip button[aria-pressed=false]{color:#ddd;border-color:#868497;background:#212437}',
+      '@media(max-width:535px){#pwHeader:has(#pwLiveSpecChip) #pwTabMain{display:none}#pwHeader:has(#pwLiveSpecChip) #pwTabAccount{height:34px;width:34px;font-size:0;padding:0}#pwHeader:has(#pwLiveSpecChip) #pwTabAccount:before{content:"👤";font-size:15px}#pwHeader:has(#pwLiveSpecChip) .pw-gtitle{font-size:13px}}',
+      '@media(max-width:360px){#pwHeader #pwLiveSpecChip button{padding-inline:6px;font-size:11px}}'
+    ].join('');
+    document.head.appendChild(style);
     chipBtn = document.createElement('button');
     chipBtn.type = 'button';
-    chipBtn.style.cssText = 'min-height:40px;border-radius:999px;border:1px solid rgba(255,211,77,.7);background:rgba(16,18,34,.92);color:#fff;padding:0 14px;font-size:13px;font-weight:700;cursor:pointer';
     chipBtn.onclick = function () { api.setSpectateAllowed(!specAllowed); };
     chipEl.appendChild(chipBtn);
-    document.body.appendChild(chipEl);
+    var header=document.getElementById('pwHeader');
+    if(document.body.classList.contains('arcade-mode') && document.getElementById('machTools')){
+      document.getElementById('machTools').appendChild(chipEl);
+    }else if(header)header.insertBefore(chipEl, header.querySelector('.pw-tabs'));
+    else {
+      // Some hosts install the header after this script has run.
+      var observer=new MutationObserver(function(){
+        var anchor=document.getElementById('pwHeader');
+        if(!anchor)return;
+        observer.disconnect();
+        anchor.insertBefore(chipEl,anchor.querySelector('.pw-tabs'));
+      });
+      observer.observe(document.body,{childList:true});
+    }
     refreshSpecChip();
   }
   function refreshSpecChip() {
     if (!chipBtn) return;
     chipBtn.textContent = '👀 ' + specN + '人 ' + (specAllowed ? '観戦OK' : '観戦OFF');
-    if (chipEl) chipEl.style.display = document.getElementById('pwSessionChip') ? 'none' : '';
+    chipBtn.setAttribute('aria-pressed', String(specAllowed));
+    chipBtn.setAttribute('aria-label', '観戦者' + specN + '人。観戦を' + (specAllowed ? 'オフ' : 'オン') + 'にする');
   }
 
   function showReqToast(msg) {
