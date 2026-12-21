@@ -5,7 +5,7 @@
   'use strict';
   window.ArcadeHall=function(T,opts,scene,renderer,util){
     const {wx,wz,canvasTex,glowSprite}=util;
-    const {RoundedBoxGeometry,mergeGeometries}=opts;
+    const {RoundedBoxGeometry,mergeGeometries,mergeVertices}=opts;
     const iron=0x19233d,black=0x070c19,gold=0xffba52,ice=0x24dfff,rose=0xff266c;
     const batches=new Map(), solids=new Map(), obstacles=[], mirrors=new T.Group();
     const mirrorScene=new T.Scene(), mirrorCamera=new T.PerspectiveCamera();
@@ -24,8 +24,25 @@
       mesh.position.set(x,y,z);mesh.rotation.set(rx,0,rz);
       parent.add(mesh);return mesh;
     }
+    // RoundedBoxGeometry emits a separate vertex at every triangle
+    // corner. Reuse one indexed form per mould while building the room.
+    // Normals are retained, so sharp edges stay sharp. No UVs on housings.
+    const moulds=new Map();
+    function mould(w,h,d,r){
+      const key=[w,h,d,r].join('/');
+      if(moulds.has(key))return moulds.get(key);
+      let g;
+      if(r){
+        g=new RoundedBoxGeometry(w,h,d,1,r);
+        g.deleteAttribute('uv');
+        g=mergeVertices(g);
+      }else g=new T.BoxGeometry(w,h,d);
+      moulds.set(key,g);
+      return g;
+    }
     function box(p,x,y,z,w,h,d,c,k,r=0,rx=0,rz=0){
-      return part(p,r?new RoundedBoxGeometry(w,h,d,1,r):new T.BoxGeometry(w,h,d),x,y,z,c,k,rx,rz);
+      const shape=constructing?mould(w,h,d,r):r?new RoundedBoxGeometry(w,h,d,1,r):new T.BoxGeometry(w,h,d);
+      return part(p,shape,x,y,z,c,k,rx,rz);
     }
     function cyl(p,x,y,z,a,b,h,c,k,rx=0,n=16){
       return part(p,new T.CylinderGeometry(a,b,h,n),x,y,z,c,k,rx);
@@ -93,7 +110,7 @@
       }
     }
     let constructing=true;
-    function batch(group,includeProps=false,exclude=[],indexed=false){
+    function batch(group,includeProps=false,exclude=[]){
       const groups=new Map();
       for(const mesh of group.children.slice()){
         const m=mesh.material;
@@ -102,13 +119,11 @@
           (opts.economy||m.emissive.getHex()===0)?'shell':null);
         if(!k)continue;
         mesh.updateMatrix();
-        // Keep shared vertices on moving joints. All parts in a batch must
-        // have the same index and attribute layout.
-        const g=!indexed&&mesh.geometry.index?mesh.geometry.toNonIndexed():mesh.geometry.clone();
-        if(indexed){
-          if(!g.index)g.setIndex(Array.from({length:g.attributes.position.count},(_,i)=>i));
-          g.deleteAttribute('uv'); // untextured, vertex-colored avatar finishes
-        }
+        // All batches are untextured. Retain shared vertices on fixed
+        // props as well as on moving avatar joints.
+        const g=mesh.geometry.clone();
+        if(!g.index)g.setIndex(Array.from({length:g.attributes.position.count},(_,i)=>i));
+        g.deleteAttribute('uv');
         g.applyMatrix4(mesh.matrix);
         const color=m.color.clone().multiplyScalar(k==='neon'?2.6:1);
         if(!g.attributes.color){
@@ -142,10 +157,11 @@
         pos.setZ(i,Math.min(1.65,w*.009)*(1-u*u));
       }
       glass.computeVertexNormals();
-      const face=new T.Mesh(glass,new T.MeshStandardMaterial({
-        map,color:0x64657a,emissiveMap:map,emissive:0xffffff,emissiveIntensity:.82,
-        roughness:.34,metalness:.24,envMapIntensity:.45,toneMapped:false
-      }));
+      const print={map,color:0x64657a,emissiveMap:map,emissive:0xffffff,emissiveIntensity:.82,toneMapped:false};
+      const glazing=opts.economy
+        ?new T.MeshPhongMaterial({...print,specular:0x181924,shininess:37})
+        :new T.MeshStandardMaterial({...print,roughness:.34,metalness:.24,envMapIntensity:.45});
+      const face=new T.Mesh(glass,glazing);
       face.rotation.x=rx;face.position.set(x,y,z);g.add(face);
     }
     function cabinet(m,g,color,color2,marquee){
@@ -269,8 +285,7 @@
     }
     function shrine(g){
       for(let s of [-1,1]){
-        const tip=box(g,s*85,189,0,32,9,28,black,'shell',2,0,s*.16);
-        tip.position.y+=3;
+        box(g,s*85,192,0,32,9,28,black,'shell',2,0,s*.16);
         box(g,s*85,186,0,32,2,28,gold,'metal',0,0,s*.16);
         cyl(g,s*52,5,0,16,18,9,iron,'metal');
         cyl(g,s*52,10,0,15,15,2,gold,'metal');
@@ -440,7 +455,7 @@
         box(deck,s*141,.34,0,1.3,.14,224,s<0?ice:rose,'neon');
         box(deck,0,.34,s*112,280,.14,1.3,s<0?ice:rose,'neon');
       }
-      const tiles=new T.InstancedMesh(new RoundedBoxGeometry(53,1.4,53,1,.62),
+      const tiles=new T.InstancedMesh(mould(53,1.4,53,.62),
         new T.MeshStandardMaterial({roughness:.28,metalness:.32}),20);
       const pose=new T.Matrix4(),inks=[],light=new T.Color();
       for(let i=0;i<20;i++){
@@ -897,6 +912,7 @@
       joinMarks('shadow');joinMarks('pool');
       batch(mirrors);
       constructing=false;
+      moulds.clear();
       for(const g of obstacles){
         // Ignore flat glows, floor markers and name labels in the footprint.
         const bounds=new T.Box3();

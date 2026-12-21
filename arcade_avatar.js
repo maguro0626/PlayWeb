@@ -4,7 +4,7 @@
   'use strict';
   window.PWAvatarArt=function(T,opts,hall,compact=false){
     const {part,box,cyl}=hall;
-    const batch=g=>hall.batch(g,false,[],true);
+    const batch=g=>hall.batch(g);
     const ink=0x201725,cream=0xfff4d9,midnight=0x18213e,sky=0x58deff,
       amber=0xffab2e,peach=0xffc293,skin=0xffcfaa;
     const mix=(a,b,k)=>new T.Color(a).lerp(new T.Color(b),k).getHex();

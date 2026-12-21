@@ -18,7 +18,7 @@
   var cabMap = {};       // machineId -> {group, lamp, lampGlow, ring, screenMat, chair, bounce, baseY}
   const pickable = [];
   var avatarMap = {};    // id -> avatar object
-  var catObj = null;
+  var catObj = null, catAnchor, proximityPanel;
   var particles = [], ripples = [];
   var glowTex = null, shadowTex = null;
   var camPos = null, camTarget = null;
@@ -2637,7 +2637,6 @@
     // 猫
     if (catObj && st.cat) {
       var c = st.cat;
-      catObj.caption.visible=overview||Math.hypot(me.x-c.x,me.y-c.y)>148;
       catObj.group.position.set(wx(c.x), 0, wz(c.y));
       catObj.inner.rotation.y = Math.atan2(c.face || 1, 0.35);
       var walking = c.state === 'walk' || c.state === 'follow';
@@ -2697,6 +2696,20 @@
     camTarget.z += (tz + targetOff - camTarget.z) * k;
     camera.position.copy(camPos);
     camera.lookAt(camTarget);
+    if(catObj&&st.cat){
+      // Fade the name before the HUD clips it. Project with the actual
+      // smoothed camera so rotating the device uses the current viewport.
+      camera.updateMatrixWorld();
+      catAnchor ||= new T.Vector3();
+      const label=catObj.caption;
+      catAnchor.copy(catObj.group.position).add(label.position).project(camera);
+      const y=(1-catAnchor.y)*innerHeight*.5;
+      const bottom=portrait&&proximityPanel?.classList.contains('show')?146:76;
+      const margin=Math.min(y-105,innerHeight-bottom-y);
+      const far=overview?1:T.MathUtils.smoothstep(Math.hypot(me.x-st.cat.x,me.y-st.cat.y),136,164);
+      label.material.opacity=far*T.MathUtils.smoothstep(margin,13,42);
+      label.visible=label.material.opacity>.005;
+    }
     drawHall(camera,camTarget,me,st.dt);
   }
 
@@ -2791,6 +2804,7 @@
       gr.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
     });
+    proximityPanel=document.getElementById('proxChip');
     hall=ArcadeHall(T,opts,scene,renderer,{wx,wz,canvasTex,glowSprite,blobShadow});
     characterArt=PWAvatarArt(T,opts,hall);
     crowdArt=PWAvatarArt(T,opts,hall,true);
