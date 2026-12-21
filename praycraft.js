@@ -715,7 +715,7 @@ function makeHorizon() {
     const top=point(a,r,h+size,c);
     for(let v=0;v<3;v++){
       const phase=v*tau/3+k;
-      point(a+Math.sin(phase)*size*.27/r,r+Math.cos(phase)*size*.27,h-size*1.1,c);
+      point(a+Math.sin(phase)*size*.39/r,r+Math.cos(phase)*size*.39,h-size*.82,c);
       index.push(top,top+1+v,top+1+(v+1)%3);
     }
   }
@@ -723,30 +723,34 @@ function makeHorizon() {
   // bank and terrain share the mesh; only water vertices carry a flow mask.
   for(const center of [.16,-.66,1.68,2.96,-1.96]){
     const r=167, h=r*(.105+.042*Math.sin(center*3));
-    for(const side of [-1,1]){
-      for(let k=0;k<12;k++){
-        const a=center+side*(.013+k*.009);
-        const height=h*(1.09-.052*k+rand()*.29);
-        const depth=r+rand()*4+k*.56;
-        const col=shade(stone,pine,.12+rand()*.5);
-        const top=point(a,depth,height,col);
-        point(a+.006,depth+1,height-1,col);
-        point(a-.002,depth-1,0,col);
-        point(a-.009,depth+2,height*.92,shade(col,moss,.25));
-        point(a+.009,depth+1,0,col);
-        point(a-.009,depth+1,0,col);
-        index.push(top,top+1,top+2,top,top+2,top+3,top+1,top+4,top+2,top+2,top+5,top+3);
+    // Continuous ledges descend behind the stream and into the fog.
+    // Independent columns at y=0 previously left a visible gap below the water.
+    const steps=44;
+    for(let i=0;i<=steps;i++){
+      const x=i/steps*2-1, a=center+x*.208;
+      const top=h*(.95-.78*Math.abs(x)+.09*Math.sin(15*x)+.09*rand());
+      const drift=5*Math.sin(10*x)+2*Math.sin(24*x);
+      for(let k=0;k<=6;k++){
+        const t=k/6;
+        const d=r+3+drift*Math.min(1,Math.abs(x)*12)-14*(1-t)*(1-t)+rand()*1.4;
+        const c=shade(stone,pine,.32+.45*rand());
+        const edge=k===6||k<2||Math.abs(x)>.54;
+        const v=point(a,d,-14+(top+14)*t,edge?shade(c,moss,.31):c);
+        if(k&&i)index.push(v-8,v-1,v,v-8,v,v-7);
       }
     }
-    for(let k=0;k<7;k++){
-      const a=center+(k-3)*.0033,radius=r-.9-rand()*1.3;
-      const start=pos.length/3,width=.0027+rand()*.0012;
-      const mask=[.5+rand()*.45,.64,2.];
-      for(let j=0;j<=6;j++){
-        const t=j/6;
-        const m=point(a,radius-4*t,h*(1.-t*t),mask);
-        point(a+width*(1.+t),radius-4*t,h*(1.-t*t),mask);
-        if(m!==start)index.push(m-2,m-1,m,m,m-1,m+1);
+    for(const [offset,width,length] of [[-.009,.013,1.0],[.011,.006,.88]]){
+      for(let k=0;k<4;k++){
+        const a=center+offset+width*(k/4-.5),radius=r-1.8-rand();
+        const start=pos.length/3;
+        const mask=[.52+rand()*.44,.64,2.];
+        for(let j=0;j<=9;j++){
+          const t=j/9,depth=radius-15*t*t;
+          const y=h*length-(h*length+9)*t*t;
+          const m=point(a,depth,y,mask);
+          point(a+width*.26*(1.+t*t),depth,y,mask);
+          if(m!==start)index.push(m-2,m-1,m,m,m-1,m+1);
+        }
       }
     }
   }

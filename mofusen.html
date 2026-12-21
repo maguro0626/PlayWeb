@@ -3,6 +3,7 @@
 <head>
 <link rel="icon" href="icon-192.png">
 <script src="pw_stage.js"></script>
+<script src="pw_alpine.js?v=264"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>にゃんこ小戦争 | PlayWeb</title>
@@ -1635,12 +1636,12 @@ function Mf3d(canvas) {
   this.renderer.shadowMap.type = T.PCFShadowMap;
   this.scene = new T.Scene();
   this.scene.background = new T.Color(0x8ec9ee);
-  this.scene.fog = new T.Fog(0x8ec9ee, 34, 62);
+  this.scene.fog = new T.Fog(0x8ec9ee, 22, 49);
   this.camera = new T.PerspectiveCamera(50, 1.6, 0.1, 160);
   this.camDist = 14; this.camX = 0; this.w = 0; this.h = 0; this.themeId = -1;
   this.mats = {}; this.unitMap = {}; this.pool = {};
-  this.clouds = []; this.riverStripes = []; this.treeTops = [];
-  this.birds = []; this.chimneys = []; this.glowMats = []; this.mountains = [];
+  this.riverStripes = []; this.treeTops = [];
+  this.birds = []; this.chimneys = []; this.glowMats = [];
   this.kenneyState = 'loading';
   /* 共有ジオメトリ（高セグメント化で輪郭を滑らかに） */
   this.geo = {
@@ -1787,7 +1788,7 @@ function Mf3d(canvas) {
   /* ライティング：暖かい太陽（影付き）＋空の環境光＋反対側のフィル */
   this.hemi = new T.HemisphereLight(0xcfe8ff, 0x7a9a5a, 0.58); this.scene.add(this.hemi);
   this.sun = new T.DirectionalLight(0xfff0d0, 0.82);
-  this.sun.position.set(7, 12, 7);
+  this.sun.position.set(-9, 12, 3);
   this.sun.castShadow = true;
   this.sun.shadow.mapSize.set(512, 512);
   this.sun.shadow.camera.left = -12; this.sun.shadow.camera.right = 12;
@@ -1948,22 +1949,6 @@ Mf3d.prototype._mergeStaticWorld = function () {
   this._mergeList(holders, this.scene, true).forEach(function (m) { m.receiveShadow = true; });
   this.treeTops = [];
 };
-/* 頂点変位で自然な起伏を付ける（山・丘用） */
-function mfDisplace(geo, amt, seed, yOnly) {
-  var p = geo.attributes.position;
-  for (var i = 0; i < p.count; i++) {
-    var x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    var a = Math.atan2(z, x);
-    var n = Math.sin(a * 5 + seed) * 0.55 + Math.sin(a * 9 + seed * 2.7 + y * 6) * 0.3 + Math.sin(a * 17 + seed * 5.1) * 0.15;
-    if (yOnly) p.setY(i, y + n * amt * Math.max(0, y + 0.5));
-    else {
-      var r = Math.sqrt(x * x + z * z);
-      if (r > 0.01) { var s = 1 + n * amt; p.setX(i, x * s); p.setZ(i, z * s); }
-    }
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
 Mf3d.prototype._buildWorld = function () {
   var T = this.T, g = this.geo, sc = this.scene;
   var th = MF_THEMES[0];
@@ -1976,19 +1961,7 @@ Mf3d.prototype._buildWorld = function () {
   };
   this.tm.hill.flatShading = true; this.tm.tree.flatShading = true; this.tm.treeLight.flatShading = true;
   this.tm.water.emissive = new T.Color(0x072634);
-  /* 空ドーム（グラデーション） */
-  this.skyUni = {
-    topColor: { value: new T.Color(th[0]) },
-    horizonColor: { value: new T.Color(0xd8f2fb) },
-    offset: { value: 12 }, exponent: { value: 0.75 }
-  };
-  var sky = new T.Mesh(new T.SphereGeometry(70, 24, 12), new T.ShaderMaterial({
-    uniforms: this.skyUni, side: T.BackSide, depthWrite: false, fog: false,
-    vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: 'uniform vec3 topColor; uniform vec3 horizonColor; uniform float offset; uniform float exponent; varying vec3 vP;' +
-      'void main(){ float h = normalize(vP + vec3(0.0, offset, 0.0)).y; gl_FragColor = vec4(mix(horizonColor, topColor, pow(max(h, 0.0), exponent)), 1.0); }'
-  }));
-  sky.userData.keep = true; sky.renderOrder = -10; sc.add(sky);
+  this.alpine = PWAlpine(T, sc, 'battle');
   /* 地面・刈り込み縞・畑パッチ */
   this.mesh(sc, g.box, this.tm.ground, 0, -0.11, 3, 120, 0.22, 46);
   var i, x, z;
@@ -2075,47 +2048,7 @@ Mf3d.prototype._buildWorld = function () {
       self.mesh(bridge, g.cone, woodD, px, plankY(px) + 0.96, bz, 0.3, 0.16, 0.3);
     });
   });
-  /* 丘（変位＋フラットシェーディング） */
-  for (i = 0; i < 6; i++) {
-    x = -16 + i * 6.4 + prand(41, i) * 2;
-    var hillGeo = mfDisplace(new T.SphereGeometry(0.5, 14, 9), 0.16, i * 1.7 + 1, true);
-    this.mesh(sc, hillGeo, this.tm.hill, x, -0.75, -8.8 - prand(42, i) * 1.6, 8.2, 3.6 + prand(43, i) * 1.5, 3.4);
-  }
-  for (i = 0; i < 7; i++) {
-    x = -13 + i * 4.3 + prand(141, i) * 1.6;
-    var fhGeo = mfDisplace(new T.SphereGeometry(0.5, 12, 8), 0.14, i * 2.3 + 4, true);
-    this.mesh(sc, fhGeo, this.tm.hill, x, -0.6, 8.8 + prand(142, i) * 1.8, 5.0, 1.8, 2.6);
-  }
-  /* 雪山（変位コーン＋高さで頂点カラー：岩→雪。テーマで再着色） */
-  [[-13.5, -16, 4.6], [-4, -17.5, 5.6], [4.5, -17, 5.0], [13.5, -16, 4.8], [0, -19, 6.4]].forEach(function (mt, mi) {
-    var mg = mfDisplace(new T.ConeGeometry(0.5, 1, 20, 6), 0.34, mi * 3.1 + 2, false);
-    var p = mg.attributes.position, cols = new Float32Array(p.count * 3), hf = new Float32Array(p.count);
-    for (var vi = 0; vi < p.count; vi++) hf[vi] = p.getY(vi) + 0.5;
-    mg.setAttribute('color', new T.BufferAttribute(cols, 3));
-    var mm = new T.Mesh(mg, new T.MeshStandardMaterial({ roughness:.78, vertexColors:true, flatShading:true }));
-    mm.position.set(mt[0], mt[2] / 2 - 0.5, mt[1]);
-    mm.scale.set(mt[2] * 1.45, mt[2], mt[2] * 0.95);
-    mm.userData.keep = true; sc.add(mm);
-    self.mountains.push({ geo: mg, hf: hf });
-  });
-  /* 太陽・雲・鳥・花粉 */
-  this.mesh(sc, g.sphere, new T.MeshBasicMaterial({ color: 0xffe9a0, fog: false }), -10.5, 8.6, -16, 1.8, 1.8, 0.6).userData.keep = true;
-  var glow = this.mesh(sc, g.sphere, new T.MeshBasicMaterial({ color: 0xfff6d0, transparent: true, opacity: 0.32, depthWrite: false, fog: false }), -10.5, 8.6, -16.3, 3.4, 3.4, 0.5);
-  glow.userData.keep = true;
-  for (i = 0; i < 7; i++) {
-    var cl = new T.Group();
-    cl.position.set(-20 + i * 6.8 + prand(51, i) * 3, 14.5 + prand(52, i) * 3, -24 - prand(53, i) * 3); cl.scale.set(1.7, 1.15, 1.3);
-    var cm = this.mat(0xffffff, 0x222222, 0.9);
-    var cm2 = cm;
-    this.mesh(cl, g.sphere, cm, 0, 0, 0, 2.8, 1.0, 1.2);
-    this.mesh(cl, g.sphere, cm, 0.7, 0.32, 0.1, 1.7, 0.85, 1.0);
-    this.mesh(cl, g.sphere, cm2, 1.35, -0.14, 0.15, 1.9, 0.75, 1.0);
-    this.mesh(cl, g.sphere, cm2, -1.3, -0.18, -0.1, 1.7, 0.68, 0.95);
-    this.mesh(cl, g.sphere, cm, -0.55, 0.26, -0.15, 1.4, 0.7, 0.9);
-    cl.userData.x0 = cl.position.x; cl.userData.sp = 0.14 + prand(54, i) * 0.16; cl.userData.keepTree = true;
-    this._mergeChildren(cl);
-    sc.add(cl); this.clouds.push(cl);
-  }
+  /* 鳥・花粉 */
   for (i = 0; i < 5; i++) {
     var bird = new T.Group();
     var bm = this.mat(0x3a4a66);
@@ -3258,29 +3191,20 @@ Mf3d.prototype._applyTheme = function (id) {
   var sunCols = [0xfff0d0, 0xfff0d0, 0xfff4da, 0xfff0d0, 0xeef2ff, 0xe8f0e0, 0xffc98a, 0xc8d4f0, 0xffb37a, 0x9fb4e8];
   var horizons = [0xd8f2fb, 0xd8f2fb, 0xe2f4f2, 0xd8f2fb, 0xe4f0fa, 0xdcead8, 0xffe2c0, 0xc8d4e8, 0xffd9b0, 0x4a4478];
   this.sun.color.setHex(sunCols[idx]);
-  this.skyUni.topColor.value.setHex(th[0]);
-  this.skyUni.horizonColor.value.setHex(horizons[idx]);
+  const day = idx < 4;
+  this.alpine.colors(day ? 0x3d6da8 : th[0], day ? 0xffdfac : horizons[idx], idx >= 9, th[1]);
+  if (day) {
+    this.sun.color.setHex(0xffdea5);
+    this.tm.ground.color.setHex(0x8ca353);
+    this.tm.patch.color.setHex(0xa4ab60);
+    this.scene.fog.color.setHex(0xc7d5da);
+  }
   this.hemi.intensity = id >= 10 ? 0.42 : 0.58;
   this.hemi.color.setHex(id >= 10 ? 0x8a9ad8 : 0xcfe8ff);
   this.fill.intensity = id >= 10 ? 0.1 : 0.18;
   var glowOp = id >= 10 ? 0.5 : (id === 7 || id === 9) ? 0.34 : 0.16;
   this.glowMats.forEach(function (m) { m.opacity = glowOp; });
   if (this.pollenMat) this.pollenMat.opacity = id >= 10 ? 0.9 : 0.45;
-  /* 雪山の再着色（岩色は丘色寄り、雪は時間帯で色付く） */
-  var rock = new T.Color(th[4]).lerp(new T.Color(0x66779a), 0.82);
-  var snow = new T.Color(id >= 10 ? 0xb9c4e8 : (id === 7 || id === 9) ? 0xffe8d8 : 0xffffff);
-  var tmp = new T.Color();
-  this.mountains.forEach(function (mt) {
-    var colAttr = mt.geo.attributes.color;
-    for (var i = 0; i < mt.hf.length; i++) {
-      var hf = mt.hf[i];
-      var t = Math.max(0, Math.min(1, (hf - 0.7) / 0.14));
-      tmp.copy(rock).lerp(snow, t);
-      var shade = 0.7 + hf * 0.38;
-      colAttr.setXYZ(i, tmp.r * shade, tmp.g * shade, tmp.b * shade);
-    }
-    colAttr.needsUpdate = true;
-  });
 };
 Mf3d.prototype._getUnit = function (u, mySide, idx) {
   var foe = !u.enemy && u.side !== mySide;
@@ -3328,11 +3252,7 @@ Mf3d.prototype.draw = function (st, flip) {
   this._applyTheme(st && st.stage ? st.stage.id : 1);
   function X(wx) { return ((flip ? FIELD_W - wx : wx) / 100) - 8; }
   var mySide = flip ? 1 : 0;
-  /* 環境アニメ：雲・鳥・川の流れ・花粉・煙突の煙 */
-  this.clouds.forEach(function (cl) {
-    var cx = cl.userData.x0 + t * cl.userData.sp;
-    cl.position.x = ((cx + 22) % 44) - 22;
-  });
+  /* 環境アニメ：鳥・川の流れ・花粉・煙突の煙 */
   this.birds.forEach(function (bird) {
     var bx = bird.userData.x0 + t * bird.userData.sp;
     bird.position.x = ((bx + 18) % 36) - 18;

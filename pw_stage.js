@@ -156,7 +156,9 @@
         },7,j===0?pale:gold);
       }
     }
-    if(round){
+    if(settings.centre){
+      crest(0,0,0);
+    }else if(round){
       for(let i=0;i<round;i++){
         const a=(i+.5)*Math.PI*2/round;
         crest(x*Math.cos(a),x*Math.sin(a),a+Math.PI/2);
