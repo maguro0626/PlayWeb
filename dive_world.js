@@ -10,21 +10,64 @@ window.DiveWorld=async function(host){
  renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.08;
  host.prepend(canvas);
  const scene=new T.Scene(),cam=new T.PerspectiveCamera(55,1,.18,93);
- scene.environment=PWStage.environment(T,'starrhythm');scene.environmentIntensity=.26;
- scene.fog=new T.FogExp2(0x108aac,.051);
+ scene.environment=PWStage.environment(T,'starrhythm');scene.environmentIntensity=.44;
+ scene.fog=new T.FogExp2(0x108aac,.046);
  const V=(...a)=>new T.Vector3(...a), C=c=>new T.Color(c);
  const group=(par,x=0,y=0,z=0)=>{const g=new T.Group();g.position.set(x,y,z);par.add(g);return g};
- const hemi=new T.HemisphereLight(0xfff9ed,0x779cbb,2.18);scene.add(hemi);
- for(const [color,power,x,y,z] of [[0xffe7b5,2.62,-4,6,3],[0xafffff,4.4,2,4,-4],[0x53cfff,1.1,-4,0,-5]]){
+ const hemi=new T.HemisphereLight(0xfff1da,0x74abcb,1.63);scene.add(hemi);
+ for(const [color,power,x,y,z] of [[0xffe7b5,3.13,-4,6,3],[0xafffff,4.4,2,4,-4],[0x53cfff,1.1,-4,0,-5]]){
   const l=new T.DirectionalLight(color,power);l.position.set(x,y,z);scene.add(l)
  }
  const mats={
   fur:new T.MeshStandardMaterial({vertexColors:true,roughness:.72}),
   stone:new T.MeshLambertMaterial({vertexColors:true}),
   candy:new T.MeshStandardMaterial({vertexColors:true,metalness:.14,roughness:.3}),
-  brass:new T.MeshStandardMaterial({vertexColors:true,metalness:.5,roughness:.26}),
+  brass:new T.MeshStandardMaterial({vertexColors:true,metalness:.65,roughness:.22}),
+  gilt:new T.MeshLambertMaterial({vertexColors:true,emissive:0xe9bc3c,emissiveIntensity:.58,fog:false}),
   light:new T.MeshBasicMaterial({vertexColors:true,toneMapped:false})
  };
+ // One repeating, mipmapped field for the whole reef. Red stores light
+ // filaments, green mineral mottling and blue the grain of the otter's coat.
+ const seaTime={value:0},waterNoise=D.random(28),data=new Uint8Array(128*128*4);
+ for(let j=0;j<128;j++)for(let i=0;i<128;i++){
+  const x=i*tau/128,y=j*tau/128,u=x+.59*Math.sin(2*y)+.21*Math.cos(x+y*3);
+  const v=y+.51*Math.cos(2*x)+.18*Math.sin(4*y-x);
+  const light=Math.sin(2*u-v)+Math.cos(3*v+u)*.63+Math.sin(u+v*2)*.5;
+  const lichen=.48+.15*Math.sin(u*3+v)+.13*Math.cos(u+v*5)+.09*Math.sin(v*15-3*u)+.29*(waterNoise()-.5);
+  data.set([245/(1+light*light*84),Math.min(255,Math.max(0,lichen*255)),255*waterNoise(),255],4*(i+j*128))
+ }
+ const surface=new T.DataTexture(data,128,128);
+ surface.generateMipmaps=true;surface.magFilter=T.LinearFilter;surface.minFilter=T.LinearMipmapLinearFilter;
+ surface.wrapS=surface.wrapT=T.RepeatWrapping;surface.needsUpdate=true;
+ for(const m of [mats.fur,mats.stone]){
+  const coat=m===mats.fur;
+  m.onBeforeCompile=prog=>{
+   prog.uniforms.oceanDetail={value:surface};prog.uniforms.oceanT=seaTime;
+   prog.vertexShader='varying vec3 samplePoint;\n'+prog.vertexShader.replace('#include <begin_vertex>',`
+     #include <begin_vertex>
+     samplePoint=position;
+   `);
+   prog.fragmentShader='uniform sampler2D oceanDetail;uniform float oceanT;varying vec3 samplePoint;\n'+prog.fragmentShader
+    .replace('#include <color_fragment>',`
+      #include <color_fragment>
+      vec2 detailUV=samplePoint.xy+vec2(.48,.73)*samplePoint.z;
+      ${coat?`
+        vec3 fibre=texture2D(oceanDetail,detailUV*vec2(.77,.21)).rgb;
+        diffuseColor.rgb*=.79+.23*fibre.b+.2*fibre.g;
+      `:`
+        vec3 mineral=texture2D(oceanDetail,detailUV*.219).rgb;
+        float caustic=texture2D(oceanDetail,detailUV*.194+vec2(oceanT*.024,0.)).r;
+        diffuseColor.rgb*=vec3(.52,.6,.7)+mineral.g*vec3(.89,.76,.68);
+        diffuseColor.rgb+=caustic*vec3(.043,.156,.14);
+      `}
+    `);
+   if(coat)prog.fragmentShader=prog.fragmentShader.replace('#include <opaque_fragment>',`
+      float silver=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+      outgoingLight+=vec3(.19,.32,.37)*silver*silver*smoothstep(-.48,.8,normal.y);
+      #include <opaque_fragment>
+   `);
+  }
+ }
  const prim=new Map();
  function geo(key,build){if(!prim.has(key))prim.set(key,build());return prim.get(key)}
  const tr=new T.Object3D(),v=V(),n=V(),nm=new T.Matrix3();
@@ -106,6 +149,10 @@ window.DiveWorld=async function(host){
   eye.oval(0xfffffc,x-.046,.118,.899,.055,.055,.024,'light');
   eye.oval(0xffefc8,x+.055,.006,.9,.025,.025,.018,'light');
   face.path(0xfffafe,[[x-.215,.225,.8+s*.06],[x-.145,.293,.82+s*.046],[x-.051,.33,.81]],.016,'light');
+  for(let j=0;j<5;j++){
+   const a=pi*(j*.19-.32),dx=s*.321*Math.cos(a);
+   face.oval(j===1?0xffeda6:0xc88625,x+dx,.103+.321*Math.sin(a),.792-dx*s*.36,.024,.024,.028,'brass',0,0,0,7);
+  }
   face.oval(teal,s*.83,.117,.3,.102,.174,.123,'candy');
   face.oval(gold,s*.85,.117,.374,.067,.087,.083,'brass');
   face.path(0x4b2020,[[0,-.237,.966],[s*.075,-.303,.942],[s*.171,-.27,.941]],.019);
@@ -135,6 +182,14 @@ window.DiveWorld=async function(host){
    suit.rod(black,s*.174,-.454+t*.244,-.514,.185,.083,'candy');
   }
   suit.rod(teal,s*.174,-.049,-.514,.076,.112);
+  // Pressure-bottle regulators and the flexible feed lines, visible from behind.
+  suit.hoop(lemon,s*.174,-.161,-.514,.169,.016,'brass',pi/2);
+  suit.hoop(lemon,s*.174,-.747,-.514,.169,.016,'brass',pi/2);
+  suit.path(black,[[s*.174,-.013,-.514],[s*.3,-.041,-.61],[s*.389,-.29,-.556],[s*.449,-.53,-.396],[s*.424,-.609,-.281]],.038,'candy',12);
+  suit.rod(0x204059,s*.174,-.454,-.684,.096,.054,'candy',0,pi/2);
+  suit.hoop(0xffd764,s*.174,-.454,-.721,.089,.013);
+  suit.oval(0xa6ffff,s*.174,-.454,-.722,.065,.065,.016,'candy');
+  suit.oval(0xffffce,s*.157,-.428,-.743,.019,.019,.009,'candy');
   const arm=group(hero,s*.48,-.28,0),paw=kit();
   paw.oval(fur,s*.262,0,0,.355,.173,.19,'fur');
   paw.oval(lightFur,s*.511,.028,.017,.215,.181,.156,'fur');
@@ -156,11 +211,12 @@ window.DiveWorld=async function(host){
  const wrap=collar.bake(scarf)[0];wrap.material=wrap.material.clone();
  const dyes=[coral,0x8844ff,0xf86bb4,0xffc115,0x22ce64];
  // Ocean backdrop. Rays and surface ripples are evaluated in the shader.
- const blue=[0x037eae,0x3157a8,0x522995],sky=[0x5affed,0x7ce1ff,0xf783cd];
+ const blue=[0x056689,0x214892,0x42257f],sky=[0x70f2da,0x86ddff,0xf38bcc];
  const uniforms={clock:{value:0},high:{value:C(sky[0])},low:{value:C(blue[0])},beam:{value:1}};
+ uniforms.detail={value:surface};
  const backdrop=new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({uniforms,depthWrite:false,depthTest:false,
  vertexShader:'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,1.,1.);}',
- fragmentShader:`varying vec2 v;uniform float clock,beam;uniform vec3 high,low;
+ fragmentShader:`varying vec2 v;uniform float clock,beam;uniform vec3 high,low;uniform sampler2D detail;
  void main(){
    float t=clock*.52;
    float w=v.x+.275*(1.-v.y),x=12.*w;
@@ -171,6 +227,11 @@ window.DiveWorld=async function(host){
    c=mix(c,high,sun*sun*.89);
    c+=beam*(vec3(.69,1.,.94)*pow(max(0.,bands+.35),3.)*.39*sun+max(0.,foam)*.42*smoothstep(.8,1.,v.y));
    c+=vec3(.55,.91,1.)*.78*exp(-length((v-vec2(.62,1.04))*vec2(5.,7.)));
+   vec2 uv=vec2(v.x*1.38+t*.014,(1.-v.y)*3.1+t*.016);
+   vec3 water=texture2D(detail,uv).rgb;
+   float halo=exp(-length((v-vec2(.38,1.02))*vec2(7.,9.)));
+   c+=vec3(.74,.62,.37)*halo+.105*high*(water.g-.42);
+   c+=smoothstep(.68,1.,v.y)*water.r*vec3(.34,.61,.74);
    gl_FragColor=vec4(c,1.);
    #include <colorspace_fragment>
  }`}));
@@ -182,18 +243,48 @@ window.DiveWorld=async function(host){
   p=vec3(v.x,v.y-clock*2.5,0.);
   v.z=.18*sin(p.x+sin(p.y*.65))+.09*cos(p.y+p.x*.47);
   gl_Position=projectionMatrix*modelViewMatrix*vec4(v,1.);
- }`,fragmentShader:`varying vec3 p;uniform float clock;uniform vec3 high,low;
+ }`,fragmentShader:`varying vec3 p;uniform float clock;uniform vec3 high,low;uniform sampler2D detail;
  void main(){
   float t=clock*.47;vec2 v=p.xy*.86;
   float a=sin(v.x*1.3+t+sin(v.y*1.6))+cos(v.y*1.5-t+sin(v.x*1.31));
   float b=sin(v.x*1.93-t+cos(v.y*.83))+cos(v.y*2.9+t+sin(v.x*1.69));
-  vec3 c=mix(low,high,.24+.105*a)+.065*b;
+  vec3 stone=texture2D(detail,p.xy*.45).rgb;
+  float ripples=sin(p.y*18.+1.8*a+.4*b+sin(p.x*4.))*.035;
+  vec3 sand=mix(low,vec3(.77,.648,.409),.45)*(.69+.28*stone.g+.07*stone.b+ripples);
+  vec3 c=mix(sand,low,.27+.22*smoothstep(1.5,5.,abs(v.x))+.105*a)+.038*b;
+  c+=texture2D(detail,p.xy*.16+vec2(.03*t,.016*t)).r*vec3(.11,.21,.24);
   c+=vec3(.48,.97,1.)*(.31/(1.+36.*a*a)+.13/(1.+30.*b*b));
-  c=mix(c,low,smoothstep(.95,.998,gl_FragCoord.z));
+  c=mix(c,low,smoothstep(.968,.998,gl_FragCoord.z));
   gl_FragColor=vec4(c,1.);
   #include <colorspace_fragment>
  }`}));
  ground.rotation.x=-pi/2;ground.position.z=-32;scene.add(ground);
+ // A sunken sanctuary far beyond the collectible lane. Profiles of the
+ // cliffs, suspended arch and flanking towers all share one stone batch.
+ const horizon=group(scene),temple=kit(),ruinRand=D.random(674);
+ for(const side of [-1,1]){
+  for(let j=0;j<14;j++){
+   const x=.33+j*.296,z=.42*ruinRand()-.19,h=.7+ruinRand()*.64+Math.sin(x*2.29)*.31;
+   temple.rock(j%2?0x173661:0x11425d,x*side,h*.31,z,.33,h*.7,.35,ruinRand(),.11*ruinRand());
+   temple.rock(0x25797c,x*side,h*.9,z,.31,.14,.36,ruinRand());
+   if(!(j%2))temple.rock(0x133354,x*side,h*.46,-.55,.39,h*.83,.29,ruinRand());
+  }
+  for(let j=0;j<3;j++){
+   const x=side*(.58+.164*j),h=1.99-.158*j,z=j*.034+.37;
+   temple.rod(0x1a5960,x,h*.5,z,.066,h,'stone',0,0,.78,8);
+   for(let u=0;u<3;u++)temple.rod(u===1?0xf2b965:0x265364,x,h-u*.081,z,.08,.034,u===1?'gilt':'stone',0,0,1,8);
+   temple.gem(0x6dc2bd,x,h+.125,z,.066,.146,.078,'stone')
+  }
+  for(let j=0;j<4;j++){
+   const h=2.12-j*.096,x=.73+j*.023;
+   temple.path(j%2?0x58a9a1:0xcb9964,[[.27*side,1.77,.36],[.56*side,h-.113,.48],[x*side,h,.37],[side*(x+.207),h+.232,.32]],.021,j%2?'stone':'gilt',9)
+  }
+ }
+ temple.hoop(0x205469,0,1.073,.29,.71,.088,'stone',0,0,0,1.34);
+ temple.hoop(0xcc9564,0,1.05,.409,.718,.019,'gilt',0,0,0,1.34);
+ temple.hoop(0x72d1c0,0,2.14,.36,.139,.022,'gilt');
+ temple.gem(0xecba66,0,2.14,.35,.049,.211,.052,'gilt');
+ temple.bake(horizon);
  const reef=[],fronds=[0xfc5e5b,0xfda33c,0xf5518b,0xf2b935,0xc16bff];
  for(let i=0;i<8;i++){
   const g=group(scene),k=kit();
@@ -211,7 +302,8 @@ window.DiveWorld=async function(host){
     k.path(c,[[x-.14,y,z],[x+dx*.8,y+.08,z],[x+dx,y+.39,z],[x+dx-.031,y+.62,z]],.064,'stone',6);
     k.oval(0xffdd93,x+dx-.031,y+.62,z,.083,.108,.083,'stone',0,0,0,7);
    }
-   for(let t=-2;t<=2;t++)k.oval(t%2?0x21b898:0x07ceb7,x+.25*t,.7,z+.5,.139,.74+rand()*.55,.089,'stone',-t*.35,.27,.36,7);
+   // Keep the legacy stream stable for rock, school and bubble positions.
+   for(let t=0;t<5;t++)rand();
   }
   for(let j=0;j<2;j++){
    const x=2.05+rand()*1.74,z=rand()*4-2,h=2+rand()*4;
@@ -224,6 +316,36 @@ window.DiveWorld=async function(host){
     k.rod(0x6399a6,.78,h/2,-1+j*1.62,.419,h,'stone',.083);
     for(let n=0;n<3;n++)k.rod(0xffba48,.78,h-.15-n*.54,-1+j*1.62,.476,.127,'stone');
     k.rod(0x7acbbf,.75,h+.07,-1+j*1.62,.687,.253,'stone');
+   }
+  }
+  // Curved blades replace the former smooth spears. A dozen reusable
+  // templates keep the reef light enough for a fresh start on mobile.
+  for(let j=0;j<8;j++){
+   const x=ruinRand()*2.4-.25,z=ruinRand()*5.9-2.95,H=.8+ruinRand()*1.74;
+   for(let leaf=-2;leaf<=2;leaf++){
+    const variant=Math.floor(ruinRand()*12);
+    const blade=geo('kelp'+variant,()=>{
+     const pos=[],idx=[],phase=tau*variant/12;
+     for(let l=0;l<=5;l++){
+      const t=l/5,w=.101*Math.pow(Math.sin(t*pi),.61)+.002;
+      for(const s of [-1,0,1])pos.push(.115*Math.sin(t*7+phase)*t+w*s,t,
+       .154*Math.sin(t*7.7+phase)+.051*(1-Math.abs(s)));
+      if(l>0)for(let r=0;r<2;r++){
+       const a=l*3+r;idx.push(a-3,a-2,a,a,a-2,a+1)
+      }
+     }
+     const g=new T.BufferGeometry();
+     g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setIndex(idx);g.computeVertexNormals();
+     return g
+    });
+    k.add(blade,[0x138a68,0x49b578,0x06a090,0x74bb66,0x10a3a9][leaf+2],x,.41,z+leaf*.047,
+      1,H*(1-.19*Math.abs(leaf)),1,.14,leaf*.45,-leaf*.207,'stone');
+   }
+   if(j%3===0)for(let n=0;n<3;n++){
+    const y=.56+.19*n+ruinRand()*.27;
+    k.rod(0xc45a35,x+n*.16,y-.252,z+.22,.084,.48,'stone',0,0,1.21,7);
+    k.rod(0xffba5f,x+n*.16,y,z+.22,.114,.058,'stone',0,0,1,7);
+    k.rod(0x753141,x+n*.16,y+.032,z+.22,.082,.012,'stone',0,0,1,7);
    }
   }
   k.bake(g);reef.push(g);
@@ -374,7 +496,10 @@ window.DiveWorld=async function(host){
   }
   const moving=s.phase==='swim',trip=menu?time*.46:s.phase==='ready'?0:s.time*5.76;
   uniforms.clock.value=trip*.4+time*.14;
+  seaTime.value=time;
   const U=w*.745,Y=h*.483;
+  horizon.position.set(.25*Math.sin(.13*time),ground.position.y,-19.4);
+  horizon.scale.set(Math.min(w*1.35,h*1.38),h*(menu&&!wide?.87:1),1);
   const sway=Math.sin(time*1.82),vx=D.clamp((s.tx-s.x)*2.4,-1,1);
   const scale=menu?Math.min(w*.507,h*.431):k*(wide?.53:.606);
   hero.position.set(menu?(wide?-.415*w:0):s.x*U,menu?(wide?.19:.218)*h+sway*.078:s.y*Y+.024*sway,0);

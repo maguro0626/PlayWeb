@@ -278,7 +278,7 @@ function box(parent,color,w,h,d,x,y,z,opts={}){
   if(opts.rx)m.rotation.x=opts.rx;if(opts.ry)m.rotation.y=opts.ry;if(opts.rz)m.rotation.z=opts.rz;return m;
 }
 function torus(parent,color,r,tube,x,y,z,opts={}){
-  const m=add(parent,new S.THREE.TorusGeometry(r,tube,7,22,opts.arc||Math.PI*2),mat(color,opts),x,y,z);
+  const m=add(parent,new S.THREE.TorusGeometry(r,tube,7,opts.seg||22,opts.arc||Math.PI*2),mat(color,opts),x,y,z);
   m.scale.set(opts.sx||1,opts.sy||1,opts.sz||1);
   if(opts.rx)m.rotation.x=opts.rx;if(opts.ry)m.rotation.y=opts.ry;if(opts.rz)m.rotation.z=opts.rz;return m;
 }
@@ -1824,7 +1824,7 @@ function fieldEnvKey(loc){
 }
 /* 場所ごとの地形パレット（ENV_DEFの空/霧に合わせる） */
 const FIELD_PAL={
-  meadow:{grass:[0x3f9e4d,0x57b85e,0x2f7f42],path:0xc9a86a,flower:0x4cab58,floor:0x8a7a5c,rock:0x7a7f8a,water:0x2a9fd8,sand:0xe8d8a8,tree:['tree_default','tree_oak','tree_fat','tree_small'],amp:.16,grassCol:0x46b356},
+  meadow:{grass:[0x618642,0x99a54b,0x375848],path:0xccaa75,flower:0x76954c,floor:0x8a7a5c,rock:0x7a7f8a,water:0x2a9fd8,sand:0xe8d8a8,tree:['tree_default','tree_oak','tree_fat','tree_small'],amp:.16,grassCol:0xbac665},
   grassgym:{grass:[0x2f9e57,0x46c46a,0x257a45],path:0xd8c090,flower:0x3fae62,floor:0x8a7a5c,rock:0x7a8a7a,water:0x2a9fd8,sand:0xe8d8a8,tree:['tree_oak','tree_default','tree_pineRoundA','tree_fat'],amp:.18,grassCol:0x3fbe62},
   water:{grass:[0x3f9e6d,0x57b87a,0x2f7f55],path:0xe0d0a0,flower:0x4cab7a,floor:0x9a8a6c,rock:0x7a8a92,water:0x1a8fd0,sand:0xf0e0b0,tree:['tree_palm','tree_default','tree_small'],amp:.12,grassCol:0x46b37a},
   cave:{grass:[0x4a4460,0x554e72,0x3d3850],path:0x5c5478,flower:0x4a4460,floor:0x4e4868,rock:0x655e82,water:0x1a4a72,sand:0x5c5478,tree:[],amp:.3,grassCol:0x5c5478},
@@ -2054,7 +2054,15 @@ function buildTerrain(pal,env){
     /* フィールド外の丘は草色へ寄せる */
     const out=Math.max(0,-fx,fx-(FIELD_W-1),-fy,fy-(FIELD_H-1));
     if(out>0)cTmp.lerp(cB.setHex(pal.grass[0]),Math.min(.75,out*.45));
-    const shade=.9+n*.18+clamp(h,-.4,1.2)*.05;
+    // Patches of moss and leaf litter are baked into the mesh. The soft
+    // contact at tree roots survives the dynamic-shadow fallback.
+    let shade=.9+n*.18+clamp(h,-.4,1.2)*.05;
+    if(['meadow','grassgym','league','mountain'].includes(env)){
+      const sx=Math.round(fx),sy=Math.round(fy);
+      const underTree=tileTypeAt(sx,sy)==='tree';
+      const cover=underTree?Math.max(0,1-((fx-sx+.1)**2+(fy-sy+.08)**2)*3.2):0;
+      shade*=(1+.16*S.noise2D(fx*3,fy*3)+.10*S.noise2D(fx*8,fy*8))*(1-.63*cover);
+    }
     colors[i*3]=cTmp.r*shade;colors[i*3+1]=cTmp.g*shade;colors[i*3+2]=cTmp.b*shade;
   }
   geo.setAttribute('color',new THREE.BufferAttribute(colors,3));
@@ -2342,17 +2350,25 @@ function buildChibi(opts={}){
   const legL=mkLimb(-.15,.42,.4,.108,bottom,false),legR=mkLimb(.15,.42,.4,.108,bottom,false);
   [legL,legR].forEach(leg=>{
     cyl(leg,0xffffff,.1,.105,.1,0,-.36,0,{seg:12});          /* 靴下 */
-    box(leg,0xe84a5a,.175,.1,.28,0,-.45,.055);               /* 靴 */
+    sph(leg,0xb44139,.137,0,-.444,.06,.79,.64,1.13,{seg:12,seg2:8});               /* 靴 */
     box(leg,0xffffff,.185,.045,.29,0,-.5,.055);              /* 靴底 */
     sph(leg,0xffffff,.075,0,-.44,.185,1.1,.7,.8);            /* つま先 */
   });
   if(opts.backpack!==undefined){
     const bp=opts.backpack;
-    box(body,bp,.44,.52,.24,0,.66,-.36,{tex:'speckle'});
+    // Curved canvas body, contrasting leather gussets and bedroll.
+    sph(body,bp,.31,0,.66,-.34,.90,.98,.64,{seg:14,seg2:10});
+    cyl(body,0x6b402b,.094,.094,.62,0,1.02,-.39,{rz:Math.PI/2,seg:12});
+    for(const side of [-1,1]){
+      tube(body,0x61392a,[[side*.22,.45,.17],[side*.22,.93,.14],[side*.2,.93,-.2],[side*.14,.74,-.53]],.036,.03,{seg:10,radial:5});
+      cyl(body,0xe3c683,.10,.10,.044,side*.215,1.02,-.39,{rz:Math.PI/2,seg:12});
+      box(body,0x94501f,.05,.31,.024,side*.14,.65,-.54);
+      box(body,0xffca60,.067,.044,.032,side*.14,.65,-.555);
+    }
     box(body,bp,.46,.17,.26,0,.93,-.36);                     /* フラップ */
-    box(body,0xffffff,.3,.2,.03,0,.6,-.49);                  /* 前ポケット */
-    box(body,0x6a4028,.09,.3,.03,0,.82,-.5);                 /* 留め具 */
-    sph(body,0xffd94a,.04,0,.72,-.52,1,1,.6,{emissive:0xb8860b,ei:.4});
+    box(body,0xf0c376,.34,.19,.046,0,.60,-.50);                  /* 前ポケット */
+    box(body,0x6a4028,.09,.3,.03,0,.82,-.54);                 /* 留め具 */
+    sph(body,0xffd94a,.04,0,.72,-.57,1,1,.6,{emissive:0xb8860b,ei:.4});
     tube(body,bp,[[-.14,1.0,-.34],[0,1.12,-.4],[.14,1.0,-.34]],.035,.035); /* 取っ手 */
     cyl(body,0x9fdcff,.055,.055,.2,.27,.62,-.36,{seg:10,opacity:.9}); /* 水筒 */
   }
@@ -2565,6 +2581,12 @@ async function buildFieldScene(){
     F.hemi.color.setHex(def.hemi);F.hemi.groundColor.setHex(pal.grass[2]);F.hemi.intensity=.72;
     F.sun.color.setHex(def.sun);F.sun.intensity=env==='cave'?1.05:1.65;
     F.rim.color.setHex(def.accent);
+    const highlands=['meadow','grassgym','league','mountain'].includes(env);
+    if(highlands){
+      F.sun.color.setHex(0xffdb9b);F.sun.intensity=2.05;
+      F.hemi.color.setHex(0xc3e2ff);F.hemi.groundColor.setHex(0x5f5544);
+      F.hemi.intensity=.94;
+    }
     buildFieldSky(env);
     if(F.skyColors)F.scene.fog.color.copy(F.skyColors.bot).lerp(new THREE.Color(def.fog),.35);
     const g=new THREE.Group();F.scene.add(g);F.group=g;
@@ -2644,6 +2666,30 @@ async function buildFieldScene(){
     };
     ring(1.25,.95,1.65,2.25);
     ring(2.5,1.35,2.1,2.9);
+    if(highlands){
+      const firs=[],beds=[],scatter=seeded(fldSeed(loc.id)^0x75af);
+      for(const name of Object.keys(put)){
+        if(!name.startsWith('tree_')||name.endsWith('_fall'))continue;
+        for(const p of put[name]){
+          const autumn=scatter()<.16;
+          const tint=new THREE.Color(autumn?0xffaf52:0xf8ffdb).multiplyScalar(.78+scatter()*.43);
+          firs.push({...p,s:p.s*1.22,sy:p.s*(1.38+.45*scatter()),tint});
+        }
+        delete put[name];
+      }
+      for(let y=0;y<FIELD_H;y++)for(let x=0;x<FIELD_W;x++){
+        const t=tileTypeAt(x,y);
+        if(t!=='flower'&&t!=='grass'&&t!=='tree')continue;
+        const count=t==='flower'?6:(scatter()<.49?2:0);
+        for(let i=0;i<count;i++){
+          const fx=x+(scatter()-.5)*.7,fy=y+(scatter()-.5)*.7;
+          const w=tileToWorld(fx,fy);
+          beds.push({x:w.x,z:w.z,y:fieldHeight(fx,fy,pal),s:.8+scatter()*.54,ry:scatter()*6.28,
+            tint:new THREE.Color(t==='flower'?0xff96aa:0xffefb3)});
+        }
+      }
+      firGrove(g,firs);wildflowers(g,beds);
+    }
     Object.entries(put).forEach(([name,list])=>{
       /* 小物は影を落とさない（影パス含めdraw call予算を守る） */
       const small=/flower|mushroom|plant_bush|lily|fence|sign|log|stump|campfire/.test(name);
@@ -3014,8 +3060,8 @@ function fieldLoop(now){
   updateActionPrompt();
   /* カメラ追従（見下ろし斜め、端では注視点をクランプして破綻を防ぐ） */
   const aspect=F.camera.aspect;
-  const dist=aspect<.8?12.2:aspect<1.3?11.2:9.6;
-  const height=aspect<.8?12.8:aspect<1.3?10.4:8.8;
+  const dist=aspect<.8?11.7:aspect<1.3?10.9:9.2;
+  const height=aspect<.8?10.3:aspect<1.3?9.35:8.3;
   const lookTx=clamp(F.fx,1.2,FIELD_W-2.2),lookTy=clamp(F.fy-.7,.4,FIELD_H-1.6);
   const lookW=tileToWorld(lookTx,lookTy);
   const THREE=S.THREE;
@@ -3221,9 +3267,8 @@ async function titleEnter(){
   if(!ok||S.failed){showcaseFail();return}
   if(!initShowcaseRenderer())return;
   if(!V.title){
-    const templates=await loadPropTemplates();
     if(curScreen!=='sc-title')return;
-    V.title=buildTitleScene(templates);
+    V.title=buildTitleScene();
   }
   const note=el('mr3d-title-note');if(note)note.hidden=true;
   if(curScreen!=='sc-title')return;
@@ -3243,43 +3288,204 @@ function frameTitle(){
   if(area.width<1||area.height<1||!full.width)return;
   // Use an off-axis projection. Characters stay upright and never orbit under a button.
   const camera=V.title.camera;
-  const px=Math.min(area.width/7.95,area.height/4.6,98);
+  const px=Math.min(area.width/7.95,area.height/5.6,98);
   camera.fov=2*Math.atan(full.height/(2*px*14.6))*180/Math.PI;
   camera.setViewOffset(full.width,full.height,full.left+full.width/2-area.left-area.width/2,
-    full.top+full.height/2-area.top-area.height/2,full.width,full.height);
+    full.top+full.height/2-area.top-area.height*(full.width>full.height?.555:.5),full.width,full.height);
   camera.updateProjectionMatrix();
 }
-function buildTitleScene(templates){
+/* A single indexed canopy per species. Branches split into trailing sprays;
+   root and branch-tip values are distinct even on the low shadow setting. */
+function groveGeometry(){
+  const T=S.THREE,p=[],c=[],indices=[];
+  function vertex(x,y,z,color){
+    p.push(x,y,z);c.push(color.r,color.g,color.b);return p.length/3-1;
+  }
+  function face(a,b,d){indices.push(a,b,d)}
+  function mesh(parent,transforms,metal=false){
+    const geo=new T.BufferGeometry();
+    geo.setAttribute('position',new T.Float32BufferAttribute(p,3));
+    geo.setAttribute('color',new T.Float32BufferAttribute(c,3));
+    geo.setIndex(indices);geo.computeVertexNormals();
+    const opts={vertexColors:true,side:T.DoubleSide};
+    const mat=metal?new T.MeshStandardMaterial({...opts,metalness:.68,roughness:.28}):new T.MeshLambertMaterial(opts);
+    mat.userData.fieldOwn=true;
+    const m=transforms?new T.InstancedMesh(geo,mat,transforms.length):new T.Mesh(geo,mat);
+    if(transforms){
+      const o=new T.Object3D();
+      transforms.forEach(({x,y,z,s,ry,tint,sy},i)=>{
+        o.position.set(x,y,z);o.scale.set(s,sy??s,s);o.rotation.y=ry;
+        o.updateMatrix();m.setMatrixAt(i,o.matrix);
+        if(tint)m.setColorAt(i,tint);
+      });
+    }
+    if(transforms)m.computeBoundingSphere();
+    m.receiveShadow=true;parent.add(m);
+    return m;
+  }
+  return {vertex,face,mesh};
+}
+function firGrove(parent,places){
+  if(!places.length)return;
+  const T=S.THREE,rnd=seeded(6681),{vertex,face,mesh}=groveGeometry();
+  const bark=new T.Color(0x673d2b),wood=new T.Color(0xc2814b);
+  for(let i=0;i<=7;i++){
+    const a=i*2*Math.PI/7,x=Math.cos(a),z=Math.sin(a);
+    const j=vertex(x*.058,-.04,z*.058,bark);
+    vertex(x*.021,.84,z*.021,wood);
+    if(i){face(j-2,j-1,j);face(j,j-1,j+1)}
+  }
+  for(let layer=0;layer<7;layer++){
+    const t=layer/7,n=9-Math.floor(layer/2),r=.33*(1-.79*t),h=.18+.80*t;
+    const dark=new T.Color(0x143c39).lerp(new T.Color(0x45704c),t);
+    const tip=new T.Color(0x568449).lerp(new T.Color(0xb3c760),t);
+    const center=vertex(0,h+.25-t*.10,0,dark);
+    for(let j=0;j<n;j++){
+      const a=Math.PI*2*j/n+layer*2.4,w=3.6/n,d=r*(.85+rnd()*.23);
+      const point=(a,f,y,col)=>vertex(Math.cos(a)*d*f,h+y,Math.sin(a)*d*f,col);
+      const l=point(a-w,.72,0,dark),rgt=point(a+w,.72,0,dark),
+            mid=point(a,.57,.056,tip.clone().multiplyScalar(.72)),
+            end=point(a,1.08,-.04+rnd()*.1,tip.clone().multiplyScalar(.62+rnd()*.48));
+      face(center,mid,l);face(center,rgt,mid);face(l,mid,end);face(mid,rgt,end);
+      if(layer<4)face(l,end,point(a-w*.7,.92,-.03,tip));
+    }
+  }
+  const m=mesh(parent,places);m.castShadow=places.length<60;
+}
+/* Sculpted perennial patches. The petals and the pointed, bent leaves use
+   separate normals. A cluster has one local origin for contact with terrain. */
+function wildflowers(parent,places){
+  if(!places.length)return;
+  const T=S.THREE,rnd=seeded(1802),{vertex,face,mesh}=groveGeometry();
+  const stem=new T.Color(0x457131),leaf=new T.Color(0xa2bf58),gold=new T.Color(0xffbe39);
+  for(let i=0;i<19;i++){
+    const a=i*2.4,r=.39*Math.sqrt(rnd()),x=r*Math.cos(a),z=r*Math.sin(a);
+    const h=.12+rnd()*.23;
+    const p=vertex(x-.02,0,z,stem);
+    vertex(x+.02,0,z,stem);vertex(x+.11*Math.cos(a),h,z+.15*Math.sin(a),leaf);
+    face(p,p+2,p+1);
+    if(i>=6)continue;
+    const pink=i%3?0xfff3db:0xff5250;
+    const m=vertex(x,h,z,gold);
+    face(p,p+1,m);
+    for(let j=0;j<5;j++){
+      const angle=j*Math.PI*.4;
+      const v=(t,r,y)=>vertex(x+Math.cos(t)*r,h+y,z+Math.sin(t)*r,new T.Color(pink));
+      const left=v(angle-.51,.074,.026),right=v(angle+.51,.074,.026),tip=v(angle,.106,.039);
+      face(m,right,left);face(left,right,tip);
+    }
+  }
+  const flowers=mesh(parent,places);
+  // Warm bounce light inside the leaf whorls keeps the stems out of black.
+  flowers.material.emissive.setHex(0x4a4c24);
+}
+/* Layered, ridged mountain walls with a valley through the middle.
+   The high slopes are painted in cooler rock and snow tones. */
+function alpinePass(parent,scale=1){
+  const T=S.THREE,rnd=seeded(1107),{vertex,face,mesh}=groveGeometry();
+  const treeLine=[];
+  for(let row=0;row<3;row++){
+    const base=[0x344e71,0x335568,0x1d4546][row];
+    for(let j=0;j<=9;j++)for(let i=0;i<=120;i++){
+      const t=j/9,x=(i-60)*.5,edge=Math.min(1,Math.abs(x)/11);
+      const f=x*.35+row*7.13;
+      const peak=6.8+edge*4.2+Math.sin(f)*1.85+Math.sin(f*2.25)*.67+Math.sin(f*5.4)*.41+rnd()*.84-row*3;
+      const y=j===0?-28:-3.8+(peak+3.8)*t;
+      const z=-24+row*8-9*t+(Math.sin(f*3.15)*.69+Math.sin(f*1.94)*.38+rnd()*.32);
+      const color=new T.Color(base).multiplyScalar(.75+.36*rnd()).lerp(new T.Color(0xf6c894),Math.max(0,(y-9.3)*.055));
+      const k=vertex(x*scale,y*scale,z*scale,color);
+      if(i&&j){face(k-122,k-121,k);face(k-122,k,k-1)}
+      if(row===2&&j===5&&i%2===0){
+        treeLine.push({x:x*scale,y:(y-.45)*scale,z:z*scale,s:(1.5+rnd()*2.7)*scale,ry:f,
+          tint:new T.Color(0x7cabc8)});
+      }
+    }
+  }
+  mesh(parent);firGrove(parent,treeLine);
+}
+/* Brass astrolabe above the central pass. Joined curved strips give the ribs
+   a different reflected colour on either side of each crest. */
+function astrolabe(parent){
+  const T=S.THREE,{vertex,face,mesh}=groveGeometry();
+  const brass=new T.Color(0xb35e1f),lit=new T.Color(0xffdc75),gold=new T.Color(0xed9a37);
+  function sweep(n,curve){
+    for(let i=0;i<=n;i++){
+      const [x,y,z,w,a]=curve(i/n);
+      const j=vertex(x-w*Math.cos(a),y-w*Math.sin(a),z,brass);
+      vertex(x,y,z+w*.74,lit);vertex(x+w*Math.cos(a),y+w*Math.sin(a),z,gold);
+      if(i){face(j-3,j-2,j);face(j,j-2,j+1);face(j-2,j-1,j+1);face(j+1,j-1,j+2)}
+    }
+  }
+  for(let s of [-1,1]){
+    for(let j=0;j<3;j++){
+      sweep(18,t=>[s*(.14+t*(2.18+j*.55)),2.65-j*.3+t*t*(.88-j*.19)-.65*t*(1-t),-4.45,
+        .014+Math.sin(Math.PI*t)*.101,Math.PI/2+s*t*.35]);
+    }
+    sweep(22,t=>[s*(.24+1.25*t*t),2.65-2.52*t,-4.5+.29*t,.12+.1*t,0]);
+  }
+  for(let [r,w] of [[.49,.06],[.73,.023],[.88,.034]])sweep(48,t=>{
+    const a=t*Math.PI*2;return [r*Math.cos(a),3.55+r*Math.sin(a),-4.6,w,a];
+  });
+  for(let i=0;i<24;i++){
+    const a=i*Math.PI/12;
+    sweep(4,t=>[Math.cos(a)*(.55+t*(i%3?.21:.67)),3.55+Math.sin(a)*(.55+t*(i%3?.21:.67)),-4.55,.057*Math.sin(t*Math.PI),a+Math.PI/2]);
+  }
+  mesh(parent,null,true);
+  const jewel=new T.Mesh(new T.OctahedronGeometry(.39),new T.MeshStandardMaterial({color:0xffedbc,emissive:0xffb941,emissiveIntensity:.7,metalness:.28,roughness:.24}));
+  jewel.position.set(0,3.55,-4.45);parent.add(jewel);
+}
+function buildTitleScene(){
   const THREE=S.THREE;
-  const base=makeShowcaseScene('meadow',{shadowHalf:10,fogNear:30,fogFar:85,day:false});
+  const base=makeShowcaseScene('meadow',{shadowHalf:10,fogNear:22,fogFar:55});
+  base.scene.fog.color.setHex(0x385b7b);
+  base.hemi.color.setHex(0xc9daff);
+  base.hemi.groundColor.setHex(0x675847);
+  base.sun.color.setHex(0xffdea0);base.sun.intensity=2.55;
+  base.sun.position.set(-8,8,4);
+  // Keep the highest contrast in the center of the landscape.
+  const palette=base.scene.children.find(o=>o.material?.uniforms?.top)?.material.uniforms;
+  if(palette){
+    palette.top.value.setHex(0x172949);palette.mid.value.setHex(0x5a87ad);palette.bot.value.setHex(0x1c3d49);
+  }
   const g=new THREE.Group();g.position.y=1.55;base.scene.add(g);
-  /* 金縁ジオラマ島 */
-  const island=new THREE.Group();g.add(island);
-  cyl(island,0x6e4a2e,6.4,4.6,1.5,0,-.78,0,{seg:36});
-  cyl(island,0x3f9e4d,6.55,6.4,.34,0,-.05,0,{seg:36});
-  torus(island,0xe8b93c,6.52,.09,0,.1,0,{rx:Math.PI/2,emissive:0x8a6408,ei:.35});
-  const hill=sph(island,0x57b85e,3.4,0,-2.65,-1.6,1.25,1,1);
-  hill.receiveShadow=true;
-  /* 池 */
-  const pond=cyl(island,0x2a9fd8,1.15,1.15,.06,3.4,.14,2.5,{seg:24,emissive:0x0a3a5c,ei:.35});
-  pond.castShadow=false;
+  alpinePass(g);astrolabe(g);
+  const rng=seeded(20261211),island=new THREE.Group();g.add(island);
+  cyl(island,0x423427,6.4,4.6,1.5,0,-.78,0,{seg:48});
+  cyl(island,0x344c2c,6.35,6.31,.34,0,-.05,0,{seg:48});
+  cyl(island,0x133344,6.40,6.15,.44,0,-.39,0,{seg:48});
+  torus(island,0xe6a343,6.42,.082,0,.078,0,{rx:Math.PI/2,seg:96});
+  torus(island,0xe8c66e,6.42,.036,0,-.23,0,{rx:Math.PI/2,seg:96});
   mergeVertexColored(island,null);
   island.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true}});
-  /* プロップ（Kenney、InstancedMesh） */
-  const rng=seeded(20261211);
-  const put={};const add=(name,x,z,s,ry)=>{(put[name]=put[name]||[]).push({x,y:.1,z,ry:ry??rng()*Math.PI*2,s})};
-  const treeSpots=[[-4.6,-2.6],[-3.4,-4.2],[4.4,-3.2],[5.2,-.8],[-5.4,.6],[2.2,-4.8],[-1.8,-5.2]];
-  treeSpots.forEach(([x,z],i)=>add(['tree_oak','tree_default','tree_fat','tree_pineRoundA'][i%4],x,z,1.7+rng()*.7));
-  for(let i=0;i<26;i++){
-    const a=rng()*Math.PI*2,r=2.6+rng()*3.4,x=Math.cos(a)*r,z=Math.sin(a)*r*.82;
-    if(Math.hypot(x-3.4,z-2.5)<1.5)continue;
-    add(['flower_redA','flower_yellowA','flower_purpleA','plant_bushSmall'][i%4],x,z,1.5+rng()*.8);
+  // A continuous meadow. UVs are not needed: spatial albedo variation
+  // and occlusion under the conifers are baked on the actual landform.
+  const conifers=[],flowers=[];
+  for(let i=0;i<28;i++){
+    const a=i/27*4.18-.53,r=5.1+rng()*.88,x=Math.cos(a)*r,z=-Math.sin(a)*r;
+    if(Math.abs(x)<1.63||z>1.3)continue;
+    conifers.push({x,y:.08,z,s:1.5+rng()*2.05,ry:a*3,tint:new THREE.Color(i%6===0?0xffba61:0xdde6cf)});
   }
-  add('sign',-2.9,3.1,2.4,.5);add('rock_smallA',4.9,2.2,2.0);add('stump_round',-4.4,2.4,2.0);
-  Object.entries(put).forEach(([name,list])=>{
-    const small=/flower|plant_bush/.test(name);
-    placeInstances(g,templates,name,list,{cast:!small});
-  });
+  const lawn=new THREE.RingGeometry(0,6.39,91,35);
+  lawn.rotateX(-Math.PI*.5);
+  const lp=lawn.attributes.position,lc=[];
+  for(let i=0;i<lp.count;i++){
+    const x=lp.getX(i),z=lp.getZ(i);
+    const m=Math.sin(x*1.9+z*2.5)+Math.cos(z*2-x);
+    const h=.13+Math.max(0,-z)*.039*(1+m*.23);
+    lp.setY(i,h);
+    const cover=conifers.reduce((a,p)=>Math.max(a,1-((x-p.x-.38)**2+(z-p.z+.26)**2)*.54),0);
+    const tint=new THREE.Color(0x456527).lerp(new THREE.Color(0xb3b561),.32+m*.14).multiplyScalar((.8+rng()*.34)*(1-.65*cover));
+    lc.push(tint.r,tint.g,tint.b);
+  }
+  lawn.computeVertexNormals();lawn.setAttribute('color',new THREE.Float32BufferAttribute(lc,3));
+  const sod=new THREE.Mesh(lawn,new THREE.MeshLambertMaterial({vertexColors:true}));sod.receiveShadow=true;g.add(sod);
+  firGrove(g,conifers);
+  for(let i=0;i<181;i++){
+    const a=rng()*Math.PI*2,r=2.1+rng()*3.82,x=Math.cos(a)*r,z=Math.sin(a)*r;
+    if(z>0&&z<3.2&&Math.abs(x)<3.02)continue;
+    flowers.push({x,z,y:.13+Math.max(0,-z)*.039,s:.46+rng()*.7,ry:i*2.4,tint:new THREE.Color(i%3?0xffaaa0:0xffefd0)});
+  }
+  wildflowers(g,flowers);
   // The title trio needs a contact shadow even with shadow maps disabled.
   const contact=new THREE.PlaneGeometry(2.35,1.65,12,12);
   const coords=contact.attributes.uv,alpha=[];
@@ -3306,15 +3512,15 @@ function buildTitleScene(templates){
     g.add(model);
     mons.push({model,sp,phase:i*1.7,baseY:.12,baseYaw:model.rotation.y});
   });
-  /* 星屑パーティクル（静的Points 1ドローコール） */
+  /* アストロラーベの金粉を1ドローコールにまとめる */
   const starGeo=new THREE.BufferGeometry(),sp=[];
   const srng=seeded(31337);
-  for(let i=0;i<220;i++){
-    const a=srng()*Math.PI*2,e=.25+srng()*1.15,r=64;
-    sp.push(Math.cos(a)*Math.cos(e)*r,Math.sin(e)*r,Math.sin(a)*Math.cos(e)*r);
+  for(let i=0;i<140;i++){
+    const a=srng()*Math.PI*2,r=.55+srng()*3.42;
+    sp.push(Math.cos(a)*r,5+Math.sin(a)*r*.59,srng()*3-5);
   }
   starGeo.setAttribute('position',new THREE.Float32BufferAttribute(sp,3));
-  const stars=new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xfff2c8,size:.3,fog:false,transparent:true,opacity:.75}));
+  const stars=new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xfff2c8,size:.094,fog:false,transparent:true,opacity:.72,depthWrite:false}));
   base.scene.add(stars);
   return{...base,group:g,mons,ready:true};
 }

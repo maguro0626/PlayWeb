@@ -447,6 +447,8 @@ function toast(msg, ms = 2600) {
 // ---------------- three setup ----------------
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio || 1, IS_TOUCH ? 1.6 : 2));
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=.91;
 renderer.setSize(innerWidth, innerHeight);
 $('game').appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -459,30 +461,60 @@ atlasTex.magFilter = THREE.NearestFilter;
 atlasTex.minFilter = THREE.NearestMipmapLinearFilter;
 atlasTex.generateMipmaps = true;
 atlasTex.colorSpace = THREE.SRGBColorSpace;
+// A seamless, octave-filtered field. Red stores the cumulus layer, green its
+// sun-facing slope, blue fine surface grain. One small texture serves all biomes.
+function weatherMap() {
+  const N = 256, r = rng(548216), values = new Float32Array(N*N);
+  for (let size=4, weight=.48; size<=128; size*=2,weight*=.55) {
+    const grid = Float32Array.from({length:size*size},()=>r());
+    const cell = (x,y)=>grid[(y%size)*size+x%size];
+    const smooth = x=>x*x*(3-2*x);
+    for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+      const a=i*size/N,b=j*size/N,x=Math.floor(a),y=Math.floor(b);
+      const u=smooth(a-x),v=smooth(b-y);
+      values[j*N+i]+=weight*((1-v)*(cell(x,y)*(1-u)+cell(x+1,y)*u)+v*(cell(x,y+1)*(1-u)+cell(x+1,y+1)*u));
+    }
+  }
+  const data = new Uint8Array(N*N*4);
+  for(let i=0;i<values.length;i++){
+    data[i*4]=Math.min(255,values[i]*242);
+    data[i*4+1]=Math.min(255,Math.max(0,128+850*(values[i]-values[(i+3*N)%values.length])));
+    data[i*4+2]=r()*256;data[i*4+3]=255;
+  }
+  const map=new THREE.DataTexture(data,N,N);
+  map.wrapS=map.wrapT=THREE.RepeatWrapping;
+  map.magFilter=THREE.LinearFilter;map.minFilter=THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps=true; map.needsUpdate=true;
+  return map;
+}
 const chunkUniforms = {
   map: { value: atlasTex },
+  weather: { value: weatherMap() },
   dayFactor: { value: 1 },
-  skySun: { value: new THREE.Vector3() },
+  skySun: { value: new THREE.Vector3(0,1,0) },
   skyWet: { value: 0 },
+  submerged: { value: false },
   skyTime: { value: 0 },
   twilight: { value: 0 },
   fogColor: { value: new THREE.Color(0x87ceeb) },
   fogNear: { value: 40 }, fogFar: { value: 110 },
   camPos: { value: new THREE.Vector3() },
 };
-// The dome and reflective surfaces share sun position, wetness and sky colours.
+// The sky is a directional environment. The sun, atmospheric scattering and
+// distant reflections all use the same radiance function in linear light.
 const lightGLSL = `
   uniform vec3 skySun, fogColor;
+  uniform sampler2D weather;
   uniform float skyWet, skyTime, twilight, dayFactor;
   vec3 air(vec3 d) {
-    float y=smoothstep(-.04,.84,d.y);
-    float disk=max(dot(d,skySun),0.);
-    vec3 zenith=fogColor*vec3(.28,.57,.91);
-    vec3 haze=mix(fogColor,vec3(1.,.84,.68),.25*dayFactor);
+    float y=smoothstep(-.1,.71,d.y);
+    float disk=clamp(dot(d,skySun),0.,1.);
+    vec3 zenith=fogColor*vec3(.12,.29,.65);
+    vec3 haze=mix(fogColor,vec3(.96,.77,.47),.27*smoothstep(-.26,.24,skySun.y));
     vec3 sky=mix(haze,zenith,y);
-    sky=mix(sky,vec3(1.,.234,.056),twilight*pow(disk,3.)*.78);
-    sky+=vec3(1.,.78,.47)*(pow(disk,16.)*.28+pow(disk,270.)*.58)*dayFactor;
-    return mix(sky,fogColor,skyWet*.55);
+    sky=mix(sky,vec3(1.,.234,.056),twilight*pow(disk,3.)*.7);
+    sky+=vec3(1.,.55,.15)*(pow(disk,9.)*.25+pow(disk,90.)*.6+pow(disk,390.)*1.4)*dayFactor;
+    return mix(sky,fogColor,skyWet*.65);
   }
 `;
 const chunkVert = `
@@ -499,37 +531,70 @@ const chunkFrag = `
   ${lightGLSL}
   varying vec3 viewRay;
   uniform sampler2D map; uniform float fogNear,fogFar;
+  uniform bool submerged;
   varying vec2 vUv; varying vec2 vLight; varying float vShade; varying float vDist;
   void main(){
-    vec4 tex = texture2D(map, vUv);
-
-    float sky = vLight.x * dayFactor;
-    float lvl = max(sky, vLight.y);
-    float bright = 0.16 + 0.84 * pow(lvl, 1.35);
-    vec3 col = tex.rgb * bright * vShade;
-    col = mix(col, col * vec3(1.0, 0.82, 0.6), vLight.y * (1.0 - sky) * 0.55);
+    vec4 tex = texture2D(map,vUv);
+    vec3 pos=viewRay+cameraPosition;
     vec3 ray=normalize(viewRay);
     vec3 n=normalize(cross(dFdx(viewRay),dFdy(viewRay)));
+    vec2 tileUv=vec2(vUv.x,1.-vUv.y)*vec2(${ATLAS_COLS}.,${ATLAS_ROWS}.);
+    float tile=floor(tileUv.x)+float(${ATLAS_COLS})*floor(tileUv.y);
+    bool water=tile==float(${TILE_ID.water});
+    bool grass=tile==float(${TILE_ID.grass_top});
+    bool foliage=tile==float(${TILE_ID.leaves})||tile==float(${TILE_ID.pale_leaves});
+    vec2 surface=n.y>.8?pos.xz:vec2(pos.x+pos.z,pos.y);
+    vec3 field=texture2D(weather,surface*.056).rgb;
+    vec3 cloudCover=texture2D(weather,pos.xz*.012).rgb;
     if(tex.a<.4)discard;
+    float sky=vLight.x*dayFactor;
+    float lvl=max(sky,vLight.y);
+    float bright=.16+.84*pow(lvl,1.25);
+    if(grass) {
+      vec3 sod=mix(vec3(.036,.082,.015),vec3(.45,.385,.073),
+        smoothstep(.29,.8,field.r*.58+cloudCover.r*.42));
+      tex.rgb=mix(sod,tex.rgb*.86,.23)*(.75+.5*field.b);
+      // Resolve distant colour in the grass surface as blades taper away.
+      float drift=sin(pos.x*.64+pos.z*.24)+cos(pos.x*.31-pos.z*.4);
+      float petals=smoothstep(.95,1.48,drift)*smoothstep(7.,14.,vDist);
+      vec3 bloom=mix(vec3(.74,.028,.02),vec3(.97,.85,.69),smoothstep(.35,.66,field.g));
+      tex.rgb=mix(tex.rgb,bloom,petals*smoothstep(.3,.75,field.b)*.7);
+    }else if(foliage){
+      tex.rgb=mix(tex.rgb,vec3(.063,.104,.025),.36)*vec3(1.49,.78,.77)*(.43+field.r*1.15);
+    }else if(tile==float(${TILE_ID.grass_side})||tile==float(${TILE_ID.tallgrass})){
+      if(tex.g>tex.r)tex.rgb=vec3(.67,.82,.16)*(.14+tex.g*.81)*(.65+.68*field.r);
+    }else if(tile==float(${TILE_ID.sand})) {
+      tex.rgb*=vec3(1.,.86,.69)*(.68+field.r*.55+field.b*.15);
+    }else if(tile==float(${TILE_ID.stone})||tile==float(${TILE_ID.dirt})){
+      tex.rgb*=.55+field.r*.7+field.g*.18;
+    }
+    vec3 col=tex.rgb*bright*vShade;
+    col=mix(col,col*vec3(1.,.82,.6),vLight.y*(1.-sky)*.55);
     float incidence=max(0.,dot(n,skySun));
     float lit=sky*smoothstep(-.18,.19,skySun.y);
-    vec3 sunColor=mix(vec3(1.,.95,.83),vec3(1.35,.48,.19),twilight);
-    col*=mix(vec3(.82,.91,1.06),vec3(.78)+.58*incidence*sunColor,lit*(1.-skyWet*.57));
-    float tile=floor(vUv.x*float(${ATLAS_COLS}))+float(${ATLAS_COLS})*floor((1.-vUv.y)*float(${ATLAS_ROWS}));
-    bool water=tile==float(${TILE_ID.water});
-    if(n.y>.8 && (water || skyWet>.01)){
-      vec2 p=viewRay.xz+cameraPosition.xz;
-      float a=sin(p.x*3.8+skyTime)*cos(p.y*4.9-skyTime*.68);
-      float b=sin(dot(p,vec2(7.,2.))+skyTime*1.34);
-      vec3 spec=reflect(ray,normalize(n+vec3(a,0.,b)*(water?.056:.012)));
-      float glint=pow(max(0.,dot(spec,skySun)),96.);
-      float grazing=pow(1.-max(0.,-ray.y),4.);
-      float coat=water?.21+.53*grazing:skyWet*(.03+.18*grazing);
+    vec3 sunColor=mix(vec3(1.24,1.03,.76),vec3(1.55,.62,.23),twilight);
+    float cover=smoothstep(.16,.51,cloudCover.r);
+    vec3 ambient=vec3(.61,.74,.92);
+    col*=mix(vec3(.82,.91,1.06),ambient+1.16*incidence*sunColor*cover,lit*(1.-skyWet*.57));
+    if(!submerged&&n.y>.8&&(water || skyWet>.01)){
+      vec2 p=pos.xz;
+      vec2 ripples=texture2D(weather,p*.053+skyTime*vec2(.001,-.003)).rg-.5;
+      vec3 spec=reflect(ray,normalize(n+vec3(ripples.y,0.,ripples.x)*(water?.45:.1)));
+      float glint=pow(max(0.,dot(spec,skySun)),112.);
+      float grazing=pow(1.-clamp(-ray.y,0.,1.),4.);
+      float coat=water?.27+.56*grazing:skyWet*(.03+.18*grazing);
+      if(water)col=mix(col,vec3(.012,.28,.25)*bright,.64);
       col=mix(col,air(spec),coat*sky);
-      col+=glint*lit*sunColor*(water?.84:skyWet*.32);
+      col+=glint*lit*sunColor*(water?2.:skyWet*.32);
     }
     float f=smoothstep(fogNear,fogFar,vDist);
-    gl_FragColor=vec4(mix(col,air(ray),f),tex.a);
+    if(f>0.){
+      vec3 ground=vec3(.146,.185,.068)*(.12+smoothstep(-.16,.36,skySun.y));
+      vec3 haze=submerged?fogColor:mix(air(ray),ground,.92*(1.-smoothstep(-.066,.01,ray.y)));
+      col=mix(col,haze,f);
+    }
+    gl_FragColor=vec4(col,tex.a);
+    #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }`;
 const matOpaque = new THREE.ShaderMaterial({
@@ -539,13 +604,6 @@ const matTrans = new THREE.ShaderMaterial({
   uniforms: chunkUniforms, vertexShader: chunkVert, fragmentShader: chunkFrag,
   transparent: true, depthWrite: false, side: THREE.DoubleSide,
 });
-
-// sky: sun / moon / stars / clouds
-const sunMesh = new THREE.Mesh(new THREE.BoxGeometry(18, 18, 1),
-  new THREE.MeshBasicMaterial({ color: 0xfff3a0, fog: false }));
-const moonMesh = new THREE.Mesh(new THREE.BoxGeometry(12, 12, 1),
-  new THREE.MeshBasicMaterial({ color: 0xe8ecf4, fog: false }));
-scene.add(sunMesh, moonMesh);
 const skyDome = new THREE.Mesh(new THREE.SphereGeometry(480,32,16),
   new THREE.ShaderMaterial({
     side:THREE.BackSide, depthWrite:false, uniforms:chunkUniforms,
@@ -555,7 +613,25 @@ const skyDome = new THREE.Mesh(new THREE.SphereGeometry(480,32,16),
       ${lightGLSL}
       varying vec3 direction;
       void main(){
-        gl_FragColor=vec4(air(normalize(direction)),1.);
+        vec3 d=normalize(direction);
+        float sun=clamp(dot(d,skySun),0.,1.);
+        float moon=clamp(dot(d,-skySun),0.,1.);
+        vec3 c=air(d);
+        vec2 p=d.xz/(.27+max(d.y,0.))*.29;
+        vec3 clouds=texture2D(weather,p+skyTime*vec2(.0013,.0009)).rgb;
+        vec3 wind=texture2D(weather,p*2.6+vec2(.4,.67)+skyTime*vec2(.002,.0017)).rgb;
+        float fill=clouds.r*.74+wind.r*.26+.15*skyWet;
+        float alpha=smoothstep(.48,.66,fill)*smoothstep(.025,.24,d.y);
+        float rim=pow(sun,10.);
+        vec3 dusk=vec3(1.33,.83,.36);
+        vec3 body=mix(vec3(.32,.41,.53),vec3(1.23,1.22,1.2),clouds.g);
+        body=mix(body,dusk+rim*.35,.5*rim+.36*twilight);
+        body*=smoothstep(-.35,.21,skySun.y)*(.94-.68*skyWet)+.03;
+        c=mix(c,body,alpha*.93);
+        c+=vec3(1.,.91,.69)*smoothstep(.99946,.99969,sun)*10.*(1.-alpha)*(1.-skyWet);
+        c+=vec3(.63,.84,1.)*(smoothstep(.99956,.9998,moon)+.17*pow(moon,200.))*(1.-alpha)*(1.-skyWet);
+        gl_FragColor=vec4(c,1.);
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`
   }));
@@ -574,17 +650,251 @@ const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({
   color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false,
 }));
 scene.add(stars);
-const cloudGroup = new THREE.Group();
-{
-  const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, fog: false, depthWrite: false });
-  for (let i = 0; i < 46; i++) {
-    const w = 14 + Math.random() * 30, d = 10 + Math.random() * 22;
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, 1.6, d), cloudMat);
-    m.position.set((Math.random() - .5) * 560, 118 + Math.random() * 8, (Math.random() - .5) * 560);
-    cloudGroup.add(m);
+// Two overlapping radial terrain strips and a tree line form the distant
+// landscape. Distinct elevations and normals allow light to travel across the
+// ridges. All of this scenery is beyond the editable chunk radius.
+function makeHorizon() {
+  const rand=rng(50819), tau=Math.PI*2, count=288;
+  const pos=[], pigment=[], index=[];
+  const point=(a,r,h,c)=>{
+    pos.push(Math.sin(a)*r,h,-Math.cos(a)*r);
+    pigment.push(...c);
+    return pos.length/3-1;
+  };
+  // Unequally spaced summits. Periodic interpolation closes the seam at
+  // north without giving every ridge the same wavelength and height.
+  const slopes=[[],[]];
+  for(const points of slopes){
+    for(let a=0;a<tau-.18;a+=.056+rand()*.24)points.push([a,rand()]);
+    points.push([tau,points[0][1]]);
   }
+  const ridge=(a,layer)=>{
+    const points=slopes[layer],i=points.findIndex(pt=>pt[0]>a);
+    const [x0,y0]=points[i-1],[x1,y1]=points[i];
+    const u=(a-x0)/(x1-x0);
+    const t=.53*u+.47*u*u*(3-2*u);
+    const profile=y0+(y1-y0)*t;
+    const flank=.49-.35*Math.cos(8*a+.17+layer*.24)-.16*Math.cos(12*a-.23);
+    const grade=flank*.62+profile*.38+.041*Math.abs(Math.sin(a*42+layer*3));
+    return layer===0 ? .07+.42*grade : .03+.26*grade;
+  };
+  const shade=(a,b,t)=>a.map((x,i)=>x+(b[i]-x)*t);
+  const stone=[.21,.148,.115], snow=[.88,.88,.91], pine=[.036,.089,.062], moss=[.21,.24,.082];
+  for(let layer=0;layer<2;layer++){
+    const off=pos.length/3, radius=layer===0?304:222;
+    for(let row=0;row<=7;row++)for(let i=0;i<count;i++){
+      const f=row/7, a=tau*i/count;
+      const height=ridge(a,layer), t=Math.max(0,Math.min(1,f+(rand()-.5)*.12));
+      const r=radius*(.70+.30*f+Math.sin(9*a+layer)*.036+rand()*.025);
+      const h=r*(height*t-.17*(1.-t)*(1.-t)+(rand()-.5)*.017);
+      const c=shade(layer===0?stone:shade(moss,pine,.26+rand()*.7),snow,
+        THREE.MathUtils.smoothstep(h/r+rand()*.058,.306,.398));
+      point(a,r,h,c);
+      if(row>0) {
+        const x=off+row*count+i,y=off+row*count+(i+1)%count;
+        index.push(x-count,y-count,x,x,y-count,y);
+      }
+    }
+  }
+  // A low, irregular turf skirt bridges the last editable chunks and the
+  // treeline. Keep the lower edge near the grass colour, even on clear days.
+  for(let i=0;i<count;i++){
+    const a=tau*i/count, prev=pos.length/3-2;
+    const lip=.015*Math.sin(a*9)+.01*Math.sin(a*21)+.006*rand()-.035;
+    point(a,153,-21,[.19,.23,.052]);
+    point(a,154,154*lip,shade(pine,moss,.52+rand()*.45));
+    const other=i===0?prev+2*count:prev;
+    index.push(other,other+1,prev+2,prev+2,other+1,prev+3);
+  }
+  // Irregular three-sided crowns read as conifers even at phone resolution.
+  for(let k=0;k<1470;k++){
+    const a=tau*(k+rand())/1470,r=163+rand()*52;
+    const h=r*ridge(a,1)*(-.16+(r-163)*.015);
+    const size=4+rand()*10;
+    const c=shade(pine,moss,rand()*.46);
+    const top=point(a,r,h+size,c);
+    for(let v=0;v<3;v++){
+      const phase=v*tau/3+k;
+      point(a+Math.sin(phase)*size*.27/r,r+Math.cos(phase)*size*.27,h-size*1.1,c);
+      index.push(top,top+1+v,top+1+(v+1)%3);
+    }
+  }
+  // A broken cliff lip with two channels descends into the valley. Water,
+  // bank and terrain share the mesh; only water vertices carry a flow mask.
+  for(const center of [.16,-.66,1.68,2.96,-1.96]){
+    const r=167, h=r*(.105+.042*Math.sin(center*3));
+    for(const side of [-1,1]){
+      for(let k=0;k<12;k++){
+        const a=center+side*(.013+k*.009);
+        const height=h*(1.09-.052*k+rand()*.29);
+        const depth=r+rand()*4+k*.56;
+        const col=shade(stone,pine,.12+rand()*.5);
+        const top=point(a,depth,height,col);
+        point(a+.006,depth+1,height-1,col);
+        point(a-.002,depth-1,0,col);
+        point(a-.009,depth+2,height*.92,shade(col,moss,.25));
+        point(a+.009,depth+1,0,col);
+        point(a-.009,depth+1,0,col);
+        index.push(top,top+1,top+2,top,top+2,top+3,top+1,top+4,top+2,top+2,top+5,top+3);
+      }
+    }
+    for(let k=0;k<7;k++){
+      const a=center+(k-3)*.0033,radius=r-.9-rand()*1.3;
+      const start=pos.length/3,width=.0027+rand()*.0012;
+      const mask=[.5+rand()*.45,.64,2.];
+      for(let j=0;j<=6;j++){
+        const t=j/6;
+        const m=point(a,radius-4*t,h*(1.-t*t),mask);
+        point(a+width*(1.+t),radius-4*t,h*(1.-t*t),mask);
+        if(m!==start)index.push(m-2,m-1,m,m,m-1,m+1);
+      }
+    }
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geo.setAttribute('albedo',new THREE.Float32BufferAttribute(pigment,3));
+  geo.setIndex(index);geo.computeVertexNormals();
+  const terrain=new THREE.Mesh(geo,new THREE.ShaderMaterial({
+    side:THREE.DoubleSide,uniforms:chunkUniforms,
+    vertexShader:`
+      attribute vec3 albedo;
+      varying vec3 n,stone,p;
+      void main(){
+        n=normal;stone=albedo;p=position;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }`,
+    fragmentShader:`
+      ${lightGLSL}
+      varying vec3 n,stone,p;
+      void main(){
+        vec3 d=normalize(p);
+        vec2 uv=vec2(p.x+p.z,p.y)*vec2(.042,.019);
+        vec3 grit=texture2D(weather,uv).rgb;
+        float slope=max(0.,dot(normalize(n+vec3(0.,grit.g-.5,0.)),skySun));
+        float light=smoothstep(-.16,.36,skySun.y);
+        vec3 surface=stone*(.62+grit.r*.7+grit.b*.22);
+        surface*=vec3(.48,.52,.61)+(.1+.89*slope)*vec3(1.75,1.1,.54);
+        if(stone.b>1.5){
+          float stream=texture2D(weather,vec2((p.x+p.z)*.49,p.y*.067+skyTime*.52)).g;
+          surface=vec3(.61,.82,.91)*stone.r*(.76+.56*stream);
+        }
+        surface*=.08+light;
+        vec3 sky=air(d);
+        float haze=.09+.22*smoothstep(155.,323.,length(p.xz));
+        haze=mix(haze,.85,skyWet*.78);
+        float edge=.022*sin(10.*d.x+28.*d.z)+.016*(grit.r-.45);
+        float veil=1.-smoothstep(-.066,.008,d.y+edge);
+        sky=mix(sky,vec3(.146,.185,.068)*(.12+light),veil*.92);
+        gl_FragColor=vec4(mix(surface,sky,mix(haze,1.,veil)),1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  }));
+  terrain.scale.setScalar(1.27);
+  terrain.renderOrder=-9;scene.add(terrain);
+  return terrain;
 }
-scene.add(cloudGroup);
+const horizon=makeHorizon();
+// Local ground cover is cosmetic. Anchor only on exposed grass in existing
+// chunks; edits still use the voxel grid, without planting extra saved blocks.
+function meadow() {
+  const range=14, span=range*2+1, random=rng(37831), vertices=[], tint=[];
+  const vertex=(x,y,z,r,g,b)=>{vertices.push(x,y,z);tint.push(r,g,b);};
+  const blade=(x,z,h,dx,dz,w,c)=>{
+    vertex(x-w*dz,0,z+w*dx,.022,.052,.015);
+    vertex(x+w*dz,0,z-w*dx,.04,.087,.027);
+    vertex(x+dx*h*.54,h,z+dz*h*.54,...c);
+  };
+  for(let j=0;j<4;j++){
+    const x=(random()-.5)*.66,z=(random()-.5)*.66;
+    for(let i=0;i<5;i++){
+      const a=i*2.4+j;
+      blade(x,z,.08+random()*.24,Math.cos(a),Math.sin(a),.027+random()*.028,
+        i===2?[.78,.55,.11]:[.23+random()*.14,.47,.063]);
+    }
+  }
+  // Flared, five-petal heads and stems. Petal colours vary with the field.
+  for(let j=0;j<3;j++){
+    const x=.29*Math.cos(j*2.09),z=.29*Math.sin(j*2.09),h=.24+j*.069;
+    blade(x,z,h,0,1,.022,[.18,.39,.04]);
+    for(let i=0;i<5;i++){
+      const a=i*2*Math.PI/5;
+      vertex(x,h,z+h*.54,1.5,.41,.025);
+      for(const b of [a-.52,a+.52])vertex(x+.105*Math.cos(b),h+.03+random()*.037,
+        z+h*.54+.105*Math.sin(b),2.,.75,.58);
+    }
+  }
+  const geo=new THREE.InstancedBufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+  geo.setAttribute('tint',new THREE.Float32BufferAttribute(tint,3));
+  const roots=new THREE.InstancedBufferAttribute(new Float32Array(span*span*4),4);
+  roots.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('root',roots); geo.instanceCount=0;
+  const blades=new THREE.Mesh(geo,new THREE.ShaderMaterial({
+    side:THREE.DoubleSide,uniforms:chunkUniforms,
+    vertexShader:`
+      uniform vec3 skySun;
+      uniform float skyTime,skyWet,dayFactor;
+      attribute vec4 root;
+      attribute vec3 tint;
+      varying vec3 colour;
+      void main(){
+        vec3 v=position;
+        vec2 p=root.xz;
+        float d=distance(root.xyz,cameraPosition);
+        float s=1.-smoothstep(7.,13.,d);
+        float a=root.w*6.283;
+        float drifts=sin(p.x*.64+p.y*.24)+cos(p.x*.31-p.y*.4);
+        vec3 c=tint;
+        if(tint.r>1.){
+          float species=sin(p.y*.39+p.x*.29)+root.w*.32;
+          if(tint.r>1.9)c=species<-.35?vec3(1.,.035,.015):
+            species<.47?vec3(1.,.27,.4):vec3(1.3,1.16,.91);
+          s*=smoothstep(.45,1.05,drifts+root.w*.62);
+        }
+        v.xz=mat2(cos(a),sin(a),-sin(a),cos(a))*v.xz;
+        v.y*=.82+root.w*.33;
+        v.x+=v.y*.18*sin(skyTime*1.74+dot(p,vec2(.84,.24)));
+        vec3 at=root.xyz+v*s;
+        colour=c*dayFactor*(.65+smoothstep(-.03,.61,skySun.y)*.61)*
+          (.78+.62*root.w)*(1.-.35*skyWet);
+        gl_Position=projectionMatrix*viewMatrix*vec4(at,1.);
+      }`,
+    fragmentShader:`
+      varying vec3 colour;
+      void main(){
+        gl_FragColor=vec4(colour,1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  }));
+  blades.frustumCulled=false;scene.add(blades);
+  let px,pz,py,dirty=true;
+  return {
+    changed(cx,cz){
+      if(Math.abs(cx*16+8-px)<=range+8&&Math.abs(cz*16+8-pz)<=range+8) dirty=true;
+    },
+    refresh(cam){
+      if(!dirty&&Math.abs(px-cam.x)<1.4&&Math.abs(pz-cam.z)<1.4&&Math.abs(py-cam.y)<1.4)return;
+      px=Math.floor(cam.x);py=Math.floor(cam.y);pz=Math.floor(cam.z);
+      dirty=false;let used=0;
+      // Scan down from the canopy; ignore grass under a roof or under water.
+      for(let z=pz-range;z<=pz+range;z++)for(let x=px-range;x<=px+range;x++){
+        if((x-px)**2+(z-pz)**2>range*range)continue;
+        const chunk=G.chunks.get(chunkKey(x>>4,z>>4));
+        if(!chunk?.meshO||!chunk.data)continue;
+        const offset=(x&15)+16*(z&15);
+        let y=WORLD_H;
+        while(y>0&&!chunk.data[offset+(y-1)*256])y--;
+        if(y===0||Math.abs(y-py)>range||chunk.data[offset+(y-1)*256]!==BLK.GRASS)continue;
+        roots.setXYZW(used++,x+.5,y,z+.5,hash2(1149,x,z));
+      }
+      geo.instanceCount=used;blades.visible=used>0;roots.needsUpdate=true;
+    }
+  };
+}
+const pasture=meadow();
+
 // selection highlight + crack overlay
 const highlight = new THREE.LineSegments(
   new THREE.EdgesGeometry(new THREE.BoxGeometry(1.002, 1.002, 1.002)),
@@ -718,6 +1028,7 @@ async function meshChunkAt(cx, cz) {
     if (neu) scene.add(neu);
   }
   c.meshed = true;
+  pasture.changed(cx,cz);
   if (c.dirty) meshQueue.add(key);
 }
 function pumpChunks() {
@@ -905,7 +1216,18 @@ function handleNetMessage(msg) {
       updateStatus(); break;
     case 'peer_leave': {
       const p = G.peers.get(msg.uid);
-      if (p && p.model) scene.remove(p.model.group);
+      if(p?.model){
+        scene.remove(p.model.group);
+        const mats=new Set();
+        p.model.group.traverse(o=>{
+          if(o.isMesh)o.geometry.dispose();
+          if(o.material)mats.add(o.material);
+        });
+        for(const m of mats){
+          if(m.map&&m.map!==atlasTex)m.map.dispose();
+          m.dispose();
+        }
+      }
       G.peers.delete(msg.uid);
       const wasHost = G.hostUid !== msg.host;
       G.hostUid = msg.host;
@@ -1541,6 +1863,7 @@ function updateParticles(dt) {
 
 // ---------------- models (block humans & mobs, original art) ----------------
 scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+const sunsetLight=new THREE.Color(0xff8745);
 const sunLight = new THREE.DirectionalLight(0xffffff, 0.9);
 scene.add(sunLight);
 function faceTexture(draw) {
@@ -1560,48 +1883,122 @@ const lam = color => new THREE.MeshLambertMaterial({ color });
 const HAIR_COLORS = [0x2b2118, 0x5a3a1e, 0xc9a24a, 0xe8e0d0, 0xd94f70, 0x4a7ad9, 0x3fae6a, 0x8a4fc2, 0xe07b2a, 0x222222];
 const SKIN_COLORS = [0xf2c79b, 0xe8b088, 0xc98a5e, 0x9a6544, 0xf7d7b5];
 const OUTFIT_COLORS = [0x3a7bd5, 0xd94f4f, 0x3fae6a, 0xf2c94c, 0x8a4fc2, 0x2b2b3a, 0xf2f2f2, 0xe07b2a, 0x4ac2c9, 0xd94f9e];
+// Model the layers on each moving body part as a single vertex-coloured
+// geometry. Pitch must affect the fringe and the face together.
 function buildAvatarModel(avatar = {}) {
-  const hair = HAIR_COLORS[(avatar.hair || 0) % HAIR_COLORS.length];
-  const skin = SKIN_COLORS[(avatar.body || 0) % SKIN_COLORS.length];
-  const outfit = OUTFIT_COLORS[((avatar.outfit ?? avatar.style) || 0) % OUTFIT_COLORS.length];
-  const pants = OUTFIT_COLORS[((avatar.extra || 0) + 5) % OUTFIT_COLORS.length];
-  const g = new THREE.Group();
-  const faceTex = faceTexture(c => {
-    c.fillStyle = '#' + skin.toString(16).padStart(6, '0'); c.fillRect(0, 0, 32, 32);
-    c.fillStyle = '#222'; c.fillRect(7, 13, 4, 5); c.fillRect(21, 13, 4, 5);
-    c.fillStyle = '#fff'; c.fillRect(8, 13, 2, 2); c.fillRect(22, 13, 2, 2);
-    c.fillStyle = '#a86a4a'; c.fillRect(13, 23, 6, 2);
-    c.fillStyle = 'rgba(240,140,150,.55)'; c.fillRect(3, 19, 5, 3); c.fillRect(24, 19, 5, 3);
-  });
-  const headMats = [lam(skin), lam(skin), lam(hair), lam(skin),
-    new THREE.MeshLambertMaterial({ map: faceTex }), lam(hair)];
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.52, 0.52), headMats);
-  head.position.y = 1.52;
-  const hairTop = box(0.56, 0.16, 0.56, lam(hair), 0, 1.82, 0);
-  const hairBack = box(0.56, 0.62, 0.12, lam(hair), 0, 1.5, 0.24);
-  const torso = box(0.56, 0.72, 0.3, lam(outfit), 0, 0.92, 0);
-  const armL = new THREE.Group(), armR = new THREE.Group();
-  armL.position.set(-0.37, 1.24, 0); armR.position.set(0.37, 1.24, 0);
-  armL.add(box(0.18, 0.68, 0.2, lam(outfit), 0, -0.3, 0));
-  armR.add(box(0.18, 0.68, 0.2, lam(outfit), 0, -0.3, 0));
-  const legL = new THREE.Group(), legR = new THREE.Group();
-  legL.position.set(-0.15, 0.56, 0); legR.position.set(0.15, 0.56, 0);
-  legL.add(box(0.22, 0.56, 0.24, lam(pants), 0, -0.28, 0));
-  legR.add(box(0.22, 0.56, 0.24, lam(pants), 0, -0.28, 0));
-  const held = box(0.16, 0.16, 0.16, lam(0xffffff), 0, -0.62, -0.1);
-  held.visible = false;
-  armR.add(held);
-  g.add(head, hairTop, hairBack, torso, armL, armR, legL, legR);
-  // wings / cape from gacha parts
-  if (avatar.wing) {
-    const wingMat = lam(0xf4f8ff);
-    const w1 = box(0.08, 0.7, 0.42, wingMat, -0.42, 1.15, 0.3); w1.rotation.z = 0.5;
-    const w2 = box(0.08, 0.7, 0.42, wingMat, 0.42, 1.15, 0.3); w2.rotation.z = -0.5;
-    g.add(w1, w2);
+  const pick=(palette,i)=>palette[Math.abs(i|0)%palette.length];
+  const hair=pick(HAIR_COLORS,avatar.hair);
+  const skin=pick(SKIN_COLORS,avatar.body);
+  const outfit=pick(OUTFIT_COLORS,avatar.outfit ?? avatar.style);
+  const pants=pick(OUTFIT_COLORS,(avatar.extra|0)+5);
+  const dark=0x302621, welt=0x885531, brass=0xffbd5c, linen=0xdcb790;
+  const shade=(c,t)=>new THREE.Color(c).multiplyScalar(t).getHex();
+  const g=new THREE.Group();
+  const cloth=new THREE.MeshLambertMaterial({vertexColors:true});
+  const cube=new THREE.BoxGeometry();
+  function piece(x,y,z,build) {
+    const pos=[],normal=[],tint=[],index=[];
+    const {position:p,normal:n}=cube.attributes;
+    build((colour,w,h,d,cx,cy,cz)=>{
+      const base=pos.length/3;
+      const c=new THREE.Color(colour);
+      for(let i=0;i<p.count;i++){
+        pos.push(cx+p.getX(i)*w,cy+p.getY(i)*h,cz+p.getZ(i)*d);
+        normal.push(n.getX(i),n.getY(i),n.getZ(i));
+        tint.push(c.r,c.g,c.b);
+      }
+      for(const i of cube.index.array)index.push(base+i);
+    });
+    const geo=new THREE.BufferGeometry();
+    geo.setIndex(index);
+    for(const [name,values] of [['position',pos],['normal',normal],['color',tint]]){
+      geo.setAttribute(name,new THREE.Float32BufferAttribute(values,3));
+    }
+    const part=new THREE.Mesh(geo,cloth);
+    part.position.set(x,y,z);g.add(part);return part;
   }
-  if (avatar.cape) g.add(box(0.52, 0.95, 0.06, lam(0xb03040), 0, 0.85, 0.22));
-  if (avatar.acc) g.add(box(0.34, 0.14, 0.34, lam(0xf2c94c), 0, 1.96, 0));
-  return { group: g, head, armL, armR, legL, legR, held, walkPhase: 0 };
+  // Three's box front is +Z. Hair and the expedition pack sit on -Z.
+  const head=piece(0,1.53,0,b=>{
+    b(skin,.5,.49,.49,0,0,0);
+    b(hair,.57,.16,.58,0,.23,0);
+    b(shade(hair,.7),.56,.39,.125,0,.016,-.216);
+    for(let i=-2;i<=2;i++){
+      const h=[.11,.055,.088,.04,.16][i+2];
+      b(shade(hair,1.24-h*2),.112,h,.075,i*.109,.17-h*.5,.243);
+    }
+    for(const side of [-1,1]){
+      b(hair,.058,.2,.32,side*.247,.1,.014);
+      b(skin,.072,.098,.093,side*.25,-.054,.02);
+      b(0xfff4d7,.103,.072,.017,side*.099,-.024,.246);
+      b(0x2e2120,.067,.083,.023,side*.09,-.018,.25);
+      b(0xfffbec,.022,.023,.011,side*.09-.014,.005,.263);
+      b(hair,.108,.022,.027,side*.099,.059,.247);
+      b(shade(skin,.76),.083,.032,.017,side*.16,-.098,.242);
+    }
+    b(0x9b5436,.095,.023,.012,0,-.146,.244);
+  });
+  piece(0,.93,0,b=>{
+    b(outfit,.55,.71,.3,0,0,0);
+    b(shade(outfit,.72),.59,.1,.335,0,.315,0);
+    b(linen,.034,.6,.021,0,0,.151);
+    b(dark,.58,.098,.334,0,-.267,0);
+    b(brass,.12,.08,.033,0,-.267,.17);
+    b(welt,.069,.043,.034,0,-.267,.175);
+    for(const side of [-1,1]){
+      b(dark,.061,.48,.34,side*.191,.115,0);
+      b(welt,.042,.475,.348,side*.191,.115,0);
+      b(brass,.064,.057,.034,side*.191,.044,.175);
+    }
+    if(!avatar.cape&&!avatar.wing){
+      b(welt,.45,.55,.212,0,.048,-.214);
+      b(linen,.43,.38,.186,0,.057,-.24);
+      b(shade(linen,.78),.424,.149,.206,0,.202,-.26);
+      b(welt,.323,.133,.092,0,-.137,-.313);
+      for(const side of [-1,1]){
+        b(dark,.051,.393,.037,side*.14,.081,-.353);
+        b(brass,.059,.067,.026,side*.14,.058,-.374);
+        b(shade(linen,.81),.098,.233,.13,side*.24,-.085,-.235);
+      }
+    }
+  });
+  function sleeve(side){
+    return piece(side*.376,1.244,0,b=>{
+      b(outfit,.191,.51,.248,0,-.195,0);
+      b(shade(outfit,.68),.201,.09,.25,0,-.424,0);
+      b(linen,.203,.034,.254,0,-.385,0);
+      b(skin,.151,.153,.171,0,-.54,.019);
+    });
+  }
+  function boot(side){
+    return piece(side*.14,.59,0,b=>{
+      b(pants,.231,.46,.25,0,-.21,0);
+      b(welt,.242,.2,.27,0,-.45,0);
+      b(shade(welt,.66),.25,.121,.331,0,-.5,.03);
+      b(dark,.253,.047,.337,0,-.563,.03);
+      b(linen,.161,.037,.031,0,-.415,.143);
+    });
+  }
+  const armL=sleeve(-1),armR=sleeve(1),legL=boot(-1),legR=boot(1);
+  const held=box(.195,.195,.195,new THREE.MeshLambertMaterial({map:atlasTex,alphaTest:.4}),0,-.579,.168);
+  held.visible=false;armR.add(held);
+  cube.dispose();
+  if(avatar.wing){
+    for(const side of [-1,1]){
+      const wing=piece(side*.346,1.035,-.215,b=>{
+        for(let i=0;i<4;i++){
+          b(i%2?0xfaf7ec:0xb8cadc,.117,.65-i*.088,.139,side*i*.098,.126+i*.078,-i*.014);
+          b(brass,.11,.036,.145,side*i*.098,-.074+i*.12,-i*.014);
+        }
+      });
+      wing.rotation.z=-side*.32;
+    }
+  }
+  if(avatar.cape)piece(0,.85,-.188,b=>{
+    b(0xb03040,.529,.915,.058,0,0,0);
+    b(brass,.531,.049,.06,0,-.39,0);
+  });
+  if(avatar.acc)head.add(box(.34,.14,.34,lam(0xf2c94c),0,.355,0));
+  return {group:g,head,armL,armR,legL,legR,held,walkPhase:0};
 }
 function nameSprite(name) {
   const cv = document.createElement('canvas'); cv.width = 256; cv.height = 56;
@@ -1726,15 +2123,22 @@ function buildMobModel(kind) {
   }
   return { group: g, legs, walkPhase: Math.random() * 6 };
 }
-function buildDropModel(itemId) {
-  const def = ITEMS[itemId];
-  const geo = new THREE.BoxGeometry(0.34, 0.34, 0.34);
+// Reset from the canonical cube UVs on each item change, never from a
+// previously cropped cell. The shared atlas stays live when a peer leaves.
+const itemUV=new THREE.BoxGeometry().getAttribute('uv');
+function setItemUV(geo,itemId) {
+  const def=ITEMS[itemId];
   const t = TILE_ID[def ? def.tile : 'stone'] || 0;
   const col = t % ATLAS_COLS, row = Math.floor(t / ATLAS_COLS);
   const uv = geo.getAttribute('uv');
   for (let i = 0; i < uv.count; i++) {
-    uv.setXY(i, (col + uv.getX(i)) / ATLAS_COLS, 1 - (row + 1 - uv.getY(i)) / ATLAS_ROWS);
+    uv.setXY(i,(col+.02+itemUV.getX(i)*.96)/ATLAS_COLS,1-(row+.98-itemUV.getY(i)*.96)/ATLAS_ROWS);
   }
+  uv.needsUpdate=true;
+}
+function buildDropModel(itemId) {
+  const geo = new THREE.BoxGeometry(0.34, 0.34, 0.34);
+  setItemUV(geo,itemId);
   const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: atlasTex, transparent: true, alphaTest: 0.4 }));
   const g = new THREE.Group();
   g.add(m);
@@ -2793,7 +3197,9 @@ function setupTouch() {
   }, () => { touchButtons.jump = false; input.jump = false; });
   bindBtn('btnSneak', () => { touchButtons.sneak = true; }, () => { touchButtons.sneak = false; });
   bindBtn('btnMine', () => { input.mine = true; }, () => { input.mine = false; });
-  bindBtn('btnPlace', () => { input.place = true; }, () => { releaseBow(); input.place = false; });
+  // A brief tap may end before the next frame on a busy device. The normal
+  // placement cooldown prevents a second edit, and held actions keep their dt.
+  bindBtn('btnPlace', () => { input.place = true; if(G.started)updatePlace(0); }, () => { releaseBow(); input.place = false; });
 }
 
 // ---------------- peers rendering ----------------
@@ -2828,8 +3234,10 @@ function updatePeers(dt) {
     const held = p.target.held;
     m.held.visible = !!held;
     if (held && ITEMS[held]) {
-      const t = TILE_ID[ITEMS[held].tile] || 0;
-      m.held.material = new THREE.MeshLambertMaterial({ color: 0xcccccc });
+      if(m.lastHeld!==held){
+        setItemUV(m.held.geometry,held);
+        m.lastHeld=held;
+      }
     }
     m.group.visible = Math.hypot(p.pos.x - player.pos.x, p.pos.z - player.pos.z) < settings.dist * 16 + 32;
   }
@@ -2900,7 +3308,7 @@ function updateSky() {
   const sunH = Math.sin((t - 6000) / 24000 * Math.PI * 2 + Math.PI / 2);
   const dayF = THREE.MathUtils.clamp(0.22 + (sunH * 0.5 + 0.5) * 0.95, 0.22, 1);
   chunkUniforms.dayFactor.value = CREATIVE ? Math.max(dayF, 0.55) : dayF;
-  const sunsetAmt = Math.max(0, 1 - Math.abs(sunH) * 3.2);
+  const sunsetAmt = Math.max(0, 1 - Math.abs(sunH) * 2.15);
   const sky = SKY_NIGHT.clone().lerp(SKY_DAY, THREE.MathUtils.clamp(sunH * 0.5 + 0.62, 0, 1));
   sky.lerp(SKY_SUNSET, sunsetAmt * 0.45);
   const wet = rain(t, sky, dayF);
@@ -2917,23 +3325,20 @@ function updateSky() {
   chunkUniforms.fogFar.value = fogFar;
   const cam = camera.position;
   const sunAngle = (t / 24000) * Math.PI * 2;
-  sunMesh.position.set(cam.x + Math.cos(sunAngle) * 340, cam.y + Math.sin(sunAngle) * 340, cam.z - 60);
-  sunMesh.lookAt(cam);
   skyDome.position.copy(cam);
-  skyDome.visible=!player.headInWater;
-  sunMesh.visible=moonMesh.visible=!player.headInWater && wet<.92;
-  chunkUniforms.skySun.value.copy(sunMesh.position).sub(cam).normalize();
+  pasture.refresh(cam);
+  chunkUniforms.submerged.value=player.headInWater;
+  skyDome.visible=horizon.visible=stars.visible=!player.headInWater;
+  horizon.position.set(cam.x*.981+WORLD_W*.0095,cam.y*.76+(CREATIVE?1.2:SEA*.24),cam.z*.981+WORLD_W*.0095);
+  const along=Math.cos(sunAngle);
+  chunkUniforms.skySun.value.set(.142*along,Math.sin(sunAngle),-.99*along).normalize();
   chunkUniforms.skyWet.value=wet;
   chunkUniforms.skyTime.value=t*.055;
   chunkUniforms.twilight.value=sunsetAmt;
   sunLight.position.copy(chunkUniforms.skySun.value);
-  sunLight.color.set(0xfff3dd).lerp(new THREE.Color(0xff8745),sunsetAmt);
-  moonMesh.position.set(cam.x - Math.cos(sunAngle) * 340, cam.y - Math.sin(sunAngle) * 340, cam.z - 60);
-  moonMesh.lookAt(cam);
+  sunLight.color.set(0xfff3dd).lerp(sunsetLight,sunsetAmt);
   stars.position.copy(cam);
-  stars.material.opacity = THREE.MathUtils.clamp(0.9 - dayF, 0, 0.9);
-  cloudGroup.position.set(cam.x - (performance.now() / 900 % 560) + 280, 0, cam.z);
-  cloudGroup.children.forEach(c => c.material.opacity = 0.16 + dayF * 0.4);
+  stars.material.opacity = THREE.MathUtils.clamp(.9-dayF,0,.9)*(1-wet);
   sunLight.intensity = (0.25 + dayF * 0.75) * (1 - wet * .50);
   const clock = $('clockLine');
   if (clock) {
@@ -3007,9 +3412,9 @@ function setupUI() {
 // ---------------- main loop ----------------
 let lastFrame = performance.now();
 let posTimer = 0, pumpTimer = 0, ambientTimer = 6, padTimer = 14;
-let fpsCount = 0, fpsAt = performance.now();
+let fpsCount = 0, fpsAt = performance.now(), slowWindows=0;
 let motionTime = 0;
-document.addEventListener('visibilitychange', () => { lastFrame = performance.now(); motionTime = 0; });
+document.addEventListener('visibilitychange', () => { lastFrame = performance.now(); motionTime = 0; fpsCount=0; fpsAt=lastFrame; slowWindows=0; });
 function frame() {
   requestAnimationFrame(frame);
   const now = performance.now();
@@ -3018,12 +3423,21 @@ function frame() {
   lastFrame = now;
   fpsCount++;
   if (now - fpsAt > 1000) {
-    G.stats.fps = fpsCount;
+    G.stats.fps = Math.round(1000*fpsCount/(now-fpsAt));
+    // There are no bloom or shadow passes here. Retain the terrain and
+    // gameplay distance, lower only raster resolution on a sustained miss.
+    if(G.started&&!document.hidden&&G.stats.fps<29)slowWindows++;
+    else slowWindows=0;
+    if(slowWindows>=3&&renderer.getPixelRatio()>1){
+      renderer.setPixelRatio(Math.max(1,renderer.getPixelRatio()*.8));
+      slowWindows=0;
+    }
+    G.stats.dpr=renderer.getPixelRatio();
     fpsCount = 0; fpsAt = now;
     G.stats.drawCalls = renderer.info.render.calls;
     G.stats.tris = renderer.info.render.triangles;
   }
-  if (!G.started) { renderer.render(scene, camera); return; }
+  if (!G.started) return; // The opaque loading screen covers the world.
   // world clock: 20 ticks/sec while playing (server is the source on join)
   G.time = (G.time + elapsed * 20) % 24000;
   pollKeys();
@@ -3047,7 +3461,7 @@ function frame() {
   updateEntityModels(dt);
   updatePeers(dt);
   updateParticles(dt);
-  pumpTimer -= dt;
+  pumpTimer -= elapsed; // Stream chunks on wall time, even below 20 fps.
   if (pumpTimer <= 0) { pumpTimer = 0.35; pumpChunks(); }
   // camera
   const bob = player.onGround && Math.hypot(player.vel.x, player.vel.z) > 1 ? Math.sin(now / 130) * 0.045 : 0;

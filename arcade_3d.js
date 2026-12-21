@@ -555,16 +555,10 @@
       return g;
     }
     // 観葉植物
-    d.plants.forEach(function (p) {
+    d.plants.forEach(function (p,i) {
       var g = grp(p[0], p[1]);
-      var pot = new T.Mesh(new T.CylinderGeometry(20, 15, 30, 12), mat(0x7c4a2d));
-      pot.position.y = 15; g.add(pot);
-      [[0, 62, 0, 30], [-20, 48, 6, 21], [20, 50, -4, 22], [2, 84, 0, 24]].forEach(function (b) {
-        var leaf = new T.Mesh(new T.SphereGeometry(b[3], 10, 8), mat(0x1d7a3a, { emissive: 0x06350f }));
-        leaf.position.set(b[0], b[1], b[2]);
-        g.add(leaf);
-      });
-      g.add(blobShadow(34, 24, 0.45));
+      hall.planter(g,i);
+      g.add(blobShadow(36, 30, .76));
     });
     // ベンチ
     d.benches.forEach(function (b) {

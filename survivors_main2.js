@@ -2379,25 +2379,84 @@ SvPixi.prototype._drawRadar = function(now){
     return k.build();
   }
 
+  /* Each conifer is one indexed mesh. The tiers break into drooping sprays;
+     the undersides stay dark on stages lit from below. */
+  function moonFir(){
+    const pine=kit();
+    pine.cylT('#795347',0,.42,0,.026,.073,.89);
+    for(let row=0;row<6;row++){
+      const h=.16+row*.145,r=.38-row*.051,n=9-Math.floor(row/2);
+      for(let i=0;i<n;i++){
+        const a=i*TAU/n+row*2.27,d=r*(.8+.36*hash2(row,i)),da=3.9/n;
+        const tip=[Math.cos(a)*d,h+hash2(i+73,row)*.076,Math.sin(a)*d];
+        const ridge=[tip[0]*.58,h+.102,tip[2]*.58];
+        const light=['#27615b','#237262','#2e8366','#589556','#7fa95e','#a4bf7d'][row];
+        for(const side of [-1,1]){
+          const edge=[Math.cos(a+da*side)*d*.75,h+.048,Math.sin(a+da*side)*d*.75];
+          pine.fan(row>2?'#286450':'#144747',[[0,h+.29,0],edge,ridge]);
+          pine.fan(side===1?light:'#34775f',[ridge,edge,tip]);
+          pine.fan(light,[edge,tip,[(edge[0]+tip[0])*.64,h-.025,(edge[2]+tip[2])*.64]]);
+        }
+      }
+    }
+    return pine.build(true);
+  }
+  /* One tuft contains curled blades and star-shaped wildflowers. Keeping
+     low flowers below the player silhouette distinguishes them from gems. */
+  function moorGrass(){
+    const clump=kit();
+    for(let i=0;i<19;i++){
+      const a=i*2.39996,x=Math.cos(a),z=Math.sin(a),r=hash2(i,4)*20;
+      const h=4+hash2(i+7,9)*8,w=.83+hash2(i,5)*.77;
+      const base=[x*r,0,z*r],tip=[x*(r+9),h,z*(r+9)];
+      const l=[x*(r+3)-z*w,h*.67,z*(r+3)+x*w],b=[x*(r+3)+z*w,h*.67,z*(r+3)-x*w];
+      clump.fan('#244e50',[base,l,b]);
+      clump.fan(i%4?'#448457':'#92af68',[tip,b,l]);
+      if(i>=3)continue;
+      const c=[x*r,h+2,z*r];
+      clump.fan('#31643e',[base,c,[base[0]+1,0,base[2]]]);
+      for(let j=0;j<5;j++){
+        const p=j*TAU/5,v=(d,r)=>[c[0]+Math.cos(p+d)*r,c[1]+.23*r,c[2]+Math.sin(p+d)*r];
+        clump.fan(i?'#db97be':'#e4ddaf',[c,v(-.58,1.42),v(0,2.76),v(.58,1.42)]);
+      }
+    }
+    return clump.build(true);
+  }
   function groundTexture(pal){
     var c = document.createElement('canvas'); c.width = c.height = 512;
     var g = c.getContext('2d'), i, x, y;
-    g.fillStyle = pal.bot; g.fillRect(0, 0, 512, 512);
+    const moonlit=pal.sky==='moon'&&pal.deco==='grass';
+    g.fillStyle = moonlit?'#23463e':pal.bot; g.fillRect(0, 0, 512, 512);
+    if(moonlit){
+      // Bake moonlight and moss at two scales. Wrap every patch at both seams.
+      for(let j=0;j<85;j++){
+        const radius=8+hash2(j,123)*83;
+        const cx=hash2(j,65)*512,cy=hash2(j,85)*512;
+        for(const dx of [-512,0,512])for(const dy of [-512,0,512]){
+          const x=cx+dx,y=cy+dy;
+          if(x+radius<0||y+radius<0||x-radius>512||y-radius>512)continue;
+          const spot=g.createRadialGradient(x,y,0,x,y,radius);
+          spot.addColorStop(0,j%3?'rgba(5,19,48,.73)':'rgba(123,157,95,.46)');
+          spot.addColorStop(1,j%3?'rgba(5,19,48,0)':'rgba(123,157,95,0)');
+          g.fillStyle=spot;g.fillRect(x-radius,y-radius,2*radius,2*radius);
+        }
+      }
+    }
     /* 大きな色ムラ（タイル境界をまたいで描いて継ぎ目を消す） */
     for (i = 0; i < 46; i++) {
       x = hash2(i, 3) * 512; y = hash2(i, 5) * 512;
       var r = 46 + hash2(i, 9) * 120;
       g.fillStyle = i % 3 === 0 ? pal.mid : pal.decoCol;
-      g.globalAlpha = .1 + hash2(i, 11) * .14;
+      g.globalAlpha = moonlit?.05:.1 + hash2(i, 11) * .14;
       [-512, 0, 512].forEach(function(ox){ [-512, 0, 512].forEach(function(oy){
         g.beginPath(); g.ellipse(x + ox, y + oy, r, r * .62, hash2(i, 17) * 3, 0, TAU); g.fill();
       }); });
     }
     /* 草の筆致・砂粒・雪のきらめき等の細部 */
     g.lineCap = 'round';
-    for (i = 0; i < 1050; i++) {
+    for (i = 0; i < (moonlit?3072:1050); i++) {
       x = hash2(i, 23) * 512; y = hash2(i, 29) * 512;
-      var kind = i % 17;
+      var kind = i % (moonlit?53:17);
       if (kind === 0) { /* 花（ジェムと紛れないよう小さく薄く） */
         g.globalAlpha = .24; g.fillStyle = i % 34 === 0 ? pal.flower1 : pal.flower2;
         for (var pi = 0; pi < 5; pi++) {
@@ -2409,8 +2468,13 @@ SvPixi.prototype._drawRadar = function(now){
         g.beginPath(); g.arc(x, y, .8 + hash2(i, 37) * 1.1, 0, TAU); g.fill();
       } else { /* 草・地面の流れ */
         g.globalAlpha = .2 + hash2(i, 41) * .3; g.strokeStyle = pal.decoCol;
-        g.lineWidth = 1.6 + hash2(i, 43) * 1.6;
+        g.lineWidth = (moonlit?.72:1.6) + hash2(i, 43) * 1.6;
         var a = hash2(i, 47) * TAU, l = 5 + hash2(i, 53) * 9;
+        if(moonlit){
+          g.strokeStyle=i%4?'#11373b':'#748b54';
+          a=.71+.97*Math.sin((x+y)*TAU/128)+a*.16;
+          l*=.74;
+        }
         g.beginPath(); g.moveTo(x, y);
         g.quadraticCurveTo(x + Math.cos(a) * l * .5, y + Math.sin(a) * l * .5 - 2.5, x + Math.cos(a) * l, y + Math.sin(a) * l);
         g.stroke();
@@ -2511,6 +2575,15 @@ SvPixi.prototype._drawRadar = function(now){
     k.cylT(ch.cape,0,20,-10,8.5,15.5,26,.34);
     k.cone(ch.hat, 0, 24, -13.5, 12.5, 30, 7, .38);
     k.torus(ch.band, 0, 33, -3, 10.5, 2.6, 1.15);
+    // A brass-edged swallowtail follows the back of the cape. Merge with
+    // the body to avoid a draw per piece of trim.
+    for(const side of [-1,1]){
+      k.curve('#d4914d',[[side*6,31,-11],[side*11,19,-20],[side*12,9,-25]],.55);
+      k.curve('#ffe2a0',[[0,22,-23],[side*4,17,-25],[side*7,15,-26]],.48);
+      k.octa('#ffc468',side*6,14,-26,1,1.68,.81);
+    }
+    k.torus('#edac53',0,19,-24,3,.58,-.4);
+    k.octa('#fff4a9',0,19,-24,1.43,2.13,1.4);
     if (human) {
       /* 人型: 衣装＋頭（肌）＋髪 */
       if (human === 'rua') {
@@ -2933,13 +3006,12 @@ SvPixi.prototype._drawRadar = function(now){
       makeInst(pilK.build(), vcMat(), 240)
     ];
     /* 草むら（小物レイヤー） */
-    var grassK = kit();
-    for (var gi2 = 0; gi2 < 5; gi2++) {
-      var ga2 = gi2 / 5 * TAU;
-      grassK.cone(gi2 % 2 ? '#2e7a52' : '#3f9e63', Math.cos(ga2) * 5.5, 9, Math.sin(ga2) * 5.5,
-        2.6, 19 + (gi2 % 3) * 4, 2.6, Math.sin(ga2) * .34, 0, -Math.cos(ga2) * .34);
-    }
-    inst.grass = makeInst(grassK.build(), vcMat(), 520);
+    const foliageMat=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide});
+    inst.grass=makeInst(moorGrass(),foliageMat,520);
+    inst.fir=makeInst(moonFir(),foliageMat,220);
+    const shade=new T.PlaneGeometry(1,1);shade.rotateX(-Math.PI/2);
+    inst.decoShade=makeInst(shade,basicMat({map:shadowTexture(),transparent:true,opacity:.78,depthWrite:false}),220);
+    inst.decoShade.instanceColor=null;
     /* 敵: 種ごとに専用モデルを InstancedMesh 化（画面内の種数だけドローコール） */
     inst.enemy = {};
     Object.keys(ENEMY_COL).forEach(function(t){
@@ -3130,7 +3202,7 @@ SvPixi.prototype._drawRadar = function(now){
   /* ステージ別装飾セット [モデル, 重み, 基準スケール] とティント */
   var DECO_SETS = {
     grass:  { fol:[.66,.92,.7], rock:[.92,.95,1.0], items:[
-      ['tree_default',.2,78],['tree_oak',.14,92],['tree_small',.12,74],['plant_bushLarge',.15,120],
+      ['fir',.2,78],['fir',.14,92],['fir',.12,74],['plant_bushLarge',.15,120],
       ['rock_smallA',.1,110],['mushroom_tanGroup',.08,150],['stump_round',.07,120],['log',.07,110],['flower_purpleA',.07,120]] },
     beach:  { fol:[.85,1.05,.75], rock:[1.12,.98,.78], items:[
       ['tree_palm',.26,96],['plant_bush',.16,120],['rock_largeA',.14,105],['flower_yellowA',.12,120],
@@ -3249,6 +3321,7 @@ SvPixi.prototype._drawRadar = function(now){
         } catch (e) { /* 個別モデル失敗はそのモデルだけ欠ける */ }
       });
       kenneyReady = Object.keys(kenneyMeshes).length > 0;
+      if(kenneyReady)kenneyMeshes.fir=inst.fir;
       decoTileX = 1e9; /* 次フレームで配置し直す */
     }).catch(function(){ kenneyLoading = false; /* フォールバック装飾のまま継続 */ });
   }
@@ -3271,7 +3344,11 @@ SvPixi.prototype._drawRadar = function(now){
     if (tx === decoTileX && ty === decoTileY) return;
     decoTileX = tx; decoTileY = ty;
     var set = DECO_SETS[S.stage] || DECO_SETS.grass;
-    var gx, gy, h, x, y, s;
+    var gx, gy, h, x, y, s, shadeCount=0;
+    function cast(x,z,width){
+      setInst(inst.decoShade,shadeCount++,x-width*.094,.25,z-width*.082,
+        width*1.22,1,width*.85,-.6);
+    }
     if (kenneyReady) {
       decoMeshes.forEach(function(m){ m.visible = false; m.count = 0; });
       var counts = {};
@@ -3300,6 +3377,7 @@ SvPixi.prototype._drawRadar = function(now){
         dummy.scale.set(s, s * (.9 + hash2(gx - 8, gy + 4) * .3), s);
         dummy.updateMatrix();
         mesh.setMatrixAt(counts[item[0]], dummy.matrix);
+        cast(x,y,s*(isSmall?.31:isRock?.76:1.01));
         var tint = /^(tree|plant|cactus)/.test(item[0]) ? set.fol
           : isRock ? set.rock : [1, 1, 1];
         var vary = (.88 + hash2(gx + 17, gy + 23) * .24) * (isRock ? .45 : isSmall ? .68 : .92);
@@ -3328,6 +3406,7 @@ SvPixi.prototype._drawRadar = function(now){
         dummy.scale.set(s, s, s);
         dummy.updateMatrix();
         decoMeshes[kind].setMatrixAt(fcounts[kind], dummy.matrix);
+        cast(x,y,s*78);
         var ft = kind === 0 ? set.fol : kind === 1 ? [.42, .42, .5] : set.rock;
         var fdim = kind === 2 ? .5 : 1;
         tmpC.setRGB(ft[0] * fdim, ft[1] * fdim, ft[2] * fdim);
@@ -3339,11 +3418,12 @@ SvPixi.prototype._drawRadar = function(now){
         if (fcounts[i] > 0) uploadInst(m, fcounts[i]);
       });
     }
+    finishInst(inst.decoShade,shadeCount);
     /* 小物レイヤー: 草むら（細かい密度感を1ドローコールで） */
     var grassN = 0, gtx = Math.round(fx0 / 88), gty = Math.round(fy0 / 88);
     for (gx = gtx - 11; gx <= gtx + 11 && grassN < 520; gx++)
       for (gy = gty - 11; gy <= gty + 11 && grassN < 520; gy++) {
-        if (hash2(gx * 7 + 3, gy * 11 + 5) < .7) continue;
+        if (hash2(gx * 7 + 3, gy * 11 + 5) < (S.stage==='grass'?.36:.7)) continue;
         x = gx * 88 + hash2(gx + 31, gy) * 72;
         y = gy * 88 + hash2(gy + 47, gx) * 72;
         s = .75 + hash2(gx + 53, gy + 59) * .8;

@@ -25,7 +25,7 @@
     // preserving the flatter cross-section of a combed lock of hair.
     function lock(p,points,w,d,color,side=0){
       const path=new T.CatmullRomCurve3(points.map(a=>V(...a)));
-      const pos=[],uv=[],idx=[],guide=V(Math.cos(side),0,-Math.sin(side));
+      const pos=[],comb=[],idx=[],guide=V(Math.cos(side),0,-Math.sin(side));
       const count=compact?7:13,around=compact?6:9,tints=[];
       const base=new T.Color(color),tint=new T.Color(),gloss=new T.Color(0xffdcc2);
       for(let i=0;i<=count;i++){
@@ -40,7 +40,7 @@
           const value=(.57+.57*Math.sin(Math.PI*t))*(.89+.17*Math.sin(5*a+t));
           tint.copy(base).multiplyScalar(value).lerp(gloss,.135*sheen*(1+.68*Math.cos(a*4)));
           tints.push(tint.r,tint.g,tint.b);
-          pos.push(v.x,v.y,v.z);uv.push(j/around,t);
+          pos.push(v.x,v.y,v.z);comb.push(Math.cos(a),t);
           if(i<count){
             const m=i*around+j,b=i*around+(j+1)%around;
             idx.push(m,b,m+around,m+around,b,b+around);
@@ -50,7 +50,7 @@
       const g=new T.BufferGeometry();
       g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
       g.setAttribute('color',new T.Float32BufferAttribute(tints,3));
-      g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(idx);g.computeVertexNormals();
+      g.setAttribute('comb',new T.Float32BufferAttribute(comb,2));g.setIndex(idx);g.computeVertexNormals();
       part(p,g,0,0,0,color,'hair');
     }
     // All decorations are baked on the appropriate joint, including the hat.
@@ -294,6 +294,15 @@
           part(layers,new T.TorusGeometry(r,sz,7,30,Math.PI),0,1,-3,c,kind,-.04);
         }
         for(const s of [-1,1]){
+          // Articulated wing crest keyed into the outside of each earcup.
+          // Its high point stays below the band and clear of the eyelashes.
+          for(let j=0;j<3;j++){
+            const vane=hall.plume(layers,35*s,3.5-j*2,9,s*(9+j*2),18-j*5,-2.4,2.12-j*.17,
+              [0xffcc55,0xfce5bf,0x5ad9d4][j]);
+            vane.rotation.y=s*.32;
+          }
+          oval(layers,s*36,2,10.8,2.3,3.18,1.28,gold,'metal',-.32*s,10);
+          oval(layers,s*36,2,11.82,1.47,2.35,.76,0x3debc3,'neon',-.32*s,8);
           const cup=group(layers,31*s,-.5,-1);cup.rotation.z=-s*Math.PI/2;
           cyl(cup,0,0,0,12.7,12.7,7,midnight,'seat',0,22);
           cyl(cup,0,5,0,11,12,5,0xb6d4e8,'metal',0,22);
@@ -423,7 +432,7 @@
         // Two-tone flight jacket. The knit hem, pockets and badge follow
         // the coat's changing radius, including around the shoulder blades.
         const panel=mix(body,midnight,.75),trim=mix(body,cream,.23);
-        const contour=[[0,31],[22,31],[25,34],[25,38],[27,40],[28,45],[27,51],[27,56],[26,61],[25,66],[22,71],[14,76],[0,77]];
+        const contour=[[0,31],[22,31],[25,34],[25,38],[27,40],[27.6,42],[28,45],[27.8,48],[27,51],[27,56],[26,61],[25,66],[22,71],[14,76],[0,77]];
         const shell=new T.LatheGeometry(contour.map(v=>new T.Vector2(...v)),32);
         const pos=shell.attributes.position,colors=[];
         for(let i=0;i<pos.count;i++){
@@ -431,8 +440,15 @@
           const dye=new T.Color(body);
           dye.lerp(new T.Color(panel),Math.min(1,Math.max(0,(y-60+side*.27)/5)));
           dye.multiplyScalar((1-.29*Math.pow(side/28,3))*(1-.25*Math.exp(-(((y-39)*.51)**2))));
+          // Gather the fabric above the knitted waistband, relaxing it at
+          // the central zip. The deformed shell also shadows the side darts.
+          const fold=Math.sin(y*.78+pos.getX(i)*.135)*Math.exp(-(((y-44)/5.2)**2))*Math.min(1,side/14);
+          pos.setX(i,pos.getX(i)*(1+.035*fold));
+          pos.setZ(i,pos.getZ(i)*(1+.03*fold));
+          dye.multiplyScalar((.96+.2*fold)*(1-.29*T.MathUtils.smoothstep(y,58,70)));
           colors.push(dye.r,dye.g,dye.b);
         }
+        shell.computeVertexNormals();
         shell.setAttribute('color',new T.Float32BufferAttribute(colors,3));
         part(layer,shell,0,0,0,0xffffff,'seat').scale.z=.865;
         const rib=(y,r,h,c)=>{cyl(layer,0,y,0,r,r-.14,h,c,'seat',0,32).scale.z=.88};
@@ -494,6 +510,13 @@
         star(-13,56,21.99,5.13,amber,.09).rotation.y=-.45;
         part(layer,new T.TorusGeometry(1.85,.64,6,12),0,59,25.1,amber,'metal');
         box(layer,0,62,24.4,3.4,4,2,0xffda72,'metal',.6);
+        // Cream piping and gilt cap above the wing badge, with two
+        // darted seams below. Each follows the taper of the jacket.
+        for(const s of [-1,1]){
+          stroke(layer,[[s*4,40,23.65],[s*10,43,22.8],[s*19,50,17.3],[s*24,56,11.4]],.72,amber,'metal');
+          stroke(layer,[[s*4,40.9,23.84],[s*10,44.4,22.9],[s*19,51.4,17.56],[s*24,57.4,11.54]],.39,cream);
+        }
+        part(layer,new T.TorusGeometry(5.76,.54,5,18),-13,56,21.91,amber,'metal').rotation.y=-.45;
         for(let j=0;j<3;j++){
           const x=11+j*2.56;
           const tick=box(layer,x,55.9,24.32-x*x*.0175,1.77,5.3-j,1,cream,'seat',0,0,-.27);
@@ -502,7 +525,21 @@
       }
       for(let i=0;i<2;i++){
         const side=i?1:-1,leg=limbs[i],arm=limbs[i+2];
-        cyl(leg,0,-10,0,9.5,8.1,22,denim,'seat');
+        // Gathered knees with shaded cuffs. Keep allocation low on the crowd.
+        if(compact)cyl(leg,0,-10,0,9.5,8.1,22,denim,'seat');
+        else{
+          const pleats=[[8,-21],[8.4,-16],[9.5,-14],[8.85,-13],[9.25,-10],[10,-7],[9.35,-5],[9.6,1]];
+          const pant=new T.LatheGeometry(pleats.map(v=>new T.Vector2(...v)),16);
+          const pos=pant.attributes.position;
+          for(let k=0;k<pos.count;k++){
+            const y=pos.getY(k),knee=Math.exp(-(((y+10)/5)**2));
+            pos.setY(k,y+.29*knee*side*pos.getX(k));
+            pos.setZ(k,pos.getZ(k)+knee*1.61);
+          }
+          pant.computeVertexNormals();
+          part(leg,pant,0,0,0,denim,'seat');
+          stroke(leg,[[side*9.4,-1,2],[side*9.76,-5,1.8],[side*9.7,-9,1.6],[side*9.3,-16,1.2]],.48,amber);
+        }
         cyl(leg,0,-18,0,9,9.2,6,cloth,'seat');
         cyl(leg,0,-21,0,8,8,4,cream,'seat');
         // Feet have a separate ankle pivot, a flat sole and a rounded toe box.
@@ -523,6 +560,9 @@
         cyl(arm,0,-22.36,0,9.46,9.12,.9,amber,'seat');
         if(!av.outfit){
           oval(arm,0,-3.7,0,10.35,10.68,10.69,denim,'seat',0,16);
+          // Padded shoulders with inset rank stripes on both sleeves.
+          for(let j=0;j<2;j++)stroke(arm,[[side*9,-2-j*2,4],[side*5,-4-j*2,9.4],[0,-5-j*2,10.72],
+            [-side*5,-4-j*2,9.4],[-side*9,-2-j*2,4]],.72,j?cream:amber,'seat',7);
           cyl(arm,0,-8.6,0,10.77,10.67,2.21,cream,'seat');
           cyl(arm,0,-11.3,0,10.71,10.58,1.4,amber,'seat');
         }

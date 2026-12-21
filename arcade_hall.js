@@ -59,6 +59,19 @@
         // No screen-space halo. The silhouette and the depth buffer agree.
         material.defines={PW_SHEEN:hair?'0.28':skin?'0.12':'0.16'};
         material.onBeforeCompile=shader=>{
+          if(hair){
+            // Hair coordinates travel with the lock as the head turns.
+            // Suppress individual fibres below their Nyquist limit.
+            shader.vertexShader='attribute vec2 comb; varying vec2 vComb;\n'+
+              shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvComb = comb;');
+            shader.fragmentShader='varying vec2 vComb;\n'+shader.fragmentShader.replace('#include <color_fragment>', `
+              #include <color_fragment>
+              float fibre = 21.0*vComb.x + 1.8*sin(vComb.y*4.0);
+              float combStrength = smoothstep(.0,.24,vComb.y) * (1.-smoothstep(.74,2.95,fwidth(fibre)));
+              float ripple = .17*sin(fibre) + .083*cos(fibre*1.32+vComb.y);
+              diffuseColor.rgb *= 1.+combStrength*ripple;
+            `);
+          }
           shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
             float edgeLight = 1. - clamp(dot(normal,normalize(vViewPosition)),0.,1.);
             edgeLight *= edgeLight;
@@ -86,7 +99,10 @@
         vec3 strip=mix(vec3(.12,.58,1.),vec3(1.,.23,.09),.5+.5*r.x);
         float bar=1.-smoothstep(.0,.38,abs(r.y-.29));
         float roof=max(0.,1.-abs(r.y-.75)*4.);
-        vColor.rgb+=gloss*(strip*(bar*bar+edge*edge*.56)+vec3(.93,.86,.74)*roof);
+        // Tinted metals reflect the warm gallery strips through their
+        // conductor colour. White roof lights used to bleach gilt inlays.
+        vec3 tint=mix(vec3(1.),normalize(max(vColor.rgb,vec3(.01))),smoothstep(.08,.54,gloss)*.74);
+        vColor.rgb+=gloss*tint*(strip*(bar*bar+edge*edge*.56)+vec3(.93,.86,.74)*roof);
       `);
     };
     const normal=new T.Vector3(),sun=new T.Vector3(-.43,.74,.53).normalize();
@@ -123,6 +139,9 @@
         // props as well as on moving avatar joints.
         const g=mesh.geometry.clone();
         if(!g.index)g.setIndex(Array.from({length:g.attributes.position.count},(_,i)=>i));
+        if(k==='hair'&&!g.attributes.comb){
+          g.setAttribute('comb',new T.BufferAttribute(new Float32Array(g.attributes.position.count*2),2));
+        }
         g.deleteAttribute('uv');
         g.applyMatrix4(mesh.matrix);
         const color=m.color.clone().multiplyScalar(k==='neon'?2.6:1);
@@ -484,35 +503,126 @@
       };
       g.userData.pulse(0);
     }
+    // A pressed feather with a raised central rib. The profile is closed so
+    // that its brass facets also catch light from behind the music gallery.
+    function plume(g,x,y,z,dx,dy,bow,width,c,kind='metal'){
+      const xyz=[],tints=[],index=[];
+      const ink=new T.Color(c),detail=width>5?10:6;
+      // A fine ridge and dark groove on either side. Keep these narrow so
+      // both bevels remain distinct at the low mobile resolution.
+      const profile=[[-1,0,.12],[-.87,.12,.43],[-.16,.48,.86],[0,.73,1.59],[.16,.43,.28],[.86,.11,.59],[1,0,.16],[0,-.31,.25]];
+      const stride=profile.length;
+      for(let i=0;i<=detail;i++){
+        const t=i/detail,swell=.002+Math.pow(Math.sin(Math.PI*t),.73);
+        const slope=dy+bow*Math.PI*Math.cos(Math.PI*t),len=Math.hypot(dx,slope);
+        const level=.68+.32*Math.sin(Math.PI*t)+.26*Math.cos(13*t);
+        for(let k=0;k<profile.length;k++){
+          const [u,v,shade]=profile[k],d=swell*width;
+          xyz.push(t*dx-u*d*slope/len,dy*t+bow*Math.sin(Math.PI*t)+u*d*dx/len,d*v+4*swell*width/10);
+          tints.push(ink.r*shade*level,ink.g*shade*level,ink.b*shade*level);
+          const a=i*stride+k,b=i*stride+(k+1)%stride;
+          if(i<detail)index.push(a,a+stride,b,b,a+stride,b+stride);
+        }
+      }
+      const geo=new T.BufferGeometry();
+      geo.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
+      geo.setAttribute('color',new T.Float32BufferAttribute(tints,3));
+      geo.setIndex(index);geo.computeVertexNormals();
+      return part(g,geo,x,y,z,c,kind);
+    }
+    // Curved folded leaves sharing a single geometry per planter. Two sides
+    // are modelled separately since these vines overhang walkable aisles.
+    function canopy(group,x,y,z,spread,fall,seed){
+      const pos=[],colors=[],idx=[];
+      const palette=[0x126d5a,0x287550,0x6ca739,0x329053,0x91c850].map(c=>new T.Color(c));
+      const petal=new T.Color(0xff986c);
+      function leaf(px,py,pz,angle,reach,rise,bend,w,c){
+        const cs=Math.cos(angle),sn=Math.sin(angle);
+        for(let i=0;i<=4;i++){
+          const t=i/4,e=Math.sin(t*Math.PI);
+          for(let j=0;j<4;j++){
+            const side=[-1,0,1,0][j]*w*(.01+e),ridge=[0,.5,0,-.36][j]*w*e;
+            pos.push(px+cs*reach*t+sn*side,py+rise*t+bend*e+ridge,pz+sn*reach*t-cs*side);
+            const value=(.39+.97*t)*[.62,1.4,.81,.56][j];
+            colors.push(c.r*value,c.g*value,c.b*value);
+            if(i<4){
+              const a=pos.length/3-1,b=j===3?a-3:a+1;
+              idx.push(a,a+4,b,b,a+4,b+4);
+            }
+          }
+        }
+      }
+      if(fall){
+        // Ferns spill over the *front* of each rim. Keep the foliage
+        // clear of the cabinet next to it and root blossoms in the fan.
+        for(let k=0;k<15;k++){
+          const a=.28+2.58*k/14;
+          leaf(0,0,0,a,spread*(.84+.14*Math.sin(k*3.3)),8+9*Math.cos(5*k+seed),12,8,palette[k%5]);
+        }
+        for(let k=-2;k<=2;k++){
+          const t=k/2,px=21*t,pz=32-9*t*t,angle=Math.PI/2-.53*t;
+          const drop=fall*(.72-.24*t*t+.1*Math.cos(seed+3*k));
+          leaf(px,9,pz,angle,16,-drop,9,4.8,palette[(k+3)%5]);
+          for(let j=0;j<4;j++){
+            const q=(j+1)/5;
+            leaf(px+Math.cos(angle)*16*q,9-drop*q+9*Math.sin(Math.PI*q),pz+Math.sin(angle)*16*q,
+              angle+(j%2?1.03:-1.03),18-q*9,-13,4,5.7,palette[j+1]);
+          }
+        }
+        for(let k=-1;k<=1;k++){
+          const px=spread*k*.52,py=k===0?15:8,pz=spread*(k===0?.95:.78);
+          for(let a=0;a<5;a++)leaf(px,py,pz,1.256*a,11,5,1.5,6,petal);
+          part(group,new T.IcosahedronGeometry(4),x+px,y+py+5,z+pz,0xffdb81,'neon');
+        }
+      }else{
+        for(let k=0;k<22;k++){
+          const a=k*2.4+seed;
+          leaf(0,0,0,a,spread*(.71+.27*Math.cos(a*5)),spread*(1.78-k*.051),spread*.41,spread*.23,palette[k%5]);
+        }
+      }
+      const mesh=new T.BufferGeometry();
+      mesh.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+      mesh.setAttribute('color',new T.Float32BufferAttribute(colors,3));
+      mesh.setIndex(idx);mesh.computeVertexNormals();
+      part(group,mesh,x,y,z,0xffffff,'seat');
+    }
+    function planter(g,i){
+      cyl(g,0,17,0,21,15,32,0x17404e,'shell',0,12);
+      cyl(g,0,3,0,17,17,5,gold,'metal',0,12);
+      cyl(g,0,30,0,22,22,4,gold,'metal',0,12);
+      canopy(g,0,32,0,42,0,i);
+    }
     function musicSign(p,h){
-      // The acoustic baffle masks the lettering in the next room from
-      // the approach, leaving the actual passage underneath open.
-      box(p,0,h-58,-10,397,46,16,black,'shell',4);
-      for(let j=-17;j<=17;j++){
-        box(p,j*11,h-58,0,6,39,5,iron,'metal');
-      }
+      // Dark baffle hides lettering in the row behind the music gallery.
+      box(p,0,h-58,-10,397,46,16,0x0d2634,'shell',4);
+      for(let j=-16;j<=16;j++)box(p,j*11,h-58,0,5,37,4,0x153945,'metal');
       box(p,0,h-77,3,396,3,6,0xc78243,'metal');
-      for(let j=-12;j<=12;j++){
-        const n=10-Math.abs(j)*.55,color=j<0?0x118ac7:j>0?0xbe2458:gold;
-        box(p,j*15,h-58,6,7,1.5*n,4,color,'neon');
-      }
       for(const s of [-1,1]){
+        // Raised fan of champagne gold, pale enamel and copper.
+        for(let j=0;j<4;j++){
+          const u=s*(110+j*4),v=h-11-j*5;
+          plume(p,u,v,37+j*2,s*(78+8*j),58-j*19,-17+j*1.9,9.9-j*.84,[0xffc453,0xfff0bc,0x53d2be,0xf69b32][j]);
+        }
+        // The two suspension points support shallow cascading gardens.
+        const ax=s*151;
+        for(const e of [-1,1])cyl(p,ax+e*22,h-59,26,1.5,1.5,51,0xffb969,'metal',0,6);
+        cyl(p,ax,h-88,26,32,21,20,0x0c4145,'shell',0,12);
+        cyl(p,ax,h-79,26,33,33,5,0xffcb69,'metal',0,12);
+        cyl(p,ax,h-98,26,23,23,4,gold,'metal',0,12);
+        canopy(p,ax,h-79,26,40,88,1.2*s);
         box(p,0,h+s*43,22,386,5,9,gold,'metal',2);
-        box(p,s*192,h,25,7,81,10,gold,'metal',3);
-        box(p,s*187,h,30,2,76,3,ice,'neon');
-        for(let j=0;j<7;j++){
-          const height=[13,28,41,22,35,18,9][j];
-          box(p,s*(113+10*j),h,30,5,height,6,[ice,ice,0x8777ff,rose,rose,gold,gold][j],'neon',2);
-        }
-        for(let j=0;j<7;j++){
-          const y=h-31+j*10;
-          cyl(p,s*193,y,31,2.25,2.75,4,0xffca76,'neon',Math.PI/2,8);
-        }
-        for(let j=0;j<3;j++){
-          box(p,s*(211+j*22),h,23,16,52-j*9,12,black,'shell',4,0,s*.44);
-          box(p,s*(211+j*22),h,30,8,42-j*9,6,j===1?rose:ice,'neon',3,0,s*.44);
-        }
+        // Long trailing feathers frame the emblem below the lettering.
+        for(let j=0;j<2;j++)plume(p,s*10,h-59-j*4,21,s*(98-15*j),9-6*j,-10,4.3-j*.3,j?0x47dcca:0xffc771);
+        for(let j=0;j<3;j++)plume(p,s*(201+j*21),h-23,20,s*62,66-12*j,4,7-j,[0xffc778,0x50c8bb,0xffbd57][j]);
       }
+      cyl(p,0,h-59,22,18,18,9,0x995726,'metal',Math.PI/2,24);
+      cyl(p,0,h-59,28,15,15,5,0x14323c,'shell',Math.PI/2,24);
+      for(let j=0;j<8;j++){
+        const a=j*Math.PI/4;
+        box(p,Math.sin(a)*10,h-59+Math.cos(a)*10,33,j%2?3:4,j%2?6:11,3,gold,'metal',0,0,-a);
+      }
+      part(p,new T.OctahedronGeometry(8),0,h-59,35,0x52ffff,'neon');
+      addGlow(p,0,h-59,43,0xffcd7a,112,.45);
     }
     function architecture(){
       // Lit structural bays behind each row. Leave all navigable aisles clear.
@@ -540,7 +650,8 @@
         reflect(x,h,z,w,10,10,tint);
         const label=canvasTex(1024,192,(ctx,W,H)=>{
           const enamel=ctx.createLinearGradient(0,0,0,H);
-          enamel.addColorStop(0,'#382145');enamel.addColorStop(.56,'#16112d');enamel.addColorStop(1,'#080e26');
+          enamel.addColorStop(0,music?'#103e4f':'#382145');
+          enamel.addColorStop(.56,music?'#0e232d':'#16112d');enamel.addColorStop(1,'#080e26');
           ctx.fillStyle=enamel;ctx.fillRect(0,0,W,H);
           ctx.textAlign='center';ctx.textBaseline='middle';
           ctx.shadowColor='#'+tint.toString(16).padStart(6,'0');ctx.shadowBlur=music?9:16;
@@ -549,7 +660,7 @@
           if(music){
             const letters=ctx.createLinearGradient(0,0,W,0);
             letters.addColorStop(.508,'#fff6df');letters.addColorStop(.509,'#74feff');
-            ctx.fillStyle='#cb2762';ctx.fillText('PlayWeb',512,85,528);
+            ctx.fillStyle='#a74724';ctx.fillText('PlayWeb',512,85,528);
             ctx.fillStyle=letters;ctx.fillText('PlayWeb',512,77,528);
           }else ctx.fillText(c.name,W/2,101,936);
           if(music){
@@ -557,15 +668,18 @@
             ctx.fillText('★    M U S I C    A R C A D E    ★',512,161);
           }
         });
-        box(p,0,h,16,396,90,19,0x626083,'metal',6);
+        box(p,0,h,16,396,90,19,music?0x845326:0x626083,'metal',6);
         for(const side of [-1,1]){
-          box(p,0,h+side*39,25,378,2,3,side>0?tint:ice,'neon');
+          box(p,0,h+side*39,25,378,2,3,music?0xffcc75:side>0?tint:ice,'neon');
           if(!music)for(let n=0;n<4;n++){
             box(p,side*(208+n*20),h,22,9,45-n*8,7,n%2?tint:ice,'neon',1,0,side*.45);
           }
-          addGlow(p,side*187,h,24,side>0?tint:ice,180,.28);
+          addGlow(p,side*187,h,music?51:24,music?0xffbb4d:side>0?tint:ice,180,music?.43:.28);
         }
-        if(music)musicSign(p,h);
+        if(music){
+          musicSign(p,h);
+          p.userData.hangingGarden=true;
+        }
         plate(p,label,0,h,26,380,74);
         for(let j=0;j<18;j++){
           const xx=(j-8.5)*21;
@@ -593,6 +707,33 @@
         }
       }
       batch(rig);batch(ceiling);
+    }
+    // Inlaid brass and cloisonné wind rose. The top stays below the
+    // avatar's soft contact shade, even at the centre of the cabochon.
+    function windRose(){
+      const dais=new T.Group();
+      scene.add(dais);dais.position.set(wx(opts.ox+1275),0,wz(1349));
+      cyl(dais,0,.1,0,82,82,.1,0x082535,'shell',0,64);
+      cyl(dais,0,.25,0,62,62,.1,0x013146,'shell',0,64);
+      for(const [r,d,c] of [[80,2,gold],[76,.9,0xffda88],[65,1.4,gold],[62,1,0xffdc91],[35,.6,0xffbe58],[14,1.7,gold]]){
+        const rim=part(dais,new T.TorusGeometry(r,d,4,56),0,.58,0,c,'metal',-Math.PI/2);
+        rim.scale.z=.14;
+      }
+      for(let j=0;j<48;j++){
+        const a=j*Math.PI/24;
+        box(dais,Math.cos(a)*70,.58,Math.sin(a)*70,j%6?5:8,.45,j%6?1.8:4,j%6?0xc88b39:ice,j%6?'metal':'neon').rotation.y=-a;
+      }
+      for(let j=0;j<8;j++){
+        const a=j*Math.PI/4;
+        const b=plume(dais,0,.36,0,j%2?43:61,0,0,j%2?4.6:7.6,j%2?0xc27618:0xffbe4a);
+        b.rotation.set(-Math.PI/2,0,a);
+        b.scale.z=.049;
+        const c=plume(dais,0,.35,0,54,0,2.8,3.6,0x078a96);
+        c.rotation.set(-Math.PI/2,0,a+Math.PI/8);c.scale.z=.058;
+      }
+      const jewel=part(dais,new T.IcosahedronGeometry(11,1),0,.56,0,0x06a4ab,'shell');
+      jewel.scale.y=.05;
+      batch(dais);
     }
     function floor(){
       // Diffuse light pools and ambient occlusion are static. Reflected LEDs
@@ -633,22 +774,9 @@
           pool(x,y+27,width*1.32,31,'#000007',.96);
         }
         const middle=opts.ox+1275;
-        // A brass compass set into the main aisle.
-        ctx.save();ctx.translate(middle,1349);
-        for(let r of [57,63,80]){
-          ctx.strokeStyle=r===63?'#d6ae76':'#72669a';ctx.lineWidth=1.8;
-          ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.stroke();
-        }
-        for(let j=0;j<40;j++){
-          ctx.rotate(Math.PI/20);ctx.fillStyle=j%5?'#8472a6':'#ffd19b';
-          ctx.fillRect(-1,66,2,j%5?5:12);
-        }
-        ctx.fillStyle='#daa873';ctx.beginPath();
-        for(let j=0;j<16;j++){
-          const r=j%2?13:j%4?30:49;
-          ctx.lineTo(r*Math.sin(j*Math.PI/8),r*Math.cos(j*Math.PI/8));
-        }
-        ctx.closePath();ctx.fill();ctx.restore();
+        pool(middle,1349,198,200,'#feb04e',.31);
+        pool(middle,1349,116,116,'#000006',1);
+        // Keep the wayfinding chevrons out of the central inlay.
         for(let side of [-1,1]){
           const x=middle+side*145;
           pool(x,1260,140,450,side>0?'#ff185f':'#088eff',.4);
@@ -879,15 +1007,19 @@
       const dt=Math.max(.001,Math.min(.065,elapsed||1/60));
       for(const b of blockers){
         const dz=b.z-z;
+        // In overhead view the tips hang between the eye and the head
+        // *before* the player's centre crosses the truss. Fade from the
+        // actual outer edge. In walking view those same tips are above us.
+        const overhang=b.group.userData.hangingGarden?b.front*smooth((eye.y-300)/150):0;
         let covered=0;
-        if(dz>0 && dz<span+b.front+65){
+        if(dz+overhang>0 && dz<span+b.front+65){
           // Intersect the sight line to the player's body with the near face.
           const t=Math.max(0,Math.min(1,(dz-b.front)/span));
           const side=Math.abs(b.x-(x+(eye.x-x)*t))-b.w;
           const y=24+(eye.y-24)*t;
           const across=1-smooth((side-17)/76);
           const above=1-smooth((y-b.h+4)/68);
-          const ahead=smooth((dz-2)/Math.max(44,Math.min(b.front+4,68)));
+          const ahead=smooth((dz+overhang-2)/Math.max(44,Math.min(b.front+4,68)));
           const below=smooth((116+(eye.y-116)*t-b.bottom+32)/46);
           const inView=1-smooth((dz-span-b.front)/65);
           covered=ahead*across*above*below*inView;
@@ -903,7 +1035,7 @@
       }
     }
     function setup(cabs){
-      architecture();floor();
+      architecture();floor();windRose();
       for(const cab of Object.values(cabs)){
         if(!cab.slotUnit)continue;
         const g=cab.group;
@@ -932,6 +1064,6 @@
       }
       return lighting();
     }
-    return {cabinet,dance,seat,setup,batch,floorMarks,obstacles,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
+    return {cabinet,dance,planter,plume,seat,setup,batch,floorMarks,obstacles,part,box,cyl,stand,jukebox,shrine,vending,prize,rowEnd,photoBooth};
   };
 })();
