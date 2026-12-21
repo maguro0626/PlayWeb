@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
     p.on('console',m=>{
       if(m.type()==='error'||/Character preview|Avatar preview|THREE.Color:/.test(m.text()))errors.push(m.text());
     });
-    const load=game=>p.goto('http://127.0.0.1:3032/'+game+'.html',{waitUntil:'domcontentloaded'});
+    const load=game=>p.goto((process.env.PW_BASE||'http://127.0.0.1:3032/')+game+'.html',{waitUntil:'domcontentloaded'});
     await load('arcade');
     await p.waitForFunction(()=>window.PWArcade3D?.active);
     const stats=await p.evaluate(()=>{

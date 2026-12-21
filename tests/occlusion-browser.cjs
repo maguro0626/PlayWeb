@@ -15,7 +15,7 @@ const fs=require('node:fs');
     p.on('pageerror',e=>errors.push(e.message));
     p.on('console',m=>{if(m.type()==='error'||m.text().includes('Floor error'))errors.push(m.text().slice(0,225))});
     if(process.env.PW_HIGH)await p.addInitScript(()=>localStorage.pw_hall_quality='high');
-    await p.goto('http://127.0.0.1:3032/arcade.html',{waitUntil:'domcontentloaded'});
+    await p.goto((process.env.PW_BASE||'http://127.0.0.1:3032/')+'arcade.html',{waitUntil:'domcontentloaded'});
     await p.waitForFunction(()=>window.PWArcade3D?.active);
     await p.evaluate(()=>{
       const render=THREE.Scene.prototype.onBeforeRender;

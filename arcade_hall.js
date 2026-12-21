@@ -12,8 +12,8 @@
     const mirrorMatrix=new T.Matrix4(), target=new T.Vector3();
     const reflection=new T.WebGLRenderTarget(opts.economy?192:384,opts.economy?128:256,{generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter});
     mirrorScene.add(mirrors);
-    const rig=new T.Group();
-    scene.add(rig);
+    const rig=new T.Group(),ceiling=new T.Group();
+    scene.add(rig,ceiling);
     function part(parent,geo,x,y,z,color,kind='shell',rx=0,rz=0){
       const id=kind+color;
       if(!solids.has(id)){
@@ -587,12 +587,12 @@
       }
       // Ceiling ribs and light bars, alternating cool and warm strips.
       for(let z=-1360;z<=1440;z+=390){
-        box(rig,0,504,z,5700,12,23,iron);
+        box(ceiling,0,504,z,5700,12,23,iron);
         for(let j=-7;j<=7;j++){
-          box(rig,j*380,497,z,318,3,10,j%2?0x25778d:0x9d444e,'neon');
+          box(ceiling,j*380,497,z,318,3,10,j%2?0x25778d:0x9d444e,'neon');
         }
       }
-      batch(rig);
+      batch(rig);batch(ceiling);
     }
     function floor(){
       // Diffuse light pools and ambient occlusion are static. Reflected LEDs
@@ -760,6 +760,9 @@
         lamps[0].position.set(x-152,138,z-78);
         lamps[1].position.set(x+170,164,z+46);
         const pos=camera.position;
+        // During the view switch the camera looks below the ceiling before
+        // it crosses it. Hide the beams then, while outside the frustum.
+        ceiling.visible=pos.y<395;
         const signature=[pos.x,pos.y,pos.z,focus.z,camera.fov,camera.aspect*100].map(Math.round).join(',');
         mirrorDraws=0;
         if(prev!==signature&&performance.now()-mirrorTime>=(opts.economy?95:32)){
