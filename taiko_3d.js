@@ -510,11 +510,11 @@ function pw3dInit(THREE) {
   M.bachiV = texMat(rotTex(pw3dTex(256, 128, pw3dWoodPainter('#c8a068', '#8a6438', '#ecd2a4', 808, 0), 1, 1), 1, 2), 0.55, null, 0.3);
   M.vermillionDark = texMat(lacquerDarkTex, 0.42, null, 0.35);
   M.skin = texMat(leatherTex, 0.56, { emissive: new THREE.Color(0xffd9a0), emissiveIntensity: 0 }, 0.7);
-  M.rim = texMat(leatherTex, 0.52, { color: new THREE.Color(0xcdb088),
+  M.rim = texMat(leatherTex, 0.52, { color: new THREE.Color(0xad7753),
     emissive: new THREE.Color(0x4bccbe), emissiveIntensity: 0 }, 0.5);
-  M.stud = std(0x3a3a42, 0.22, { metalness:.86 }); /* 鉄鋲 */
+  M.stud = std(0x6c6b78, 0.25, { metalness:.78 }); /* 鉄鋲 */
   M.gold = std(0xc89838, 0.25, { metalness:.83, emissive: new THREE.Color(0x5a3c08), emissiveIntensity: 0.35 });
-  M.rope = texMat(ropeTex, 0.9, null, 0.8);
+  M.rope = texMat(ropeTex, 0.8, {color:new THREE.Color(0x93442f)}, 0.8);
   M.tassel = std(0xb03024, 0.85);
   M.lanternA = texMat(lanternATex, 0.85, { emissive: new THREE.Color(0xff9a44),
     emissiveMap: lanternATex, emissiveIntensity: 0.52 }, 0.6);

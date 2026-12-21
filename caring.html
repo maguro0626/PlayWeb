@@ -555,6 +555,7 @@ html[data-pw-view="2d"] body.c3d-on #sleep-overlay .moon{font-size:52px}
 /* ===== 拡張: ミニゲームハブ・模様替え・きずな・できごと ===== */
 #room-extra{position:absolute;inset:0;pointer-events:none;z-index:9;overflow:hidden;border-radius:25px}
 #room-extra .rx-wall{position:absolute;inset:0;transition:background .6s}
+body.c3d-on #room-extra .rx-rug{display:none}
 #room-extra .rx-rug{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);width:250px;height:42px;border-radius:50%;opacity:.55;transition:background .6s}
 #room-extra .rx-item{position:absolute;left:14px;bottom:34px;font-size:44px;filter:drop-shadow(0 4px 5px rgba(90,50,20,.35))}
 #room-extra .rx-item2{position:absolute;right:14px;bottom:34px;font-size:26px;opacity:.9}
@@ -3242,7 +3243,7 @@ function updateUI() {
 }
 /* 3D表示層への状態受け渡し（読み取り専用。育成ロジックは従来通り） */
 window.__caringState = function() {
-  return { stage:G.stage, alive:G.isAlive, sick:G.isSick, sleeping:G.isSleeping,
+  return { stage:G.stage, rug:G.decor?.rug, alive:G.isAlive, sick:G.isSick, sleeping:G.isSleeping,
     poop:G.poop, hunger:G.hunger, happy:G.happy, lightOn:G.lightOn,
     phase:timePhase().name, anim:(M[G.stage]||{}).anim || 'anim-bounce' };
 };
@@ -4280,10 +4281,13 @@ const WOOD = 0xc98d5e, WOOD_D = 0xa96f42, CREAM = 0xfff3e0, WALL = 0xfdeeda;
   back.position.set(0, 2.2, -2.35); back.receiveShadow = true; room.add(back);
   const left = new T.Mesh(box(0.18, 4.4, 5.6), wallMat);
   left.position.set(-3.6, 2.2, 0.3); left.receiveShadow = true; room.add(left);
+  const right=left.clone();right.position.x=3.6;room.add(right);
   mesh(box(7.4, 0.85, 0.1), toon(0xf3d9b8, { kind: 'wood' }), 0, 0.42, -2.22, room).castShadow = false;
   mesh(box(0.1, 0.85, 5.6), toon(0xf3d9b8, { kind: 'wood' }), -3.47, 0.42, 0.3, room).castShadow = false;
+  mesh(box(0.1, 0.85, 5.6), toon(0xf3d9b8, { kind: 'wood' }), 3.47, 0.42, 0.3, room).castShadow = false;
   mesh(rbox(7.4, 0.1, 0.16, 0.04), toon(WOOD, { kind: 'wood' }), 0, 0.89, -2.2, room).castShadow = false;
   mesh(rbox(0.16, 0.1, 5.6, 0.04), toon(WOOD, { kind: 'wood' }), -3.45, 0.89, 0.3, room).castShadow = false;
+  mesh(rbox(0.16, 0.1, 5.6, 0.04), toon(WOOD, { kind: 'wood' }), 3.45, 0.89, 0.3, room).castShadow = false;
   /* 腰壁のパネルモールディング */
   for (let i = 0; i < 6; i++) {
     const px = -3.05 + i * 1.22;
@@ -4406,17 +4410,23 @@ let skyMesh, sunBall, moonBall, starPoints;
   [-1.06, 1.06].forEach(x0 => mesh(sph(0.07, 14, 12), toon(0xd9a441, { kind: 'metal' }), x0, 1.1, 0.1, winG));
 }
 /* 丸ラグ（織り柄テクスチャ＋フリンジ） */
+let selectRug;
 {
-  const rugTex = canvasTex(512, 512, (x, w, h) => {
-    const cols = ['#ff9ebb', '#ffb8cd', '#ffd9e4', '#fff3f6', '#ffe3ee'];
+  const dye = {
+    pink:['#ff9ebb','#ffb8cd','#ffd9e4','#fff3f6','#ffe3ee'],
+    sky:['#7cc4ff','#a4d4fc','#d6f0ff','#f1faff','#ddf5ff'],
+    lemon:['#ffd94d','#ffe585','#fff6c9','#fffbea','#fff5be'],
+    lavender:['#b794f6','#c9b2f3','#eadcff','#fdf5ff','#f1e9ff']
+  };
+  function weave(x,w,h,cols){
     cols.forEach((c, i) => {
       x.fillStyle = c;
       x.beginPath(); x.arc(256, 256, 256 - i * 46, 0, 7); x.fill();
     });
-    x.strokeStyle = 'rgba(214,90,130,.55)'; x.lineWidth = 3; x.setLineDash([10, 8]);
+    x.strokeStyle = cols[0]; x.lineWidth = 3; x.setLineDash([10, 8]);
     [232, 186, 140, 94].forEach(r => { x.beginPath(); x.arc(256, 256, r, 0, 7); x.stroke(); });
     x.setLineDash([]);
-    x.fillStyle = 'rgba(255,143,171,.8)'; /* 中央の花 */
+    x.fillStyle = cols[0]; /* 中央の花 */
     for (let i = 0; i < 6; i++) {
       const a = i / 6 * Math.PI * 2;
       x.beginPath();
@@ -4428,14 +4438,15 @@ let skyMesh, sunBall, moonBall, starPoints;
       x.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,.06)' : 'rgba(180,80,110,.06)';
       x.fillRect(Math.random() * w, Math.random() * h, 2.4, 1.4);
     }
-  });
+  }
+  const rugTex = canvasTex(512,512,(x,w,h)=>weave(x,w,h,dye.pink));
   rugTex.anisotropy = 4;
   const rug = new T.Mesh(cyl(1.58, 1.62, 0.045, 48),
     new T.MeshStandardMaterial({ map: rugTex, roughness: 0.94,
       bumpMap: rugTex, bumpScale: 0.2, envMapIntensity: 0.3 }));
   rug.position.set(0.15, 0.023, 0.55); rug.receiveShadow = true; room.add(rug);
   const fringe = new T.InstancedMesh(cyl(0.012, 0.012, 0.13, 5),
-    toon(0xffc9d9, { kind: 'fabric' }), 56);
+    toon(0xffc9d9, { kind: 'fabric' }).clone(), 56);
   { const m4 = new T.Matrix4(), q = new T.Quaternion(), e = new T.Euler(), v = new T.Vector3(), one = new T.Vector3(1, 1, 1);
     for (let i = 0; i < 56; i++) {
       const a = i / 56 * Math.PI * 2;
@@ -4444,6 +4455,14 @@ let skyMesh, sunBall, moonBall, starPoints;
       fringe.setMatrixAt(i, m4);
     } }
   fringe.receiveShadow = true; room.add(fringe);
+  let current='pink';
+  selectRug=id=>{
+    if(!Object.hasOwn(dye,id)||current===id)return;
+    const c=rugTex.image;
+    weave(c.getContext('2d'),c.width,c.height,dye[id]);
+    rugTex.needsUpdate=true;fringe.material.color.set(dye[id][1]);
+    current=id;
+  };
 }
 /* ベッド（左奥） */
 const BED_POS = new T.Vector3(-2.45, 0, -1.35);
@@ -5953,6 +5972,7 @@ window.__C3D = {
     S = Object.assign({}, S, st);
     if (stageChanged || !mon) setMonster(S.stage);
     applyPhase(S.phase, S.lightOn);
+    selectRug(S.rug);
     if (!S.alive && mon) { /* おわかれ：半透明で浮かぶ */
       mon.root.traverse(o => {
         if (o.isMesh && o.material && 'opacity' in o.material && o.material !== outlineMat) {

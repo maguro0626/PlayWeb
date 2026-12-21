@@ -4021,10 +4021,10 @@ function sr3dBuild(THREE) {
     var accent = sgn < 0 ? 0xff5d8f : 0x3fd6ff;
     var tower = new THREE.Group();
     /* 外側のスピーカーだけ縁を照らし、中央のレーンには装飾を重ねない */
-    var cabMat = envStd(0x998bca, 0.33, 0.52, accent, 0.045, 0.8); cabMat.map = S.carbonTex;
+    var cabMat = envStd(0xb5ade2, 0.26, 0.56, accent, 0.078, 1.1); cabMat.map = S.carbonTex;
     var baffleMat = envStd(0xaa9ac5, 0.56, 0.23, 0x000000, 0, 0.35); baffleMat.map = S.grilleTex;
-    var coneMat = envStd(0xaca2ce, 0.38, 0.38, accent, 0.06, 0.7); coneMat.map = S.coneTex; coneMat.side = THREE.DoubleSide;
-    var surroundMat = envStd(0x201c32, 0.7, 0.1, accent, 0.04);
+    var coneMat = envStd(0xd4cfeb, 0.3, 0.43, accent, 0.115, 1.15); coneMat.map = S.coneTex; coneMat.side = THREE.DoubleSide;
+    var surroundMat = envStd(0x342b48, 0.55, 0.15, accent, 0.064);
     var capMat = envStd(new THREE.Color(accent).multiplyScalar(0.38).getHex(), 0.24, 0.55, accent, 0.16, 1.0);
     var ledMat = envStd(accent, 0.25, 0.1, accent, 0.35); S.ledMats.push(ledMat);
     var screwPos = [], parts = [];
@@ -4036,7 +4036,7 @@ function sr3dBuild(THREE) {
       var wf = mergeParts([
         { g: surroundGeo, m: surroundMat },
         { g: wooferGeo, m: coneMat, z: 0.004, rx: -Math.PI / 2 },
-        { g: capGeo, m: capMat, z: -0.030, sz: 0.55 },
+        { g: capGeo, m: capMat, z: -0.019, sz: 0.76 },
         { g: new THREE.TorusGeometry(0.124, 0.005, 8, 36), m: ledMat, z: 0.002 }
       ]);
       wf.position.set(0, cy3 - 0.032, 0.116);

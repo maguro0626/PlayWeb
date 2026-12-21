@@ -117,6 +117,167 @@
     m.map=source.map;m.opacity=source.opacity;m.emissiveIntensity=source.emissiveIntensity;
     return m;
   }
+  // One embossed bronze mesh per frame. Each feather has a raised central
+  // ridge and a darker outer bevel. The fittings stay outside the play area.
+  function inlay(T,parent,settings){
+    const {x,z=x,y,size,round=0,front=false,colour=0xf3c071}=settings;
+    const pos=[],rgb=[],idx=[];
+    const gold=new T.Color(colour),pale=gold.clone().lerp(new T.Color(0xfff3d7),.58);
+    function crest(cx,cz,angle){
+      const ax=Math.cos(angle),az=Math.sin(angle);
+      function point(u,v,h,col,lum){
+        const px=cx+(u*ax-v*az)*size,pz=cz+(v*ax+u*az)*size;
+        if(front)pos.push(px,-pz,y+h*size);
+        else pos.push(px,y+h*size,pz);
+        rgb.push(col.r*lum,col.g*lum,col.b*lum);
+      }
+      function ridge(fn,n,col){
+        for(let i=0;i<=n;i++){
+          const j=pos.length/3,[u,v,a,b,h]=fn(i/n);
+          point(u-a,v-b,.005,col,.62);
+          point(u,v,h,col,1);
+          point(u+a,v+b,.005,col,.38);
+          if(i<n)for(let k=j;k<j+2;k++)idx.push(k,k+1,k+3,k+1,k+4,k+3);
+        }
+      }
+      ridge(t=>{
+        const a=t*Math.PI*2,c=Math.cos(a),s=Math.sin(a);
+        return [.61*c,.61*s,-.105*c,-.105*s,.15];
+      },20,pale);
+      for(let i=0;i<8;i++){
+        const a=i*Math.PI*.25,c=Math.cos(a),s=Math.sin(a),r=i%2?.47:.94;
+        ridge(t=>[r*t*c,r*t*s,-s*.12,c*.12,.24-.21*t],1,gold);
+      }
+      for(const side of [-1,1])for(let j=-1;j<2;j++){
+        ridge(t=>{
+          const arc=Math.sin(t*Math.PI),len=j===0?4.8:3.4;
+          return [side*(.78+t*len),j*(.12+.62*t)+.18*arc,0,
+            side*(.132*arc+.014),.025+.12*arc];
+        },7,j===0?pale:gold);
+      }
+    }
+    if(round){
+      for(let i=0;i<round;i++){
+        const a=(i+.5)*Math.PI*2/round;
+        crest(x*Math.cos(a),x*Math.sin(a),a+Math.PI/2);
+      }
+    }else{
+      for(const sign of [-1,1]){
+        crest(0,sign*z,sign===1?Math.PI:0);
+        if(!settings.endsOnly)crest(sign*x,0,sign*Math.PI/2);
+      }
+    }
+    const g=new T.BufferGeometry();
+    g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+    g.setAttribute('color',new T.Float32BufferAttribute(rgb,3));
+    g.setIndex(idx);g.computeVertexNormals();
+    const m=new T.MeshStandardMaterial({metalness:.76,roughness:.29,vertexColors:true,
+      emissive:0x582b0a,emissiveIntensity:.23});
+    const o=new T.Mesh(g,m);
+    o.name='Relief';o.receiveShadow=true;parent.add(o);
+    return o;
+  }
+  // Intact solid rails only. Preserve face groups, UVs and original bounds.
+  function rail(T,w,h,d){
+    const g=new T.BoxGeometry(w,h,d,3,3,3),p=g.attributes.position,n=g.attributes.normal;
+    const r=Math.min(w,h,d)*.28,v=new T.Vector3(),unit=new T.Vector3();
+    for(let i=0;i<p.count;i++){
+      v.fromBufferAttribute(p,i);
+      unit.set(Math.abs(v.x)>w*.4?Math.sign(v.x):0,
+        Math.abs(v.y)>h*.4?Math.sign(v.y):0,Math.abs(v.z)>d*.4?Math.sign(v.z):0).normalize();
+      p.setXYZ(i,Math.sign(v.x)*(w*.5-r)+r*unit.x,Math.sign(v.y)*(h*.5-r)+r*unit.y,Math.sign(v.z)*(d*.5-r)+r*unit.z);
+      n.setXYZ(i,unit.x,unit.y,unit.z);
+    }
+    return g;
+  }
+  // The table lamps, stage softboxes and daylight have different reflector
+  // sizes. Keep the colour calculation in scene-linear units, before ACES.
+  const finishes={
+    table:['reversi','shogi','hanahuda','majan','uno','daihugou','blockblast'],
+    daylight:['suica','asmr','caring'],
+    studio:['slot','majosaba_slot','taiko','bandstudio','starrhythm','tetris',
+      'blockzushi','knockback','minesweeper','snake']
+  };
+  const profiles=new Map(Object.entries(finishes).flatMap(([key,ids])=>ids.map(id=>[id,key])));
+  const coated=new WeakSet();
+  let latestSurface=null;
+  function finish(T,m,profile,report){
+    if(!profile||!m||coated.has(m)||m.transparent||m.wireframe||!m.toneMapped||
+       !(m.isMeshStandardMaterial||m.isMeshPhongMaterial)||
+       m.onBeforeCompile!==T.Material.prototype.onBeforeCompile||
+       m.customProgramCacheKey!==T.Material.prototype.customProgramCacheKey)return;
+    coated.add(m);
+    const key=m.customProgramCacheKey()+'|pw-reflector-'+profile;
+    // Weave follows the object as it turns, unlike screen-space grain. Attenuate
+    // both frequencies independently as they approach one cycle per two pixels.
+    const weave=profile==='table'?`
+      vec2 pwThread=vec2(pwLocal.x+pwLocal.z*.33,pwLocal.z+pwLocal.y)*vec2(89.,73.);
+      vec2 pwAmp=1.-smoothstep(vec2(.9),vec2(3.1),fwidth(pwThread));
+      vec2 pwFibre=cos(pwThread)*pwAmp;
+      diffuseColor.rgb*=1.+.046*pwRough*dot(pwFibre,vec2(1.,.75));
+    `:'';
+    const warm=profile==='studio'?'vec3(1.,.71,.44)':profile==='table'?'vec3(1.,.79,.51)':'vec3(1.,.9,.72)';
+    const cool=profile==='studio'?'vec3(.34,.72,1.)':'vec3(.60,.78,1.)';
+    m.customProgramCacheKey=()=>key;
+    m.onBeforeCompile=shader=>{
+      if(weave){
+        shader.vertexShader='varying vec3 pwLocal;\n'+shader.vertexShader.replace(
+          '#include <begin_vertex>','#include <begin_vertex>\n pwLocal=position;');
+        shader.fragmentShader='varying vec3 pwLocal;\n'+shader.fragmentShader;
+      }
+      shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',`
+        #include <color_fragment>
+        #ifdef PHONG
+          float pwRough=clamp(1.-shininess/90.,.08,1.);
+          float pwMetal=smoothstep(.045,.18,specular.r);
+        #else
+          float pwRough=roughness;
+          float pwMetal=metalness;
+        #endif
+        ${weave}
+      `).replace('#include <opaque_fragment>',`
+        vec3 pwEye=isOrthographic?vec3(0.,0.,1.):normalize(vViewPosition);
+        vec3 pwRefl=reflect(-pwEye,normal);
+        float pwEdge=1.-clamp(dot(normal,pwEye),0.,1.);
+        float pwSpread=.038+.24*pwRough*pwRough;
+        float pwTop=1.-smoothstep(pwSpread*.45,pwSpread,abs(pwRefl.y-.51+.19*pwRefl.x));
+        float pwSide=1.-smoothstep(pwSpread*.4,pwSpread*1.5,abs(pwRefl.x+.73));
+        float pwGloss=1.-pwRough;
+        vec3 pwTint=mix(vec3(1.),diffuseColor.rgb,pwMetal);
+        vec3 pwLamp=${warm}*pwTop*smoothstep(-.3,.4,pwRefl.z)
+                   +${cool}*pwSide*.58*smoothstep(-.6,.65,pwRefl.y);
+        outgoingLight+=pwTint*(pwLamp*(.115+.36*pwMetal)*pwGloss
+          +${cool}*pwEdge*pwEdge*(.018+.072*pwGloss));
+        #include <opaque_fragment>
+      `);
+      report.compiled++;
+    };
+    report.materials++;
+    m.needsUpdate=true;
+  }
+  function installFinish(T,scene,id,lite){
+    const profile=profiles.get(id);
+    if(!profile)return null;
+    const report={id,profile,materials:0,compiled:0};
+    const seen=new WeakSet();
+    const onAdd=e=>inspect(e.child);
+    function inspect(node){
+      if(seen.has(node))return;
+      seen.add(node);
+      if(node.isMesh){
+        const a=node.material;
+        if(Array.isArray(a))for(const m of a)apply(m);
+        else apply(a);
+      }
+      if(node.isGroup||node.isScene||node.children.length)node.addEventListener('childadded',onAdd);
+      for(const child of node.children)inspect(child);
+    }
+    function apply(m){
+      finish(T,lite?simplify(T,m):m,profile,report);
+    }
+    inspect(scene);
+    return latestSurface=report;
+  }
   function setup(T,renderer,scene,id){
     const lite=compact.has(id)&&lowGPU();
     if(lite)renderer.shadowMap.enabled=false;
@@ -153,12 +314,14 @@
     const stats={profile:id,revision:T.REVISION,calls:0,fps:0,level:0,history:[]};
     const stage={lights,rim,bounce,stats,start:0,epoch:visibilityEpoch,count:0,limit:lite?1:Infinity,lite,restore:[]};
     if(lite){scene.environment=null;stats.level=3}
+    stage.surface=installFinish(T,scene,id,lite);
     stages.set(scene,stage);return stage;
   }
   function draw(T,renderer,scene,camera,id){
     const s=stages.get(scene)||setup(T,renderer,scene,id);
     const {stats,lights}=s;
     window.PWStageStats=stats;
+    latestSurface=s.surface;
     const t=performance.now();
     // Even a single visible frame taking over 3 s must count as slow.
     if(document.hidden||!s.start||s.epoch!==visibilityEpoch){
@@ -204,5 +367,5 @@
     }
     stats.calls=renderer.info.render.calls;stats.dpr=renderer.getPixelRatio();
   }
-  window.PWStage={environment,draw,setup,stages,lowGPU};
+  window.PWStage={environment,rail,inlay,draw,setup,stages,lowGPU,surfaceStats:()=>latestSurface};
 })();
