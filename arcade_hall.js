@@ -507,10 +507,11 @@
     // that its brass facets also catch light from behind the music gallery.
     function plume(g,x,y,z,dx,dy,bow,width,c,kind='metal'){
       const xyz=[],tints=[],index=[];
-      const ink=new T.Color(c),detail=width>5?10:6;
+      const ink=new T.Color(c),detail=opts.economy?(width>5?6:4):(width>5?10:6);
       // A fine ridge and dark groove on either side. Keep these narrow so
       // both bevels remain distinct at the low mobile resolution.
       const profile=[[-1,0,.12],[-.87,.12,.43],[-.16,.48,.86],[0,.73,1.59],[.16,.43,.28],[.86,.11,.59],[1,0,.16],[0,-.31,.25]];
+      if(opts.economy){profile.splice(1,1);profile.splice(4,1);}
       const stride=profile.length;
       for(let i=0;i<=detail;i++){
         const t=i/detail,swell=.002+Math.pow(Math.sin(Math.PI*t),.73);
@@ -538,14 +539,15 @@
       const petal=new T.Color(0xff986c);
       function leaf(px,py,pz,angle,reach,rise,bend,w,c){
         const cs=Math.cos(angle),sn=Math.sin(angle);
-        for(let i=0;i<=4;i++){
-          const t=i/4,e=Math.sin(t*Math.PI);
+        const slices=opts.economy ? (reach<15 ? 2 : 3) : 4;
+        for(let i=0;i<=slices;i++){
+          const t=i/slices,e=Math.sin(t*Math.PI);
           for(let j=0;j<4;j++){
             const side=[-1,0,1,0][j]*w*(.01+e),ridge=[0,.5,0,-.36][j]*w*e;
             pos.push(px+cs*reach*t+sn*side,py+rise*t+bend*e+ridge,pz+sn*reach*t-cs*side);
             const value=(.39+.97*t)*[.62,1.4,.81,.56][j];
             colors.push(c.r*value,c.g*value,c.b*value);
-            if(i<4){
+            if(i<slices){
               const a=pos.length/3-1,b=j===3?a-3:a+1;
               idx.push(a,a+4,b,b,a+4,b+4);
             }
@@ -716,7 +718,17 @@
       cyl(dais,0,.1,0,82,82,.1,0x082535,'shell',0,64);
       cyl(dais,0,.25,0,62,62,.1,0x013146,'shell',0,64);
       for(const [r,d,c] of [[80,2,gold],[76,.9,0xffda88],[65,1.4,gold],[62,1,0xffdc91],[35,.6,0xffbe58],[14,1.7,gold]]){
-        const rim=part(dais,new T.TorusGeometry(r,d,4,56),0,.58,0,c,'metal',-Math.PI/2);
+        // The lower half of each band is embedded in the floor. Bake its
+        // exposed bevel directly on the economy mesh.
+        let geo;
+        if(opts.economy){
+          const segments=r>40 ? 48 : 28;
+          geo=new T.RingGeometry(r-d,r+d,segments,2);
+          const pos=geo.attributes.position;
+          for(let i=segments+1;i<2*(segments+1);i++)pos.setZ(i,d);
+          geo.computeVertexNormals();
+        }else geo=new T.TorusGeometry(r,d,4,56);
+        const rim=part(dais,geo,0,.58,0,c,'metal',-Math.PI/2);
         rim.scale.z=.14;
       }
       for(let j=0;j<48;j++){

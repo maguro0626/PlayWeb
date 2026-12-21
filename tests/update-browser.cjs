@@ -60,6 +60,9 @@ const server=http.createServer((req,res)=>{
     }
     await goto(base+'?v='+version);
     await ready();
+    // A clean context has no previous mode. Supply the same saved preference
+    // as the old-install fixture before testing the next update.
+    if(!process.env.PW_OLD)await p.evaluate(()=>localStorage.pw_arcade_mode='offline');
     await check('最新です');
     const cache=await p.evaluate(async()=>{
       const keys=await caches.keys();
