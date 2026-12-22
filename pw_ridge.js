@@ -40,7 +40,7 @@ window.PWRidge = function PWRidge(T,scene,{seed=555}={}) {
   function buffer(p,idx,uv,colors,normals){
     const g=new T.BufferGeometry(),attr=(a,b,size=3)=>g.setAttribute(a,new T.Float32BufferAttribute(b,size));
     attr('position',p);attr('uv',uv,2);attr('color',colors);
-    g.setIndex(idx);
+    g.setIndex(ArrayBuffer.isView(idx)?new T.BufferAttribute(idx,1):idx);
     if(normals)attr('normal',normals);else g.computeVertexNormals();
     return g;
   }
