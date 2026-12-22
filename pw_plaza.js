@@ -35,7 +35,7 @@ function stones(scene){
   for(let i=0;i<72;i++){
     const t=tau*i/72;
     piece(new T.BoxGeometry(i%3?.008:.022,.006,i%3?.04:.075),i%3?gold:edge,sin(t)*1.088,.126,cos(t)*1.088,0,t);
-    if(i%9===0)piece(new T.ConeGeometry(.081,.52,4),gold,sin(t)*.64,.129,cos(t)*.64,pi*.5,t);
+    if(i%9===0)piece(new T.ConeGeometry(.081,.52,4).scale(1,1,.12),gold,sin(t)*.64,.129,cos(t)*.64,pi*.5,t);
   }
   for(let i=0;i<7;i++) {
     disc(0,i*.115-.075,Z,5.45-i*.31,.117,ivory);
@@ -127,6 +127,26 @@ function stones(scene){
       piece(new T.CylinderGeometry(.021,.038,h,6),j%2?edge:gold,x*side,h*.5+.74,Z+.56);
     }
   }
+  // Recessed fluted bronze doors. Radial rods on the transom pick up skylight
+  // from different angles even when the sun is behind the player.
+  const midnight=lit(0x102229,.47,.37);
+  piece(new T.BoxGeometry(3.94,3.02,.48),midnight,0,2.2,Z-.89);
+  const tympanum=new T.CylinderGeometry(1.98,1.98,.48,48);
+  piece(tympanum,midnight,0,3.66,Z-.89,pi*.5);
+  for(let i=-11;i<=11;i++){
+    const x=i*.169,h=2.91+Math.sqrt(4-x*x);
+    piece(new T.CylinderGeometry(.046,.054,h,7),teal,x,.74+h/2,Z-.65);
+    if(i%4===0)piece(new T.BoxGeometry(.018,h,.054),gold,x,.74+h/2,Z-.58);
+  }
+  for(const r of [1.2,1.38,1.43,1.9]){
+    ring(0,3.45,Z-.55,r,.028,r>1.3?gold:edge,true);
+  }
+  for(let i=0;i<24;i++){
+    const a=i*tau/24;
+    piece(new T.ConeGeometry(.043,i%3?.46:.75,4),gold,.91*cos(a),3.45+.91*sin(a),Z-.48,0,0,a-pi/2);
+  }
+  ring(0,3.45,Z-.53,.51,.027,shine,true);
+  piece(new T.OctahedronGeometry(.21),shine,0,3.45,Z-.48);
   // Metallic fascia protects the edges of the wooden plinths.
   for(const s of [-1,1])for(const p of [4.65,5.65,6.65]){
     for(const h of [.12,.71])piece(new T.BoxGeometry(.97,.058,1.08),edge,p*s,h,Z+.6);
@@ -170,7 +190,7 @@ function meadow(scene){
     vertex(b,x-dz*v,y+h,z+dx*v,1.28,-dz*.58,.81,dx*.58);
     b.ind.push(k,k+1,k+2);
   }
-  const petal=[0xfff3c7,0xf06d7c,0xb94735,0xf3c9da,0xf4af38,0xc69cd8];
+  const petal=[0xf2dbb4,0xf06d7c,0xa42c21,0xf3c9da,0xf4af38,0xc69cd8];
   function sprig(x,z,h,col,full){
     const b=sector(x,z),y=height(x,z),a=rnd()*tau;
     c.set(0x61752b);
@@ -207,8 +227,8 @@ function meadow(scene){
   for(const s of [-1,1]){
     for(let i=0;i<1590;i++){
       const u=rnd(),a=rnd(),x=s*(1.56+u*14.4),z=-12.36+u*7.7+a*2.48+sin(u*12)*.38;
-      const hue=a>.8?3:a>.31?0:2;
-      sprig(x,z,.18+rnd()*.25,petal[rnd()>.93?4:hue],abs(x)<5);
+      const hue=a>.86?3:a>.45?0:2;
+      sprig(x,z,.19+rnd()*.18,petal[rnd()>.93?4:hue],abs(x)<5);
     }
   }
   for(let j=0;j<125;j++){
@@ -276,7 +296,7 @@ function halo(scene){
       }`
   });
   scene.add(new T.Points(g,m));
-  return t=>{clock.value=t;scale.value=innerHeight*2.9};
+  return t=>{clock.value=t;scale.value=innerHeight*2.7*min(1,window.PWRenderStats.dpr||1)};
 }
 
 // Keep the panorama in scene-linear space. The horizon tint follows elevation
@@ -297,10 +317,10 @@ function daylight(scene,hdr){
         vec3 d=normalize(ray);
         vec2 uv=vec2(atan(d.z,d.x)*.159154943+.5,asin(clamp(d.y,-1.,1.))*.318309886+.5);
         vec3 l=texture2D(sky,uv).rgb;
-        float clouds=smoothstep(.21,1.2,l.r);
-        vec3 tint=mix(vec3(1.12,1.,.99),vec3(1.6,1.12,.52),clouds);
+        float clouds=smoothstep(.17,.79,l.r);
+        vec3 tint=mix(vec3(1.12,1.,.99),vec3(1.83,1.26,.51),clouds);
         vec3 radiance=l*tint*.76;
-        radiance+=vec3(.21,.12,.06)*pow(1.-max(0.,d.y),3.);
+        radiance+=vec3(.16,.11,.05)*pow(1.-max(0.,d.y),3.);
         float sun=max(0.,dot(d,normalize(vec3(-35.,48.,35.))));
         radiance+=vec3(1.,.75,.32)*pow(sun,28.)*1.4;
         gl_FragColor=vec4(radiance,1.);
@@ -334,7 +354,7 @@ async function start(){
   daylight(scene,hdr);
   scene.environmentIntensity=.43;
   renderer.toneMappingExposure=1.04;
-  scene.fog=new T.FogExp2(0xddd1be,.0052);
+  scene.fog=new T.FogExp2(0xb6afa9,.00365);
   for(const tex of [groundTex,groundNor]){
     tex.wrapS=tex.wrapT=T.RepeatWrapping;
     tex.anisotropy=min(6,renderer.capabilities.getMaxAnisotropy());
@@ -343,14 +363,14 @@ async function start(){
   const sunlight=new T.DirectionalLight(0xffe4bd,2.4);
   sunlight.position.set(-35,48,25);
   sunlight.target.position.set(0,0,-10);
-  scene.add(new T.HemisphereLight(0xe0ebff,0xd7b179,1.55),sunlight,sunlight.target);
+  scene.add(new T.HemisphereLight(0xe0ebff,0xd7b179,1.32),sunlight,sunlight.target);
   renderer.shadowMap.enabled=true;
   renderer.shadowMap.type=T.PCFShadowMap;
   sunlight.castShadow=true;
   Object.assign(sunlight.shadow.camera,{left:-21,right:21,top:22,bottom:-22,near:25,far:115});
   sunlight.shadow.camera.updateProjectionMatrix();
   sunlight.shadow.mapSize.set(1536,1536);sunlight.shadow.normalBias=.024;sunlight.shadow.bias=-.00025;
-  const land=new T.PlaneGeometry(124,124,168,168).rotateX(-pi/2);
+  const land=new T.PlaneGeometry(110,110,108,108).rotateX(-pi/2);
   const {position,uv}=land.attributes;
   for(let i=0;i<position.count;i++){
     const x=position.getX(i),z=position.getZ(i);
@@ -363,8 +383,9 @@ async function start(){
   for(let i=0;i<position.count;i++){
     const x=position.getX(i),z=position.getZ(i);
     const path=(1-smooth(abs(x+sin(z)*.14),.1,1.54))*smooth(-z,1,3);
-    const cloud=.8+.11*sin(.97*x+.75*sin(z*.44))+.1*sin(.34*z+.3*x);
-    const shadow=1-.43*smooth(x,1.,5.)*(1-smooth(abs(z+.84*x),1,4));
+    const cloud=.8+.15*sin(.97*x+.75*sin(z*.44))+.16*sin(.34*z+.3*x);
+    const shadow=1-.45*smooth(x,1.,5.)*(1-smooth(abs(z+.84*x),1,4))
+      -.22*smooth(-x,.85,3.2)*(1-smooth(abs(z-.52*x+sin(.96*x)*.46),.1,1.2));
     const shade=cloud*shadow*(1-.35*(1-smooth(hypot(x,z+22),4.9,6.3)));
     colors.push((.93+path*.93)*shade,(1.18+path*.36)*shade,(.68+path*.43)*shade);
   }
@@ -374,7 +395,7 @@ async function start(){
   const ridge=window.PWRidge(T,scene,{groundTex});
   stones(scene);
   meadow(scene);
-  const contact=shade(scene,.34,.24,.68);
+  const contact=shade(scene,.36,.27,.86);
   const sunlightShade=shade(scene,.24,.89,.45);
   sunlightShade.rotation.y=-.81;
   const sparkle=halo(scene);
@@ -455,7 +476,9 @@ async function start(){
     if(!enter.hidden)tip.hidden=true;
     contact.position.set(x,p.y+.007,z);
     sunlightShade.position.set(x+.43,p.y+.006,z-.39);
-    sunlightShade.visible=!renderer.shadowMap.enabled&&hypot(x,z)>2;
+    sunlightShade.visible=!renderer.shadowMap.enabled;
+    // The brass platform is 13 cm above the lawn.
+    if(hypot(x,z)<1) sunlightShade.position.y=.157;
     hero.update(dt,v,time);ridge.update(time);sparkle(time);
   }
   function place(){

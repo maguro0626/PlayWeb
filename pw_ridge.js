@@ -105,12 +105,12 @@ window.PWRidge = function PWRidge(T,scene,{seed=555,groundTex}={}) {
     if(y<-.25||y>r*.267||abs(elevation(x+1,z,r)-y)>1.86)continue;
     const broad=rand()<.59-.0037*r,type=broad?1:0;
     const age=rise(36,65,r),isYoung=rand()<.22;
-    const h=(3.85+rand()*6.6)*(broad?.75:1)*(.63+.44*age)*(isYoung?.6:1)*(1-.46*rise(93,155,r));
+    const h=(3.53+rand()*6.5)*(broad?.75:1)*(.63+.44*age)*(isYoung?.6:1)*(1-.46*rise(93,155,r));
     const tone=rand(),c=new T.Color(broad?
-      (tone<.17?0x925d28:tone<.4?0x8a813c:tone<.8?0x657047:0x536342):
-      (tone<.2?0x626f53:tone<.84?0x505f47:0x42564c));
+      (tone<.17?0x885c2c:tone<.4?0x8a813c:tone<.8?0x657047:0x536342):
+      (tone<.2?0x626f53:tone<.84?0x3a4c3a:0x374937));
     c.multiplyScalar(.74+rand()*.49+grove*.15);
-    types[type].push({x,y:y-.46,z,h,w:h*(.73+rand()*.54),spin:rand()*TAU,c,tilt:(rand()-.5)*.086});
+    types[type].push({x,y:y-.51,z,h,w:h*(.67+rand()*.44),spin:rand()*TAU,c,tilt:(rand()-.5)*.086});
     if(r<72&&rand()<.26&&chute>9){
       // Shrub growth around the edge of denser groves.
       for(let k=0;k<3;k++){
@@ -189,7 +189,26 @@ window.PWRidge = function PWRidge(T,scene,{seed=555,groundTex}={}) {
           diffuseColor.rgb*=albedo/average;
         `);
     };
-    const m=new T.Mesh(g,mat);m.name='Cirque';group.add(m);
+    // Split the circular mesh only after shading calculation, preserving the
+    // original shared normals at the boundary between consecutive sectors.
+    const sectors=8,span=N/sectors;
+    for(let i=0;i<sectors;i++){
+      const tile=new T.BufferGeometry(),cx=i*span,ix=[];
+      for(const [key,attr] of Object.entries(g.attributes)){
+        const data=new Float32Array((R+1)*(span+1)*attr.itemSize);
+        for(let j=0;j<=R;j++)for(let a=0;a<=span;a++){
+          const b=(j*N+(cx+a)%N)*attr.itemSize;
+          data.set(attr.array.subarray(b,b+attr.itemSize),(j*(span+1)+a)*attr.itemSize);
+        }
+        tile.setAttribute(key,new T.BufferAttribute(data,attr.itemSize));
+      }
+      for(let j=0;j<R;j++)for(let a=0;a<span;a++){
+        const k=j*(span+1)+a;
+        ix.push(k,k+1,k+span+1,k+1,k+span+2,k+span+1);
+      }
+      tile.setIndex(ix);const m=new T.Mesh(tile,mat);m.name='Cirque';group.add(m);
+    }
+    g.dispose();
   }
   finishLand();
   // Foliage atlas: each tile represents one sprig or leaf cluster, never a whole tree.
@@ -214,28 +233,28 @@ window.PWRidge = function PWRidge(T,scene,{seed=555,groundTex}={}) {
         line(u,v,vx,vy,3,166);
         for(let i=0;i<13;i++){
           const f=i/13,ax=lerp(u,vx,f),ay=lerp(v,vy,f);
-          line(ax,ay,ax+side*(2+rand()*8),ay+(i%2?1:-1)*(5+rand()*6),1.75+rand()*3,140+floor(rand()*115));
+          line(ax,ay,ax+side*(2+rand()*8),ay+(i%2?1:-1)*(5+rand()*6),1.25+rand()*1.55,101+floor(rand()*154));
         }
       }
     }
     line(128,236,128,28,7,174);
     for(let j=0;j<48;j++){
       const r=sqrt(rand()),t=j*2.4,x=384+92*r*cos(t),y=128+97*r*sin(t);
-      const light=140+40*rand()+.22*(245-y);
+      const light=111+63*rand()+.18*(245-y);
       line(384,218,x,y,1.4,140);
       for(let i=0;i<61;i++){
-        const a=rand()*TAU,d=sqrt(rand())*31;
+        const a=rand()*TAU,d=sqrt(rand())*27;
         const xx=x+d*cos(a),yy=y+d*sin(a)*.88;
         const b=floor(min(255,light+rand()*57-.74*d));
         ctx.fillStyle='rgb('+b+','+b+','+b+')';
-        ctx.beginPath();ctx.ellipse(xx,yy,1.2+rand()*3.3,3+rand()*5,a,0,TAU);ctx.fill();
+        ctx.beginPath();ctx.ellipse(xx,yy,1.2+rand()*2.4,2+rand()*4.2,a,0,TAU);ctx.fill();
       }
     }
     ctx.fillStyle='white';ctx.fillRect(0,0,18,18);
     const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;return tex;
   }
-  const twigs=new T.MeshLambertMaterial({map:leafMap(),vertexColors:true,alphaTest:.43,side:T.DoubleSide});
-  function crown(type){
+  const twigs=new T.MeshLambertMaterial({map:leafMap(),vertexColors:true,alphaTest:.465,side:T.DoubleSide});
+  function crown(type,distant=false){
     const p=[],idx=[],uv=[],c=[],normals=[];
     const broad=type===1;
     // Counter the darkening at back-facing leaves by wrapping the normal upwards.
@@ -248,7 +267,7 @@ window.PWRidge = function PWRidge(T,scene,{seed=555,groundTex}={}) {
       v(x*.004,.83,z*.004,.02,.98,.73,x,0,z);
       const k=i*2,h=(k+2)%8;idx.push(k,k+1,h,h,k+1,h+1);
     }
-    const sprays=broad?15:19;
+    const sprays=distant?(broad?8:10):(broad?16:23);
     for(let j=0;j<sprays;j++){
       const a=j*2.4+rand()*.49,dx=sin(a),dz=cos(a);
       const f=j/(sprays-1),y=(broad?.46:.22)+f*(broad?.39:.66);
@@ -257,10 +276,10 @@ window.PWRidge = function PWRidge(T,scene,{seed=555,groundTex}={}) {
       const l=(.64+.84*f)*(.84+.32*rand()),u=broad?.5:0;
       const k=p.length/3;
       for(const s of [-1,1]){
-        const h=broad?.17*sin(f*PI):.037,high=broad?w*.96:.21,low=broad?y-w*.78:tip;
+        const h=broad?.16*sin(f*PI):.023,high=broad?w*.89:.088,low=broad?y-w*.56:tip;
         const flare=broad?h+.09:w*.93,torsion=s*(.066*rand()+.016);
-        v(s*dz*w*.92+dx*h,y+high+torsion,-s*dx*w*.92+dz*h,u+(s+1)*.25,.975,l*1.78,dx*.65,.86,dz*.65);
-        v(dx*flare+s*dz*w*.99,low+torsion,dz*flare-s*dx*w*.99,u+(s+1)*.25,.025,l*.78,dx*.88,.49,dz*.88);
+        v(s*dz*w*.92+dx*h,y+high+torsion,-s*dx*w*.92+dz*h,u+(s+1)*.25,.975,l*1.66,dx*.65,.86,dz*.65);
+        v(dx*flare+s*dz*w*.99,low+torsion,dz*flare-s*dx*w*.99,u+(s+1)*.25,.025,l*.72,dx*.88,.49,dz*.88);
       }
       idx.push(k,k+1,k+2,k+1,k+3,k+2);
     }
@@ -271,8 +290,15 @@ window.PWRidge = function PWRidge(T,scene,{seed=555,groundTex}={}) {
     shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\nnormal*=faceDirection;');
   };
-  types.forEach((list,k)=>grove(crown(k),twigs,list,k===0?'Fir':'Birch'));
-  for(let i=0;i<850;i++){
+  // Keep the silhouette of each far tree while reducing its internal branches.
+  // The split is fixed in world space, so walking cannot cause a detail pop.
+  types.forEach((list,k)=>{
+    const far=[],near=[];
+    for(const p of list)(hypot(p.x,p.z)>74?far:near).push(p);
+    grove(crown(k),twigs,near,k===0?'Fir':'Birch');
+    grove(crown(k,true),twigs,far,k===0?'Far fir':'Far birch');
+  });
+  for(let i=0;i<510;i++){
     const a=rand()*TAU,r=32+rand()*44,x=r*sin(a),z=-r*cos(a);
     const y=elevation(x,z,r),w=.12+rand()**4*1.5;
     rocks.push({x,y:y-.09,z,w,h:w*(.38+rand()*.49),spin:rand()*TAU,tilt:rand()*.23,c:new T.Color(0x756d61).multiplyScalar(.66+rand()*.7)});
@@ -309,8 +335,8 @@ window.PWRidge = function PWRidge(T,scene,{seed=555,groundTex}={}) {
     water.forceSinglePass=true;
     const m=new T.Mesh(buffer(p,idx,uv,c),water);m.name='Falls';group.add(m);
     for(let i=0;i<94;i++){
-      const off=(i%2?-1:1)*(1.78+rand()*7.4),z=47.4+rand()*5.2,w=min(abs(off)-1.14,.46+rand()*1.53);
-      rocks.push({x:tx*off+tz*z,y:1.77,z:tz*off-tx*z,w,h:1.2+rand()*3.6,spin:rand()*TAU,tilt:rand()*.23,c:new T.Color(0x594f46).multiplyScalar(.53+rand()*.71)});
+      const off=(i%2?-1:1)*(1.78+rand()*7.4),z=46.8+rand()*6.8,w=min(abs(off)-1.14,.46+rand()*1.53);
+      rocks.push({x:tx*off+tz*z,y:1.48,z:tz*off-tx*z,w,h:(1.68+rand()*3.85)*(1-rise(3.,9.,abs(off))*.57),spin:rand()*TAU,tilt:rand()*.23,c:new T.Color(0x594f46).multiplyScalar(.53+rand()*.71)});
     }
     return spray;
   }
