@@ -1,7 +1,7 @@
 /* Alpine basin. Geometry, branch sprays, limestone and water textures are generated locally.
  * Each tree has a tapered trunk and individually oriented, sloping whorls of foliage.
  * Distances below are metres. View from the meadow is towards -Z. */
-window.PWRidge = function PWRidge(T,scene,{seed=555}={}) {
+window.PWRidge = function PWRidge(T,scene,{seed=555,groundTex}={}) {
 
   const {sin,cos,abs,min,max,floor,sqrt,hypot,PI,imul}=Math, TAU=2*PI;
   let state=seed|0;
@@ -23,6 +23,15 @@ window.PWRidge = function PWRidge(T,scene,{seed=555}={}) {
   const group=new T.Group();
   group.name='High basin';
   scene.add(group);
+  // Keep the horizon round while allowing the frustum to reject whole groves.
+  function grove(g,mat,instances,name){
+    const sectors=Array.from({length:8},()=>[]);
+    for(const p of instances){
+      const a=Math.atan2(p.x,-p.z);
+      sectors[(floor(8*a/TAU)+8)%8].push(p);
+    }
+    for(const sector of sectors)batch(g,mat,sector,name);
+  }
   function batch(g,mat,instances,name){
     if(!instances.length)return;
     const m=new T.InstancedMesh(g,mat,instances.length),d=new T.Object3D();
@@ -35,7 +44,9 @@ window.PWRidge = function PWRidge(T,scene,{seed=555}={}) {
       m.setMatrixAt(i,d.matrix);
       m.setColorAt(i,p.c);
     }
-    m.computeBoundingSphere();m.name=name;group.add(m);
+    m.computeBoundingBox();
+    m.boundingSphere=m.boundingBox.getBoundingSphere(new T.Sphere());
+    m.name=name;group.add(m);
   }
   function buffer(p,idx,uv,colors,normals){
     const g=new T.BufferGeometry(),attr=(a,b,size=3)=>g.setAttribute(a,new T.Float32BufferAttribute(b,size));
@@ -53,13 +64,13 @@ window.PWRidge = function PWRidge(T,scene,{seed=555}={}) {
     const spur=n(x*.024+fold*.21,z*.024+fold*.18);
     const flank=rise(0,1,1-abs(n(x*.016+fold*.06,z*.016+spur*.1)));
     const rock=.6*flank+.36*(1-abs(n(.042*x+fold*.18,.042*z+spur*.14)))+.18*n(.102*x,.102*z)+.08*n(.235*x,.235*z);
-    const ridge=(.114+gap*.089)*r*(.88+spur*.43+.21*fold+.12*n(x*.13,z*.13));
+    const ridge=(.108+gap*.062)*r*(.84+spur*.49+.32*fold+.22*n(x*.13,z*.13));
     const cirque=rise(30,46,r)*(.9+2.2*fold+1.2*spur)+foothill*ridge;
-    const top=(.1+gap*.115+rock*.167+.029*spur+.064*n(.009*x,.009*z))*r-31*rise(227,282,r);
+    const top=(.103+gap*.099+rock*.146+.036*spur+.071*n(.009*x,.009*z))*r-31*rise(227,282,r);
     const channel=z<0?rise(12,3,abs(u)):0;
-    return -.48 + lerp(lerp(cirque,top,high),rise(49,53,r)*7.12+rise(57,76,r)*cirque,channel*rise(84,64,r));
+    return -.48 + lerp(lerp(cirque,top,high),rise(49.5,53.8,r)*7.15+rise(56,76,r)*cirque,channel*rise(84,64,r));
   }
-  const N=640,R=65,ring=(j)=>28+j*1.08+.00075*j*j*j;
+  const N=512,R=65,ring=(j)=>28+j*1.08+.00075*j*j*j;
   const terrain={
     positions:new Float32Array((R+1)*N*3),uv:new Float32Array((R+1)*N*2),
     col:new Float32Array((R+1)*N*3),index:new Uint16Array(R*N*6),shade:new Float32Array((R+1)*N)
@@ -71,7 +82,7 @@ window.PWRidge = function PWRidge(T,scene,{seed=555}={}) {
         const k=j*N+i,a=(i+(rand()-.5)*.45)*TAU/N,r=ring(j+(rand()-.5)*.52),x=r*sin(a),z=-r*cos(a);
         const y=elevation(x,z,r);
         p[3*k]=x;p[3*k+1]=y;p[3*k+2]=z;
-        uv[k*2]=(x+y*.37)/16;uv[k*2+1]=(z+.8*y)/16;
+        uv[k*2]=x/6+sin(z*.34)*.042;uv[k*2+1]=z/6+cos(x*.44)*.034;
         if(j<R){
           const g=i===N-1?k+1-N:k+1;
           index.set([k,g,k+N,g,g+N,k+N],k*6);
@@ -83,55 +94,102 @@ window.PWRidge = function PWRidge(T,scene,{seed=555}={}) {
   buildLand();
   // Project trunk positions onto the same non-uniform radial grid as the terrain.
   // This also bakes canopy contact and westward sunlight into the coarse mesh.
-  const types=[[],[],[],[]],rocks=[];
-  for(let i=0;i<3500;i++){
-    const a=rand()*TAU,r=34+114*Math.pow(rand(),1.17),x=r*sin(a),z=-r*cos(a);
-    if(z<0 && abs(x*tx+z*tz)<4.5 && r<70)continue;
+  const types=[[],[]],rocks=[];
+  for(let i=0;i<4250;i++){
+    const a=rand()*TAU,r=34+92*Math.pow(rand(),.9),x=r*sin(a),z=-r*cos(a);
+    const chute=abs(x*tx+z*tz);
+    if(z<0&&chute<2.9&&r<57)continue;
     const grove=n(.087*x,.087*z)+.63*n(x*.036,z*.036);
-    if(grove<-.48||r<42&&rand()>.18||z<0&&r<59&&abs(x)<8)continue;
+    if(grove<-.48||r<40&&rand()>.09||z<0&&r<59&&abs(x)<8)continue;
     const y=elevation(x,z,r);
     if(y<-.25||y>r*.267||abs(elevation(x+1,z,r)-y)>1.86)continue;
-    const broad=rand()<.44-.0021*r,type=broad?2+(rand()>.5?1:0):rand()>.49?1:0;
-    const h=(5.8+rand()*8.4)*(broad?.78:1)*(1-.32*rise(100,165,r));
-    const c=new T.Color(broad?rand()>.82?0xb28b3f:rand()>.43?0x8b9b46:0x627f40:rand()>.5?0x405837:0x415448)
-      .multiplyScalar(.72+rand()*.47);
-    types[type].push({x,y:y-.85,z,h,w:h*(.7+rand()*.55),spin:rand()*TAU,c});
+    const broad=rand()<.59-.0037*r,type=broad?1:0;
+    const age=rise(36,65,r),isYoung=rand()<.22;
+    const h=(3.85+rand()*6.6)*(broad?.75:1)*(.63+.44*age)*(isYoung?.6:1)*(1-.46*rise(93,155,r));
+    const tone=rand(),c=new T.Color(broad?
+      (tone<.17?0x925d28:tone<.4?0x8a813c:tone<.8?0x657047:0x536342):
+      (tone<.2?0x626f53:tone<.84?0x505f47:0x42564c));
+    c.multiplyScalar(.74+rand()*.49+grove*.15);
+    types[type].push({x,y:y-.46,z,h,w:h*(.73+rand()*.54),spin:rand()*TAU,c,tilt:(rand()-.5)*.086});
+    if(r<72&&rand()<.26&&chute>9){
+      // Shrub growth around the edge of denser groves.
+      for(let k=0;k<3;k++){
+        const u=x+(rand()-.5)*4,v=z+(rand()-.5)*4,r2=hypot(u,v);
+        const y2=elevation(u,v,r2),h=.88+rand()*1.76;
+        if(y2>.05)types[1].push({x:u,y:y2-.45,z:v,h,w:h*1.54,spin:rand()*TAU,c:new T.Color(rand()>.32?0x747a43:0x525f38)});
+      }
+    }
     const q=Math.round(a*N/TAU)%N;
     let j=0;while(ring(j)<r)j++;
     for(let t=j-1;t<=j+1;t++)for(let s=q-2;s<=q+2;s++){
       const k=t*N+(s+N)%N, u=terrain.positions[k*3]-x,v=terrain.positions[k*3+2]-z;
-      const ao=clamp(1-(u*u+v*v)/7);
-      const sh=clamp(1-((u-h*.46)**2+(v+h*.34)**2)/9);
+      const ao=clamp(1-(u*u+v*v)/12);
+      const sh=clamp(1-((u-h*.46)**2+(v+h*.34)**2)/10);
       terrain.shade[k]=min(terrain.shade[k],1-max(.59*ao,.47*sh));
     }
   }
   function buildRockMap(){
-    const l=256,p=new Uint8Array(l*l*4);
+    // A seamless periodic fault texture. Thin, dark horizontal seams alternate
+    // with raised lighter edges, mixed with coarser blocks of metamorphic rock.
+    const l=384,p=new Uint8Array(l*l*4);
+    function fault(x,z,k){
+      const xx=floor(x),zz=floor(z),dx=ease(x-xx),dz=ease(z-zz);
+      const i=(xx%k+k)%k,j=(zz%k+k)%k,I=(i+1)%k,J=(j+1)%k;
+      return lerp(lerp(hash(i,j),hash(I,j),dx),lerp(hash(i,J),hash(I,J),dx),dz);
+    }
     for(let j=0;j<l;j++)for(let i=0;i<l;i++){
-      const k=(j*l+i)*4;
-      const x=i*.08,z=j*.08,f=n(x,z),v=n(x*3.7,z*3.7);
-      const gravel=clamp(.74+.12*f+.13*v+.26*(rand()-.5)-.27*rise(.18,0,abs(n(.7*x,.65*z+f*.26))));
+      const k=(j*l+i)*4,x=i/l,z=j/l;
+      const fold=fault(x*5,z*5,5),sand=fault(52*x,52*z,52),grain=fault(147*x,147*z,147);
+      const a=abs(fault(x*12+.41*fold,z*12+fold,12)),b=abs(fault(x*24+.3*sand,z*24+.22*fold,24));
+      const slab=sin(25.13*(z+x)+.61*fold+.54*b+.271*grain);
+      const light=.68+.1*fold+.21*sand+.19*grain+.22*rand()-.08*slab;
+      const gravel=clamp(light-.29*rise(.13,0,a)-.3*rise(.11,0,b)+.17*rise(.14,0,abs(a-.2)));
       p[k]=p[k+1]=p[k+2]=gravel*255;p[k+3]=255;
     }
     const t=new T.DataTexture(p,l,l);
-    t.generateMipmaps=true;t.wrapS=t.wrapT=T.RepeatWrapping;t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipMapLinearFilter;t.needsUpdate=true;
+    t.generateMipmaps=true;t.wrapS=t.wrapT=T.RepeatWrapping;t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;t.needsUpdate=true;
     return t;
   }
   const rockMap=buildRockMap();
   function finishLand(){
     const {positions:p,index,uv,col,shade}=terrain;
     const g=buffer(p,index,uv,col),norm=g.attributes.normal.array,color=g.attributes.color.array;
-    const c=new T.Color(),stone=new T.Color(0x887364),schist=new T.Color(0x645c5c),moss=new T.Color(0x8b9347),soil=new T.Color(0x9f803d);
+    const c=new T.Color(),stone=new T.Color(0x6e6253),schist=new T.Color(0x4e4543),moss=new T.Color(0xe6f7c3),soil=new T.Color(0xb5936a);
+    const geology=new Float32Array(shade.length*3);
     for(let k=0;k<p.length/3;k++){
       const x=p[k*3],z=p[k*3+2],y=p[k*3+1],slope=norm[k*3+1],f=n(.067*x,.067*z);
-      const outcrop=clamp(rise(.92,.57,slope)+rise(21,48,y)+.41*f);
-      const strata=n(.16*x,.14*z+.48*y+f*.76);
-      c.copy(moss).lerp(soil,.38+.45*f).lerp(stone,outcrop).lerp(schist,outcrop*clamp(.5+.58*strata));
-      c.multiplyScalar(shade[k]*(1.12+.18*f+.18*strata+.16*rand()));
+      const outcrop=clamp(rise(.927,.545,slope)+rise(18,32,y)+.45*f)*rise(.25,3,y);
+      const wet=z<0?1-rise(3,7,abs(x*tx+z*tz)):0;
+      const strata=n(.16*x,.14*z+.48*y+f*.76),bank=rise(0,3,y);
+      const mottling=bank*(.2+.32*f+.26*strata+.38*rand());
+      c.copy(moss).lerp(soil,mottling);
+      c.lerp(stone,outcrop).lerp(schist,outcrop*clamp(.45+.69*strata));
+      c.multiplyScalar(1-.48*wet*rise(.4,3,y)*(1-rise(6.4,8,y)));
+      c.multiplyScalar(shade[k]*(1+bank*(.12+.12*f+.21*strata+.24*(rand()-.5))));
       c.toArray(color,k*3);
+      geology[3*k]=(x+.14*y)/23;geology[3*k+1]=(z+.81*y)/24;geology[3*k+2]=outcrop;
     }
-    const m=new T.Mesh(g,new T.MeshLambertMaterial({map:rockMap,vertexColors:true}));
-    m.name='Cirque';group.add(m);
+    g.setAttribute('strata',new T.BufferAttribute(geology,3));
+    const mat=new T.MeshStandardMaterial({map:groundTex||rockMap,vertexColors:true,roughness:.95});
+    mat.onBeforeCompile=shader=>{
+      shader.uniforms.stone={value:rockMap};
+      shader.vertexShader='attribute vec3 strata;varying vec3 vStrata;\n'+shader.vertexShader
+        .replace('#include <begin_vertex>','#include <begin_vertex>\nvStrata=strata;');
+      shader.fragmentShader='uniform sampler2D stone;varying vec3 vStrata;\n'+shader.fragmentShader
+        .replace('#include <map_fragment>',`
+          vec3 chip=texture2D(stone,vStrata.xy).rgb;
+          vec3 slice=texture2D(stone,vStrata.yx*2.83).rgb;
+          vec3 base=texture2D(map,vMapUv).rgb;
+          vec3 cliff=chip*slice*1.68;
+          float m=clamp(vStrata.z,0.,1.);
+          // Mix complete surface colours, rather than multiplying a blended
+          // dark photograph with a separate blend of high albedo colours.
+          vec3 albedo=mix(base*vec3(.792,.92,.542),cliff*vec3(.105,.085,.064),m);
+          vec3 average=mix(vec3(.792,.92,.542),vec3(.105,.085,.064),m);
+          diffuseColor.rgb*=albedo/average;
+        `);
+    };
+    const m=new T.Mesh(g,mat);m.name='Cirque';group.add(m);
   }
   finishLand();
   // Foliage atlas: each tile represents one sprig or leaf cluster, never a whole tree.
@@ -142,81 +200,139 @@ window.PWRidge = function PWRidge(T,scene,{seed=555}={}) {
       ctx.strokeStyle='rgb('+c+','+c+','+c+')';ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(X,Y);ctx.stroke();
     }
     ctx.lineCap='round';
-    for(let b=0;b<2;b++){
-      const mid=b?384:128;
-      line(mid,244,mid,34,5,176);
-      for(let i=0;i<34;i++){
-        const u=i/34,side=i%2?-1:1;
-        const x=mid+side*(25+87*sqrt(1-u))*(.54+rand()*.46);
-        const y=222-u*190,top=y-8-38*rand();
-        line(mid,y,x,top,3,163);
-        for(let j=0;j<42;j++){
-          const t=rand(),cx=lerp(mid,x,t),cy=lerp(y,top,t),d=j%2?-1:1;
-          const l=rand()*13+5;
-          line(cx,cy,cx+side*(4+rand()*9),cy+l*d,b?5+rand()*11:1.5+rand()*4,floor(148+104*rand()));
+    // Needle sprays and deciduous leaf clusters. The open spaces between
+    // individual leaflet groups survive mipmapping at gameplay distances.
+    for(let j=0;j<23;j++){
+      const t=j/23,side=j%2?-1:1;
+      const y=217-t*167;
+      const length=(.82+rand()*.2)*106*sqrt(1-t);
+      const x=128+side*length,top=y+15+rand()*16;
+      line(128,y,x,top,3,158);
+      for(let h=0;h<10;h++){
+        const wx=h/10,u=lerp(128,x,wx),v=lerp(y,top,wx);
+        const vx=u+side*15,vy=v+(h%2?1:-1)*(.6+rand()*.38)*19;
+        line(u,v,vx,vy,3,166);
+        for(let i=0;i<13;i++){
+          const f=i/13,ax=lerp(u,vx,f),ay=lerp(v,vy,f);
+          line(ax,ay,ax+side*(2+rand()*8),ay+(i%2?1:-1)*(5+rand()*6),1.75+rand()*3,140+floor(rand()*115));
         }
+      }
+    }
+    line(128,236,128,28,7,174);
+    for(let j=0;j<48;j++){
+      const r=sqrt(rand()),t=j*2.4,x=384+92*r*cos(t),y=128+97*r*sin(t);
+      const light=140+40*rand()+.22*(245-y);
+      line(384,218,x,y,1.4,140);
+      for(let i=0;i<61;i++){
+        const a=rand()*TAU,d=sqrt(rand())*31;
+        const xx=x+d*cos(a),yy=y+d*sin(a)*.88;
+        const b=floor(min(255,light+rand()*57-.74*d));
+        ctx.fillStyle='rgb('+b+','+b+','+b+')';
+        ctx.beginPath();ctx.ellipse(xx,yy,1.2+rand()*3.3,3+rand()*5,a,0,TAU);ctx.fill();
       }
     }
     ctx.fillStyle='white';ctx.fillRect(0,0,18,18);
     const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;return tex;
   }
-  const twigs=new T.MeshLambertMaterial({map:leafMap(),vertexColors:true,alphaTest:.39,side:T.DoubleSide});
+  const twigs=new T.MeshLambertMaterial({map:leafMap(),vertexColors:true,alphaTest:.43,side:T.DoubleSide});
   function crown(type){
     const p=[],idx=[],uv=[],c=[],normals=[];
-    const broad=type>=2;
+    const broad=type===1;
     // Counter the darkening at back-facing leaves by wrapping the normal upwards.
     const v=(x,y,z,u,v,l,nx,ny,nz)=>{
       p.push(x,y,z);uv.push(u,v);c.push(l,l,l);normals.push(nx,ny,nz);
     };
     for(let i=0;i<4;i++){
       const x=cos(i*TAU/4),z=sin(i*TAU/4);
-      v(x*.021,0,z*.021,.02,.98,.38,x,0,z);
-      v(x*.005,.91,z*.005,.02,.98,.53,x,0,z);
+      v(x*.013,0,z*.013,.02,.98,.78,x,0,z);
+      v(x*.004,.83,z*.004,.02,.98,.73,x,0,z);
       const k=i*2,h=(k+2)%8;idx.push(k,k+1,h,h,k+1,h+1);
     }
-    const sprays=broad?27:36;
+    const sprays=broad?15:19;
     for(let j=0;j<sprays;j++){
       const a=j*2.4+rand()*.49,dx=sin(a),dz=cos(a);
-      const f=j/(sprays-1),y=(broad?.38:.23)+f*(broad?.53:.78);
-      const w=(broad?(.16+.16*sin(f*PI)):.048+.128*(1-f))*(.73+.42*rand());
-      const tip=y+(broad?.122:-.093+.132*f)+rand()*.046;
-      const l=(.53+.52*f)*(.78+.25*rand()),u=broad?.5:0;
+      const f=j/(sprays-1),y=(broad?.46:.22)+f*(broad?.39:.66);
+      const w=(broad?(.14+.076*sin(f*PI)):.042+.111*(1-f))*(.84+.46*rand());
+      const tip=y+(broad?.14*f-.033:-.1+.124*f)+rand()*.063;
+      const l=(.64+.84*f)*(.84+.32*rand()),u=broad?.5:0;
       const k=p.length/3;
       for(const s of [-1,1]){
-        v(s*dz*w*.35,y+.058,-s*dx*w*.35,u+(s+1)*.25,0,l*.65,dx*.7,.72,dz*.7);
-        v(dx*w+s*dz*w*.74,tip,dz*w-s*dx*w*.74,u+(s+1)*.25,1,l*1.47,dx*.7,.72,dz*.7);
+        const h=broad?.17*sin(f*PI):.037,high=broad?w*.96:.21,low=broad?y-w*.78:tip;
+        const flare=broad?h+.09:w*.93,torsion=s*(.066*rand()+.016);
+        v(s*dz*w*.92+dx*h,y+high+torsion,-s*dx*w*.92+dz*h,u+(s+1)*.25,.975,l*1.78,dx*.65,.86,dz*.65);
+        v(dx*flare+s*dz*w*.99,low+torsion,dz*flare-s*dx*w*.99,u+(s+1)*.25,.025,l*.78,dx*.88,.49,dz*.88);
       }
       idx.push(k,k+1,k+2,k+1,k+3,k+2);
     }
     return buffer(p,idx,uv,c,normals);
   }
-  types.forEach((list,k)=>batch(crown(k),twigs,list,k<2?'Fir':'Birch'));
-  for(let i=0;i<470;i++){
+  // Leaves receive transmitted light on both sides, with the same sky hemisphere.
+  twigs.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_begin>',
+      '#include <normal_fragment_begin>\nnormal*=faceDirection;');
+  };
+  types.forEach((list,k)=>grove(crown(k),twigs,list,k===0?'Fir':'Birch'));
+  for(let i=0;i<850;i++){
     const a=rand()*TAU,r=32+rand()*44,x=r*sin(a),z=-r*cos(a);
-    const y=elevation(x,z,r),w=.22+rand()**3*2.1;
-    rocks.push({x,y:y-.2,z,w,h:w*(.38+rand()*.57),spin:rand()*TAU,tilt:rand()*.23,c:new T.Color(0x756d61).multiplyScalar(.66+rand()*.7)});
+    const y=elevation(x,z,r),w=.12+rand()**4*1.5;
+    rocks.push({x,y:y-.09,z,w,h:w*(.38+rand()*.49),spin:rand()*TAU,tilt:rand()*.23,c:new T.Color(0x756d61).multiplyScalar(.66+rand()*.7)});
   }
+  // Relatively few ribbons follow the main fall. Each has a different
+  // angle and thickness. The fine foam travels down them in local UVs.
   function falls(){
     const p=[],idx=[],uv=[],c=[];
-    for(let i=0;i<40;i++){
-      const x=(rand()-.5)*2.38,w=.05+rand()*.29,d=rand()*.48,base=p.length/3;
-      for(let j=0;j<=9;j++){
-        const t=j/9,h=6.7-7*t*t,z=53-d-t*4.65;
+    const texels=new Uint8Array(64*128*4);
+    for(let i=0;i<64;i++)for(let j=0;j<128;j++){
+      const k=(j*64+i)*4;
+      const r=.46+.31*n(i*.21,j*.032)+.22*n(i*.53,j*.14)+.26*rand(),f=clamp(r);
+      texels[k]=texels[k+1]=texels[k+2]=255*(.41+.59*f);
+      texels[k+3]=255*clamp(.06+.9*f);
+    }
+    const spray=new T.DataTexture(texels,64,128);
+    spray.generateMipmaps=true;spray.wrapS=spray.wrapT=T.RepeatWrapping;
+    spray.magFilter=T.LinearFilter;spray.minFilter=T.LinearMipmapLinearFilter;spray.needsUpdate=true;
+    for(let i=0;i<25;i++){
+      const x=(rand()-.5)*1.47,w=.033+rand()*.082,d=rand()*.28,base=p.length/3;
+      const dx=(rand()-.3)*.69;
+      for(let j=0;j<=15;j++){
+        const t=j/15,h=6.76-7.04*t*t,z=54.14-d-6.18*(1-Math.exp(-2.42*t))-(i%4)*t*.1;
+        const shade=.24+.24*rand()+.17*sin(PI*t);
         for(const s of [-1,1]){
-          const side=x+s*w*(1+t*.46)+rand()*.05;
-          p.push(tx*side+tz*z,h,tz*side-tx*z);uv.push(i/41,t);c.push(.85,.9,.92);
+          const side=x+s*w*(1+t*t*1.2)+dx*t+rand()*.036;
+          p.push(tx*side+tz*z,h,tz*side-tx*z);uv.push(i/10+s*.064,i*.41+t*t);c.push(shade*.84,shade*.93,shade);
         }
         const k=base+2*j;
-        if(j<9)idx.push(k,k+1,k+2,k+1,k+2,k+3);
+        if(j<15)idx.push(k,k+1,k+2,k+1,k+3,k+2);
       }
     }
-    const m=new T.Mesh(buffer(p,idx,uv,c),new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true,emissive:0x747b86}));m.name='Falls';group.add(m);
-    for(let i=0;i<63;i++){
-      const off=(i%2?-1:1)*(2.41+rand()*5.6),z=49+rand()*3.1,w=.52+rand()*.95;
-      rocks.push({x:tx*off+tz*z,y:1.65,z:tz*off-tx*z,w,h:1.91+rand()*3.7,spin:rand()*TAU,tilt:rand()*.22,c:new T.Color(0x71645c).multiplyScalar(.54+rand()*.58)});
+    const water=new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true,map:spray,transparent:true,opacity:.58,depthWrite:false,emissive:0x373f43});
+    water.forceSinglePass=true;
+    const m=new T.Mesh(buffer(p,idx,uv,c),water);m.name='Falls';group.add(m);
+    for(let i=0;i<94;i++){
+      const off=(i%2?-1:1)*(1.78+rand()*7.4),z=47.4+rand()*5.2,w=min(abs(off)-1.14,.46+rand()*1.53);
+      rocks.push({x:tx*off+tz*z,y:1.77,z:tz*off-tx*z,w,h:1.2+rand()*3.6,spin:rand()*TAU,tilt:rand()*.23,c:new T.Color(0x594f46).multiplyScalar(.53+rand()*.71)});
     }
+    return spray;
   }
-  falls();
-  batch(new T.DodecahedronGeometry(1,0),new T.MeshLambertMaterial({map:rockMap}),rocks,'Ledges');
-  return {update(){}};
+  const spray=falls();
+  // Weathered vertical ledges, with a lighter horizontal cap and a dark seam
+  // between larger blocks. Share one shape and let scale/tilt do the rest.
+  function ledge(){
+    const p=[],uv=[],idx=[],col=[];
+    const rings=[[-1.0,.92,.52],[.12,1,.8],[.19,.91,.66],[.24,.96,.9],[.8,.89,.88],[.94,.68,1.14],[1,.01,1.32]];
+    for(let i=0;i<rings.length;i++){
+      const [h,w,l]=rings[i];
+      for(let j=0;j<6;j++){
+        const x=cos(j*TAU/6),z=sin(j*TAU/6),r=w*(.83+.23*rand());
+        p.push(x*r+h*.07,h+.087*rand(),z*r);
+        uv.push((x*.34+z*.29+.5)*.56,(h*.42+.51)*.77);
+        col.push(l,l,l);
+        const k=i*6+j,b=i*6+(j+1)%6;
+        if(i)idx.push(k-6,k,b-6,b-6,k,b);
+      }
+    }
+    return buffer(p,idx,uv,col);
+  }
+  grove(ledge(),new T.MeshLambertMaterial({map:rockMap,vertexColors:true}),rocks,'Ledges');
+  return {update(t){spray.offset.y=-t*.43}};
 };

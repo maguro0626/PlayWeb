@@ -8,6 +8,9 @@
     const {RoundedBoxGeometry,mergeGeometries,mergeVertices}=opts;
     const iron=0x19233d,black=0x070c19,gold=0xffba52,ice=0x24dfff,rose=0xff266c;
     const batches=new Map(), solids=new Map(), obstacles=[], mirrors=new T.Group();
+    // Reuse the monitor atlas for reflections. Only one draw per sheet,
+    // independent of the number of cabinets visible across a bay.
+    const reflectedDisplays=new Map();
     const mirrorScene=new T.Scene(), mirrorCamera=new T.PerspectiveCamera();
     const mirrorMatrix=new T.Matrix4(), target=new T.Vector3();
     const reflection=new T.WebGLRenderTarget(opts.economy?192:384,opts.economy?128:256,{generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter});
@@ -99,10 +102,15 @@
         vec3 strip=mix(vec3(.12,.58,1.),vec3(1.,.23,.09),.5+.5*r.x);
         float bar=1.-smoothstep(.0,.38,abs(r.y-.29));
         float roof=max(0.,1.-abs(r.y-.75)*4.);
+        // The long, soft sidewall highlights run across a second
+        // direction on chrome. Satin lacquer also picks up a faint return.
+        float wall=max(0.,1.-abs(abs(r.x)-.75)*5.);
+        float box=max(0.,1.-abs(r.y+.26)*8.);
+        vec3 fascia=vec3(.42,.65,1.)*wall*wall*.46+vec3(1.,.75,.44)*box*box*.29;
         // Tinted metals reflect the warm gallery strips through their
         // conductor colour. White roof lights used to bleach gilt inlays.
         vec3 tint=mix(vec3(1.),normalize(max(vColor.rgb,vec3(.01))),smoothstep(.08,.54,gloss)*.74);
-        vColor.rgb+=gloss*tint*(strip*(bar*bar+edge*edge*.56)+vec3(.93,.86,.74)*roof);
+        vColor.rgb+=gloss*tint*(strip*(bar*bar+edge*edge*.56)+vec3(.93,.86,.74)*roof+fascia);
       `);
     };
     const normal=new T.Vector3(),sun=new T.Vector3(-.43,.74,.53).normalize();
@@ -112,13 +120,17 @@
       geo.setAttribute('gloss',new T.BufferAttribute(glossy,1));
       if(kind==='neon')return;
       const metal=kind==='metal',cloth=kind==='seat';
-      glossy.fill(metal?.57:cloth?.018:.052);
+      glossy.fill(metal?.62:cloth?.016:.068);
       for(let i=0;i<c.count;i++){
         normal.fromBufferAttribute(n,i);
         const height=p.getY(i);
         const ao=.52+.48*T.MathUtils.smoothstep(height,0,53);
         const key=Math.max(0,normal.dot(sun));
-        const light=(.37+.28*normal.y+.9*key)*ao;
+        // Baffle shadows on uprights below the coin deck and marquee.
+        const facade=Math.max(0,normal.z);
+        const recess=1-facade*.39*(Math.max(0,1-Math.abs(height-66)/29)
+          +Math.max(0,1-Math.abs(height-181)/25));
+        const light=(.31+.27*normal.y+.85*key)*ao*recess;
         const blue=Math.max(0,-normal.x)*.071,red=Math.max(0,normal.x)*.062;
         c.setXYZ(i,c.getX(i)*light*1.08+red+(emission?.r||0),
           c.getY(i)*light+blue*.58+(emission?.g||0),
@@ -126,6 +138,23 @@
       }
     }
     let constructing=true;
+    // Cabinets are never rotated. Both playable views look down and
+    // towards -Z. The mirrored floor has its own proxies, so the opaque
+    // cabinet batch need not submit the hidden underside and rear bevel.
+    function trimCabinet(g){
+      const a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3();
+      const p=g.attributes.position,ix=g.index.array;
+      let end=0;
+      for(let i=0;i<ix.length;i+=3){
+        a.fromBufferAttribute(p,ix[i]);
+        b.fromBufferAttribute(p,ix[i+1]).sub(a);
+        c.fromBufferAttribute(p,ix[i+2]).sub(a);
+        b.cross(c);
+        if(Math.abs(b.x)<1e-6 && b.y<=0 && b.z<=0)continue;
+        ix[end++]=ix[i];ix[end++]=ix[i+1];ix[end++]=ix[i+2];
+      }
+      g.setDrawRange(0,end);
+    }
     function batch(group,includeProps=false,exclude=[]){
       const groups=new Map();
       for(const mesh of group.children.slice()){
@@ -159,6 +188,7 @@
       }
       for(const [k,geos] of groups){
         const out=new T.Mesh(mergeGeometries(geos),k==="baked"?fixed:finish(k));
+        if(group.userData.housing&&opts.economy)trimCabinet(out.geometry);
         out.castShadow=k==='shell';out.receiveShadow=k!=='neon';
         group.add(out);
       }
@@ -183,7 +213,45 @@
       const face=new T.Mesh(glass,glazing);
       face.rotation.x=rx;face.position.set(x,y,z);g.add(face);
     }
+    function displayGlass(screen,x,z){
+      const sheet=screen.material;
+      let pass=reflectedDisplays.get(sheet);
+      if(!pass){
+        // Retain the emissive LCD artwork under a shallow convex cover.
+        // Sharp highlights move with the viewer, independently of the pixels.
+        const material=new T.MeshPhongMaterial({
+          color:0x222534,map:sheet.map,emissive:0xffffff,emissiveMap:sheet.map,
+          emissiveIntensity:.94,specular:0x191f31,shininess:48,toneMapped:false
+        });
+        material.onBeforeCompile=shader=>{
+          shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
+            vec3 eye = normalize(vViewPosition);
+            vec3 ray = reflect(-eye, normal);
+            float rim = 1. - abs(dot(eye,normal));
+            float tube = abs(ray.y-.23+.12*ray.x);
+            float panel = 1.-smoothstep(.0,.037+fwidth(tube),tube);
+            outgoingLight += vec3(.44,.73,1.)*(panel*panel*.19+rim*rim*.52);
+            #include <opaque_fragment>
+          `);
+        };
+        pass={material,geometry:[]};
+        reflectedDisplays.set(sheet,pass);
+      }
+      screen.material=pass.material;
+      screen.updateMatrix();
+      // The mirrored LCD is only a few pixels high. Keep samples at both
+      // edges and at the crown of the curved cover, including the atlas UVs.
+      const proxy=new T.PlaneGeometry(1,1,4,2);
+      const src=screen.geometry.attributes,params=screen.geometry.parameters;
+      for(let j=0;j<=2;j++)for(let i=0;i<=4;i++){
+        const ix=Math.round(j*.5*params.heightSegments)*(params.widthSegments+1)
+          +Math.round(i*.25*params.widthSegments);
+        for(const a of ['position','uv'])proxy.attributes[a].copyAt(j*5+i,src[a],ix);
+      }
+      pass.geometry.push(proxy.applyMatrix4(screen.matrix).translate(x,0,z));
+    }
     function cabinet(m,g,color,color2,marquee){
+      g.userData.housing=true;
       const x=g.position.x,z=g.position.z;
       const beat=m.corner==='rhythm',accent=beat?({taiko:0xff452c,starrhythm:0xf73bcb,bandstudio:0x21b8ff}[m.id]||ice):color;
       // Moulded side cheeks, inset monitor, brushed kick plate and top vents.
@@ -193,7 +261,10 @@
       box(g,0,131,31,146,111,13,0x454761,'metal',6,-.116);
       box(g,0,131,35,140,99,12,black,'shell',5,-.116);
       const screen=ArcadeArt.display(T,m);
-      if(screen){screen.position.set(0,131,42);screen.rotation.x=-.116;g.add(screen)}
+      if(screen){
+        screen.position.set(0,131,42);screen.rotation.x=-.116;g.add(screen);
+        displayGlass(screen,x,z);
+      }
       box(g,0,205,17,160,49,76,0x222642,'shell',8);
       box(g,0,206,54,154,43,6,0x95a3be,'metal',3);
       plate(g,marquee,0,206,57.3,149,38);
@@ -205,11 +276,17 @@
         box(g,xx,129,41,4,115,4,accent,'neon',0,-.116);
         box(g,xx,39,7,9,59,80,iron,'metal',4);
         box(g,xx,40,48,6,58,4,color2,'neon');
-        for(let j=0;j<5;j++)box(g,side*81.2,107+j*10,2,2,4,46,black,'metal',0,-.38);
+        for(let j=0;j<5;j++)box(g,side*84.4,107+j*10,-2,2,4,33,0x586780,'metal',0,-.38);
         reflect(x+xx,117,z+41,7,207,6,accent);
       }
       box(g,0,72,57,161,18,49,iron,'shell',7,.12);
       box(g,0,68,82,148,2.5,3,accent,'neon');
+      // A fluted metal lip, the returns around the front panel and a
+      // separate lens over each cabinet lamp. All share the existing batches.
+      box(g,0,75,81,152,3,4,0xa7b3c4,'metal',0,.12);
+      box(g,0,63,62,134,1.8,37,0x273148,'metal',0,.12);
+      box(g,0,182,54,142,2.1,4,0x9ba4b7,'metal');
+      box(g,0,180,49,119,1.1,4,accent,'neon');
       box(g,0,12,55,133,3,3,accent,'neon');
       for(const s of [-1,1]){
         box(g,s*70,131,43,2,100,4,0xa9cde6,'metal',0,-.116);
@@ -217,6 +294,13 @@
         for(let j=-2;j<=2;j++)box(g,s*53,42+j*5,47,19,1.8,3,0x6a789a,'metal',0,.36);
         box(g,s*78,205,56,6,40,7,accent,'shell',2);
         for(let j=-1;j<=1;j++)box(g,s*78,205+j*10,60,3,6,2,j?accent:gold,'neon');
+        // Removable side cover and slotted brushed-metal kick guards.
+        box(g,s*81.6,130,-2,2.2,108,62,iron,'metal');
+        box(g,s*83,124,-3,2.1,88,54,black,'shell');
+        box(g,s*84,133,18,1.6,75,3,accent,'neon');
+        box(g,s*84,135,-19,1.8,84,2,0xad8e6d,'metal');
+        box(g,s*71,44,50,4,39,4,0x9aa1c5,'metal');
+        box(g,s*52,24,47,23,2.2,2,accent,'neon');
         if(beat){
           box(g,s*81,128,31,3,99,6,gold,'metal',1,-.116);
           box(g,s*78,129,43,3,115,4,accent,'neon',1,-.116);
@@ -230,12 +314,30 @@
       if(m.id==='taiko'){
         for(let i of [-34,34]){
           cyl(g,i,89,64,27,27,35,0xc23519,'shell',.54,24);
-          cyl(g,i,105,74,28,28,4,0xffedc0,'seat',.54,24);
+          // A shallow membrane, pinned around a charcoal hoop. Wear at
+          // the strike zone and the shadow at the edge are baked per vertex.
+          const drum=new T.CylinderGeometry(27,28,4,28,1,true);
+          part(g,drum,i,105,74,0x927349,'seat',.54);
+          const face=new T.CircleGeometry(27,28);
+          const colors=[...new T.Color(0xe4b272).toArray()];
+          for(let k=1;k<face.attributes.position.count;k++)
+            new T.Color(0xbe8f57).multiplyScalar(.88+.1*Math.cos(k*.63)).toArray(colors,3*k);
+          face.setAttribute('color',new T.Float32BufferAttribute(colors,3));
+          part(g,face,i,106.7,75.05,0xffdeb2,'seat',.54-Math.PI/2);
+          for(let j=0;j<18;j++){
+            const a=j*Math.PI/9;
+            const peg=part(g,new T.OctahedronGeometry(1.7),i+28*Math.cos(a),
+              103-14.4*Math.sin(a),73+24*Math.sin(a),0xe6b266,'metal');
+            peg.scale.y=1.3;
+          }
           cyl(g,i,100,71,28,28,5,black,'shell',.54,24);
         }
       }else if(beat){
         for(let i=0;i<9;i++){
-          box(g,14*(i-4),82,60,12,4,28,[ice,0xffefae,rose][i%3],'neon',1,.12);
+          const x=14*(i-4),tint=[0x69e1ff,0xffdaaa,0xff7396][i%3];
+          box(g,x,82,60,12,4,28,tint,'shell',1,.12);
+          box(g,x,82,74.2,10,1.8,2,tint,'neon');
+          box(g,x,85,67,9,1.1,2,0x8095b2,'metal',0,.12);
           if(i%3)box(g,14*(i-4)-7,85,52,6,4,14,black,'shell',1,.12);
         }
       }else{
@@ -249,24 +351,46 @@
         });
       }
       reflect(x,109,z,158,216,78,0x020314);
-      reflect(x,130,z+46,125,88,2,color2);
+      if(!screen)reflect(x,130,z+46,125,88,2,color2);
       reflect(x,204,z+58,136,22,3,accent);
       reflect(x,68,z+84,148,5,5,accent);
       batch(g);
       obstacles.push(g);
     }
     function seat(g,accent){
+      g.userData.housing=true;
       cyl(g,0,6,0,21,27,8,iron,'metal');
       cyl(g,0,24,0,6,8,32,0xc7d2e2,'metal');
       cyl(g,0,40,0,29,22,8,iron,'metal');
       cyl(g,0,46,0,28,29,7,accent,'shell');
-      cyl(g,0,50,0,25,28,5,0x22304e,'seat');
+      // Rounded upholstered cushion with exposed piping at the seam.
+      const seat=new T.LatheGeometry([[28,47],[28.6,50],[27.3,52],[25.6,53.1],[22,53.6],[0,54]]
+        .map(([r,y])=>new T.Vector2(r,y)),20);
+      part(g,seat,0,0,0,0x20294f,'seat');
+      cyl(g,0,48,0,29,29.1,1.4,0xf4cb8a,'metal',0,20);
+      cyl(g,0,8,0,25,25.4,1.4,0xbbb3ac,'metal',0,18);
+      cyl(g,0,31,0,9,8.8,5,0x202534,'shell',0,12);
       const ring=part(g,new T.TorusGeometry(16,1.6,6,18),0,20,0,0xa9bcdb,'metal',Math.PI/2);
       ring.scale.setScalar(1.04);
       batch(g);
     }
     function stand(g,tint){
       g.userData.stand=true;
+      // Span the existing beams with arched strips of fabric. The ridge
+      // has a more pronounced curve than the two edges of each strip.
+      for(let i=0;i<12;i++){
+        const fold=new T.PlaneGeometry(14.3,109,2,5);
+        const v=fold.attributes.position;
+        for(let j=0;j<v.count;j++){
+          const t=v.getY(j)/109+.5;
+          const y=4+11*t+7*Math.sin(t*Math.PI)+2.2*(1-Math.abs(v.getX(j))/7.15);
+          v.setXYZ(j,v.getX(j),y,-v.getY(j));
+        }
+        fold.computeVertexNormals();
+        part(g,fold,(i-5.5)*14.3,201,6,i%2?tint:0xffdfac,'seat');
+      }
+      box(g,0,191,61,175,3.5,5,0xb48547,'metal');
+      box(g,0,92,49,161,3.5,3,0xe8b468,'metal');
       for(let s of [-1,1]){
         box(g,s*74,41,43,5,78,4,gold,'metal');
         box(g,s*77,92,48,3,10,3,gold,'neon');
@@ -313,6 +437,18 @@
       box(g,0,184,0,180,3,26,gold,'metal');
       box(g,0,156,11,29,42,6,0xfbb83d,'metal');
       box(g,0,156,14,24,36,3,iron);
+      for(let j=0;j<6;j++){
+        const a=j*Math.PI/3;
+        const petal=part(g,new T.OctahedronGeometry(3.2),
+          5*Math.sin(a),156+5*Math.cos(a),16,gold,'metal');
+        petal.scale.y=1.55;petal.rotation.z=-a;
+      }
+      cyl(g,0,156,17,2.2,2.2,2,0xffdda1,'neon',Math.PI/2,8);
+      for(let side of [-1,1]){
+        for(let j of [67,145,172])cyl(g,side*52,j,0,10.3,10.6,3,gold,'metal',0,12);
+        for(let j=0;j<2;j++)
+          box(g,side*52,107,9.7,1.8,66,1,j?0xc75f32:0x650f15,'shell',0,0,(j?1:-1)*.066);
+      }
       for(let s of [-1,1]){
         cyl(g,s*52,21,0,12,14,42,black);
         cyl(g,s*52,44,0,12,12,4,gold,'metal');
@@ -474,8 +610,27 @@
         box(deck,s*141,.34,0,1.3,.14,224,s<0?ice:rose,'neon');
         box(deck,0,.34,s*112,280,.14,1.3,s<0?ice:rose,'neon');
       }
-      const tiles=new T.InstancedMesh(mould(53,1.4,53,.62),
-        new T.MeshStandardMaterial({roughness:.28,metalness:.32}),20);
+      // The dance floor shares the projected light field with the stone.
+      // One sample on the cover glass avoids a separate reflection pass.
+      const lens=new T.MeshStandardMaterial({roughness:.24,metalness:.28});
+      lens.onBeforeCompile=shader=>{
+        shader.uniforms.hallMirror={value:reflection.texture};
+        shader.uniforms.hallProjector={value:mirrorMatrix};
+        shader.vertexShader='uniform mat4 hallProjector; varying vec4 hallUv; varying vec2 hallTile;\n'+
+          shader.vertexShader.replace('#include <begin_vertex>',`
+            #include <begin_vertex>
+            hallUv=hallProjector*modelMatrix*instanceMatrix*vec4(position,1.);
+            hallTile=position.xz/26.5;`);
+        shader.fragmentShader='uniform sampler2D hallMirror; varying vec4 hallUv; varying vec2 hallTile;\n'+
+          shader.fragmentShader.replace('#include <opaque_fragment>',`
+            float bevel=max(abs(hallTile.x),abs(hallTile.y));
+            vec3 shine=textureLod(hallMirror,hallUv.xy/hallUv.w*.5+.5,1.6).rgb;
+            outgoingLight+=shine*.136;
+            outgoingLight*=1.-.45*smoothstep(.74,1.,bevel);
+            outgoingLight+=.38*diffuseColor.rgb*(1.-smoothstep(.0,.105,abs(bevel-.82)));
+            #include <opaque_fragment>`);
+      };
+      const tiles=new T.InstancedMesh(mould(53,1.4,53,.62),lens,20);
       const pose=new T.Matrix4(),inks=[],light=new T.Color();
       for(let i=0;i<20;i++){
         const x=i%5*56-112,z=Math.floor(i/5)*56-84;
@@ -772,6 +927,11 @@
           const c=(m.grad||'').match(/#[a-f\d]{6}/i)?.[0]||'#ff6030';
           pool(m.x,m.y+82,185,278,c,.5);
           pool(m.x-15,m.y,148,86,'#000002',.97);
+          // Counter spill and contact shade under the chair and kickplate.
+          pool(m.x,m.y+58,112,35,c,.48);
+          pool(m.x,m.y+45,99,24,'#03020a',.99);
+          pool(m.x,m.y+99,47,34,'#020418',.91);
+          pool(m.x,m.y+98,31,28,'#000002',.98);
         }
         // Low bounced light and static occlusion out to the edge of each
         // fixture. Shape the footprint in floor coordinates, independently
@@ -806,8 +966,17 @@
         ctx.font='bold 26px sans-serif';ctx.textAlign='center';ctx.fillStyle='#ffcc78';
         for(let x=1450;x<2250;x+=320)ctx.fillText('◀   SLOT',x,1244);
       });
+      // Poly Haven Granite Tile, CC0. The scan uses five equal tiles per side.
+      // Defer replacing the neutral sample until the local texture is ready.
+      const surface={value:null},ready={value:0};
+      new T.TextureLoader().load('lib/granite_tile_diff_1k.jpg',tex=>{
+        tex.wrapS=tex.wrapT=T.RepeatWrapping;
+        tex.colorSpace=T.SRGBColorSpace;
+        tex.anisotropy=2;
+        surface.value=tex;ready.value=1;
+      });
       const ground=new T.ShaderMaterial({
-        uniforms:{alb:{value:atlas},mirror:{value:reflection.texture},projector:{value:mirrorMatrix}},
+        uniforms:{stone:surface,ready,alb:{value:atlas},mirror:{value:reflection.texture},projector:{value:mirrorMatrix}},
         vertexShader:`
           varying vec3 world;
           varying vec2 tex;
@@ -823,7 +992,8 @@
           varying vec3 world;
           varying vec2 tex;
           varying vec4 mv;
-          uniform sampler2D alb,mirror;
+          uniform sampler2D alb,mirror,stone;
+          uniform float ready;
           float hash(vec2 p){
             vec3 v=fract(p.xyx*.1031);
             v+=dot(v,v.yzx+33.33);
@@ -837,18 +1007,22 @@
             float d=max(fwidth(edge),.002);
             float seam=smoothstep(.004,.009+d,edge);
             vec2 v=mv.xy/mv.w*.5+.5;
-            float grit=hash(floor(world.xz*.89));
-            float grain=hash(floor(world.xz*vec2(.09,.9)));
-            v+=vec2(grit-.5,grain-.5)*.006;
-            vec3 r=textureLod(mirror,v,1.55+tile*.6).rgb;
-            r=mix(r,textureLod(mirror,v,3.7).rgb,.42);
+            vec3 scan=texture2D(stone,coord*.2).rgb;
+            float grain=mix(.72,clamp((scan.r+scan.g+scan.b)*3.6,.09,1.95),ready);
+            float polish=clamp(.55+grain*.59-tile*.32,.34,1.);
+            // Both reflections use the same microrelief. Filter out sparse
+            // sparkles with derivatives before perturbing screen-space UVs.
+            vec2 bump=clamp(vec2(dFdx(grain),dFdy(grain)),vec2(-.28),vec2(.28));
+            v+=bump*.007;
+            vec3 r=textureLod(mirror,v,2.05-polish*1.65).rgb;
+            r=mix(r,textureLod(mirror,v,3.6).rgb,.31);
             float fres=1.-normalize(cameraPosition-world).y;
             vec3 albedo=texture2D(alb,tex).rgb;
-            vec3 c=albedo*(.7+tile*.3+grain*.06);
-            c+=r*(.10+.29*fres*fres)*(.8+grit*.25);
+            vec3 c=albedo*(.39+tile*.18+.68*grain);
+            c+=r*(.205+.50*fres*fres)*polish;
             c*=.46+.54*seam;
-            c+=.023*(1.-smoothstep(.0,d,abs(edge-.014)));
-            c+=vec3(.051,.044,.059)*(1.-smoothstep(.0,.009+d,abs(edge-.026)))
+            c+=.011*(1.-smoothstep(.0,d,abs(edge-.014)));
+            c+=vec3(.033,.029,.037)*(1.-smoothstep(.0,.009+d,abs(edge-.026)))
               *smoothstep(.72,1.,fract(coord.y));
             gl_FragColor=vec4(c,1.);
             #include <tonemapping_fragment>
@@ -988,7 +1162,7 @@
         const faded=src.map(m=>{
           const f=m.clone();
           f.transparent=true;f.depthWrite=false;
-          if(m===fixed)f.onBeforeCompile=m.onBeforeCompile;
+          f.onBeforeCompile=m.onBeforeCompile;
           // Preserve animation of status lamps and marquee colours.
           if(m.color)f.color=m.color;
           if(m.emissive)f.emissive=m.emissive;
@@ -1057,7 +1231,18 @@
         batch(g,true,[cab.lamp]);
       }
       joinMarks('shadow');joinMarks('pool');
+      // A reflection of a distant monitor should not shine through a
+      // nearer stand. Keep the blockers in the shared reflection mesh.
+      for(const s of opts.decor.fun||[]){
+        reflect(wx(s.x),44,wz(s.y),150,88,85,0x070517);
+        reflect(wx(s.x),93,wz(s.y),160,4,96,0x533b27);
+      }
       batch(mirrors);
+      for(const [sheet,pass] of reflectedDisplays){
+        const geometry=mergeGeometries(pass.geometry);
+        mirrors.add(new T.Mesh(geometry,sheet));
+      }
+      reflectedDisplays.clear();
       constructing=false;
       moulds.clear();
       for(const g of obstacles){

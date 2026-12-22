@@ -17,6 +17,7 @@
   var OX = 1280; // ゲーセン開始x（左端スロット棟1280の右）
   var cabMap = {};       // machineId -> {group, lamp, lampGlow, ring, screenMat, chair, bounce, baseY}
   const pickable = [];
+  let traveller;
   var avatarMap = {};    // id -> avatar object
   var catObj = null, catAnchor, proximityPanel;
   var particles = [], ripples = [];
@@ -2341,6 +2342,7 @@
       studio.figure=player.inner.clone(true);
     }
     const figure=studio.figure;
+    figure.visible=true;
     const cheer=pose===2,wave=pose===1;
     figure.rotation.set(0,yaw,0);figure.position.set(0,0,0);
     for(const [part,angle] of [[player.headG,0],[player.legL,0],[player.legR,0],[player.armL,-.195],[player.armR,.195]]){
@@ -2594,6 +2596,26 @@
       obj.blinkT -= dt;
       if (obj.blinkT <= 0) obj.blinkT = 2.2 + Math.random() * 2.4;
       characterArt.pose(obj,ph,moving,sitting,dancing,clock,dt);
+      // Only replace the local display. Remote outfits, possessions and the studio rig stay independent.
+      if(p.id==='me'){
+        const active=!!(opts.showTraveller?.() && window.PWTraveller);
+        obj.inner.visible=!active;
+        if(active){
+          if(!traveller){
+            traveller=window.PWTraveller(T);
+            traveller.root.scale.setScalar(77);
+            scene.add(traveller.root);
+          }
+          traveller.root.position.copy(obj.group.position);
+          traveller.root.rotation.y=st.benchSit?Math.PI:obj.faceAngle+Math.PI;
+          if(sitting){
+            traveller.root.position.y=st.benchSit?20:25;
+            if(st.benchSit)traveller.root.position.z+=7;
+          }
+          traveller.update(dt,moving?Math.min(2.7,Math.hypot(p.vx||0,p.vy||0)/77):0,clock,sitting,dancing);
+        }
+        if(traveller)traveller.root.visible=active;
+      }
       // ラベル
       var icon = p.state === 'sit' ? ' 🎮' : p.state === 'afk' ? ' 💤' : '';
       var nameText = (p.npc ? '🤖 ' : '') + (p.name || '') + icon;
