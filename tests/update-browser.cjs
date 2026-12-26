@@ -1,4 +1,4 @@
-// Real service worker and HTTP cache. PW_OLD points to an optional v248 checkout.
+// Real service worker and HTTP cache. PW_OLD points to an optional previous checkout.
 // A future version is served only on a private ephemeral loopback port.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
@@ -38,7 +38,7 @@ const server=http.createServer((req,res)=>{
   try{
     const p=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:2,
       isMobile:true,hasTouch:true,locale:'ja-JP'});
-    p.setDefaultTimeout(45000);
+    p.setDefaultTimeout(120000);
     const errors=[];
     p.on('pageerror',e=>errors.push(e.message));
     p.on('console',m=>{
@@ -68,6 +68,9 @@ const server=http.createServer((req,res)=>{
       const keys=await caches.keys();
       const core=await caches.open(keys.find(k=>k.startsWith('game-platform-cache-')));
       const doc=await (await core.match('arcade.html')).text();
+      for(const path of ['plaza.html','pw_plaza.js','pw_ridge.js','pw_traveller.js','lib/plaza.jpg','lib/daylight.hdr','lib/grassland.jpg','lib/grassland-normal.jpg','lib/granite_tile_diff_1k.jpg','lib/three185/examples/jsm/loaders/HDRLoader.js']){
+        if(!(await core.match(path))?.ok)throw Error('Missing cached asset '+path);
+      }
       return [keys,doc.match(/id="gateVersion">(v\d+)/)?.[1],(await core.keys()).length];
     });
     console.log('installed',cache);assert.equal(cache[1],'v'+version);
@@ -80,17 +83,17 @@ const server=http.createServer((req,res)=>{
       await p.setViewportSize({width,height});
       await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
       const dims=await p.evaluate(()=>{
-        const rects=['gateUpdate','gateOnline','gateOffline','gateDownload'].map(id=>document.getElementById(id).getBoundingClientRect());
-        const over=Math.max(...[...document.querySelectorAll('#modeGate,.gateCard,.gateBtn,#gateUpdate,#gateDownload,.gateTools,.gateTx')].map(e=>e.scrollWidth-e.clientWidth));
+        const rects=['gateUpdate','gateOnline','gateOffline','gateDownload','toPlaza'].map(id=>document.getElementById(id).getBoundingClientRect());
+        const over=Math.max(...[...document.querySelectorAll('#modeGate,.gateCard,.gateBtn,#gateUpdate,#gateDownload,#toPlaza,.gateTools,.gateTx')].map(e=>e.scrollWidth-e.clientWidth));
         const card=document.querySelector('.gateTitle').getBoundingClientRect();
         return {over,buttons:rects.map(r=>[r.width,r.height]),
           visible:rects.every(r=>r.top>=46&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth),
           clear:rects[0].bottom<=card.top||rects[0].right<=card.left,
-          atCentre:rects.map(r=>document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button')?.id)};
+          atCentre:rects.map(r=>document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('a,button')?.id)};
       });
       console.log(width,JSON.stringify(dims));await snap('gate-'+width);
       assert.equal(dims.over,0);assert(dims.visible&&dims.clear&&dims.buttons.every(([w,h])=>w>=44&&h>=44));
-      assert.deepEqual(dims.atCentre,['gateUpdate','gateOnline','gateOffline','gateDownload']);
+      assert.deepEqual(dims.atCentre,['gateUpdate','gateOnline','gateOffline','gateDownload','toPlaza']);
     }
     await p.setViewportSize({width:390,height:844});
     fixture='error';await check('確認失敗・再試行');await snap('unavailable');
@@ -98,10 +101,14 @@ const server=http.createServer((req,res)=>{
     await p.context().setOffline(true);
     await goto(base+'?v='+version);
     await check('通信できません');await snap('offline');
+    await p.tap('#toPlaza');
+    await p.waitForFunction(()=>window.PWPlaza?.stats.calls>0,null,{timeout:120000});
+    console.log('offline plaza',await p.evaluate(()=>PWPlaza.stats.calls));
+    await p.tap('#back');await p.waitForSelector('#gateUpdate');
     await p.context().setOffline(false);await check('最新です');
     fixture='next';
     await p.tap('#gateUpdate');
-    await p.waitForURL(base+'?v='+next,{waitUntil:'domcontentloaded'});
+    await p.waitForURL(base+'?gate=1&v='+next,{waitUntil:'domcontentloaded'});
     assert.equal(await p.textContent('#gateVersion'),'v'+next);
     console.log('upgrade fixture',await p.evaluate(()=>caches.keys()));
     assert.equal(await p.evaluate(()=>localStorage.pw_arcade_mode),'offline');
@@ -113,7 +120,13 @@ const server=http.createServer((req,res)=>{
     await p.context().setOffline(false);
     await p.waitForFunction(()=>!!PWArcadeSound.nowPlaying());
     console.log('audio resumed',await p.evaluate(()=>PWArcadeSound.nowPlaying().id));
-    await p.tap('#settingsBtn');await p.tap('#updateBtn');
+    await p.tap('#settingsBtn');
+    await p.tap('#setTraveller');
+    assert.equal(await p.getAttribute('#setTraveller','aria-pressed'),'true');
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    await p.tap('#setTraveller');
+    assert.equal(await p.getAttribute('#setTraveller','aria-pressed'),'false');
+    await p.tap('#updateBtn');
     await p.waitForFunction(()=>document.querySelector('#updateBtn').textContent.includes('最新です'));
     console.log('settings',await p.textContent('#versionLabel'),await p.locator('#updateBtn').boundingBox());
     console.log('errors',errors);assert.deepEqual(errors,[]);
