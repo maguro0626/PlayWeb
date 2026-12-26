@@ -12,7 +12,9 @@ const height=(x,z)=>.12*smooth(hypot(x,z),3,18)*(sin(x*.43)+sin(z*.69)*cos(x*.25
 const lit=(color,metalness,roughness,extra)=>new T.MeshStandardMaterial({color,metalness,roughness,...extra});
 const gold=lit(0xe6b168,.87,.24),edge=lit(0xffdc89,.77,.18),teal=lit(0x173b3c,.61,.34),ivory=lit(0xe4cfa8,.29,.38),recess=lit(0x513429,.7,.38);
 const shine=lit(0xffdb82,.25,.18,{emissive:0xffc35d,emissiveIntensity:1.6});
-function stones(scene){
+function stones(scene,light){
+  // Pick tessellation once. No swaps to a different silhouette mid-walk.
+  const radial=light?56:80,segments=light?22:32,round=light?5:7;
   // Bake the local transforms of the masonry and ornaments once. One mesh per finish.
   const groups=new Map();
   function piece(g,m,x,y,z,rx=0,ry=0,rz=0){
@@ -22,10 +24,10 @@ function stones(scene){
     groups.get(m).push(g.index?g.toNonIndexed():g);
   }
   function disc(x,y,z,r,h,m,rt=r){
-    piece(new T.CylinderGeometry(rt,r,h,80),m,x,y+h*.5,z);
+    piece(new T.CylinderGeometry(rt,r,h,radial),m,x,y+h*.5,z);
   }
   function ring(x,y,z,r,d,m,vertical=false){
-    piece(new T.TorusGeometry(r,d,7,96),m,x,y,z,vertical?0:pi*.5);
+    piece(new T.TorusGeometry(r,d,round,light?64:96),m,x,y,z,vertical?0:pi*.5);
   }
   const Z=-22;
   // Footing, enamel, brass rim and 72 individually angled minute markings.
@@ -45,7 +47,7 @@ function stones(scene){
   // Sweep a tapered, fluted, arched cross-section along a spline.
   function blade(path,depth,finish){
     const curve=new T.CatmullRomCurve3(path.map(([x,y,z])=>vec(x,y,z)));
-    const rails=[[],[],[]],u=path.length-1,steps=32;
+    const rails=[[],[],[]],u=path.length-1,steps=segments;
     const section=[[-1,0],[-.92,.07],[-.52,.19],[0,.24],[.47,.18],[.93,.05],[1,0],[.66,-.11],[-.66,-.11]];
     const g=new T.BufferGeometry(),points=[],idx=[];
     for(let j=0;j<=steps;j++){
@@ -62,7 +64,7 @@ function stones(scene){
     }
     g.setIndex(idx);g.setAttribute('position',new T.Float32BufferAttribute(points,3));g.computeVertexNormals();
     finish.side=T.DoubleSide;piece(g,finish,0,0,0);
-    rails.forEach((line,i)=>piece(new T.TubeGeometry(new T.CatmullRomCurve3(line),32,i===1?.018:.041,6,false),i===1?gold:edge,0,0,0));
+    rails.forEach((line,i)=>piece(new T.TubeGeometry(new T.CatmullRomCurve3(line),segments,i===1?.018:.041,light?4:6,false),i===1?gold:edge,0,0,0));
   }
   for(const s of [-1,1]){
     const paths=[
@@ -77,7 +79,7 @@ function stones(scene){
       blade(ribbon.map(([x,y,z,r])=>[s*x,y,Z+z*j,r]),2,j===1?ivory:teal);
       for(const m of [0,1]) {
         const pts=ribbon.map(([x,y,z])=>vec(s*(x-.9+.18*m),y,Z+j*z));
-        piece(new T.TubeGeometry(new T.CatmullRomCurve3(pts),28,.05,8,false),m?gold:teal,0,0,0);
+        piece(new T.TubeGeometry(new T.CatmullRomCurve3(pts),light?20:28,.05,light?5:8,false),m?gold:teal,0,0,0);
       }
     }
     for(const p of [4.65,5.65,6.65]){
@@ -97,7 +99,7 @@ function stones(scene){
     if(i%3===0)piece(new T.OctahedronGeometry(.078),shine,cos(a)*1.68,11.65+sin(a)*1.68,Z+.043);
   }
   // The inner bronze ribs follow the slope of the arch, leaving a person-sized opening.
-  const arc=(m,points,r)=>piece(new T.TubeGeometry(new T.CatmullRomCurve3(points),40,r,5,false),m,0,0,0);
+  const arc=(m,points,r)=>piece(new T.TubeGeometry(new T.CatmullRomCurve3(points),light?24:40,r,light?4:5,false),m,0,0,0);
   for(const side of [-1,1]){
     for(let j=0;j<3;j++){
       const a=Array.from({length:29},(_,i)=>{
@@ -335,7 +337,7 @@ async function start(){
   const canvas=$('world'),renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:false,powerPreference:'high-performance'});
   renderer.setPixelRatio(min(devicePixelRatio,1.65,Math.sqrt(2300000/(innerWidth*innerHeight))));
   window.THREE=T;
-  const pipeline=PWRender(renderer);
+  const pipeline=PWRender(renderer),light=pipeline.stats.level>0;
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(50,1,.055,550);
   function resize(){
     renderer.setSize(innerWidth,innerHeight,false);
@@ -357,7 +359,7 @@ async function start(){
   scene.fog=new T.FogExp2(0xb6afa9,.00365);
   for(const tex of [groundTex,groundNor]){
     tex.wrapS=tex.wrapT=T.RepeatWrapping;
-    tex.anisotropy=min(6,renderer.capabilities.getMaxAnisotropy());
+    tex.anisotropy=min(light?1:6,renderer.capabilities.getMaxAnisotropy());
   }
   groundTex.colorSpace=T.SRGBColorSpace;
   const sunlight=new T.DirectionalLight(0xffe4bd,2.4);
@@ -369,7 +371,7 @@ async function start(){
   sunlight.castShadow=true;
   Object.assign(sunlight.shadow.camera,{left:-21,right:21,top:22,bottom:-22,near:25,far:115});
   sunlight.shadow.camera.updateProjectionMatrix();
-  sunlight.shadow.mapSize.set(1536,1536);sunlight.shadow.normalBias=.024;sunlight.shadow.bias=-.00025;
+  sunlight.shadow.mapSize.setScalar(light?768:1536);sunlight.shadow.normalBias=.024;sunlight.shadow.bias=-.00025;
   const land=new T.PlaneGeometry(110,110,108,108).rotateX(-pi/2);
   const {position,uv}=land.attributes;
   for(let i=0;i<position.count;i++){
@@ -393,7 +395,7 @@ async function start(){
   const lawn=new T.Mesh(land,lit(0xffffff,0,.95,{vertexColors:true,map:groundTex,normalMap:groundNor,normalScale:new T.Vector2(.53,.53)}));
   lawn.receiveShadow=true;scene.add(lawn);
   const ridge=window.PWRidge(T,scene,{groundTex});
-  stones(scene);
+  stones(scene,light);
   meadow(scene);
   const contact=shade(scene,.36,.27,.86);
   const sunlightShade=shade(scene,.24,.89,.45);

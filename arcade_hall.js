@@ -972,7 +972,7 @@
       new T.TextureLoader().load('lib/granite_tile_diff_1k.jpg',tex=>{
         tex.wrapS=tex.wrapT=T.RepeatWrapping;
         tex.colorSpace=T.SRGBColorSpace;
-        tex.anisotropy=2;
+        tex.anisotropy=opts.economy?1:2;
         surface.value=tex;ready.value=1;
       });
       const ground=new T.ShaderMaterial({
@@ -1014,8 +1014,10 @@
             // sparkles with derivatives before perturbing screen-space UVs.
             vec2 bump=clamp(vec2(dFdx(grain),dFdy(grain)),vec2(-.28),vec2(.28));
             v+=bump*.007;
+            // A single filtered sample suffices for the smaller reflection target.
+            ${opts.economy?'vec3 r=textureLod(mirror,v,2.48-polish*1.56).rgb;':`
             vec3 r=textureLod(mirror,v,2.05-polish*1.65).rgb;
-            r=mix(r,textureLod(mirror,v,3.6).rgb,.31);
+            r=mix(r,textureLod(mirror,v,3.6).rgb,.31);`}
             float fres=1.-normalize(cameraPosition-world).y;
             vec3 albedo=texture2D(alb,tex).rgb;
             vec3 c=albedo*(.39+tile*.18+.68*grain);
