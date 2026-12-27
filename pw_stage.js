@@ -117,6 +117,31 @@
     m.map=source.map;m.opacity=source.opacity;m.emissiveIntensity=source.emissiveIntensity;
     return m;
   }
+  // Two inlaid wires on a toroidal wooden rail. A turned brass button
+  // has a flattened crown and a narrow foot let into the veneer.
+  function tableRim(T,parent,metal,r,y,count){
+    const unit=r/100,shape=[[0,-.52],[1.04,-.4],[1.12,-.03],[.99,.25],[.76,.28],[.7,.52],[.44,.66],[0,.73]];
+    const button=new T.LatheGeometry(shape.map(([x,y])=>new T.Vector2(unit*x,unit*y)),12);
+    const studs=new T.InstancedMesh(button,metal,count),t=new T.Matrix4();
+    for(let i=0;i<count;i++){
+      const a=i/count*Math.PI*2;
+      studs.setMatrixAt(i,t.makeTranslation(Math.cos(a)*r,y,Math.sin(a)*r));
+    }
+    parent.add(studs);
+    for(const d of [-1,1]){
+      const ring=new T.Mesh(new T.TorusGeometry(r+d*unit*3.65,.37*unit,6,112),metal);
+      ring.rotation.x=-Math.PI/2;ring.position.y=y-unit*.75;
+      parent.add(ring);
+    }
+  }
+  // Bevel only the chip shoulders. Preserve the circular top UV and
+  // lettering. Per-stack placements, colours and orientations stay local.
+  function chipForm(T,r,h,n){
+    const blank=new T.CylinderGeometry(r,r,h,n);
+    const chip=machined(T,blank,'table');
+    blank.dispose();
+    return chip;
+  }
   // One embossed bronze mesh per frame. Each feather has a raised central
   // ridge and a darker outer bevel. The fittings stay outside the play area.
   function inlay(T,parent,settings){
@@ -523,5 +548,5 @@
     }
     stats.calls=renderer.info.render.calls;stats.dpr=renderer.getPixelRatio();
   }
-  window.PWStage={finishScene:installFinish,environment,rail,inlay,draw,setup,stages,lowGPU,surfaceStats:()=>latestSurface};
+  window.PWStage={tableRim,chipForm,finishScene:installFinish,environment,rail,inlay,draw,setup,stages,lowGPU,surfaceStats:()=>latestSurface};
 })();

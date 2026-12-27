@@ -1185,17 +1185,41 @@ function pw3dBuildLayout() {
     handle.position.set(s * R * 1.03, R * 0.02, 0);
     drum.add(handle);
   });
-  var skinGeo = new THREE.SphereGeometry(R * 0.885, 48, 30);
-  skinGeo.rotateX(Math.PI / 2); /* 球の極を正面へ＝革の放射陰影・皺が面の中心に来る */
+  // A single tensioned surface. The membrane stays pinned at its outer
+  // radius as the centre deflects. The leather map runs from pole to edge.
+  const n=128,steps=16,xyz=[0,0,1],uv=[.5,1],ix=[];
+  for(let j=1;j<=steps;j++){
+    const r=1-(1-j/steps)**1.52;
+    const base=xyz.length/3;
+    for(let i=0;i<=n;i++){
+      const a=2*Math.PI*i/n;
+      const pin=Math.cos(32*(a-.098));
+      const tension=1-r*r;
+      const tuck=Math.pow(r,8)*(.025*pin-.014*Math.sin(11*a+.25));
+      const rise=.83*tension+.17*Math.sqrt(tension)+tuck*(1-Math.pow(r,32));
+      xyz.push(.885*R*r*Math.cos(a),.885*R*r*Math.sin(a),rise);
+      uv.push(i/n,1-.5*r);
+      if(i<n){
+        const b=base+i,c=b-n-1;
+        if(j===1)ix.push(0,b,b+1);
+        else ix.push(c,b,b+1,c,b+1,c+1);
+      }
+    }
+  }
+  const skinGeo=new THREE.BufferGeometry();
+  skinGeo.setAttribute('position',new THREE.Float32BufferAttribute(xyz,3));
+  skinGeo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  skinGeo.setIndex(ix);skinGeo.computeVertexNormals();
+  const normals=skinGeo.attributes.normal;
+  for(let i=1;i<normals.count;i+=n+1){
+    const v=new THREE.Vector3().fromBufferAttribute(normals,i)
+      .add(new THREE.Vector3().fromBufferAttribute(normals,i+n)).normalize();
+    for(const k of [i,i+n])normals.setXYZ(k,v.x,v.y,v.z);
+  }
   var skin = new THREE.Mesh(skinGeo, M.skin);
-  skin.scale.z = 0.16;
-  skin.position.z = depth / 2 - R * 0.02;
+  skin.scale.z=R*.111;
+  skin.position.z=depth/2+R*.011;
   drum.add(skin);
-  /* 革の中心の擦れ＋縁の陰（面に文字・絵柄はなし） */
-  var wear = new THREE.Mesh(new THREE.CircleGeometry(R * 0.40, 36),
-    new THREE.MeshBasicMaterial({ color: 0xa87e4c, transparent: true, opacity: 0.05, depthWrite: false }));
-  wear.position.z = depth / 2 + R * 0.127;
-  drum.add(wear);
   /* 革の巻き込みの溝（縁の二重リングで面と胴の境を締める） */
   [0.898, 0.862].forEach(function (fr) {
     var groove = new THREE.Mesh(new THREE.TorusGeometry(R * fr, R * 0.011, 8, 64),
@@ -1294,7 +1318,7 @@ function pw3dBuildLayout() {
     pw3d.waves.push({ m: wave, mat: wmat, R: R });
   }
   root.add(drum);
-  pw3d.drum = { g: drum, skin: skin, skinZ: skin.position.z, bachi: bachi, R: R };
+  pw3d.drum = { g: drum, skin: skin, skinRise: skin.scale.z, bachi: bachi, R: R };
   pw3d.scene.add(root);
   pw3d.builtKey = Math.round(deps.CW) + 'x' + Math.round(deps.CH);
 }
@@ -1377,7 +1401,7 @@ function pw3dRender(t, dt, lg, playState, theme, warm) {
   if (pw3d.drum) {
     var dr = pw3d.drum;
     dr.g.scale.set(1 + pd * 0.028 - pk * 0.008, 1 - pd * 0.034, 1);
-    dr.skin.position.z = dr.skinZ - pd * 3.2;
+    dr.skin.scale.z = dr.skinRise - Math.min(dr.skinRise*.64,pd*3.2);
     pw3d.mats.skin.emissiveIntensity = pd * 0.38;
     pw3d.mats.rim.emissiveIntensity = pk * 0.85;
     dr.bachi.forEach(function (b) {

@@ -42,3 +42,17 @@ skip(box(),[m,m,m,m,m,m]);
 skip(box(),new T.MeshBasicMaterial());
 assert.equal(report.forms,4);
 console.log('pass: cached stock, winding, normals, size and exclusions');
+const {tableRim,chipForm}=window.PWStage;
+for(const [r,h,n] of [[.31,.085,40],[.25,.068,36]]){
+  const g=chipForm(T,r,h,n);
+  g.computeBoundingBox();
+  assert(Math.abs(g.boundingBox.max.y-h/2)<1e-6);
+  assert(Math.abs(g.boundingBox.max.x-r)<1e-6);
+  assert.deepEqual(g.groups.map(g=>g.materialIndex),[0,1,2]);
+  for(const uv of g.attributes.uv.array)assert(uv>=0&&uv<=1);
+}
+const frame=new T.Group();
+tableRim(T,frame,m,5.32,.051,40);
+assert.equal(frame.children.length,3);
+assert.equal(frame.children[0].count,40);
+console.log('pass: cap and side materials, chip UVs, instanced fittings');
