@@ -633,9 +633,18 @@
         }
         sleeve.setAttribute('color',new T.Float32BufferAttribute(shades,3));
         sleeve.computeVertexNormals();part(arm,sleeve,0,0,0,0xffffff,'seat');
-        cyl(arm,0,-23,0,9.2,8.7,7,denim,'seat');
-        cyl(arm,0,-20,0,9.63,9.3,1.38,cream,'seat');
-        cyl(arm,0,-22.36,0,9.46,9.12,.9,amber,'seat');
+        // Follow the bent sleeve centre. Otherwise the red folds poke
+        // through the winter trim at the front of the wrist.
+        if(winter){
+          const trim=[[6,-27.85],[9.3,-27.85],[10.45,-27.12],[10.92,-25.8],
+            [11.03,-22.1],[10.7,-20.43],[9.6,-19.98],[7,-20.24]];
+          const roll=new T.LatheGeometry(trim.map(p=>new T.Vector2(...p)),compact?10:18);
+          part(arm,roll,0,0,1.54,snow,'seat');
+        }else{
+          cyl(arm,0,-23,1.48,9.43,8.9,7,denim,'seat');
+          cyl(arm,0,-20,1.26,9.94,9.7,1.38,cream,'seat');
+          cyl(arm,0,-22.36,1.48,9.64,9.45,.9,amber,'seat');
+        }
         if(!av.outfit){
           oval(arm,0,-3.7,0,10.35,10.68,10.69,denim,'seat',0,16);
           // Padded shoulders with inset rank stripes on both sleeves.
@@ -645,10 +654,7 @@
           cyl(arm,0,-11.3,0,10.71,10.58,1.4,amber,'seat');
         }
         if(winter){
-          cyl(arm,0,-24,0,10,9.7,7,snow,'seat');
-          cyl(leg,0,-14,0,10,10,5,snow,'seat');
-        }
-        if(winter){
+          cyl(leg,0,-14,.48,10.55,10.1,5,snow,'seat');
           oval(arm,0,-30.6,2,6.1,6.2,7.1,red,'skin');
           oval(arm,-side*3.7,-30,7,3.2,3.7,3,red,'skin',side*.35);
         }else{
