@@ -13,7 +13,7 @@
     const reflectedDisplays=new Map();
     const mirrorScene=new T.Scene(), mirrorCamera=new T.PerspectiveCamera();
     const mirrorMatrix=new T.Matrix4(), target=new T.Vector3();
-    const reflection=new T.WebGLRenderTarget(opts.economy?192:384,opts.economy?128:256,{generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter});
+    const reflection=new T.WebGLRenderTarget(opts.economy?320:512,opts.economy?192:320,{generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter});
     mirrorScene.add(mirrors);
     const rig=new T.Group(),ceiling=new T.Group();
     scene.add(rig,ceiling);
@@ -50,6 +50,125 @@
     function cyl(p,x,y,z,a,b,h,c,k,rx=0,n=16){
       return part(p,new T.CylinderGeometry(a,b,h,n),x,y,z,c,k,rx);
     }
+    // A scanned lacquered cherry veneer wraps the ribs, louvres and individual
+    // speaker grilles. Wood keeps its grain when the camera moves or zooms.
+    const veneer=new T.TextureLoader().load('lib/cherry.jpg');
+    veneer.colorSpace=T.SRGBColorSpace;
+    veneer.wrapS=veneer.wrapT=T.RepeatWrapping;
+    veneer.anisotropy=opts.economy?1:4;
+    function plank(g,x,y,z,w,h,d,rot=0,grain=false){
+      const geo=new T.BoxGeometry(w,h,d),uv=geo.attributes.uv,pos=geo.attributes.position,n=geo.attributes.normal;
+      for(let i=0;i<pos.count;i++){
+        const u=Math.abs(n.getX(i))>.9?pos.getZ(i):pos.getX(i);
+        const v=Math.abs(n.getY(i))>.9?pos.getZ(i):pos.getY(i);
+        uv.setXY(i,(grain?u:v)/124+x*.14,(grain?v:u)/160+y*.064);
+      }
+      const m=part(g,geo,x,y,z,0xc28e6c,'cherry',0,rot);
+      return m;
+    }
+    // Splayed mouldings straddle the row of cabinets. The doorways at each
+    // side remain open. Everything belongs to the same occlusion group.
+    function gallery(p,h){
+      const walnut=0x352028,bronze=0xbe844e,brass=0xffd69a;
+      for(const side of [-1,1]){
+        const ox=side*314;
+        plank(p,ox,148,-9,100,296,23);
+        for(let i=-4;i<=4;i++){
+          const x=ox+10*i;
+          plank(p,x,151,8,6.4,284,18);
+          box(p,x-3.6,150,17,.85,277,1,bronze,'metal');
+        }
+        for(const line of [-1,1]){
+          const x=ox+line*45;
+          box(p,x,147,15,8,294,9,bronze,'metal');
+          box(p,x,148,21,1.8,250,3,brass,'neon');
+        }
+        for(const y of [21,63,244,292]){
+          box(p,ox,y,16,106,5,11,bronze,'metal',1.3);
+          box(p,ox,y+2,22,104,.9,1,brass,'metal');
+        }
+        // Opal wall lanterns with fluted glass, a bronze finial and two bands.
+        const x=side*346;
+        cyl(p,x,172,34,13,13,79,0xffbd61,'neon',0,16);
+        for(let j=0;j<7;j++){
+          const a=Math.PI*j/6;
+          cyl(p,x+13.6*Math.cos(a),172,34+13.6*Math.sin(a),.87,.87,76,walnut,'metal',0,5);
+        }
+        for(const y of [130,213]){
+          cyl(p,x,y,34,16,16,6,bronze,'metal',0,18);
+          cyl(p,x,y-4,34,14,14,1.4,brass,'metal',0,18);
+        }
+        addGlow(p,x,170,52,0xffaa41,170,.31);
+        for(let j=0;j<5;j++){
+          const x=side*(258+j*25);
+          plank(p,x,h-2,33,23,62,18);
+          box(p,x,h+19,45,1.4,32-j*3,3,brass,'metal',0,0,side*.43);
+        }
+      }
+      // Compound arch with continuous polished brass highlights, not a painted trim.
+      const arc=(r,offset,thick,c,k)=>{
+        const pts=Array.from({length:33},(_,i)=>{
+          const u=(i-16)/16;
+          return new T.Vector3(389*u,h-7+r*Math.sqrt(1-u*u*.94),offset);
+        });
+        part(p,new T.TubeGeometry(new T.CatmullRomCurve3(pts),38,thick,6,false),0,0,0,c,k);
+      };
+      arc(78,-3,13,walnut,'shell');arc(80,8,6,bronze,'metal');
+      arc(80,14,1.85,brass,'neon');arc(67,10,2.5,brass,'metal');
+      for(let i=-14;i<=14;i++){
+        const u=i/15,y=h+73*Math.sqrt(1-u*u*.94);
+        box(p,389*u,(y+h+11)/2,-6,4,y-h-9,4,bronze,'metal');
+      }
+      for(const s of [-1,1]){
+        box(p,0,h+s*48,13,416,6,24,bronze,'metal',2);
+        box(p,0,h+s*47,27,410,1.5,3,brass,'neon');
+      }
+    }
+    // World-space box projections of the luminous coves. All meshes share
+    // one hall light field. No screen-locked glints on chrome or glass.
+    const hallLight=`
+      vec3 coves(vec3 p,vec3 r,float polish){
+        float t=max(0.,(493.-p.y)/max(.07,r.y));
+        vec2 q=(p.xz+t*r.xz+vec2(85.,190.))/vec2(382.,390.);
+        vec2 uv=abs(fract(q+.5)-.5);
+        float blur=mix(.20,.019,polish)+min(.26,fwidth(q.y)*.38);
+        float bulb=(1.-smoothstep(.0,blur+.037,uv.y))*(1.-smoothstep(.32,.47,uv.x));
+        float trim=(1.-smoothstep(.0,blur,abs(uv.x-.41)))*(1.-smoothstep(.19,.48,uv.y));
+        float tube=smoothstep(.015,.28,r.y)*(bulb+trim*.39);
+        return mix(vec3(.43,.70,.98),vec3(1.,.70,.40),smoothstep(-.72,.54,sin(q.x*1.29)))*tube;
+      }
+      float speckle(vec2 p){
+        vec3 a=fract(vec3(p.xyx)*vec3(.123,.147,.091));
+        a+=dot(a,a.yzx+27.21);
+        return fract((a.x+a.z)*a.y)-.5;
+      }
+    `;
+    function detailShader(s,baked,metal){
+      s.vertexShader='varying vec3 vRoom,vGrainNormal;\n'+(baked?'varying float vCoat;\n':'')+
+        s.vertexShader.replace('#include <begin_vertex>',`
+          #include <begin_vertex>
+          vRoom=(modelMatrix*vec4(position,1.)).xyz;
+          vGrainNormal=normalize(mat3(modelMatrix)*normal);
+          ${baked?'vCoat=gloss;':''}`);
+      s.fragmentShader='varying vec3 vRoom,vGrainNormal;\n'+hallLight+(baked?'varying float vCoat;\n':'')+
+        s.fragmentShader.replace('#include <opaque_fragment>',`
+          vec3 N=normalize(vGrainNormal);
+          vec3 V=normalize(cameraPosition-vRoom);
+          vec3 R=reflect(-V,N);
+          float F=1.-abs(dot(N,V));
+          float G=${baked?'vCoat':metal?'.66':'.10'};
+          float finish=smoothstep(.035,.60,G);
+          float coatHeight=smoothstep(0.,62.,vRoom.y);
+          vec2 grain=vec2(vRoom.x+vRoom.z,vRoom.y+vRoom.z*.07);
+          float brushed=speckle(floor(grain*vec2(.11,1.45)));
+          vec3 light=coves(vRoom,R,.39+finish*.43);
+          vec3 tint=mix(vec3(1.),normalize(max(diffuseColor.rgb,vec3(.012))),finish*.61);
+          vec3 sheen=tint*(light*1.24+vec3(.38,.56,.78)*F*F*.39);
+          outgoingLight*=1.+G*brushed*.21;
+          outgoingLight+=sheen*G*(.55+.45*coatHeight);
+          #include <opaque_fragment>
+        `);
+    }
     function finish(kind){
       if(batches.has(kind))return batches.get(kind);
       const metal=kind==='metal',cloth=kind==='seat',iris=kind==='iris',hair=kind==='hair',skin=kind==='skin';
@@ -57,6 +176,15 @@
         new T.MeshStandardMaterial({vertexColors:true,
           metalness:metal?.82:iris||skin||hair||cloth?0:.28,
           roughness:metal?.23:iris?.29:hair?.42:skin?.68:cloth?.76:.31});
+      if(kind==='cherry'){
+        material.map=veneer;
+        material.metalness=.06;
+        material.roughness=.39;
+      }
+      if(metal||kind==='shell'){
+        material.onBeforeCompile=shader=>detailShader(shader,false,metal);
+        material.customProgramCacheKey=()=>metal?'brushed':'lacquer';
+      }
       if(hair||skin||cloth){
         // A grazing sheen follows the rounded surface as the figure turns.
         // No screen-space halo. The silhouette and the depth buffer agree.
@@ -112,6 +240,7 @@
         vec3 tint=mix(vec3(1.),normalize(max(vColor.rgb,vec3(.01))),smoothstep(.08,.54,gloss)*.74);
         vColor.rgb+=gloss*tint*(strip*(bar*bar+edge*edge*.56)+vec3(.93,.86,.74)*roof+fascia);
       `);
+      detailShader(shader,true,false);
     };
     const normal=new T.Vector3(),sun=new T.Vector3(-.43,.74,.53).normalize();
     function illuminate(geo,kind,emission){
@@ -130,8 +259,8 @@
         const facade=Math.max(0,normal.z);
         const recess=1-facade*.39*(Math.max(0,1-Math.abs(height-66)/29)
           +Math.max(0,1-Math.abs(height-181)/25));
-        const light=(.31+.27*normal.y+.85*key)*ao*recess;
-        const blue=Math.max(0,-normal.x)*.071,red=Math.max(0,normal.x)*.062;
+        const light=(.24+.23*normal.y+.85*key)*ao*recess;
+        const blue=Math.max(0,-normal.x)*.038,red=Math.max(0,normal.x)*.033;
         c.setXYZ(i,c.getX(i)*light*1.08+red+(emission?.r||0),
           c.getY(i)*light+blue*.58+(emission?.g||0),
           c.getZ(i)*(light*.88+.19)+blue+(emission?.b||0));
@@ -171,15 +300,15 @@
         if(k==='hair'&&!g.attributes.comb){
           g.setAttribute('comb',new T.BufferAttribute(new Float32Array(g.attributes.position.count*2),2));
         }
-        g.deleteAttribute('uv');
+        if(k!=='cherry')g.deleteAttribute('uv');
         g.applyMatrix4(mesh.matrix);
-        const color=m.color.clone().multiplyScalar(k==='neon'?2.6:1);
+        const color=m.color.clone().multiplyScalar(k==='neon'?1.83:1);
         if(!g.attributes.color){
           const a=new Float32Array(g.attributes.position.count*3);
           for(let i=0;i<a.length;i+=3)color.toArray(a,i);
           g.setAttribute('color',new T.BufferAttribute(a,3));
         }
-        const bake=constructing&&opts.economy&&group!==mirrors;
+        const bake=constructing&&opts.economy&&group!==mirrors&&k!=='cherry';
         if(bake)illuminate(g,k,m.emissive);
         const key=bake?'baked':k;
         if(!groups.has(key))groups.set(key,[]);
@@ -230,7 +359,11 @@
             float rim = 1. - abs(dot(eye,normal));
             float tube = abs(ray.y-.23+.12*ray.x);
             float panel = 1.-smoothstep(.0,.037+fwidth(tube),tube);
-            outgoingLight += vec3(.44,.73,1.)*(panel*panel*.19+rim*rim*.52);
+            float corner=pow(clamp(length(vMapUv-.5)*.7,0.,1.),2.);
+            outgoingLight*=.93-corner*.3;
+            outgoingLight += vec3(.44,.73,1.)*(panel*panel*.16+rim*rim*.52);
+            float blind=1.-smoothstep(.03,.095,abs(ray.x-.48*ray.y+.33));
+            outgoingLight+=vec3(.82,.75,.56)*blind*.087;
             #include <opaque_fragment>
           `);
         };
@@ -265,7 +398,7 @@
         screen.position.set(0,131,42);screen.rotation.x=-.116;g.add(screen);
         displayGlass(screen,x,z);
       }
-      box(g,0,205,17,160,49,76,0x222642,'shell',8);
+      box(g,0,205,17,160,49,76,0x161d29,'shell',8);
       box(g,0,206,54,154,43,6,0x95a3be,'metal',3);
       plate(g,marquee,0,206,57.3,149,38);
       for(let j=-4;j<=4;j++)box(g,j*11,229.6,5,6,1,24,black);
@@ -304,6 +437,16 @@
         if(beat){
           box(g,s*81,128,31,3,99,6,gold,'metal',1,-.116);
           box(g,s*78,129,43,3,115,4,accent,'neon',1,-.116);
+        }
+      }
+      // A rolled return catches highlights around the recessed glass.
+      for(const side of [-1,1]){
+        box(g,side*67.7,132,42,3.4,94,5,0x11131a,'shell',1,-.116);
+        box(g,side*68,132,45,1.1,96,3,0xb5946c,'metal',0,-.116);
+        box(g,side*70,36,52,4.3,40,3.4,0x745540,'metal');
+        box(g,side*70,32,54,1,21,1.7,0xffc281,'neon');
+        for(const y of [63,77,184]){
+          cyl(g,side*67,y,y===184?57:83,1.4,1.4,1.3,0x8d796b,'metal',Math.PI/2,6);
         }
       }
       box(g,0,34,43,48,50,6,black,'shell',3);
@@ -387,7 +530,18 @@
           v.setXYZ(j,v.getX(j),y,-v.getY(j));
         }
         fold.computeVertexNormals();
-        part(g,fold,(i-5.5)*14.3,201,6,i%2?tint:0xffdfac,'seat');
+        part(g,fold,(i-5.5)*14.3,201,6,i%2?tint:0xebd5ac,'seat');
+      }
+      plank(g,0,92,47,163,12,16,0,true);
+      plank(g,0,172,54,159,18,9,0,true);
+      for(let j=-7;j<=7;j++){
+        const x=j*10;
+        plank(g,x,43,44,9,77,5);
+        box(g,x+4.3,42,47,.85,74,1,0xb17b35,'metal');
+      }
+      for(const s of [-1,1]){
+        plank(g,s*69,133,40,10,85,12);
+        box(g,s*69,134,47,2.1,65,3,0xfdd098,'neon');
       }
       box(g,0,191,61,175,3.5,5,0xb48547,'metal');
       box(g,0,92,49,161,3.5,3,0xe8b468,'metal');
@@ -400,7 +554,7 @@
         box(g,(j-4.5)*15,174,60,14,19,3,j%2?tint:0xffe6b9,'seat',1);
         box(g,(j-4.5)*14,42,43,6,64,3,0x6e3627,'shell');
       }
-      box(g,0,44,46,128,45,5,iron,'shell',2);
+      box(g,0,44,46,113,35,5,iron,'shell',2);
       box(g,0,41,49,116,2,2,tint,'neon');
       for(let j=0;j<7;j++)box(g,(j-3)*14,45,50,7,7,2,j%2?ice:gold,'neon',0,0,.785);
       reflect(g.position.x,167,g.position.z+56,130,14,12,tint);
@@ -789,7 +943,7 @@
         p.position.set(x,0,z);scene.add(p);
         const w=c.w-44, tint={board:gold,rhythm:rose,puzzle:ice,card:0xff3263,story:0x39e99a,action:0xff672d,praycraft:0xa7ee46}[c.key];
         const music=c.key==='rhythm';
-        const h=music?312:282;
+        const h=music?308:282;
         for(let s of [-1,1]){
           const xx=s*(w/2-20);
           box(p,xx,h/2,0,31,h+30,32,iron,'metal');
@@ -834,7 +988,7 @@
           addGlow(p,side*187,h,music?51:24,music?0xffbb4d:side>0?tint:ice,180,music?.43:.28);
         }
         if(music){
-          musicSign(p,h);
+          gallery(p,h);musicSign(p,h);
           p.userData.hangingGarden=true;
         }
         plate(p,label,0,h,26,380,74);
@@ -907,7 +1061,7 @@
       // are reprojected as the camera moves, with roughness varying by tile.
       const atlas=canvasTex(3072,1440,(ctx,w,h)=>{
         ctx.scale(w/opts.world.w,h/opts.world.h);
-        ctx.fillStyle='#192137';ctx.fillRect(0,0,opts.world.w,opts.world.h);
+        ctx.fillStyle='#22252d';ctx.fillRect(0,0,opts.world.w,opts.world.h);
         ctx.fillStyle='#301528';ctx.fillRect(0,0,opts.ox,opts.world.h);
         function pool(x,y,w,h,color,alpha){
           ctx.save();ctx.translate(x,y);ctx.scale(w,h);
@@ -925,10 +1079,10 @@
         for(const m of opts.machines.concat(opts.slotUnits||[])){
           if(m.id==='slot')continue;
           const c=(m.grad||'').match(/#[a-f\d]{6}/i)?.[0]||'#ff6030';
-          pool(m.x,m.y+82,185,278,c,.5);
+          pool(m.x,m.y+82,187,278,c,.34);
           pool(m.x-15,m.y,148,86,'#000002',.97);
           // Counter spill and contact shade under the chair and kickplate.
-          pool(m.x,m.y+58,112,35,c,.48);
+          pool(m.x,m.y+58,112,35,c,.28);
           pool(m.x,m.y+45,99,24,'#03020a',.99);
           pool(m.x,m.y+99,47,34,'#020418',.91);
           pool(m.x,m.y+98,31,28,'#000002',.98);
@@ -951,7 +1105,7 @@
         // Keep the wayfinding chevrons out of the central inlay.
         for(let side of [-1,1]){
           const x=middle+side*145;
-          pool(x,1260,140,450,side>0?'#ff185f':'#088eff',.4);
+          pool(x,1260,140,450,side>0?'#ff185f':'#088eff',.21);
           ctx.fillStyle=side>0?'#f46e9d':'#65ccef';
           ctx.fillRect(x,1150,3,1320);
           for(let j=0;j<80;j++)ctx.fillRect(x+side*10,1150+j*17,5,8);
@@ -992,6 +1146,7 @@
           varying vec3 world;
           varying vec2 tex;
           varying vec4 mv;
+          ${hallLight}
           uniform sampler2D alb,mirror,stone;
           uniform float ready;
           float hash(vec2 p){
@@ -1008,12 +1163,12 @@
             float seam=smoothstep(.004,.009+d,edge);
             vec2 v=mv.xy/mv.w*.5+.5;
             vec3 scan=texture2D(stone,coord*.2).rgb;
-            float grain=mix(.72,clamp((scan.r+scan.g+scan.b)*3.6,.09,1.95),ready);
+            float grain=mix(.72,clamp((scan.r+scan.g+scan.b)*4.7,.09,2.30),ready);
             float polish=clamp(.55+grain*.59-tile*.32,.34,1.);
             // Both reflections use the same microrelief. Filter out sparse
             // sparkles with derivatives before perturbing screen-space UVs.
             vec2 bump=clamp(vec2(dFdx(grain),dFdy(grain)),vec2(-.28),vec2(.28));
-            v+=bump*.007;
+            v+=bump*.0045;
             // A single filtered sample suffices for the smaller reflection target.
             ${opts.economy?'vec3 r=textureLod(mirror,v,2.48-polish*1.56).rgb;':`
             vec3 r=textureLod(mirror,v,2.05-polish*1.65).rgb;
@@ -1021,8 +1176,18 @@
             float fres=1.-normalize(cameraPosition-world).y;
             vec3 albedo=texture2D(alb,tex).rgb;
             vec3 c=albedo*(.39+tile*.18+.68*grain);
-            c+=r*(.205+.50*fres*fres)*polish;
-            c*=.46+.54*seam;
+            vec3 view=normalize(cameraPosition-world);
+            vec3 ray=reflect(-view,normalize(vec3(bump.x*.04,1.,bump.y*.04)));
+            float granite=clamp(dot(albedo,vec3(.25,.6,.15))*104.,.1,1.);
+            float contact=granite*smoothstep(.002,.03,edge);
+            vec3 strips=coves(world,ray,.45);
+            float fleck=speckle(floor(world.xz*1.8));
+            vec3 mirrored=mix(vec3(dot(r,vec3(.22,.69,.09))),r,.8);
+            c+=mirrored*(.165+.52*fres*fres)*polish*granite;
+            c+=strips*(.108+.12*fres)*polish*contact;
+            c*=1.+fleck*.17;
+            c*=.6+.46*granite;
+            c*=.28+.72*seam;
             c+=.011*(1.-smoothstep(.0,d,abs(edge-.014)));
             c+=vec3(.033,.029,.037)*(1.-smoothstep(.0,.009+d,abs(edge-.026)))
               *smoothstep(.72,1.,fract(coord.y));
@@ -1038,9 +1203,9 @@
       scene.background=new T.Color(0x32274d);
       scene.environment=PWStage.environment(T,'arcade');
       scene.environmentIntensity=.88;
-      scene.fog=new T.FogExp2(0x201e43,.00052);
-      scene.add(new T.HemisphereLight(0xaccdff,0x804b90,1.14));
-      const key=new T.DirectionalLight(0xffdfb7,2.36);
+      scene.fog=new T.FogExp2(0x323349,.0006);
+      scene.add(new T.HemisphereLight(0xb9ccff,0x7f5941,.85));
+      const key=new T.DirectionalLight(0xffe2bd,2.82);
       key.position.set(-420,880,420);
       key.shadow.mapSize.set(1024,1024);
       Object.assign(key.shadow.camera,{left:-790,right:790,top:790,bottom:-790,near:12,far:2450});
@@ -1051,9 +1216,9 @@
       const shade=new T.Mesh(new T.PlaneGeometry(1400,1400),
         new T.ShadowMaterial({opacity:.46,depthWrite:false}));
       shade.receiveShadow=true;shade.rotation.x=-Math.PI/2;scene.add(shade);
-      const fill=new T.DirectionalLight(0x75ceff,2.25);
+      const fill=new T.DirectionalLight(0x75ceff,1.67);
       fill.position.set(3,2,-3);scene.add(fill);
-      const lamps=[ice,rose].map(c=>new T.PointLight(c,78000,630,2));
+      const lamps=[ice,rose].map(c=>new T.PointLight(c,49000,564,2));
       scene.add(...lamps);
       renderer.shadowMap.enabled=!opts.economy;
       renderer.shadowMap.type=T.PCFShadowMap;

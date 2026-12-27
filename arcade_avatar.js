@@ -26,19 +26,19 @@
     function lock(p,points,w,d,color,side=0){
       const path=new T.CatmullRomCurve3(points.map(a=>V(...a)));
       const pos=[],comb=[],idx=[],guide=V(Math.cos(side),0,-Math.sin(side));
-      const count=compact?7:13,around=compact?6:9,tints=[];
+      const count=compact?6:11,around=compact?5:8,tints=[];
       const base=new T.Color(color),tint=new T.Color(),gloss=new T.Color(0xffdcc2);
       for(let i=0;i<=count;i++){
         const t=i/count,pt=path.getPointAt(t),dir=path.getTangentAt(t);
         const depth=dir.clone().cross(guide).normalize(),width=depth.clone().cross(dir).normalize();
         // Molded ridges and a narrow band of shine that follows the curve.
         const r=.018+Math.pow(Math.sin(Math.PI*Math.pow(t,.78)),.72);
-        const sheen=Math.exp(-(((t-.43)*13)**2));
+        const sheen=Math.exp(-(((t-.45-.04*Math.sin(side*4))*15)**2));
         for(let j=0;j<around;j++){
           const a=2*Math.PI*j/around;
           const v=pt.clone().addScaledVector(width,w*r*Math.cos(a)).addScaledVector(depth,d*r*Math.sin(a)*(1+.09*Math.cos(a*4+t)));
           const value=(.57+.57*Math.sin(Math.PI*t))*(.89+.17*Math.sin(5*a+t));
-          tint.copy(base).multiplyScalar(value).lerp(gloss,.135*sheen*(1+.68*Math.cos(a*4)));
+          tint.copy(base).multiplyScalar(value).lerp(gloss,.045*sheen*(1+.68*Math.cos(a*4)));
           tints.push(tint.r,tint.g,tint.b);
           pos.push(v.x,v.y,v.z);comb.push(Math.cos(a),t);
           if(i<count){
@@ -339,7 +339,7 @@
         const [w,h,dx,dy,top,low]=row,base=new T.Color(top),lit=new T.Color(low);
         for(let j=0;j<N;j++){
           const a=j*Math.PI*2/N,b=Math.sin(a);
-          const x=w*Math.cos(a)*(1-.07*b)+side*dx,y=h*b+dy;
+          const x=w*Math.cos(a)*(1-.07*b)+side*dx,y=h*b*(r>6?.83+.15*Math.abs(b):1)+dy+.088*side*x;
           pos.push(x,y,front(x,y));
           const c=base.clone().lerp(lit,Math.pow(.5-.5*b,1.75));
           if(r===3)c.multiplyScalar(1+.17*Math.cos(13*a));
@@ -359,7 +359,7 @@
       stroke(eye,lash.map(([x,y])=>[x*side,y,front(x,y)+.24]),.74,ink,'iris',12);
       stroke(eye,[[5*side,4.9,.48],[6.9*side,5.44,.14],[7.72*side,6.25,-.3]],.45,ink,'iris',5);
       const gloss=(x,y,w,h,c)=>oval(eye,x,y,front(x,y)+.13,w,h,.32,c,'neon',-.34,12);
-      gloss(-1.8,2.93,1.38,1.65,0xfff8de);
+      gloss(-1.8,2.93,.96,1.12,0xfff8de);
       gloss(.46,4.01,.55,.6,0xacffff);
       gloss(2.4,-1.72,.74,.74,0xfff4ff);
       gloss(-.98,-4.36,.78,.29,bright);
@@ -371,6 +371,9 @@
       lens.position.y=(open-1)*.75;
     }
     function face(head,av,hair,style){
+      // Preserve the local coordinate system of hats, glasses and hair.
+      head.position.y=108.8;
+      head.scale.set(.46,.482,.484);
       const features=group(head);
       // Rounded cheeks, softened chin, flattened eye sockets. Blush is baked
       // into skin vertices so that it follows the silhouette in profile.
@@ -378,13 +381,20 @@
       const colors=[];
       for(let i=0;i<a.count;i++){
         const x=a.getX(i),y=a.getY(i),z=a.getZ(i);
-        const wide=1+.063*Math.exp(-((y+.37)**2)*8)-.15*Math.max(0,-y);
-        const X=x*27.9*wide,Y=y*(y<0?24.5:27),Z=z*(z>0?26.5:25.8)+Math.max(0,z)*2*x*x;
+        const wide=.91+.05*Math.exp(-((y+.27)**2)*12)-.245*Math.max(0,-y);
+        const X=x*27.9*wide,Y=y*(y<0?29.4:27);
+        const bell=x=>Math.exp(-x*x),hx=Math.abs(X);
+        const orbit=bell((hx-9.8)/6.7),nose=bell(X/3.1)*bell((Y+4)/7.6);
+        const structure=2.1*orbit*bell((Y-6)/3.25)-1.45*orbit*bell(Y/4)
+          +2.8*nose+2.7*bell(X/8.4)*bell((Y+20)/5.7)
+          +1.88*bell(X/8)*bell((Y+12)/4)+1.1*bell((hx-13)/6)*bell((Y+5)/4);
+        const Z=z*(z>0?26.5:25.8)+Math.max(0,z)*(2*x*x+structure);
         a.setXYZ(i,X,Y,Z);
-        const c=new T.Color(skin);
+        const c=new T.Color(0xefbb99);
         const warmth=Math.exp(-(((Math.abs(X)-15)/6)**2+((Y+6.2)/3.9)**2));
         if(Z>0){
-          c.lerp(new T.Color(0xff6b72),warmth*.79);
+          c.lerp(new T.Color(0xe57c69),warmth*.49);
+          c.multiplyScalar(1-.33*orbit*bell((Y-1)/4)-.18*bell((Y+8)/1.8)*bell(X/4));
           c.multiplyScalar(1-.21*Math.max(0,y+.05)-.12*Math.max(0,-y-.65));
         }
         colors.push(c.r,c.g,c.b);
@@ -393,7 +403,8 @@
       part(features,geo,0,0,0,0xffffff,'skin');
       const eyes=[];
       for(const s of [-1,1]){
-        const eye=group(head,s*10.82,.4,25.04);
+        const eye=group(head,s*9.49,.2,23.4);
+        eye.scale.set(.84,.54,.92);
         eye.rotation.y=s*.34;eyes.push(eye);
         const lens=group(eye),lid=group(eye);
         lens.name='lens';lid.name='lid';lid.visible=false;
@@ -405,19 +416,21 @@
         stroke(lid,[[4*s,.1,1],[6*s,.25,.6],[7*s,1,.15]],.54,ink,'iris',4);
         batch(lens);batch(lid);
         const brow=mix(hair,ink,.78);
-        stroke(features,[[6.4*s,9.05,24.68],[10*s,10.36,23.18],[13.6*s,10,21.54],[16.75*s,8.94,20.05]],.86,brow);
-        if(!compact)for(let j=0;j<3;j++){
-          const x=13.5+j*1.65;
-          oval(features,s*x,-7.95+j*.29,25.65-.0147*x*x,.29,.94,.26,0xef8176,'skin',-.37,8);
-        }
+        stroke(features,[[4.15*s,5.37,27.36],[8.34*s,6.50,26.8],[12.83*s,6.99,24.6],[16.25*s,5.9,21]],.68,brow);
         oval(features,26.2*s,-3,.3,4.6,6.8,4.9,peach,'skin');
         oval(features,28*s,-3,3.7,2.3,3.8,1.7,0xe5866c,'skin');
         if(!av.acc && style!=='normal')oval(features,s*28.2,-9,3,1.8,1.8,1.8,amber,'metal');
 
       }
-      oval(features,0,-4.85,25.7,1.27,1.12,1.32,0xf8ab83,'skin');
-      stroke(features,[[-4.35,-8.9,24.66],[-2.75,-10.04,24.27],[0,-10.67,24.06],[2.72,-10.04,24.27],[4.35,-8.9,24.66]],.61,0x671d30,'seat',12);
-      for(const s of [-1,1])oval(features,s*4.35,-8.9,24.66,.61,.61,.61,0x671d30,'seat',0,8);
+      oval(features,0,-4.35,26.99,2.15,4.55,2.55,0xeeb08a,'skin',0,14);
+      oval(features,0,-6.76,28.31,2.42,1.83,2.21,0xf1b28d,'skin',0,14);
+      for(const s of [-1,1]){
+        oval(features,s*2.08,-7.34,27.32,1.24,1.21,1.48,0xe6a183,'skin');
+        oval(features,s*1.72,-8.22,28.75,.67,.39,.47,0x91513e,'skin',s*.22,7);
+        stroke(features,[[0,-12.4,25.85],[s*1.7,-12.1,25.9],[s*3.39,-12.3,25.26],[s*5.48,-11.94,24.62]],.62,0xc76f5f,'skin',6);
+      }
+      oval(features,0,-13.37,25.13,4.02,1.05,1.24,0xd4846b,'skin');
+      stroke(features,[[-5.62,-11.8,24.8],[-3.49,-12.87,25.57],[0,-12.94,26.56],[3.49,-12.87,25.57],[5.62,-11.8,24.8]],.34,0x824136,'skin',10);
       if(av.outfit===18)bauble(features,0,-4.5,27.8,4.5,0xe20c22);
       batch(features);
       crown(head,hair,style,av);
@@ -425,7 +438,44 @@
     }
     function wardrobe(inner,limbs,av,body){
       const cloth=mix(body,midnight,.38),denim=mix(body,midnight,.89);
+      // Refit existing pieces to longer limbs, leaving preview indices
+      // and animated wing and tail pivot references intact.
+      const fit=piece=>{
+        piece.scale.multiply(V(.638,.932,.605));
+        piece.position.multiply(V(.638,.932,.605));
+        piece.position.y+=19.7;
+      };
+      // The remaining legacy clothes are meshes in the original local
+      // bind pose. Keep their rotations by fitting their parent only.
+      const pieces=inner.children.slice(),head=pieces[pieces.indexOf(limbs[3])+1];
+      const extra=av.extra?pieces[pieces.indexOf(limbs[2])-1]:null;
+      const fitted=group(inner);
+      fit(fitted);
+      for(const piece of pieces){
+        if(piece===head||limbs.includes(piece))continue;
+        if(piece===extra){
+          if(av.extra===3){
+            // Glasses follow the head during a turn or wink.
+            piece.position.set(0,-96,1.7);
+            head.add(piece);
+          }else if([1,2,4,10].includes(av.extra))fit(piece);
+          continue; // Pet companions are anchored to the floor.
+        }
+        if(piece.isGroup){
+          if(piece.position.y>30)fit(piece); // Cape.
+          else piece.scale.set(.91,1.18,.82); // Wing pivots.
+          continue;
+        }
+        const y=piece.position.y;
+        const cap=y>=87&&av.outfit!==15;
+        if(cap){
+          piece.position.y-=96;
+          head.add(piece);
+        }else fitted.add(piece);
+      }
       const layer=group(inner);
+      fit(layer);
+      cyl(layer,0,84,0,8.2,9,21,0xd79d82,'skin',0,14).scale.z=1.16;
       const winter=av.outfit>=17&&av.outfit<=19;
       if(winter)winterCoat(layer,av.outfit,body);
       if(!av.outfit){
@@ -525,25 +575,35 @@
       }
       for(let i=0;i<2;i++){
         const side=i?1:-1,leg=limbs[i],arm=limbs[i+2];
+        leg.position.set(side*7.05,50.31,0);
+        leg.scale.set(.69,1.82,.71);
+        arm.position.set(side*16.9,85,0);
+        arm.scale.set(.583,1.17,.603);
         // Gathered knees with shaded cuffs. Keep allocation low on the crowd.
-        if(compact)cyl(leg,0,-10,0,9.5,8.1,22,denim,'seat');
+        if(compact)cyl(leg,0,-9,0,9.9,7.3,26,denim,'seat');
         else{
-          const pleats=[[8,-21],[8.4,-16],[9.5,-14],[8.85,-13],[9.25,-10],[10,-7],[9.35,-5],[9.6,1]];
+          const pleats=[[7,-22],[8,-19],[8.3,-17],[7.7,-16],[8.6,-14],[8.3,-13],
+            [7.8,-12],[8.65,-11],[8,-10.5],[8.9,-10],[8.6,-9],[9.4,-7],[9.6,-5],[10.3,1],[10.2,3]];
           const pant=new T.LatheGeometry(pleats.map(v=>new T.Vector2(...v)),16);
-          const pos=pant.attributes.position;
+          const pos=pant.attributes.position,tint=new T.Color(denim),shades=[];
           for(let k=0;k<pos.count;k++){
             const y=pos.getY(k),knee=Math.exp(-(((y+10)/5)**2));
-            pos.setY(k,y+.29*knee*side*pos.getX(k));
-            pos.setZ(k,pos.getZ(k)+knee*1.61);
+            const x=pos.getX(k),z=pos.getZ(k),fold=Math.sin(x*.43+y*3.4+z*.33)*knee;
+            pos.setY(k,y+.114*knee*side*x+.25*fold);
+            pos.setX(k,x*(1+.047*fold));
+            pos.setZ(k,z*(1+.055*fold)+knee*1.28);
+            const shade=(.93+.21*fold)*(1-.36*Math.max(0,-side*x/10))*(1-.37*T.MathUtils.smoothstep(y,-5,1));
+            shades.push(tint.r*shade,tint.g*shade,tint.b*shade);
           }
-          pant.computeVertexNormals();
+          pant.setAttribute('color',new T.Float32BufferAttribute(shades,3));pant.computeVertexNormals();
           part(leg,pant,0,0,0,denim,'seat');
           stroke(leg,[[side*9.4,-1,2],[side*9.76,-5,1.8],[side*9.7,-9,1.6],[side*9.3,-16,1.2]],.48,amber);
         }
-        cyl(leg,0,-18,0,9,9.2,6,cloth,'seat');
+        cyl(leg,0,-19,0,8.1,8.4,3,cloth,'seat');
         cyl(leg,0,-21,0,8,8,4,cream,'seat');
         // Feet have a separate ankle pivot, a flat sole and a rounded toe box.
         const foot=group(leg,0,-22,0);leg.footJoint=foot;
+        foot.scale.set(.97,.47,1.07);
         // High tops with wraparound outsoles, heel pulls and raised laces.
         box(foot,0,-10.7,4.1,19.8,2.7,28.4,midnight,'seat',1.25);
         box(foot,0,-8.75,4,20.1,4.5,28.6,cream,'seat',2.08);
@@ -554,7 +614,19 @@
         box(foot,0,-1,8.4,9,5,5,body,'seat',1.4,-.36);
         for(let j=0;j<3;j++)box(foot,0,.98-j*1.3,8+j*2.1,10.4,1.27,1.46,cream,'seat',.5,.24,j%2?.13:-.13);
         box(foot,side*9.44,-4.54,2.63,1.11,2.13,12,amber,'seat',0,-.31);
-        oval(arm,0,-10,0,10.3,16.7,10.24,body,'seat',0,16);
+        // Sleeve folds follow the inside of the elbow into a ribbed cuff.
+        const seam=[[7.3,-26],[8.6,-24],[9,-21],[8.4,-20],[9.8,-19],[9,-18],[10.1,-16],[9.55,-14],[10.4,-11],[10.5,-5],[9,2],[6.5,5],[1,6.4]];
+        const sleeve=new T.LatheGeometry(seam.map(v=>new T.Vector2(...v)),compact?9:16);
+        const v=sleeve.attributes.position,shades=[],tone=new T.Color(body);
+        for(let j=0;j<v.count;j++){
+          const x=v.getX(j),z=v.getZ(j),y=v.getY(j),bend=T.MathUtils.smoothstep(-y,12,23);
+          const fold=Math.sin(.55*x+1.33*y-.2*z)*Math.exp(-(((y+18)*.23)**2));
+          v.setXYZ(j,x*(1+.043*fold),y+.7*fold,z*(.995+.044*fold)+1.6*bend);
+          const f=(.92+.19*fold)*(1-.43*Math.max(0,-side*x*.1));
+          shades.push(f*tone.r,f*tone.g,f*tone.b);
+        }
+        sleeve.setAttribute('color',new T.Float32BufferAttribute(shades,3));
+        sleeve.computeVertexNormals();part(arm,sleeve,0,0,0,0xffffff,'seat');
         cyl(arm,0,-23,0,9.2,8.7,7,denim,'seat');
         cyl(arm,0,-20,0,9.63,9.3,1.38,cream,'seat');
         cyl(arm,0,-22.36,0,9.46,9.12,.9,amber,'seat');
@@ -570,8 +642,22 @@
           cyl(arm,0,-24,0,10,9.7,7,snow,'seat');
           cyl(leg,0,-14,0,10,10,5,snow,'seat');
         }
-        oval(arm,0,-31,1,7.5,8.3,7.5,winter?red:skin,'skin');
-        oval(arm,-side*3.7,-30,6.6,3.2,4.4,3.3,winter?red:peach,'skin',side*.35);
+        if(winter){
+          oval(arm,0,-30.6,2,6.1,6.2,7.1,red,'skin');
+          oval(arm,-side*3.7,-30,7,3.2,3.7,3,red,'skin',side*.35);
+        }else{
+          // Slightly pronated palm, staggered knuckles and curled digits.
+          const palm=oval(arm,0,-28.4,2,4.4,4.3,6.7,0xf4b48e,'skin',-.11*side,10);
+          palm.rotation.y=-.28*side;
+          for(let k=0;k<4;k++){
+            const z=5.56-2.58*k,len=[4.65,5.27,4.9,3.72][k],x=(.7+.64*(k-1.5))*side;
+            const digit=oval(arm,x,-30.6-len*.39,z,1.51,len*.67,1.55,
+              k===3?0xe8a485:0xf9bf98,'skin',-.18*side,7);
+            digit.rotation.x=.08*k;
+            oval(arm,x-side*1.37,-30.4-len,z-.18*k,1.72,1.17,1.32,0xe9a883,'skin',-.6*side,6);
+          }
+          oval(arm,-side*3.4,-28.9,7.4,2,2.94,2.35,peach,'skin',-.37*side,9);
+        }
         batch(foot);batch(leg);batch(arm);
       }
       batch(layer);
@@ -582,16 +668,19 @@
       const f=o.stride;
       const step=Math.cos(phase)*f;
       o.inner.position.x=1.5*Math.sin(phase)*f;
-      o.inner.rotation.z=step*.035;
+      o.inner.rotation.z=step*.018;
       if(!sitting&&!dancing){
-        o.inner.rotation.x=.085*f;
-        o.inner.position.y=(1-f)*.6*(1+Math.sin(t*2.7))+f*(.6+Math.cos(phase)**2*2.75);
+        o.armL.rotation.z=-.102;o.armR.rotation.z=.102;
+      }
+      if(!sitting&&!dancing){
+        o.inner.rotation.x=.048*f;
+        o.inner.position.y=f*(1.07-3.83*Math.sin(phase)**2);
         o.inner.rotation.y+=.073*step;
       }
       for(const [i,leg] of [o.legL,o.legR].entries()){
         const foot=leg.footJoint;
         const swing=step*(i===0?1:-1),lift=Math.max(0,swing);
-        foot.position.y=-22+5*lift;
+        foot.position.y=-22+3.6*lift;
         foot.rotation.x=sitting?0:-leg.rotation.x*.78+lift*.31;
       }
       o.headG.rotation.x=(sitting?.07:0)-.08*f+.022*Math.sin(t*2.7+.2);

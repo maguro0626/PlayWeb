@@ -135,7 +135,15 @@
       g.fillStyle = gr; g.fillRect(0, 0, 512, 128);
       g.strokeStyle = cols[0]; g.lineWidth = 6;
       g.beginPath(); g.roundRect(5, 5, 502, 118, 16); g.stroke();
-      g.fillStyle = '#fde68a';
+      var inset=g.createLinearGradient(0,0,0,122);
+      inset.addColorStop(0,'rgba(255,255,245,.17)');
+      inset.addColorStop(.5,'rgba(248,240,214,.03)');
+      inset.addColorStop(.51,'rgba(4,11,20,.05)');
+      inset.addColorStop(1,'rgba(2,5,16,.24)');
+      g.fillStyle=inset;g.fillRect(13,10,486,108);
+      g.strokeStyle='#fff3d488';g.lineWidth=2;
+      g.strokeRect(16,13,480,102);
+      g.fillStyle = '#ffdda3';
       for (var i = 0; i < 12; i++) {
         g.beginPath(); g.arc(28 + i * 41.5, 16, 4.5, 0, 7); g.fill();
         g.beginPath(); g.arc(28 + i * 41.5, 112, 4.5, 0, 7); g.fill();
@@ -2181,12 +2189,18 @@
     headG.add(accG);
 
     // 影・ラベル・吹き出し
-    var sh = blobShadow(45, 37, .94);
+    const sh=blobShadow(39,32,.82);
     g.add(sh);
+    const footprint=p.id==='me'?[blobShadow(13,21,.96),blobShadow(13,21,.96)]:[];
+    for(const spot of footprint){spot.renderOrder=2;g.add(spot)}
+    const cast=blobShadow(24,70,.33);
+    cast.rotation.order='YXZ';cast.rotation.y=-.68;
+    cast.position.set(22,1.24,-25);
+    g.add(cast);
     var nameLb = null, titleLb = null, bubble = null;
     scene.add(g);
     return {
-      group: g, inner: inner, headG: headG,
+      group: g, inner: inner, headG: headG,footprint,cast,sh,
       legL: legL, legR: legR, armL: armL, armR: armR,
       eyeL: eyeL, eyeR: eyeR, stride:0, tails:headG.children.filter(o=>o.name==='hairSwing'),
       key: '', nameLb: nameLb, titleLb: titleLb, bubble: bubble,
@@ -2249,7 +2263,7 @@
       inner.add(seg);
       tailSegs.push(seg);
     }
-    var sh = blobShadow(30, 24, 0.45);
+    var sh = blobShadow(33, 28, .87);
     g.add(sh);
     var lb = labelSprite('翠ちゃん 🐱', 26, '#ffffff', 'rgba(10,14,34,.82)');
     lb.position.y = 78;
@@ -2616,6 +2630,17 @@
         }
         if(traveller)traveller.root.visible=active;
       }
+      // Ground the moving soles on the tile or the surface of the dance pad.
+      obj.cast.visible=!sitting;
+      obj.sh.position.y=sitting?-14.8:1.2;
+      for(let i=0;i<obj.footprint.length;i++){
+        const spot=obj.footprint[i],leg=i?obj.legR:obj.legL;
+        spot.visible=!sitting;
+        const spin=obj.inner.rotation.y,x=i?7:-7,z=3-44*Math.sin(leg.rotation.x);
+        spot.position.set(x*Math.cos(spin)+z*Math.sin(spin),1.32,z*Math.cos(spin)-x*Math.sin(spin));
+        spot.rotation.order='YXZ';spot.rotation.y=spin;
+        spot.material.opacity=.96-.12*(leg.footJoint?.position.y+22||0);
+      }
       // ラベル
       var icon = p.state === 'sit' ? ' 🎮' : p.state === 'afk' ? ' 💤' : '';
       var nameText = (p.npc ? '🤖 ' : '') + (p.name || '') + icon;
@@ -2785,6 +2810,9 @@
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.fov = h > w ? 67 : 55;
+    // Keep the sign below the two rows of controls. View offsets stay
+    // constant while walking and feed the picking and reflection cameras.
+    camera.setViewOffset(w,h,0,-Math.min(44,h*(h>w?.022:.103)),w,h);
     camera.updateProjectionMatrix();
   }
 
@@ -2806,7 +2834,7 @@
     try { quality=localStorage.pw_hall_quality||'auto' } catch {}
     opts.economy=quality==='light'||(quality!=='high'&&(software||navigator.maxTouchPoints>0));
     opts.software=software;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,opts.economy?(software?.92:1.25):1.8));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,opts.economy?(software?1:1.55):1.8));
     renderer.setClearColor(0x070b1a);
     renderer.toneMappingExposure=1.06;
     scene = new T.Scene();
