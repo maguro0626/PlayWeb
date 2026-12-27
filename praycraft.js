@@ -489,6 +489,11 @@ function weatherMap() {
 }
 const chunkUniforms = {
   map: { value: atlasTex },
+  turf: { value: atlasTex },
+  microNormal: { value: atlasTex },
+  cloudsHDR: { value: atlasTex },
+  scannedSurface: { value: 0 },
+  directSky: { value: 0 },
   weather: { value: weatherMap() },
   dayFactor: { value: 1 },
   skySun: { value: new THREE.Vector3(0,1,0) },
@@ -500,11 +505,34 @@ const chunkUniforms = {
   fogNear: { value: 40 }, fogFar: { value: 110 },
   camPos: { value: new THREE.Vector3() },
 };
+// Reuse the local CC0 surface pair and sky from the plaza. Keep the procedural
+// materials available during startup and when an old offline cache lacks a map.
+const groundLoader = new THREE.TextureLoader();
+Promise.all(['lib/grassland.jpg','lib/grassland-normal.jpg'].map(path=>groundLoader.loadAsync(path))).then(([turf,normal])=>{
+  turf.colorSpace=THREE.SRGBColorSpace;
+  for(const tex of [turf,normal]){
+    tex.wrapS=tex.wrapT=THREE.RepeatWrapping;
+    tex.needsUpdate=true;
+  }
+  chunkUniforms.turf.value=turf;
+  chunkUniforms.microNormal.value=normal;
+  chunkUniforms.scannedSurface.value=1;
+}).catch(()=>{});
+import('./lib/three185/examples/jsm/loaders/HDRLoader.js')
+  .then(({HDRLoader})=>new HDRLoader().loadAsync('lib/daylight.hdr'))
+  .then(env=>{
+    env.wrapS=THREE.RepeatWrapping;
+    env.needsUpdate=true;
+    chunkUniforms.cloudsHDR.value=env;
+    chunkUniforms.directSky.value=1;
+  }).catch(()=>{});
+
 // The sky is a directional environment. The sun, atmospheric scattering and
 // distant reflections all use the same radiance function in linear light.
 const lightGLSL = `
   uniform vec3 skySun, fogColor;
-  uniform sampler2D weather;
+  uniform sampler2D weather, cloudsHDR, turf;
+  uniform float directSky,scannedSurface;
   uniform float skyWet, skyTime, twilight, dayFactor;
   vec3 air(vec3 d) {
     float y=smoothstep(-.1,.71,d.y);
@@ -514,7 +542,22 @@ const lightGLSL = `
     vec3 sky=mix(haze,zenith,y);
     sky=mix(sky,vec3(1.,.234,.056),twilight*pow(disk,3.)*.7);
     sky+=vec3(1.,.55,.15)*(pow(disk,9.)*.25+pow(disk,90.)*.6+pow(disk,390.)*1.4)*dayFactor;
-    return mix(sky,fogColor,skyWet*.65);
+    return mix(sky,fogColor,skyWet*.66);
+  }
+  vec3 cloudLight(vec3 d,vec3 ambient){
+    // Look up the same dome in both the sky and the water. Only the clouds
+    // come from the scan. Sun, moon, time, haze and weather remain dynamic.
+    float phase=smoothstep(-.22,.32,skySun.y);
+    float blend=directSky*phase*(1.-.72*skyWet)*smoothstep(.004,.16,d.y);
+    vec2 uv=vec2(atan(d.z,d.x)*.15915494+.5+skyTime*.00037,
+                 asin(clamp(d.y,-1.,1.))*.31830989+.5);
+    vec3 l=texture2D(cloudsHDR,uv).rgb;
+    float rim=pow(max(0.,dot(d,skySun)),7.);
+    float dense=smoothstep(.19,.87,l.r);
+    vec3 tint=mix(vec3(.78,.93,1.04),vec3(1.37,1.11,.77),dense);
+    vec3 colour=l*tint*.82+vec3(.13,.09,.054)*pow(1.-max(0.,d.y),3.);
+    colour=mix(colour,colour*vec3(1.43,.83,.66),twilight*.73);
+    return mix(ambient,colour+rim*vec3(.48,.24,.078),blend*.88);
   }
 `;
 const chunkVert = `
@@ -530,7 +573,7 @@ const chunkVert = `
 const chunkFrag = `
   ${lightGLSL}
   varying vec3 viewRay;
-  uniform sampler2D map; uniform float fogNear,fogFar;
+  uniform sampler2D map, microNormal; uniform float fogNear,fogFar;
   uniform bool submerged;
   varying vec2 vUv; varying vec2 vLight; varying float vShade; varying float vDist;
   void main(){
@@ -543,34 +586,66 @@ const chunkFrag = `
     bool water=tile==float(${TILE_ID.water});
     bool grass=tile==float(${TILE_ID.grass_top});
     bool foliage=tile==float(${TILE_ID.leaves})||tile==float(${TILE_ID.pale_leaves});
-    vec2 surface=n.y>.8?pos.xz:vec2(pos.x+pos.z,pos.y);
+    bool turfSide=tile==float(${TILE_ID.grass_side});
+    bool dirt=tile==float(${TILE_ID.dirt});
+    bool sand=tile==float(${TILE_ID.sand});
+    bool rock=tile==float(${TILE_ID.stone})||tile==float(${TILE_ID.gravel});
+    vec2 surface=abs(n.y)>.8?pos.xz:vec2(pos.x+pos.z,pos.y);
     vec3 field=texture2D(weather,surface*.056).rgb;
     vec3 cloudCover=texture2D(weather,pos.xz*.012).rgb;
     if(tex.a<.4)discard;
     float sky=vLight.x*dayFactor;
     float lvl=max(sky,vLight.y);
     float bright=.16+.84*pow(lvl,1.25);
+    vec3 relief=n;
+    vec2 scaleUV=surface*.145+vec2(field.r,field.g)*.035;
+    vec3 detail=texture2D(turf,scaleUV).rgb;
+    float sediment=clamp(dot(detail,vec3(4.5,6.,2.)),.28,2.78);
+    if(scannedSurface>.5&&(grass||turfSide||dirt||rock||sand)){
+      vec2 slope=texture2D(microNormal,scaleUV).xy*2.-1.;
+      vec3 tangent=abs(n.y)>.8?vec3(1.,0.,0.):vec3(abs(n.z),0.,abs(n.x));
+      vec3 bitangent=abs(n.y)>.8?vec3(0.,0.,1.):vec3(0.,1.,0.);
+      relief=normalize(n+(tangent*slope.x+bitangent*slope.y)*(sand?.34:rock?1.:.72));
+    }
     if(grass) {
       vec3 sod=mix(vec3(.036,.082,.015),vec3(.45,.385,.073),
         smoothstep(.29,.8,field.r*.58+cloudCover.r*.42));
-      tex.rgb=mix(sod,tex.rgb*.86,.23)*(.75+.5*field.b);
-      // Resolve distant colour in the grass surface as blades taper away.
+      vec3 grassColour=mix(sod,tex.rgb*.81,.16);
+      vec3 pasture=detail*vec3(1.47,1.91,.92)*(vec3(.46)+grassColour*3.35);
+      tex.rgb=mix(grassColour,pasture,scannedSurface*.83)*(.73+.51*field.b);
+      float patches=field.r*.54+cloudCover.r*.46;
+      tex.rgb*=mix(vec3(.68,.7,.82),vec3(1.09,1.02,.89),smoothstep(.28,.62,patches));
+      // Small petals taper into distance. Keep the transition free of
+      // repeated red dots painted onto the surface of every other block.
       float drift=sin(pos.x*.64+pos.z*.24)+cos(pos.x*.31-pos.z*.4);
-      float petals=smoothstep(.95,1.48,drift)*smoothstep(7.,14.,vDist);
+      float flowers=smoothstep(.87,1.44,drift)*smoothstep(7.,11.,vDist)*(1.-smoothstep(13.,25.,vDist));
       vec3 bloom=mix(vec3(.74,.028,.02),vec3(.97,.85,.69),smoothstep(.35,.66,field.g));
-      tex.rgb=mix(tex.rgb,bloom,petals*smoothstep(.3,.75,field.b)*.7);
+      tex.rgb=mix(tex.rgb,bloom,flowers*smoothstep(.58,.76,field.b)*.41);
     }else if(foliage){
-      tex.rgb=mix(tex.rgb,vec3(.063,.104,.025),.36)*vec3(1.49,.78,.77)*(.43+field.r*1.15);
-    }else if(tile==float(${TILE_ID.grass_side})||tile==float(${TILE_ID.tallgrass})){
-      if(tex.g>tex.r)tex.rgb=vec3(.67,.82,.16)*(.14+tex.g*.81)*(.65+.68*field.r);
-    }else if(tile==float(${TILE_ID.sand})) {
-      tex.rgb*=vec3(1.,.86,.69)*(.68+field.r*.55+field.b*.15);
-    }else if(tile==float(${TILE_ID.stone})||tile==float(${TILE_ID.dirt})){
-      tex.rgb*=.55+field.r*.7+field.g*.18;
+      vec3 leaves=texture2D(weather,surface*.49+skyTime*.0004).rgb;
+      float tuft=smoothstep(.27,.7,leaves.r*.48+leaves.g*.22+leaves.b*.30);
+      tex.rgb=mix(tex.rgb,vec3(.053,.108,.024),.68)*vec3(1.42,1.15,.96)*
+        (.35+field.r*1.45)*(.39+1.58*tuft);
+    }else if(turfSide||dirt){
+      float grassLip=turfSide?(1.-smoothstep(.04,.24,fract(tileUv.y)-.128*field.g)):0.;
+      vec3 soil=mix(tex.rgb,vec3(.197,.097,.042),.88)*(.48+.67*field.r+.29*field.g);
+      soil=mix(soil,vec3(.112,.186,.026),grassLip);
+      tex.rgb=mix(tex.rgb,soil*(.15+.85*sediment),scannedSurface*.96);
+    }else if(tile==float(${TILE_ID.tallgrass})){
+      tex.rgb=vec3(.164,.256,.045)*(.58+field.r*.86)*(.48+field.g);
+    }else if(sand) {
+      vec3 sandTint=vec3(.653,.5,.285)*(.84+field.r*.29+field.b*.12);
+      tex.rgb=mix(tex.rgb,sandTint*(.765+.235*sediment),scannedSurface*.94);
+    }else if(rock){
+      tex.rgb=mix(tex.rgb,vec3(.195,.17,.15)*(.25+.72*sediment),scannedSurface*.85);
+    }else if(tile==float(${TILE_ID.log_side})||tile==float(${TILE_ID.pale_log_side})){
+      vec3 trunk=texture2D(weather,surface*vec2(1.45,.127)).rgb;
+      vec3 bark=tile==float(${TILE_ID.log_side})?vec3(.138,.079,.04):vec3(.68,.62,.49);
+      tex.rgb=mix(tex.rgb,bark,.75)*(.47+trunk.g*.73+trunk.b*.38);
     }
     vec3 col=tex.rgb*bright*vShade;
     col=mix(col,col*vec3(1.,.82,.6),vLight.y*(1.-sky)*.55);
-    float incidence=max(0.,dot(n,skySun));
+    float incidence=max(0.,dot(relief,skySun));
     float lit=sky*smoothstep(-.18,.19,skySun.y);
     vec3 sunColor=mix(vec3(1.24,1.03,.76),vec3(1.55,.62,.23),twilight);
     float cover=smoothstep(.16,.51,cloudCover.r);
@@ -579,12 +654,18 @@ const chunkFrag = `
     if(!submerged&&n.y>.8&&(water || skyWet>.01)){
       vec2 p=pos.xz;
       vec2 ripples=texture2D(weather,p*.053+skyTime*vec2(.001,-.003)).rg-.5;
-      vec3 spec=reflect(ray,normalize(n+vec3(ripples.y,0.,ripples.x)*(water?.45:.1)));
+      vec2 wave=texture2D(weather,p.yx*vec2(.081,.16)+skyTime*vec2(.005,.012)).gr-.5;
+      vec2 facets=ripples+wave*.73;
+      vec3 spec=reflect(ray,normalize(relief+vec3(facets.y,0.,facets.x)*(water?.34:.1)));
       float glint=pow(max(0.,dot(spec,skySun)),112.);
       float grazing=pow(1.-clamp(-ray.y,0.,1.),4.);
       float coat=water?.27+.56*grazing:skyWet*(.03+.18*grazing);
-      if(water)col=mix(col,vec3(.012,.28,.25)*bright,.64);
-      col=mix(col,air(spec),coat*sky);
+      if(water){
+        vec3 pool=mix(vec3(.009,.075,.098),vec3(.012,.24,.224),field.r);
+        col=mix(col,pool*bright,.92);
+        tex.a=.75+.22*grazing;
+      }
+      col=mix(col,cloudLight(spec,air(spec)),coat*sky);
       col+=glint*lit*sunColor*(water?2.:skyWet*.32);
     }
     float f=smoothstep(fogNear,fogFar,vDist);
@@ -627,7 +708,7 @@ const skyDome = new THREE.Mesh(new THREE.SphereGeometry(480,32,16),
         vec3 body=mix(vec3(.32,.41,.53),vec3(1.23,1.22,1.2),clouds.g);
         body=mix(body,dusk+rim*.35,.5*rim+.36*twilight);
         body*=smoothstep(-.35,.21,skySun.y)*(.94-.68*skyWet)+.03;
-        c=mix(c,body,alpha*.93);
+        c=cloudLight(d,mix(c,body,alpha*.93));
         c+=vec3(1.,.91,.69)*smoothstep(.99946,.99969,sun)*10.*(1.-alpha)*(1.-skyWet);
         c+=vec3(.63,.84,1.)*(smoothstep(.99956,.9998,moon)+.17*pow(moon,200.))*(1.-alpha)*(1.-skyWet);
         gl_FragColor=vec4(c,1.);
@@ -635,7 +716,8 @@ const skyDome = new THREE.Mesh(new THREE.SphereGeometry(480,32,16),
         #include <colorspace_fragment>
       }`
   }));
-skyDome.renderOrder=-10;
+// Draw the dome behind the depth already written by the editable world.
+skyDome.renderOrder=10;
 scene.add(skyDome);
 const starGeo = new THREE.BufferGeometry();
 {
@@ -654,7 +736,7 @@ scene.add(stars);
 // landscape. Distinct elevations and normals allow light to travel across the
 // ridges. All of this scenery is beyond the editable chunk radius.
 function makeHorizon() {
-  const rand=rng(50819), tau=Math.PI*2, count=288;
+  const rand=rng(50819), tau=Math.PI*2, count=384;
   const pos=[], pigment=[], index=[];
   const point=(a,r,h,c)=>{
     pos.push(Math.sin(a)*r,h,-Math.cos(a)*r);
@@ -682,8 +764,8 @@ function makeHorizon() {
   const stone=[.21,.148,.115], snow=[.88,.88,.91], pine=[.036,.089,.062], moss=[.21,.24,.082];
   for(let layer=0;layer<2;layer++){
     const off=pos.length/3, radius=layer===0?304:222;
-    for(let row=0;row<=7;row++)for(let i=0;i<count;i++){
-      const f=row/7, a=tau*i/count;
+    for(let row=0;row<=10;row++)for(let i=0;i<count;i++){
+      const f=row/10, a=tau*i/count;
       const height=ridge(a,layer), t=Math.max(0,Math.min(1,f+(rand()-.5)*.12));
       const r=radius*(.70+.30*f+Math.sin(9*a+layer)*.036+rand()*.025);
       const h=r*(height*t-.17*(1.-t)*(1.-t)+(rand()-.5)*.017);
@@ -706,17 +788,27 @@ function makeHorizon() {
     const other=i===0?prev+2*count:prev;
     index.push(other,other+1,prev+2,prev+2,other+1,prev+3);
   }
-  // Irregular three-sided crowns read as conifers even at phone resolution.
-  for(let k=0;k<1470;k++){
-    const a=tau*(k+rand())/1470,r=163+rand()*52;
+  // Three overlapping crowns on a spindle cast their lower branches into
+  // shade. The silhouettes are real geometry even above the tree line.
+  for(let k=0;k<1420;k++){
+    const a=tau*(k+rand())/1420,r=163+rand()*52;
     const h=r*ridge(a,1)*(-.16+(r-163)*.015);
-    const size=4+rand()*10;
-    const c=shade(pine,moss,rand()*.46);
-    const top=point(a,r,h+size,c);
-    for(let v=0;v<3;v++){
-      const phase=v*tau/3+k;
-      point(a+Math.sin(phase)*size*.39/r,r+Math.cos(phase)*size*.39,h-size*.82,c);
-      index.push(top,top+1+v,top+1+(v+1)%3);
+    const size=5+rand()*11;
+    const broad=rand()<.24,amber=rand()<.17;
+    const c=shade(pine,broad&&amber?[.39,.181,.044]:moss,
+      broad?.47+rand()*.48:rand()*.29);
+    for(let level=0;level<3;level++){
+      const f=level*.5,y=h+size*(.93-.4*level);
+      const spread=broad?.33-.05*f:.125+.10*f;
+      const tip=point(a,r,y,c);
+      for(let v=0;v<4;v++){
+        const phase=v*tau/4+k+level*1.41;
+        const radius=size*spread*(.72+rand()*.55);
+        const branch=a+Math.sin(phase)*radius/r;
+        const offset=radius*Math.cos(phase);
+        point(branch,r+offset,y-size*(.5+.2*rand()),c.map(x=>x*(.38+rand()*.27)));
+        index.push(tip,tip+1+v,tip+1+(v+1)%4);
+      }
     }
   }
   // A broken cliff lip with two channels descends into the valley. Water,
@@ -739,16 +831,17 @@ function makeHorizon() {
         if(k&&i)index.push(v-8,v-1,v,v-8,v,v-7);
       }
     }
-    for(const [offset,width,length] of [[-.009,.013,1.0],[.011,.006,.88]]){
+    for(const [offset,width,length] of [[-.009,.014,.93],[.005,.006,.82]]){
       for(let k=0;k<4;k++){
         const a=center+offset+width*(k/4-.5),radius=r-1.8-rand();
         const start=pos.length/3;
-        const mask=[.52+rand()*.44,.64,2.];
+        const mask=[.25+rand()*.42,.64,2.];
         for(let j=0;j<=9;j++){
-          const t=j/9,depth=radius-15*t*t;
+          const t=j/9,depth=radius-13*t-2*t*t;
           const y=h*length-(h*length+9)*t*t;
-          const m=point(a,depth,y,mask);
-          point(a+width*.26*(1.+t*t),depth,y,mask);
+          const bend=a-.017*t*t+.002*t*Math.sin(13*t+k);
+          const m=point(bend,depth,y,mask);
+          point(bend+width*(.25+.36*t*t),depth,y,mask);
           if(m!==start)index.push(m-2,m-1,m,m,m-1,m+1);
         }
       }
@@ -776,15 +869,23 @@ function makeHorizon() {
         vec3 grit=texture2D(weather,uv).rgb;
         float slope=max(0.,dot(normalize(n+vec3(0.,grit.g-.5,0.)),skySun));
         float light=smoothstep(-.16,.36,skySun.y);
-        vec3 surface=stone*(.62+grit.r*.7+grit.b*.22);
+        vec3 fault=texture2D(weather,uv.yx*vec2(1.96,.49)+grit.g*.035).rgb;
+        float seam=smoothstep(.02,.16,abs(fault.r-.53));
+        vec3 surface=stone*(.47+grit.r*.55+grit.b*.39)*(.77+seam*.36);
+        vec2 strata=vec2(p.x-p.z,p.y)*.059;
+        vec3 granite=texture2D(turf,strata).rgb;
+        float relief=clamp(dot(granite,vec3(4.,6.,2.)),.52,1.79);
+        surface*=mix(1.,relief,scannedSurface*.62);
         surface*=vec3(.48,.52,.61)+(.1+.89*slope)*vec3(1.75,1.1,.54);
         if(stone.b>1.5){
-          float stream=texture2D(weather,vec2((p.x+p.z)*.49,p.y*.067+skyTime*.52)).g;
-          surface=vec3(.61,.82,.91)*stone.r*(.76+.56*stream);
+          vec2 flow=vec2((p.x+p.z)*.32,p.y*.049+skyTime*.43);
+          float stream=texture2D(weather,flow).g;
+          float froth=texture2D(weather,flow*vec2(1.91,1.3)-skyTime*.13).r;
+          surface=vec3(.73,.89,.93)*stone.r*(.42+stream*.76+froth*.73);
         }
         surface*=.08+light;
         vec3 sky=air(d);
-        float haze=.09+.22*smoothstep(155.,323.,length(p.xz));
+        float haze=.032+.19*smoothstep(158.,323.,length(p.xz));
         haze=mix(haze,.85,skyWet*.78);
         float edge=.022*sin(10.*d.x+28.*d.z)+.016*(grit.r-.45);
         float veil=1.-smoothstep(-.066,.008,d.y+edge);
@@ -795,7 +896,7 @@ function makeHorizon() {
       }`
   }));
   terrain.scale.setScalar(1.27);
-  terrain.renderOrder=-9;scene.add(terrain);
+  terrain.renderOrder=8;scene.add(terrain);
   return terrain;
 }
 const horizon=makeHorizon();
@@ -809,23 +910,23 @@ function meadow() {
     vertex(x+w*dz,0,z-w*dx,.04,.087,.027);
     vertex(x+dx*h*.54,h,z+dz*h*.54,...c);
   };
-  for(let j=0;j<4;j++){
-    const x=(random()-.5)*.66,z=(random()-.5)*.66;
+  for(let j=0;j<7;j++){
+    const x=(random()-.5)*.88,z=(random()-.5)*.88;
     for(let i=0;i<5;i++){
       const a=i*2.4+j;
-      blade(x,z,.08+random()*.24,Math.cos(a),Math.sin(a),.027+random()*.028,
-        i===2?[.78,.55,.11]:[.23+random()*.14,.47,.063]);
+      blade(x,z,.084+random()*.21,Math.cos(a),Math.sin(a),.009+random()*.015,
+        i===2?[.44,.31,.061]:[.149+random()*.12,.332,.05]);
     }
   }
   // Flared, five-petal heads and stems. Petal colours vary with the field.
-  for(let j=0;j<3;j++){
-    const x=.29*Math.cos(j*2.09),z=.29*Math.sin(j*2.09),h=.24+j*.069;
-    blade(x,z,h,0,1,.022,[.18,.39,.04]);
+  for(let j=0;j<4;j++){
+    const x=(random()-.5)*.82,z=(random()-.5)*.82,h=.185+j*.049;
+    blade(x,z,h,0,1,.01,[.18,.39,.04]);
     for(let i=0;i<5;i++){
       const a=i*2*Math.PI/5;
       vertex(x,h,z+h*.54,1.5,.41,.025);
-      for(const b of [a-.52,a+.52])vertex(x+.105*Math.cos(b),h+.03+random()*.037,
-        z+h*.54+.105*Math.sin(b),2.,.75,.58);
+      for(const b of [a-.52,a+.52])vertex(x+.073*Math.cos(b),h+.017+random()*.022,
+        z+h*.54+.073*Math.sin(b),2.,.75,.58);
     }
   }
   const geo=new THREE.InstancedBufferGeometry();

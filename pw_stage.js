@@ -192,11 +192,48 @@
     }
     return g;
   }
-  // The table lamps, stage softboxes and daylight have different reflector
-  // sizes. Keep the colour calculation in scene-linear units, before ACES.
+  // One shared, mipmapped surface swatch. Independent channels store flamed
+  // grain, woven fibre, broad mineral deposits and fine pores in linear space.
+  // Use material-space coordinates so the detail follows rotating game pieces.
+  let stock;
+  function swatch(T){
+    if(stock)return stock;
+    const side=256,bytes=new Uint8Array(side*side*4),field=new Float32Array(side*side);
+    let seed=6871;
+    for(let i=0;i<field.length;i++){
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      field[i]=seed/4294967296;
+    }
+    const lerp=(a,b,t)=>a+(b-a)*t;
+    function haze(x,y,scale){
+      const s=side/scale,i=Math.floor(x/s),j=Math.floor(y/s),a=x/s-i,b=y/s-j;
+      const u=a*a*(3-2*a),v=b*b*(3-2*b),jj=(j+1)%scale*side,ii=(i+1)%scale;
+      return lerp(lerp(field[i+j*side],field[ii+j*side],u),
+        lerp(field[i+jj],field[ii+jj],u),v)-.5;
+    }
+    const pack=x=>Math.min(255,Math.max(0,Math.round(255*(.5+x))));
+    const {cos,sin,PI}=Math;
+    for(let y=0,i=0;y<side;y++)for(let x=0;x<side;x++,i++){
+      const n=field[i]-.5,d=haze(x,y,4),f=haze(x,y,16),v=haze(x,y,64);
+      const g=y*PI/8+d*6+f*.64+v*.16,ring=cos(g);
+      bytes[4*i]=pack(.26*ring-.15*cos(3*g)+.16*f+.19*n);
+      bytes[4*i+1]=pack(.23*cos((x+y)*PI/3.2)+.17*cos((x-y)*PI/2)+.4*n+.16*v);
+      bytes[4*i+2]=pack(.58*d+.39*f+.26*v+.22*n);
+      bytes[4*i+3]=pack(.73*n+.41*v+.2*sin(x*PI/2+f*.7));
+    }
+    const tex=stock=new T.DataTexture(bytes,side,side);
+    tex.wrapS=tex.wrapT=T.RepeatWrapping;
+    tex.magFilter=T.LinearFilter;tex.minFilter=T.LinearMipmapLinearFilter;
+    tex.generateMipmaps=true;tex.needsUpdate=true;
+    return tex;
+  }
+  // Local dimensions range from metre-sized scenery to pixel-scale cabinets.
+  const units={slot:.004,majosaba_slot:.004,survivors:.008,taiko:.012,
+    bandstudio:.04,starrhythm:.04,blockzushi:.25,knockback:.13,crepe_biyori:.8};
   const finishes={
     table:['reversi','shogi','hanahuda','majan','uno','daihugou','blockblast'],
-    daylight:['suica','asmr','caring'],
+    daylight:['asmr','caring'], orchard:['suica'], galley:['crepe_biyori'],
+    marine:['rakko'], outdoors:['jump','mofusen','survivors','rpg'],
     studio:['slot','majosaba_slot','taiko','bandstudio','starrhythm','tetris',
       'blockzushi','knockback','minesweeper','snake']
   };
@@ -205,38 +242,72 @@
   let latestSurface=null;
   function finish(T,m,profile,report){
     if(!profile||!m||coated.has(m)||m.transparent||m.wireframe||!m.toneMapped||
-       !(m.isMeshStandardMaterial||m.isMeshPhongMaterial)||
+       !(m.isMeshStandardMaterial||m.isMeshPhongMaterial||m.isMeshLambertMaterial||m.isMeshToonMaterial)||
        m.onBeforeCompile!==T.Material.prototype.onBeforeCompile||
        m.customProgramCacheKey!==T.Material.prototype.customProgramCacheKey)return;
     coated.add(m);
-    const key=m.customProgramCacheKey()+'|pw-reflector-'+profile;
-    // Weave follows the object as it turns, unlike screen-space grain. Attenuate
-    // both frequencies independently as they approach one cycle per two pixels.
-    const weave=profile==='table'?`
-      vec2 pwThread=vec2(pwLocal.x+pwLocal.z*.33,pwLocal.z+pwLocal.y)*vec2(89.,73.);
-      vec2 pwAmp=1.-smoothstep(vec2(.9),vec2(3.1),fwidth(pwThread));
-      vec2 pwFibre=cos(pwThread)*pwAmp;
-      diffuseColor.rgb*=1.+.046*pwRough*dot(pwFibre,vec2(1.,.75));
-    `:'';
-    const warm=profile==='studio'?'vec3(1.,.71,.44)':profile==='table'?'vec3(1.,.79,.51)':'vec3(1.,.9,.72)';
-    const cool=profile==='studio'?'vec3(.34,.72,1.)':'vec3(.60,.78,1.)';
+    const id=report.id,scale=units[id]||1;
+    const key=m.customProgramCacheKey()+'|pw-surface-'+id;
+    const studio=profile==='studio',table=profile==='table',wet=profile==='marine';
+    const warm=studio?'vec3(1.,.71,.44)':table?'vec3(1.,.79,.51)':wet?'vec3(.38,1.,.91)':'vec3(1.,.9,.72)';
+    const cool=studio?'vec3(.34,.72,1.)':wet?'vec3(.21,.84,1.)':'vec3(.60,.78,1.)';
+    // The felt and brushed brass get different grain directions. Avoid
+    // introducing extra detail or contrast over printed tile and card faces.
+    const surface=table?`
+      float pwFelt=smoothstep(.71,.91,pwRough);
+      float pwTimber=(1.-pwFelt)*(1.-pwMetal);
+      #ifdef USE_MAP
+        pwTimber*=smoothstep(.31,.57,pwRough);
+      #endif
+      float pwHeight=pwSwatch.r*(pwTimber+pwMetal*.53)+pwSwatch.g*pwFelt;
+      diffuseColor.rgb*=1.+pwHeight*.37+pwSwatch.b*.18*pwFelt;
+    `:studio?`
+      float pwHeight=mix(pwSwatch.a,pwSwatch.r,pwMetal);
+      diffuseColor.rgb*=1.+pwSwatch.b*.13*pwRough+pwHeight*.09;
+    `:profile==='outdoors'?`
+      float pwHeight=pwSwatch.b+.43*pwSwatch.a;
+      diffuseColor.rgb*=1.+pwHeight*.46*pwRough;
+    `:wet?`
+      float pwHeight=pwSwatch.b+.52*pwSwatch.a;
+      diffuseColor.rgb*=1.+pwHeight*.47*pwRough;
+    `:profile==='orchard'||profile==='galley'?`
+      float pwHeight=mix(pwSwatch.a,pwSwatch.r,smoothstep(.56,.83,pwRough));
+      diffuseColor.rgb*=1.+pwSwatch.b*pwRough*.34+pwHeight*.25;
+    `:`
+      float pwHeight=mix(pwSwatch.g,pwSwatch.r,pwMetal);
+      diffuseColor.rgb*=1.+pwSwatch.b*.12+pwHeight*pwRough*.24;
+    `;
     m.customProgramCacheKey=()=>key;
     m.onBeforeCompile=shader=>{
-      if(weave){
-        shader.vertexShader='varying vec3 pwLocal;\n'+shader.vertexShader.replace(
-          '#include <begin_vertex>','#include <begin_vertex>\n pwLocal=position;');
-        shader.fragmentShader='varying vec3 pwLocal;\n'+shader.fragmentShader;
-      }
+      shader.uniforms.pwGrain={value:swatch(T)};
+      shader.vertexShader='varying vec2 pwGrainUV;\n'+shader.vertexShader.replace(
+        '#include <begin_vertex>',`#include <begin_vertex>
+          pwGrainUV=vec2(position.x+.43*position.y,position.z-.73*position.y)*${(scale*.32).toFixed(5)};
+        `);
+      shader.fragmentShader='varying vec2 pwGrainUV;uniform sampler2D pwGrain;\n'+shader.fragmentShader;
       shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',`
         #include <color_fragment>
         #ifdef PHONG
           float pwRough=clamp(1.-shininess/90.,.08,1.);
           float pwMetal=smoothstep(.045,.18,specular.r);
-        #else
+        #elif defined(STANDARD)
           float pwRough=roughness;
           float pwMetal=metalness;
+        #else
+          float pwRough=.89;
+          float pwMetal=0.;
         #endif
-        ${weave}
+        vec4 pwSwatch=texture2D(pwGrain,pwGrainUV)-.5;
+        ${surface}
+      `).replace('#include <roughnessmap_fragment>',`
+        #include <roughnessmap_fragment>
+        roughnessFactor=clamp(roughnessFactor+.14*pwHeight,.04,1.);
+      `).replace('#include <normal_fragment_maps>',`
+        #include <normal_fragment_maps>
+        #if !defined(USE_NORMALMAP) && !defined(USE_BUMPMAP)
+          vec2 pwSlope=clamp(vec2(dFdx(pwHeight),dFdy(pwHeight)),vec2(-.33),vec2(.33));
+          normal=normalize(normal-vec3(pwSlope*(.048+.07*pwRough),0.));
+        #endif
       `).replace('#include <opaque_fragment>',`
         vec3 pwEye=isOrthographic?vec3(0.,0.,1.):normalize(vViewPosition);
         vec3 pwRefl=reflect(-pwEye,normal);
@@ -248,8 +319,18 @@
         vec3 pwTint=mix(vec3(1.),diffuseColor.rgb,pwMetal);
         vec3 pwLamp=${warm}*pwTop*smoothstep(-.3,.4,pwRefl.z)
                    +${cool}*pwSide*.58*smoothstep(-.6,.65,pwRefl.y);
-        outgoingLight+=pwTint*(pwLamp*(.115+.36*pwMetal)*pwGloss
-          +${cool}*pwEdge*pwEdge*(.018+.072*pwGloss));
+        // Occluded undersides lose skylight. The thin backlit lips on shells,
+        // fur and lacquer pick up reflected light from the opposite side.
+        vec3 pwN=inverseTransformDirection(normal,viewMatrix);
+        float pwSky=smoothstep(-.4,.84,pwN.y);
+        outgoingLight*=.83+.17*pwSky;
+        outgoingLight+=pwTint*(pwLamp*(.14+.45*pwMetal)*pwGloss
+          +${cool}*pwEdge*pwEdge*(.023+.085*pwGloss)*(.47+.76*pwSky));
+        ${wet?`outgoingLight+=diffuseColor.rgb*vec3(.05,.18,.21)*pwSky*
+                   (1.-smoothstep(.02,.12,abs(pwSwatch.b+.04)));`:''}
+        ${profile==='orchard'||profile==='galley'?`
+        float pwDrop=max(0.,dot(pwRefl,normalize(vec3(-.42,.67,.72))));
+        outgoingLight+=pwTint*vec3(1.,.89,.67)*pow(pwDrop,62.)*pwGloss*.47;`:''}
         #include <opaque_fragment>
       `);
       report.compiled++;
@@ -369,5 +450,5 @@
     }
     stats.calls=renderer.info.render.calls;stats.dpr=renderer.getPixelRatio();
   }
-  window.PWStage={environment,rail,inlay,draw,setup,stages,lowGPU,surfaceStats:()=>latestSurface};
+  window.PWStage={finishScene:installFinish,environment,rail,inlay,draw,setup,stages,lowGPU,surfaceStats:()=>latestSurface};
 })();
