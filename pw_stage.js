@@ -180,9 +180,9 @@
     return o;
   }
   // Intact solid rails only. Preserve face groups, UVs and original bounds.
-  function rail(T,w,h,d){
+  function rail(T,w,h,d,ratio=.28){
     const g=new T.BoxGeometry(w,h,d,3,3,3),p=g.attributes.position,n=g.attributes.normal;
-    const r=Math.min(w,h,d)*.28,v=new T.Vector3(),unit=new T.Vector3();
+    const r=Math.min(w,h,d)*ratio,v=new T.Vector3(),unit=new T.Vector3();
     for(let i=0;i<p.count;i++){
       v.fromBufferAttribute(p,i);
       unit.set(Math.abs(v.x)>w*.4?Math.sign(v.x):0,
@@ -191,6 +191,63 @@
       n.setXYZ(i,unit.x,unit.y,unit.z);
     }
     return g;
+  }
+  // Machine only stock solids. Leave hand-shaped vertices, painted faces,
+  // transparent volumes, collision proxies and instanced terrain intact.
+  const tooling=new WeakMap();
+  function machined(T,g,profile){
+    const q=g.parameters,p=g.attributes.position;
+    if(!q||!p||Object.keys(g.attributes).some(a=>!['position','normal','uv'].includes(a))||
+       Object.keys(g.morphAttributes).length||g.drawRange.count!==Infinity)return;
+    const {width:w,height:h,depth:d,radiusTop:r,radialSegments:n}=q;
+    const small=profile==='table';
+    if(g.type==='BoxGeometry'&&p.count===24&&g.index?.count===36&&Math.min(w,h,d)>0){
+      for(let i=0;i<24;i++){
+        if(Math.abs(Math.abs(p.getX(i))/w-.5)>1e-5||Math.abs(Math.abs(p.getY(i))/h-.5)>1e-5||
+           Math.abs(Math.abs(p.getZ(i))/d-.5)>1e-5)return;
+      }
+      return rail(T,w,h,d,small?.13:profile==='studio'?.10:.068);
+    }
+    if(g.type!=='CylinderGeometry'||n<10||n>96||q.radiusBottom!==r||q.openEnded||q.heightSegments!==1||
+       !(r>0&&h>0)||q.thetaLength!==Math.PI*2||p.count!==6*n+4||g.index?.count!==12*n)return;
+    for(let i=0;i<p.count;i++){
+      const radial=Math.hypot(p.getX(i),p.getZ(i))/r;
+      if(Math.abs(Math.abs(p.getY(i))/h-.5)>1e-5||
+        (radial>1e-5&&Math.abs(radial-1)>1e-5))return;
+    }
+    // Turn two shoulders into the rim. Preserve the original axis, caps
+    // and triangle winding. Give the flat faces their own normal islands.
+    const b=Math.min(h*.21,r*(small?.105:.08)),k=Math.SQRT1_2;
+    const rings=[[r-b,h/2,0,1],[r-b+k*b,h/2-b+k*b,k,k],[r,h/2-b,1,0],
+      [r,b-h/2,1,0],[r-b+k*b,b-h/2-k*b,k,-k],[r-b,-h/2,0,-1]];
+    const out=new T.CylinderGeometry(r-b,r-b,h,n,5,false,q.thetaStart);
+    const {position,normal,uv}=out.attributes;
+    rings.forEach(([radius,y,slope,up],j)=>{
+      for(let i=0;i<=n;i++){
+        const t=i+(n+1)*j,x=normal.getX(t),z=normal.getZ(t);
+        position.setXYZ(t,radius*x,y,radius*z);
+        normal.setXYZ(t,slope*x,up,slope*z);
+        uv.setY(t,y/h+.5);
+      }
+    });
+    return out;
+  }
+  function contour(T,node,report){
+    const g=node.geometry,m=node.material;
+    if(!g||!m||Array.isArray(m)||node.isInstancedMesh||node.isSkinnedMesh||node.isBatchedMesh||
+       m.transparent||m.map||m.alphaMap||m.flatShading||m.wireframe||!m.toneMapped||
+       !(m.isMeshStandardMaterial||m.isMeshPhongMaterial||m.isMeshLambertMaterial)||
+       (g.type!=='CylinderGeometry'&&g.type!=='BoxGeometry'))return;
+    if(!tooling.has(g)){
+      const out=machined(T,g,report.profile);
+      tooling.set(g,out||null);
+      if(out){
+        tooling.set(out,null);
+        g.addEventListener('dispose',()=>{out.dispose();tooling.delete(g)});
+      }
+    }
+    const cut=tooling.get(g);
+    if(cut){node.geometry=cut;report.forms++}
   }
   // One shared, mipmapped surface swatch. Independent channels store flamed
   // grain, woven fibre, broad mineral deposits and fine pores in linear space.
@@ -326,6 +383,21 @@
         outgoingLight*=.83+.17*pwSky;
         outgoingLight+=pwTint*(pwLamp*(.14+.45*pwMetal)*pwGloss
           +${cool}*pwEdge*pwEdge*(.023+.085*pwGloss)*(.47+.76*pwSky));
+        // A broad key and a long narrow fill are fixed to the room. Their
+        // angular footprint widens on rough surfaces and at subpixel scales.
+        vec3 pwRay=inverseTransformDirection(pwRefl,viewMatrix);
+        float pwBlur=.025+.19*pwRough*pwRough+min(.12,length(fwidth(pwRay))*.28);
+        vec2 pwArea=(pwRay.xy-vec2(-.31,.72))/(vec2(.28,.044)+pwBlur);
+        vec2 pwBar=(pwRay.zy-vec2(-.42,.32))/(vec2(.048,.39)+pwBlur);
+        float pwKey=exp2(-1.64*dot(pwArea,pwArea))*smoothstep(.0,.42,pwRay.z);
+        float pwFill=exp2(-1.75*dot(pwBar,pwBar))*smoothstep(.1,.7,pwRay.x);
+        float pwFresnel=pwEdge*pwEdge*pwEdge*pwEdge*pwEdge;
+        vec3 pwFilm=mix(pwTint,vec3(1.),pwFresnel);
+        vec3 pwBank=${warm}*pwKey+${cool}*.72*pwFill;
+        float pwPolish=(.21+.49*pwMetal+.42*pwFresnel)*(.095+pwGloss*pwGloss);
+        outgoingLight+=pwFilm*pwBank*pwPolish;
+        // Downward bevels receive warm reflected light at their outer edge.
+        outgoingLight+=${warm}*diffuseColor.rgb*(1.-pwSky)*(.045+.10*pwFresnel);
         ${wet?`outgoingLight+=diffuseColor.rgb*vec3(.05,.18,.21)*pwSky*
                    (1.-smoothstep(.02,.12,abs(pwSwatch.b+.04)));`:''}
         ${profile==='orchard'||profile==='galley'?`
@@ -341,13 +413,14 @@
   function installFinish(T,scene,id,lite){
     const profile=profiles.get(id);
     if(!profile)return null;
-    const report={id,profile,materials:0,compiled:0};
+    const report={id,profile,materials:0,compiled:0,forms:0};
     const seen=new WeakSet();
     const onAdd=e=>inspect(e.child);
     function inspect(node){
       if(seen.has(node))return;
       seen.add(node);
       if(node.isMesh){
+        contour(T,node,report);
         const a=node.material;
         if(Array.isArray(a))for(const m of a)apply(m);
         else apply(a);
