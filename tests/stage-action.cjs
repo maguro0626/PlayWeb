@@ -87,8 +87,10 @@ function instrument(config){
     await key('Space');
    }
    if(id==='blockzushi')await key('Space');
-   for(const width of [390,844]){
-    if(width===844)await p.setViewportSize({width,height:390});
+   // PW_DRUM_LAYOUT=1 adds compact phone and tablet cases to the two standard views.
+   const widths=id==='taiko'&&process.env.PW_DRUM_LAYOUT?[390,844,700,1024,568]:[390,844];
+   for(const width of widths){
+    if(width!==390)await p.setViewportSize({width,height:({844:390,700:330,1024:640,568:320})[width]});
     await p.waitForTimeout(520);
     if(id==='taiko')await key('f');
     if(id==='starrhythm')await key('d');
@@ -129,6 +131,17 @@ function instrument(config){
       draws:calls[Math.floor(calls.length/2)]??log.at(-1)?.[1],timing,buttons,overflow:document.documentElement.scrollWidth-innerWidth,
       text:document.body.innerText.slice(0,220)};
     },id);
+    if(id==='taiko'&&width>=540){
+     const hud=data.hud=await p.evaluate(()=>{
+      const ids=['hudLeft','hudSongWrap','hudSong','soulCircle','ctrlRow','stageWrap'];
+      return Object.fromEntries(ids.map(k=>{
+       const r=document.getElementById(k).getBoundingClientRect();
+       return [k,[r.left,r.top,r.right,r.bottom].map(Math.round)];
+      }));
+     });
+     assert(hud.hudSongWrap[2]<=hud.soulCircle[0]&&hud.soulCircle[2]<hud.ctrlRow[0],'song, gauge or controls overlap');
+     assert(hud.ctrlRow[3]<=hud.stageWrap[1]&&hud.hudLeft[2]<=hud.hudSongWrap[0]&&hud.hudSong[2]>hud.hudSong[0],'HUD clips the stage');
+    }
     const filename=dir+'/'+id+'-'+width;
     await p.screenshot({path:filename+'.jpg',quality:92,scale:'device'});
     fs.writeFileSync(filename+'.json',JSON.stringify({id,width,events,errors,...data},null,1));
