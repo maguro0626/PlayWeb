@@ -72,7 +72,7 @@ const ASSETS = [
   ["arcade_data.js",25697,"8d378d9e3a660b42d70ca8f1401f3f19b89efb755713c3d42aeb617654e39de8"],
   ["arcade_fun.js",30494,"bd9a6f22b809e01f59fc784adddd90e6d1a7692bffe6c7d3b4318880f0666b6d"],
   ["arcade_gacha.js",54961,"a80504483109e2dd09e2a4ff7a814ec9730b6fb7937081dbbed63fc95d56569a"],
-  ["arcade_hall.js",71078,"a0652721da673fc75fe8247a8bcc169ead6e04504aa95a7acd1ce7003a77b323"],
+  ["arcade_hall.js",72213,"0e220cffec50fbb822753a9f79302ab79c2f0fa8879ab60d0c5565517d2f57cb"],
   ["arcade_live.js",42451,"2c023ee0fc1929a4b4a3c926595df572691a4923a2cf621b97d87a14976aa744"],
   ["arcade_net.js",35520,"9041048fb8531ccd5a1d7205bf9ad9aa359005cdc9f6ee6b462e01015d4a4cb0"],
   ["arcade_npcplay.js",97048,"02aefaf1cd260970cf6be6c5866c882ea7db097ae117a4313cd6f0eb8f8ad6d5"],

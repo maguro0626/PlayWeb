@@ -143,20 +143,20 @@
         return fract((a.x+a.z)*a.y)-.5;
       }
     `;
-    function detailShader(s,baked,metal){
-      s.vertexShader='varying vec3 vRoom,vGrainNormal;\n'+(baked?'varying float vCoat;\n':'')+
+    function detailShader(s,metal){
+      s.vertexShader='varying vec3 vRoom,vGrainNormal;\n'+
         s.vertexShader.replace('#include <begin_vertex>',`
           #include <begin_vertex>
           vRoom=(modelMatrix*vec4(position,1.)).xyz;
           vGrainNormal=normalize(mat3(modelMatrix)*normal);
-          ${baked?'vCoat=gloss;':''}`);
-      s.fragmentShader='varying vec3 vRoom,vGrainNormal;\n'+hallLight+(baked?'varying float vCoat;\n':'')+
+        `);
+      s.fragmentShader='varying vec3 vRoom,vGrainNormal;\n'+hallLight+
         s.fragmentShader.replace('#include <opaque_fragment>',`
           vec3 N=normalize(vGrainNormal);
           vec3 V=normalize(cameraPosition-vRoom);
           vec3 R=reflect(-V,N);
           float F=1.-abs(dot(N,V));
-          float G=${baked?'vCoat':metal?'.66':'.10'};
+          float G=${metal?'.66':'.10'};
           float finish=smoothstep(.035,.60,G);
           float coatHeight=smoothstep(0.,62.,vRoom.y);
           vec2 grain=vec2(vRoom.x+vRoom.z,vRoom.y+vRoom.z*.07);
@@ -179,14 +179,19 @@
         new T.MeshStandardMaterial({vertexColors:true,
           metalness:metal?.82:iris||skin||hair||cloth?0:.28,
           roughness:metal?.23:iris?.29:hair?.42:skin?.68:cloth?.76:.31});
+      if(kind==='cherry'&&opts.economy){
+        // Wood has one narrow varnish highlight. A Phong lobe avoids a
+        // second environment projection on each of the individual louvres.
+        const wood=new T.MeshPhongMaterial({map:veneer,vertexColors:true,
+          shininess:31,specular:0x332c23,emissive:0x160c08});
+        batches.set(kind,wood);return wood;
+      }
       if(kind==='cherry'){
         material.map=veneer;
         material.metalness=.06;
         material.roughness=.39;
-      }
-      if(kind==='cherry'){
         material.onBeforeCompile=shader=>{
-          detailShader(shader,false,false);
+          detailShader(shader,false);
           shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`
             #include <roughnessmap_fragment>
             roughnessFactor=clamp(.47-.33*diffuseColor.r,.24,.47);`);
@@ -194,7 +199,7 @@
         material.customProgramCacheKey=()=> 'woodgrain';
       }
       if(metal||kind==='shell'){
-        material.onBeforeCompile=shader=>detailShader(shader,false,metal);
+        material.onBeforeCompile=shader=>detailShader(shader,metal);
         material.customProgramCacheKey=()=>metal?'brushed':'lacquer';
       }
       if(hair||skin||cloth){
@@ -252,7 +257,9 @@
         vec3 tint=mix(vec3(1.),normalize(max(vColor.rgb,vec3(.01))),smoothstep(.08,.54,gloss)*.74);
         vColor.rgb+=gloss*tint*(strip*(bar*bar+edge*edge*.56)+vec3(.93,.86,.74)*roof+fascia);
       `);
-      detailShader(shader,true,false);
+      // The fixed batch is exclusive to economy. Its view-dependent
+      // reflections already follow the bevel normals in the vertex pass.
+      // Do not evaluate an additional room projection for every pixel.
     };
     const normal=new T.Vector3(),sun=new T.Vector3(-.43,.74,.53).normalize();
     function illuminate(geo,kind,emission){
@@ -265,7 +272,7 @@
       for(let i=0;i<c.count;i++){
         normal.fromBufferAttribute(n,i);
         const height=p.getY(i);
-        const ao=.52+.48*T.MathUtils.smoothstep(height,0,53);
+        const ao=.39+.61*T.MathUtils.smoothstep(height,0,53);
         const key=Math.max(0,normal.dot(sun));
         // Baffle shadows on uprights below the coin deck and marquee.
         const facade=Math.max(0,normal.z);
@@ -348,9 +355,20 @@
       }
       glass.computeVertexNormals();
       const print={map,color:0x64657a,emissiveMap:map,emissive:0xffffff,emissiveIntensity:.82,toneMapped:false};
+      // A lit curved diffuser on mobile only needs the ink texture once.
       const glazing=opts.economy
-        ?new T.MeshPhongMaterial({...print,specular:0x181924,shininess:37})
+        ?new T.MeshLambertMaterial({map,color:0xffffff,toneMapped:false})
         :new T.MeshStandardMaterial({...print,roughness:.34,metalness:.24,envMapIntensity:.45});
+      if(opts.economy){
+        // One sample drives both the printed face and its backlight. Keep
+        // the white lettering readable even on a panel facing away from key.
+        glazing.onBeforeCompile=shader=>{
+          shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+            outgoingLight=diffuseColor.rgb*.81+outgoingLight*.46;
+            #include <opaque_fragment>`);
+        };
+        glazing.customProgramCacheKey=()=> 'backlit-diffuser';
+      }
       const face=new T.Mesh(glass,glazing);
       face.rotation.x=rx;face.position.set(x,y,z);g.add(face);
     }
@@ -1257,6 +1275,9 @@
           }`
       });
       const plane=new T.Mesh(new T.PlaneGeometry(opts.world.w,opts.world.h),ground);
+      // Submit the opaque floor after cabinets and actors. Early depth
+      // rejection avoids sampling the stone and mirror below their pixels.
+      plane.renderOrder=4;
       plane.rotation.x=-Math.PI/2;scene.add(plane);
     }
     function lighting(){
