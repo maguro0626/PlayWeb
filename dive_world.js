@@ -53,7 +53,8 @@ window.DiveWorld=async function(host){
       vec2 detailUV=samplePoint.xy+vec2(.48,.73)*samplePoint.z;
       ${coat?`
         vec3 fibre=texture2D(oceanDetail,detailUV*vec2(.77,.21)).rgb;
-        diffuseColor.rgb*=.79+.23*fibre.b+.2*fibre.g;
+        float locks=texture2D(oceanDetail,detailUV*vec2(.32,.082)+fibre.g*.022).b;
+        diffuseColor.rgb*=.64+.3*fibre.b+.22*fibre.g+.21*locks;
       `:`
         vec3 mineral=texture2D(oceanDetail,detailUV*.219).rgb;
         float caustic=texture2D(oceanDetail,detailUV*.194+vec2(oceanT*.024,0.)).r;
@@ -63,7 +64,9 @@ window.DiveWorld=async function(host){
     `);
    if(coat)prog.fragmentShader=prog.fragmentShader.replace('#include <opaque_fragment>',`
       float silver=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
-      outgoingLight+=vec3(.19,.32,.37)*silver*silver*smoothstep(-.48,.8,normal.y);
+      float fringe=silver*silver*smoothstep(-.48,.8,normal.y);
+      outgoingLight+=vec3(.22,.35,.38)*fringe*(.56+.45*locks+.46*fibre.b);
+      outgoingLight*=.89+.11*smoothstep(-.59,.16,normal.y);
       #include <opaque_fragment>
    `);
   }
@@ -231,6 +234,10 @@ window.DiveWorld=async function(host){
    vec3 water=texture2D(detail,uv).rgb;
    float halo=exp(-length((v-vec2(.38,1.02))*vec2(7.,9.)));
    c+=vec3(.74,.62,.37)*halo+.105*high*(water.g-.42);
+   // Refract narrow shafts from the surface and fade out with depth.
+   vec2 refractUV=vec2(w*2.9+.045*water.g, .18*v.y+t*.031);
+   vec3 shaft=texture2D(detail,refractUV).rgb;
+   c+=beam*vec3(.45,.87,.81)*(.29*shaft.r+.14*shaft.g)*sun;
    c+=smoothstep(.68,1.,v.y)*water.r*vec3(.34,.61,.74);
    gl_FragColor=vec4(c,1.);
    #include <colorspace_fragment>
@@ -476,6 +483,7 @@ window.DiveWorld=async function(host){
   ground.position.y=-.54*h-.45*k;
  }
  resize();
+ PWStage.finishScene(T,scene,'rakko');
  const a=new T.Vector3();
  const track=new T.Object3D();
  function render(s,map,time,dt,menu){

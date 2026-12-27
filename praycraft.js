@@ -618,7 +618,9 @@ const chunkFrag = `
       // Small petals taper into distance. Keep the transition free of
       // repeated red dots painted onto the surface of every other block.
       float drift=sin(pos.x*.64+pos.z*.24)+cos(pos.x*.31-pos.z*.4);
-      float flowers=smoothstep(.87,1.44,drift)*smoothstep(7.,11.,vDist)*(1.-smoothstep(13.,25.,vDist));
+      float hay=smoothstep(.1,1.3,drift+.65*(field.b-.5));
+      tex.rgb*=mix(vec3(.74,.86,.79),vec3(1.16,1.04,.87),hay);
+      float flowers=smoothstep(.76,1.4,drift)*smoothstep(7.,11.,vDist)*(1.-smoothstep(19.,36.,vDist));
       vec3 bloom=mix(vec3(.74,.028,.02),vec3(.97,.85,.69),smoothstep(.35,.66,field.g));
       tex.rgb=mix(tex.rgb,bloom,flowers*smoothstep(.58,.76,field.b)*.41);
     }else if(foliage){
@@ -903,7 +905,7 @@ const horizon=makeHorizon();
 // Local ground cover is cosmetic. Anchor only on exposed grass in existing
 // chunks; edits still use the voxel grid, without planting extra saved blocks.
 function meadow() {
-  const range=14, span=range*2+1, random=rng(37831), vertices=[], tint=[];
+  const range=32, span=range*2+1, random=rng(37831), vertices=[], tint=[];
   const vertex=(x,y,z,r,g,b)=>{vertices.push(x,y,z);tint.push(r,g,b);};
   const blade=(x,z,h,dx,dz,w,c)=>{
     vertex(x-w*dz,0,z+w*dx,.022,.052,.015);
@@ -947,7 +949,11 @@ function meadow() {
         vec3 v=position;
         vec2 p=root.xz;
         float d=distance(root.xyz,cameraPosition);
-        float s=1.-smoothstep(7.,13.,d);
+        // Stable sparse roots continue past the dense near patch. The
+        // two kinds fade separately so walking never switches a whole ring.
+        float farClump=step(.815,root.w);
+        float s=mix(1.-smoothstep(8.,14.,d),1.-smoothstep(21.,30.,d),farClump);
+        s*=1.+.78*farClump*smoothstep(8.,19.,d);
         float a=root.w*6.283;
         float drifts=sin(p.x*.64+p.y*.24)+cos(p.x*.31-p.y*.4);
         vec3 c=tint;
@@ -985,14 +991,17 @@ function meadow() {
       dirty=false;let used=0;
       // Scan down from the canopy; ignore grass under a roof or under water.
       for(let z=pz-range;z<=pz+range;z++)for(let x=px-range;x<=px+range;x++){
-        if((x-px)**2+(z-pz)**2>range*range)continue;
+        const dist2=(x-px)**2+(z-pz)**2;
+        if(dist2>range*range)continue;
+        const seed=hash2(1149,x,z);
+        if(dist2>16*16&&seed<.815)continue;
         const chunk=G.chunks.get(chunkKey(x>>4,z>>4));
         if(!chunk?.meshO||!chunk.data)continue;
         const offset=(x&15)+16*(z&15);
         let y=WORLD_H;
         while(y>0&&!chunk.data[offset+(y-1)*256])y--;
         if(y===0||Math.abs(y-py)>range||chunk.data[offset+(y-1)*256]!==BLK.GRASS)continue;
-        roots.setXYZW(used++,x+.5,y,z+.5,hash2(1149,x,z));
+        roots.setXYZW(used++,x+.5,y,z+.5,seed);
       }
       geo.instanceCount=used;blades.visible=used>0;roots.needsUpdate=true;
     }

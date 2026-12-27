@@ -667,11 +667,13 @@
     // ジュークボックス
     (function () {
       var g = grp(d.jukebox.x, d.jukebox.y);
-      var body = new T.Mesh(new T.BoxGeometry(92, 96, 56), mat(0xdb2777, { emissive: 0x4a0a2a }));
+      var body = new T.Mesh(new T.BoxGeometry(92, 96, 56), mat(0x780c2d));
       body.position.y = 48; g.add(body);
-      var arch = new T.Mesh(new T.CylinderGeometry(46, 46, 56, 20, 1, false, 0, Math.PI), mat(0xec4899, { emissive: 0x5b1030 }));
-      arch.rotation.z = Math.PI / 2; arch.rotation.y = Math.PI / 2;
-      arch.position.y = 96; g.add(arch);
+      // The barrel vault is a bent shell. Close its front and rear with
+      // inset panels so the trim and record sit flush against it.
+      var arch = new T.Mesh(new T.CylinderGeometry(46,46,56,36,1,false,-Math.PI/2,Math.PI),mat(0x72162c));
+      arch.rotation.x=-Math.PI/2;
+      arch.position.y=96;g.add(arch);
       var disc = new T.Mesh(new T.CylinderGeometry(26, 26, 4, 24), mat(0x1f2937));
       disc.rotation.x = Math.PI / 2;
       disc.position.set(0, 104, 36); g.add(disc);
@@ -697,10 +699,9 @@
       top1.position.y = 178; g.add(top1);
       var top2 = new T.Mesh(new T.BoxGeometry(140, 12, 16), mat(0xb91c1c));
       top2.position.y = 150; g.add(top2);
-      var box = new T.Mesh(new T.BoxGeometry(74, 56, 50), mat(0xfef3c7));
+      var box = new T.Mesh(new T.BoxGeometry(74, 56, 50), mat(0x6e331c));
       box.position.y = 42; g.add(box);
-      var lb = labelSprite('おみくじ', 34, '#b91c1c', 'rgba(254,243,199,.95)');
-      lb.position.set(0, 46, 30); g.add(lb);
+
       hall.shrine(g);
       g.add(blobShadow(119, 66, .88));
     })();
@@ -2825,13 +2826,15 @@
     canvas.id = 'cv3D';
     canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;';
     document.body.appendChild(canvas);
-    const context = canvas.getContext('webgl2',{antialias:false,powerPreference:'high-performance'});
+    let quality='auto';
+    try { quality=localStorage.pw_hall_quality||'auto' } catch {}
+    // Multisample the direct path on high quality. Avoid the extra back
+    // buffer in mobile auto and light, where fill rate is the bottleneck.
+    const context = canvas.getContext('webgl2',{antialias:quality==='high',powerPreference:'high-performance'});
     if(!context){ canvas.remove();return false; }
     const dbg=context.getExtension('WEBGL_debug_renderer_info');
     const software=dbg&&/swiftshader|llvmpipe|software/i.test(context.getParameter(dbg.UNMASKED_RENDERER_WEBGL));
     renderer = new T.WebGLRenderer({ canvas, context });
-    let quality='auto';
-    try { quality=localStorage.pw_hall_quality||'auto' } catch {}
     opts.economy=quality==='light'||(quality!=='high'&&(software||navigator.maxTouchPoints>0));
     opts.software=software;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,opts.economy?(software?1:1.55):1.8));

@@ -377,16 +377,16 @@
       const features=group(head);
       // Rounded cheeks, softened chin, flattened eye sockets. Blush is baked
       // into skin vertices so that it follows the silhouette in profile.
-      const geo=new T.SphereGeometry(1,compact?24:44,compact?16:30),a=geo.attributes.position;
+      const geo=new T.SphereGeometry(1,compact?24:60,compact?16:44),a=geo.attributes.position;
       const colors=[];
       for(let i=0;i<a.count;i++){
         const x=a.getX(i),y=a.getY(i),z=a.getZ(i);
         const wide=.91+.05*Math.exp(-((y+.27)**2)*12)-.245*Math.max(0,-y);
         const X=x*27.9*wide,Y=y*(y<0?29.4:27);
         const bell=x=>Math.exp(-x*x),hx=Math.abs(X);
-        const orbit=bell((hx-9.8)/6.7),nose=bell(X/3.1)*bell((Y+4)/7.6);
+        const orbit=bell((hx-9.8)/6.7),nose=bell(X/3.9)*bell((Y+2)/8.1);
         const structure=2.1*orbit*bell((Y-6)/3.25)-1.45*orbit*bell(Y/4)
-          +2.8*nose+2.7*bell(X/8.4)*bell((Y+20)/5.7)
+          +2.35*nose+3.15*bell(X/3.6)*bell((Y+6.7)/3.1)+2.7*bell(X/8.4)*bell((Y+20)/5.7)
           +1.88*bell(X/8)*bell((Y+12)/4)+1.1*bell((hx-13)/6)*bell((Y+5)/4);
         const Z=z*(z>0?26.5:25.8)+Math.max(0,z)*(2*x*x+structure);
         a.setXYZ(i,X,Y,Z);
@@ -422,11 +422,9 @@
         if(!av.acc && style!=='normal')oval(features,s*28.2,-9,3,1.8,1.8,1.8,amber,'metal');
 
       }
-      oval(features,0,-4.35,26.99,2.15,4.55,2.55,0xeeb08a,'skin',0,14);
-      oval(features,0,-6.76,28.31,2.42,1.83,2.21,0xf1b28d,'skin',0,14);
+      if(compact)oval(features,0,-5.7,26.8,2.45,2.88,2.3,0xefbb99,'skin',0,10);
       for(const s of [-1,1]){
-        oval(features,s*2.08,-7.34,27.32,1.24,1.21,1.48,0xe6a183,'skin');
-        oval(features,s*1.72,-8.22,28.75,.67,.39,.47,0x91513e,'skin',s*.22,7);
+        oval(features,s*1.68,-8.24,28.32,.53,.29,.32,0xa86249,'skin',s*.22,7);
         stroke(features,[[0,-12.4,25.85],[s*1.7,-12.1,25.9],[s*3.39,-12.3,25.26],[s*5.48,-11.94,24.62]],.62,0xc76f5f,'skin',6);
       }
       oval(features,0,-13.37,25.13,4.02,1.05,1.24,0xd4846b,'skin');
@@ -475,7 +473,15 @@
       }
       const layer=group(inner);
       fit(layer);
-      cyl(layer,0,84,0,8.2,9,21,0xd79d82,'skin',0,14).scale.z=1.16;
+      const neck=new T.CylinderGeometry(6.6,9.1,22,14,6);
+      const skinTone=[],neckBase=new T.Color(0xd59b80);
+      for(let i=0;i<neck.attributes.position.count;i++){
+        const y=neck.attributes.position.getY(i);
+        const shade=.55+.45*Math.exp(-(((y-.6)/6.6)**2));
+        skinTone.push(neckBase.r*shade,neckBase.g*shade,neckBase.b*shade);
+      }
+      neck.setAttribute('color',new T.Float32BufferAttribute(skinTone,3));
+      part(layer,neck,0,84,0,0xffffff,'skin').scale.z=1.1;
       const winter=av.outfit>=17&&av.outfit<=19;
       if(winter)winterCoat(layer,av.outfit,body);
       if(!av.outfit){

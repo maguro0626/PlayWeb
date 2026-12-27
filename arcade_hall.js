@@ -63,7 +63,7 @@
         const v=Math.abs(n.getY(i))>.9?pos.getZ(i):pos.getY(i);
         uv.setXY(i,(grain?u:v)/124+x*.14,(grain?v:u)/160+y*.064);
       }
-      const m=part(g,geo,x,y,z,0xc28e6c,'cherry',0,rot);
+      const m=part(g,geo,x,y,z,0xffe5cc,'cherry',0,rot);
       return m;
     }
     // Splayed mouldings straddle the row of cabinets. The doorways at each
@@ -164,7 +164,10 @@
           vec3 light=coves(vRoom,R,.39+finish*.43);
           vec3 tint=mix(vec3(1.),normalize(max(diffuseColor.rgb,vec3(.012))),finish*.61);
           vec3 sheen=tint*(light*1.24+vec3(.38,.56,.78)*F*F*.39);
+          // Black toe kicks, reflected skylight and the incandescent top rail.
+          outgoingLight*=mix(vec3(.49,.52,.63),vec3(1.),coatHeight);
           outgoingLight*=1.+G*brushed*.21;
+          outgoingLight+=smoothstep(.02,.08,G)*vec3(.053,.035,.022)*max(0.,N.y)*coatHeight;
           outgoingLight+=sheen*G*(.55+.45*coatHeight);
           #include <opaque_fragment>
         `);
@@ -180,6 +183,15 @@
         material.map=veneer;
         material.metalness=.06;
         material.roughness=.39;
+      }
+      if(kind==='cherry'){
+        material.onBeforeCompile=shader=>{
+          detailShader(shader,false,false);
+          shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`
+            #include <roughnessmap_fragment>
+            roughnessFactor=clamp(.47-.33*diffuseColor.r,.24,.47);`);
+        };
+        material.customProgramCacheKey=()=> 'woodgrain';
       }
       if(metal||kind==='shell'){
         material.onBeforeCompile=shader=>detailShader(shader,false,metal);
@@ -560,7 +572,29 @@
       reflect(g.position.x,167,g.position.z+56,130,14,12,tint);
     }
     function jukebox(g){
+      // Rolled edging sweeps around the cabinet shoulder, with ribbed
+      // perforated grilles between the two book-matched cherry cheeks.
+      for(const side of [-1,1]){
+        plank(g,side*43,53,27,7,87,7);
+        for(const y of [24,68,95]){
+          box(g,side*43,y,30,11,3,6,0xedbc75,'metal',1);
+          cyl(g,side*43,y,33,1.2,1.2,1.6,iron,'metal',Math.PI/2,8);
+        }
+      }
+      for(const z of [-28,-21,16,26,29]){
+        part(g,new T.TorusGeometry(46,1.35,6,32,Math.PI),0,96,z,gold,'metal');
+      }
+      for(let j=-8;j<=8;j++){
+        const a=j*.155;
+        box(g,46*Math.sin(a),96+46*Math.cos(a),0,2,1.8,42,j%2?0x421528:0xb67445,'metal',0,0,-a);
+      }
+      for(let j=0;j<6;j++){
+        part(g,new T.TorusGeometry(10+j*2.9,.52,4,40),0,104,38.2,j%3?0x7b7781:0xcb9257,'metal');
+      }
+      part(g,new T.TorusGeometry(28,2.3,8,40),0,104,35,0xdba453,'metal');
+      part(g,new T.TorusGeometry(32,1.48,6,40),0,104,33,0xffba63,'neon');
       box(g,0,41,29,66,58,5,black,'shell',2);
+      for(let j=0;j<7;j++)box(g,0,17+j*8,31.7,61,1.4,1.5,0xab7439,'metal');
       for(let j=0;j<11;j++)box(g,(j-5)*5.5,41,32,2,52,3,gold,'metal');
       // Radiused enamel sides, gold fenders and a fluted speaker cabinet.
       box(g,0,5,0,99,10,64,black,'shell',3);
@@ -615,7 +649,20 @@
         for(let j=0;j<5;j++)cyl(g,s*70,113+j*6.3,0,14.1,14.1,.8,0x8a2118);
         reflect(g.position.x+s*70,100,g.position.z,29,54,18,0xff6a26);
       }
-      for(let j=0;j<7;j++)box(g,(j-3)*10,70,0,5,4,52,0x5d2516);
+      for(let j=0;j<7;j++)plank(g,(j-3)*10,70,0,5,4,52);
+      for(let j=0;j<5;j++)plank(g,0,21+j*10,25,74,9.6,3,0,true);
+      for(const x of [-35,35])box(g,x,42,26,4,57,4,gold,'metal',1);
+      plank(g,0,70,25,84,6,5,0,true);
+      for(const x of [-28,28])cyl(g,x,114,11,1.3,1.3,59,gold,'metal',0,8);
+      plank(g,0,96,14,84,32,5,0,true);
+      plaque(g,'おみくじ',0,96,17,78,26,'#ffedc8','#681327');
+      for(let j=-3;j<=3;j++){
+        const y=128+1.55*j*j;
+        cyl(g,j*11,y,9,2.3,2.5,12,0xeec280,'seat',0,8).rotation.z=1.57+.26*j;
+        if(j%2===0){
+          for(let k=0;k<3;k++)box(g,j*11+2*(k%2),y-5-5*k,9,5,7,1,0xffedcc,'seat',0,0,k%2?-.41:.41);
+        }
+      }
     }
     // Signs are mounted to their fixtures, not free-floating billboards.
     function plaque(g,text,x,y,z,w,h,ink,background,tilt=0){
@@ -685,6 +732,19 @@
       box(g,25,50,37,13,5,2,0x48ffc1,'neon');
       cyl(g,25,40,37,5,5,2,gold,'metal',Math.PI/2);
       box(g,25,40,39,1.5,7,1,black);
+      // A single curved door picks up the gantry strips. All drinks,
+      // buttons and seal bevels remain in the opaque cabinet batch.
+      for(const y of [61,159])box(g,0,y,37,79,2.2,3,0x9ca8bc,'metal');
+      const door=new T.Mesh(new T.PlaneGeometry(76,96,8,1),new T.MeshStandardMaterial({
+        color:0x93cce7,metalness:.32,roughness:.1,transparent:true,depthWrite:false,opacity:.18,envMapIntensity:1.7
+      }));
+      const q=door.geometry.attributes.position;
+      for(let i=0;i<q.count;i++)q.setZ(i,2.7*(1-(q.getX(i)/38)**2));
+      door.geometry.computeVertexNormals();door.position.set(0,110,38);g.add(door);
+      for(const x of [-40,40]){
+        box(g,x,109,38,2,99,4,0x99afc3,'metal');
+        for(const y of [77,143])box(g,x,y,39,4,8,3,iron,'metal');
+      }
       addGlow(g,0,122,35,ice,128,.14);
       reflect(g.position.x,110,g.position.z+30,73,68,10,ice);
     }
@@ -1175,7 +1235,7 @@
             r=mix(r,textureLod(mirror,v,3.6).rgb,.31);`}
             float fres=1.-normalize(cameraPosition-world).y;
             vec3 albedo=texture2D(alb,tex).rgb;
-            vec3 c=albedo*(.39+tile*.18+.68*grain);
+            vec3 c=albedo*(.46+tile*.105+.47*grain);
             vec3 view=normalize(cameraPosition-world);
             vec3 ray=reflect(-view,normalize(vec3(bump.x*.04,1.,bump.y*.04)));
             float granite=clamp(dot(albedo,vec3(.25,.6,.15))*104.,.1,1.);
@@ -1183,11 +1243,11 @@
             vec3 strips=coves(world,ray,.45);
             float fleck=speckle(floor(world.xz*1.8));
             vec3 mirrored=mix(vec3(dot(r,vec3(.22,.69,.09))),r,.8);
-            c+=mirrored*(.165+.52*fres*fres)*polish*granite;
+            c+=mirrored*(.136+.48*fres*fres)*polish*granite;
             c+=strips*(.108+.12*fres)*polish*contact;
-            c*=1.+fleck*.17;
+            c*=1.+fleck*.095;
             c*=.6+.46*granite;
-            c*=.28+.72*seam;
+            c*=.48+.52*seam;
             c+=.011*(1.-smoothstep(.0,d,abs(edge-.014)));
             c+=vec3(.033,.029,.037)*(1.-smoothstep(.0,.009+d,abs(edge-.026)))
               *smoothstep(.72,1.,fract(coord.y));

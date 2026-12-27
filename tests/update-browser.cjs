@@ -68,7 +68,7 @@ const server=http.createServer((req,res)=>{
       const keys=await caches.keys();
       const core=await caches.open(keys.find(k=>k.startsWith('game-platform-cache-')));
       const doc=await (await core.match('arcade.html')).text();
-      for(const path of ['plaza.html','pw_plaza.js','pw_ridge.js','pw_traveller.js','lib/plaza.jpg','lib/daylight.hdr','lib/grassland.jpg','lib/grassland-normal.jpg','lib/granite_tile_diff_1k.jpg','lib/three185/examples/jsm/loaders/HDRLoader.js']){
+      for(const path of ['plaza.html','pw_plaza.js','pw_ridge.js','pw_traveller.js','lib/plaza.jpg','lib/daylight.hdr','lib/grassland.jpg','lib/grassland-normal.jpg','lib/granite_tile_diff_1k.jpg','lib/cherry.jpg','lib/three185/examples/jsm/loaders/HDRLoader.js']){
         if(!(await core.match(path))?.ok)throw Error('Missing cached asset '+path);
       }
       return [keys,doc.match(/id="gateVersion">(v\d+)/)?.[1],(await core.keys()).length];

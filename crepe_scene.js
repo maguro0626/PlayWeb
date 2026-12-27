@@ -138,12 +138,19 @@ window.CrepeScene=(()=>{
      uniform vec3 batter;
      uniform float toast, darken;
      vec3 bakeColor(vec3 pattern,vec2 coord){
-       float rim = smoothstep(.395, .48, length(coord-.5));
+       // Steam pockets take colour at their edges before the centre sets.
+       // Use the same stable UV field on the griddle and on the folded mesh.
+       float radial=length(coord-.5);
+       float rim = smoothstep(.397, .484, radial+.023*(.5-pattern.g));
        float cell = smoothstep(.09,.78,pattern.g);
+       float lace = smoothstep(.07,.36,pattern.g)*(1.-smoothstep(.36,.69,pattern.g));
+       float edge = clamp(fwidth(pattern.g)*3.,0.,1.);
+       float setHeat=clamp(toast+toast*(1.-toast)*(.7*rim+.36*lace-.3*cell),0.,1.);
        pattern *= mix(vec3(.73,.46,.27),vec3(1.04,.995,.91),cell);
        pattern *= mix(vec3(1.),vec3(.49,.26,.13),rim*.85);
-       vec3 cooked = mix(sqrt(batter), sqrt(pattern), toast);
-       cooked = mix(cooked, vec3(.353,.132,.047), darken);
+       pattern *= 1.-vec3(.17,.29,.46)*lace*edge;
+       vec3 cooked = mix(sqrt(batter), sqrt(pattern), setHeat);
+       cooked = mix(cooked, vec3(.353,.132,.047), darken*(.86+.32*rim+.17*lace));
        return cooked*cooked;
      }
    `;
@@ -601,6 +608,7 @@ window.CrepeScene=(()=>{
      }
      decorate(s);renderer.render(scene,cam);return batch+renderer.info.render.calls
    }
+   PWStage.finishScene(T,scene,'crepe_biyori');
    return {screen,backdrop,resize,draw,quality(q){
      quality=q;if(q===2)resize(w,h);
      if(q===3&&!photo)renderer.shadowMap.enabled=false
