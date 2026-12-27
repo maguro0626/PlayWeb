@@ -3,7 +3,7 @@ const base=process.env.PW_URL||'http://127.0.0.1:3034/';
 (async()=>{const b=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--enable-unsafe-swiftshader','--disable-dev-shm-usage']});try{
 const p=await b.newPage({viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true,locale:'ja-JP',serviceWorkers:'block'});
 const errors=[];p.on('pageerror',e=>errors.push(e.message));p.on('console',m=>{if(m.type()==='error')errors.push(m.text().slice(0,126))});
-await p.addInitScript(()=>{localStorage.setItem('pw_view_taiko','2d');window.sounds=[];
+await p.addInitScript(()=>{localStorage.setItem('pw_view_taiko','3d');window.sounds=[];
  const run=AudioBufferSourceNode.prototype.start;
  AudioBufferSourceNode.prototype.start=function(...args){if(this.buffer?.numberOfChannels===2)sounds.push([this.buffer.duration,this.playbackRate.value]);return run.apply(this,args)}
 });
@@ -26,5 +26,22 @@ for(let v of [0,250,135]){
  let n=await p.evaluate(()=>sounds.length);await p.tap('#tryDon');assert.equal((await p.evaluate(()=>sounds.length))-n,v?1:0)
 }
 await open();assert.equal(await p.inputValue('#seSetSel'),'dry');assert.equal(await p.inputValue('#hitLevel'),'135');
+for(const [width,height] of [[390,844],[320,568],[375,667],[568,320],[844,390]]){
+ await p.setViewportSize({width,height});await p.waitForTimeout(450);
+ const info=await p.evaluate(async()=>{
+  const s=document.getElementById('optSheet'),values=[];
+  for (const e of s.querySelectorAll('button,select,input,#offsetVal')){
+   if(!e.offsetWidth)continue;
+   e.scrollIntoView({block:'center',behavior:'instant'});await new Promise(r=>requestAnimationFrame(r));
+   const b=e.getBoundingClientRect(),target=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);
+   values.push([e.id||e.innerText,Math.round(b.width*10)/10,b.height,e.contains(target)])
+  }
+  document.getElementById('tryDon').scrollIntoView({block:'center',behavior:'instant'});
+  return {over:s.scrollWidth-s.clientWidth,values}
+ });
+ console.log('dims',width,JSON.stringify(info));
+ if(process.env.PW_PROOF)await p.screenshot({path:process.env.PW_PROOF+'/t-'+width+'.png'});
+ assert(info.values.length===15&&info.over<1&&info.values.every(([,w,h,hit])=>w>=44&&h>=44&&hit))
+}
 console.log('restored 135 dry',errors);assert.deepEqual(errors,[]);
 }finally{await b.close()}})().catch(e=>{console.error(e);process.exitCode=1})

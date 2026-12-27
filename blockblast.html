@@ -10,7 +10,7 @@
 <script src="account.js?v=264"></script>
 <script src="arcade_live.js?v=262"></script>
 <script src="pw_session.js?v=259"></script>
-<script src="pw_realtime.js?v=259"></script>
+<script src="pw_realtime.js?v=267"></script>
 <script src="pw_currency.js?v=262"></script>
 <style>
   :root{ --bg:#17100a; --walnut:#2b1c10; --walnut2:#3d2817; --line:rgba(232,196,138,.22); --txt:#f7ecd8; --sub:#c9b18c; --acc:#e8a83e; --brass:#c9963c; }
@@ -630,7 +630,8 @@ function resize(){
 }
 window.addEventListener('resize', resize);
 
-function rr(x, y, w, h, r){
+function rr(x, y, w, h, r){ blockPath(ctx,x,y,w,h,r); }
+function blockPath(ctx,x,y,w,h,r){
   if(w <= 0 || h <= 0) return;
   r = Math.max(0, Math.min(r, w/2, h/2));
   ctx.beginPath();
@@ -657,6 +658,10 @@ function lerpHex(h1, h2, t){
 /* 木ブロック描画: 縦グラデーション＋面取りハイライト＋木目2本。
    seed で木目が決まる（盤面セルは座標、ピースは id とセル位置）ので毎フレーム同じ柄になる */
 function drawBlock(x, y, size, colorIdx, o){
+  paintWoodBlock(ctx, gap, x, y, size, colorIdx, o);
+}
+// Use the same wood grain and edge profile on the spectator's own canvas.
+function paintWoodBlock(ctx, gap, x, y, size, colorIdx, o){
   const c0 = COLORS[colorIdx]; if(!c0) return;
   o = o || {};
   const alpha = o.alpha !== undefined ? o.alpha : 1;
@@ -681,15 +686,15 @@ function drawBlock(x, y, size, colorIdx, o){
   /* 重い積み木: 下側面の厚み＋上面の面取りで「板」ではなく「塊」に見せる */
   const depth = Math.max(2, s * 0.085), topH = s - depth, rad = s * 0.13;
   ctx.fillStyle = c.dark;
-  rr(bx, by + depth, s, topH, rad); ctx.fill();
+  blockPath(ctx, bx, by + depth, s, topH, rad); ctx.fill();
   ctx.fillStyle = 'rgba(35,17,4,0.38)';
-  rr(bx, by + s - depth * 1.15, s, depth * 1.15, rad * 0.7); ctx.fill();
+  blockPath(ctx, bx, by + s - depth * 1.15, s, depth * 1.15, rad * 0.7); ctx.fill();
   const g = ctx.createLinearGradient(bx, by, bx + s * 0.25, by + topH);
   g.addColorStop(0, c.light); g.addColorStop(0.52, c.base); g.addColorStop(1, c.dark);
   ctx.fillStyle = g;
-  rr(bx, by, s, topH, rad); ctx.fill();
+  blockPath(ctx, bx, by, s, topH, rad); ctx.fill();
   ctx.save();
-  rr(bx, by, s, topH, rad); ctx.clip();
+  blockPath(ctx, bx, by, s, topH, rad); ctx.clip();
   /* 木目: seed で決まる3本。太さと濃さを変え、時々節を入れて量産感を消す */
   const h1 = ((seed * 2654435761) >>> 0) / 4294967296, h2 = ((seed * 40503 + 77) >>> 0) / 65536 % 1;
   ctx.strokeStyle = c.grain; ctx.lineCap = 'round';
@@ -714,7 +719,7 @@ function drawBlock(x, y, size, colorIdx, o){
   ctx.fillStyle = g2; ctx.fillRect(bx, by, s, topH);
   ctx.restore();
   ctx.strokeStyle = 'rgba(48,24,6,0.55)'; ctx.lineWidth = 1;
-  rr(bx + 0.5, by + 0.5, s - 1, topH - 1, rad); ctx.stroke();
+  blockPath(ctx, bx + 0.5, by + 0.5, s - 1, topH - 1, rad); ctx.stroke();
   ctx.strokeStyle = 'rgba(255,244,205,0.42)'; ctx.lineWidth = Math.max(1, s * 0.035);
   ctx.beginPath(); ctx.moveTo(bx + rad, by + 1.2); ctx.lineTo(bx + s - rad, by + 1.2); ctx.stroke();
   ctx.strokeStyle = 'rgba(255,244,205,0.18)';
@@ -722,7 +727,7 @@ function drawBlock(x, y, size, colorIdx, o){
   if(flash > 0){
     ctx.globalAlpha = alpha * Math.min(1, flash) * 0.85;
     ctx.fillStyle = '#fff7dd';
-    rr(bx, by, s, topH, rad); ctx.fill();
+    blockPath(ctx, bx, by, s, topH, rad); ctx.fill();
   }
   ctx.restore();
 }
@@ -3360,15 +3365,25 @@ if(window.PWCurrency){
     },
     projDraw: function(g, w, h, d){
       var s = Math.min(w, h - 26) / 9;
+      // The spectator sees two boards. Keep the nine boxes distinct
+      // even on the small opponent thumbnail.
+      const inset = Math.max(1, s * .046);
+      g.fillStyle = '#11252a';
+      g.fillRect(0,24,9*s,9*s);
       for(let i=0;i<81;i++){
-        g.fillStyle=(Math.floor(i/27)+Math.floor((i%9)/3))%2?'#21474c':'#31616c';
-        g.fillRect(i%9*s+1,24+Math.floor(i/9)*s+1,s-2,s-2);
+        const col=i%9, row=Math.floor(i/9), x=col*s, y=24+row*s;
+        const left=col%3 ? .6 : inset, top=row%3 ? .6 : inset;
+        const right=col%3===2 ? inset : .6, bottom=row%3===2 ? inset : .6;
+        const pocket=g.createLinearGradient(x,y,x+s*.18,y+s);
+        const dark=(Math.floor(row/3)+Math.floor(col/3))%2;
+        pocket.addColorStop(0,dark?'#0f292e':'#1b3d42');
+        pocket.addColorStop(.18,dark?'#1c4043':'#2a535a');
+        pocket.addColorStop(1,dark?'#2c5555':'#39676a');
+        g.fillStyle=pocket;
+        blockPath(g,x+left,y+top,s-left-right,s-top-bottom,s*.08);g.fill();
+        const v=d.cells && d.cells[i];
+        if(v)paintWoodBlock(g,2*inset,x,y,s,v,{seed:i+1});
       }
-      (d.cells || []).forEach(function(v, i){
-        if (!v) return;
-        g.fillStyle = (COLORS[v] && COLORS[v].base) || '#facc15';
-        g.fillRect((i % 9) * s + 1, 24 + ((i / 9) | 0) * s + 1, s - 2, s - 2);
-      });
     },
     projText: function(d){ return 'スコア ' + d.score + '／ブロック ' + d.count + '個'; },
     finishedCheck: function(){ return battleActive && myOver && oppOver; },

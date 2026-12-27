@@ -75,7 +75,7 @@
       var tg = document.createElement('button');
       tg.type = 'button'; tg.textContent = '−';
       tg.setAttribute('aria-label', '相手盤面パネルを折りたたむ');
-      tg.style.cssText = 'min-width:36px;min-height:36px;border-radius:999px;border:1px solid #888;background:transparent;color:#fff;font-weight:800;cursor:pointer';
+      tg.style.cssText = 'min-width:44px;min-height:44px;border-radius:999px;border:1px solid #888;background:transparent;color:#fff;font-weight:800;cursor:pointer';
       panelCv = document.createElement('canvas');
       panelCv.width = 264; panelCv.height = spectator ? 264 : 150;
       panelCv.setAttribute('data-testid', 'pw-opp-canvas');
@@ -92,13 +92,13 @@
         tg.textContent = hidden ? '−' : '＋';
       };
       if(spectator){
-        panel.style.cssText='position:fixed;inset:0;top:calc(48px + env(safe-area-inset-top,0px));z-index:9997;background:radial-gradient(ellipse at top,#192940,#090e20 75%);color:white;text-align:center;display:flex;align-items:center;justify-content:center;flex-direction:column;padding:46px 8px 8px;font:700 14px system-ui;box-sizing:border-box;overflow:auto';
+        panel.style.cssText='position:fixed;inset:0;top:calc(48px + env(safe-area-inset-top,0px));z-index:9997;background:radial-gradient(ellipse at top,#192940,#090e20 75%);color:white;text-align:center;display:flex;align-items:center;justify-content:center;flex-direction:column;padding:52px 8px 8px;font:700 14px system-ui;box-sizing:border-box;overflow:auto';
         panelTitle.textContent='観戦中';
         panelTitle.style.cssText='color:#78f5d6;letter-spacing:.12em;margin:0 0 6px';
         body.style.cssText='display:flex;flex-direction:column;align-items:center;min-height:0;max-width:100%;gap:6px';
         panelCv.style.cssText='display:block;max-width:100%;border-radius:10px';
         tg.textContent='ゲーセンへ';tg.setAttribute('aria-label','観戦を終えてゲーセンへ');
-        tg.style.cssText='position:absolute;right:10px;top:5px;min-height:36px;border:1px solid #7794ad;background:#182e49;border-radius:12px;color:white;padding:0 9px;font-size:12px';
+        tg.style.cssText='position:absolute;right:max(10px,env(safe-area-inset-right));top:4px;min-height:44px;min-width:84px;cursor:pointer;border:1px solid #7794ad;background:#182e49;border-radius:12px;color:white;padding:0 9px;font-size:12px';
         tg.onclick=()=>{sess.leave();location.href='arcade.html'};
         panelText.style.cssText='color:#f7f2dd;line-height:1.55;font-size:clamp(11px,3.5vw,14px)';
         const fit=()=>{
