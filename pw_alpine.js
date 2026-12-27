@@ -233,14 +233,6 @@ window.PWAlpine = function(T, scene, view) {
     banks.add(new T.Mesh(geom(p,color,index),leaf));
   }
   const wind = [];
-  if(runner)for(const [root,rate] of [[rocky,.19],[valley,.39],[banks,.8]]){
-    for(let i=-1;i<=1;i++){
-      const tile=i===0?root:root.clone();
-      if(i!==0)scene.add(tile);
-      wind.push({tile,rate,offset:span*i});
-    }
-  }
-  // Sky radiance in linear light. Filtered noise on a dome, no screen-space overlay.
   const noise=new Uint8Array(128*128);
   for(let i=0;i<noise.length;i++) noise[i]=random()*255;
   const cells=new T.DataTexture(noise,128,128,T.RedFormat);
@@ -252,6 +244,66 @@ window.PWAlpine = function(T, scene, view) {
     top:{value:new T.Color(0x3775be)}, light:{value:new T.Color(0xffe2a9)},
     horizon:{value:new T.Color(0xffe7c2)}, cells:{value:cells}
   };
+  // The vertical view includes the underside of the bridge. Submerge the
+  // pier footings and seat foreground fences on a raised riverbank.
+  const flow={value:0};
+  if(runner){
+    const channel=new T.PlaneGeometry(80,14,120,26);
+    channel.rotateX(-PI/2);
+    const water=new T.Mesh(channel,new T.ShaderMaterial({
+      uniforms:{...weather,flow},
+      vertexShader:`
+        uniform float flow;
+        varying vec3 q;
+        void main(){
+          vec3 p=position;
+          q=p+vec3(flow,0.,0.);
+          p.y+=.021*sin(4.3*q.x+1.9*p.z)+.026*cos(2.1*q.x-3.7*p.z);
+          gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+        }`,
+      fragmentShader:`
+        uniform sampler2D cells;
+        uniform vec3 light,horizon;
+        varying vec3 q;
+        void main(){
+          float n=texture2D(cells,q.xz*vec2(.016,.075)).r;
+          float wave=sin(16.*q.z+2.*q.x+n*4.)*.26+.62*n;
+          float edge=smoothstep(.2,2.8,q.z);
+          vec3 c=mix(vec3(.007,.044,.058),vec3(.038,.26,.25),wave+.23*edge);
+          c+=horizon*(.055+.2*edge)*smoothstep(.41,.81,wave);
+          c+=light*.7*smoothstep(.8,.92,wave);
+          c*=.53+.57*smoothstep(-1.4,1.5,q.z);
+          gl_FragColor=vec4(c,1.);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`
+    }));
+    water.position.y=-2.36;scene.add(water);
+    const p=[],colors=[],indices=[];
+    for(let i=0;i<=172;i++){
+      const k=p.length/3,x=i*span/172-span*.5;
+      const bank=.14*sin(2.5*x)+.08*cos(5.2*x);
+      for(const [z,y,c] of [[1.56+bank,-2.56,0x353a2b],[2.11+bank,-1.69,0x75543b],[2.44+bank,-1.22,0x879235],[3.46,-1.2,0x55732b],[4.8,-2.42,0x40312b]]){
+        p.push(x,y,z);
+        const col=new T.Color(c).multiplyScalar(.92+.32*bank+.09*sin(i*77));
+        colors.push(col.r,col.g,col.b);
+      }
+      if(i)for(let j=0;j<4;j++){
+        const h=k+j;
+        indices.push(h-5,h-4,h,h,h-4,h+1);
+      }
+    }
+    const bank=new T.Mesh(geom(p,colors,indices),lit);
+    bank.receiveShadow=true;banks.add(bank);
+  }
+  if(runner)for(const [root,rate] of [[rocky,.19],[valley,.39],[banks,.8]]){
+    for(let i=-1;i<=1;i++){
+      const tile=i===0?root:root.clone();
+      if(i!==0)scene.add(tile);
+      wind.push({tile,rate,offset:span*i});
+    }
+  }
+  // Sky radiance in linear light. Filtered noise on a dome, no screen-space overlay.
   const dome = new T.Mesh(new T.SphereGeometry(46,20,12),new T.ShaderMaterial({
     side:T.BackSide,depthWrite:false,uniforms:weather,
     vertexShader:`
@@ -286,6 +338,7 @@ window.PWAlpine = function(T, scene, view) {
   return {
     treeTemplate,grove,
     move(scroll){
+      flow.value=scroll;
       const start=runner?2.15:0;
       for(const {tile,rate,offset} of wind){
         const dx=scroll*rate;

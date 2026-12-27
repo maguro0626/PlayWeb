@@ -59,15 +59,24 @@ require('node:assert/strict').match(base,/^http:\/\/(?:localhost|127\.0\.0\.1):[
   await p.waitForTimeout(970);
   for(const width of [390,844]){
    if(width===844){await p.setViewportSize({width,height:390});await p.waitForTimeout(600)}
-   const data=await p.evaluate(()=>{
+   const data=await p.evaluate(id=>{
     pwAdvanceFrame(8,2);redraw();
     if(!window.last3d)throw Error('No 3D');
     const [T,r,s,c]=last3d;
-    return {dpr:devicePixelRatio,stats:PWStageStats,model:window.PWStage?.surfaceStats?.(),overflow:document.documentElement.scrollWidth-innerWidth,
+    let runner=null;
+    if(id==='jump'){
+      // Check the projected character after jumping and again on rotation.
+      // The camera formerly aimed beyond the left edge on narrow phones.
+      const centre=jp3d.char.g.getWorldPosition(new T.Vector3()).project(c);
+      runner={x:(centre.x+1)*.5,y:(1-centre.y)*.5};
+      if(!(runner.x>.12&&runner.x<.54&&runner.y>.08&&runner.y<.92))
+        throw Error('Runner outside safe frame '+JSON.stringify(runner));
+    }
+    return {runner,dpr:devicePixelRatio,stats:PWStageStats,model:window.PWStage?.surfaceStats?.(),overflow:document.documentElement.scrollWidth-innerWidth,
      canvas:[r.domElement.offsetWidth,r.domElement.offsetHeight],draws:r.info.render.calls,triangles:r.info.render.triangles,
      buttons:[...document.querySelectorAll('button')].map(el=>[el.id||el.innerText.slice(0,13),el.offsetWidth,el.offsetHeight]).filter(e=>e[1]>0),
      text:document.body.innerText.slice(0,320)};
-   });
+   },id);
    const file=dir+'/'+id+'-'+width;
    console.log(file,Date.now(),data.draws,data.canvas);
    await p.screenshot({path:file+'.jpg',quality:92,scale:'device'});
