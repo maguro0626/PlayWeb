@@ -2225,52 +2225,83 @@
 
   /* ── 店内猫・翠 ── */
   function buildCat() {
-    var g = new T.Group();
-    var inner = new T.Group();
-    g.add(inner);
-    var cream = mat(0xf3e5d8), brown = mat(0x6b4a2f);
-    var body = new T.Mesh(new T.SphereGeometry(21, 14, 12), cream);
-    body.scale.set(1, 0.82, 1.25);
-    body.position.y = 22;
-    inner.add(body);
-    var head = new T.Mesh(new T.SphereGeometry(16.5, 14, 12), cream);
-    head.position.set(0, 38, 20);
-    inner.add(head);
-    [-10, 10].forEach(function (dx) {
-      var ear = new T.Mesh(new T.ConeGeometry(6.5, 13, 8), brown);
-      ear.position.set(dx, 52, 18);
-      ear.rotation.z = dx < 0 ? 0.24 : -0.24;
-      inner.add(ear);
-      var eye = new T.Mesh(new T.SphereGeometry(2.6, 8, 8), mat(0x2563eb, { emissive: 0x1e40af }));
-      eye.position.set(dx * 0.62, 40, 34.5);
-      inner.add(eye);
-      [-1, 1].forEach(function (fz) {
-        var leg = new T.Mesh(new T.CylinderGeometry(5, 4.4, 18, 8), cream);
-        leg.position.set(dx, 9, fz * 13);
-        inner.add(leg);
-        var paw = new T.Mesh(new T.SphereGeometry(5.6, 8, 6), brown);
-        paw.scale.y = 0.6;
-        paw.position.set(dx, 2.6, fz * 13 + 2);
-        inner.add(paw);
-      });
-    });
-    var nose = new T.Mesh(new T.SphereGeometry(2.4, 8, 6), mat(0xf472b6));
-    nose.position.set(0, 35.5, 36);
-    inner.add(nose);
-    var tailSegs = [];
-    for (var i = 0; i < 4; i++) {
-      var seg = new T.Mesh(new T.SphereGeometry(8.5 - i * 0.9, 10, 8), i >= 2 ? brown : cream);
-      seg.position.set(0, 26 + i * 9, -24 - i * 3);
-      inner.add(seg);
-      tailSegs.push(seg);
+    const g=new T.Group(),inner=new T.Group(),face=new T.Group(),tail=new T.Group(),feet=[];
+    g.add(inner);inner.add(face,tail);
+    const cream=0xffe8ca,mask=0x593323;
+    // Colour the undercoat on the actual surface. The dark points fade
+    // into warm cream fur instead of ending at a hard material seam.
+    function coat(parent,x,y,z,w,h,d,c,shade,kind='seat'){
+      const geo=new T.SphereGeometry(1,shade?24:10,shade?16:7);
+      if(shade){
+        const p=geo.attributes.position,rgb=[],ink=new T.Color(c),fur=new T.Color(mask),tint=new T.Color();
+        for(let i=0;i<p.count;i++){
+          const u=p.getX(i),v=p.getY(i),f=p.getZ(i);
+          const t=Math.min(1,Math.max(0,shade(u,v,f)));
+          tint.copy(ink).lerp(fur,t).multiplyScalar(.82+.18*v+.023*Math.sin(22*v+8*u));
+          rgb.push(tint.r,tint.g,tint.b);
+        }
+        geo.setAttribute('color',new T.Float32BufferAttribute(rgb,3));
+      }
+      const o=hall.part(parent,geo,x,y,z,c,kind);o.scale.set(w,h,d);
+      return o;
     }
-    var sh = blobShadow(33, 28, .87);
-    g.add(sh);
-    var lb = labelSprite('翠ちゃん 🐱', 26, '#ffffff', 'rgba(10,14,34,.82)');
-    lb.position.y = 78;
-    g.add(lb);
-    scene.add(g);
-    return { group: g, inner: inner, tailSegs: tailSegs, caption:lb, bubble: null, bubbleText: '' };
+    coat(inner,0,21,-2,18.5,15.8,25,cream,(u,v,f)=>.42*Math.max(0,v-.38*f)**2);
+    coat(inner,0,23,13,14,16,13,cream);
+    face.position.set(0,38,19);
+    coat(face,0,0,0,17.5,15.6,15.3,cream,(u,v,f)=>{
+      const spot=Math.exp(-3*((Math.abs(u)-.32)**2+(v-.04)**2));
+      return .48*v*v+.45*Math.max(0,v)+spot*Math.max(0,f)*1.12;
+    });
+    for(const s of [-1,1]){
+      // Pinnae with a folded outer lip and a recessed pink inner membrane.
+      const ear=new T.BufferGeometry();
+      ear.setAttribute('position',new T.Float32BufferAttribute([
+        4,10,6, 16,4,4, 15,21,1, 6,10,6.8, 15,6,5, 14,18,2.6, 11,10,3.4, 12,8,-8
+      ],3));
+      ear.setAttribute('color',new T.Float32BufferAttribute(
+        [mask,mask,mask,0xc27a5a,0xd88973,0xfda881,0x6c352c,mask].flatMap(c=>new T.Color(c).toArray()),3));
+      const ix=[0,1,4,0,4,3,1,2,5,1,5,4,2,0,3,2,3,5,3,4,6,4,5,6,5,3,6,1,0,7,2,1,7,0,2,7];
+      ear.setIndex(s>0?ix:ix.reverse());ear.scale(s,1,1);ear.computeVertexNormals();
+      hall.part(face,ear,0,0,0,mask,'seat');
+      coat(face,s*7,1.6,13.2,3.65,4.28,2.1,0x190f15);
+      coat(face,s*7,1.6,14.1,3.29,3.87,1.95,0x1e97c2,null,'iris');
+      coat(face,s*6.8,2.2,15.45,2.25,3.15,1.06,0x081127,null,'iris');
+      coat(face,s*6.8-1,3.6,16.35,1.03,1.03,.48,0xfffbea,null,'neon');
+      coat(face,s*3.1,-3.6,14,4.8,3.48,3.1,0xffefd6);
+      for(let j=0;j<3;j++){
+        const strand=new T.QuadraticBezierCurve3(new T.Vector3(s*5,-3-j,16),
+          new T.Vector3(s*13,-1.4-j,17),new T.Vector3(s*(21-j),-.7-j*3,16));
+        hall.part(face,new T.TubeGeometry(strand,4,.21,3,false),0,0,0,0xffefd6,'seat');
+      }
+      for(const f of [-1,1]){
+        const leg=new T.Group();leg.position.set(s*10,17,f*13);inner.add(leg);
+        coat(leg,0,-6,0,5.3,10,5.2,cream,(a,b)=>Math.max(0,-b)**2);
+        coat(leg,0,-13.5,1.6,5.35,3.6,6.3,mask);
+        for(let toe=-1;toe<=1;toe++)coat(leg,toe*2.6,-14,6,1.94,2.5,2.44,0x8b5c40);
+        hall.batch(leg);feet.push({leg,side:s*f});
+      }
+    }
+    coat(face,0,-1.93,17.28,2,1.34,1.24,0xaf4f54);
+    const ribbon=new T.TorusGeometry(12.4,1.94,7,24);
+    hall.part(inner,ribbon,0,29,16,0xb62837,'seat',Math.PI*.62);
+    coat(inner,0,25,29,3.65,4,3.65,0xffb933,null,'metal');
+    tail.position.set(0,22,-21);
+    const curve=new T.CatmullRomCurve3([[0,0,0],[1,7,-8],[2,20,-10],[7,28,-7],[11,30,-2]].map(v=>new T.Vector3(...v)));
+    const brush=new T.TubeGeometry(curve,22,5.1,10,false),rgb=[];
+    for(let i=0;i<brush.attributes.position.count;i++){
+      const v=brush.attributes.uv.getX(i);
+      const t=T.MathUtils.smoothstep(v,.13,.74);
+      const tint=new T.Color(cream).lerp(new T.Color(mask),t).multiplyScalar(.74+.18*Math.sin(30*v));
+      rgb.push(tint.r,tint.g,tint.b);
+    }
+    brush.setAttribute('color',new T.Float32BufferAttribute(rgb,3));
+    hall.part(tail,brush,0,0,0,mask,'seat');
+    coat(tail,11,30,-2,5.12,5.12,5.12,mask);
+    hall.batch(inner);hall.batch(face);hall.batch(tail);
+    g.add(blobShadow(33,28,.87));
+    const lb=labelSprite('翠ちゃん 🐱',26,'#ffffff','rgba(10,14,34,.82)');
+    lb.position.y=78;g.add(lb);scene.add(g);
+    return {group:g,inner,face,tail,feet,caption:lb,bubble:null,bubbleText:''};
   }
 
   /* ── パーティクル ── */
@@ -2637,10 +2668,10 @@
       for(let i=0;i<obj.footprint.length;i++){
         const spot=obj.footprint[i],leg=i?obj.legR:obj.legL;
         spot.visible=!sitting;
-        const spin=obj.inner.rotation.y,x=i?7:-7,z=3-44*Math.sin(leg.rotation.x);
+        const spin=obj.inner.rotation.y,x=leg.position.x,z=3-22*Math.sin(leg.rotation.x)-22*Math.sin(leg.rotation.x+(leg.footJoint?.rotation.x||0));
         spot.position.set(x*Math.cos(spin)+z*Math.sin(spin),1.32,z*Math.cos(spin)-x*Math.sin(spin));
         spot.rotation.order='YXZ';spot.rotation.y=spin;
-        spot.material.opacity=.96-.12*(leg.footJoint?.position.y+22||0);
+        spot.material.opacity=.96-.53*Math.abs(leg.footJoint?.rotation.x||0);
       }
       // ラベル
       var icon = p.state === 'sit' ? ' 🎮' : p.state === 'afk' ? ' 💤' : '';
@@ -2682,10 +2713,15 @@
       catObj.group.position.set(wx(c.x), 0, wz(c.y));
       catObj.inner.rotation.y = Math.atan2(c.face || 1, 0.35);
       var walking = c.state === 'walk' || c.state === 'follow';
-      catObj.inner.position.y = walking ? Math.abs(Math.sin(c.walkPh || 0)) * 4.5 : Math.sin(clock * 2.4) * 1.2;
-      catObj.tailSegs.forEach(function (seg, i) {
-        seg.position.x = Math.sin(clock * 2.6 + i * 0.7) * (3 + i * 2.4);
-      });
+      const gait=walking?Math.sin(c.walkPh||0):0;
+      catObj.inner.position.y=Math.abs(gait)*.7;
+      catObj.face.rotation.y=-catObj.inner.rotation.y*(walking?.15:.42)+.07*Math.sin(clock*1.3);
+      catObj.face.rotation.x=-.13+.04*Math.sin(clock*2.4);
+      catObj.tail.rotation.z=.46*Math.sin(clock*2.4);
+      for(const {leg,side} of catObj.feet){
+        leg.rotation.x=gait*side*.39;
+        leg.position.y=17+Math.max(0,gait*side)*2;
+      }
       if (c.bubble && c.bubbleUntil > Date.now()) {
         setLabel(catObj, 'bubble', c.bubble, 112, 34, '#111827', 'rgba(255,255,255,.96)');
       } else if (catObj.bubble) {

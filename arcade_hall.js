@@ -102,7 +102,12 @@
         for(let j=0;j<5;j++){
           const x=side*(258+j*25);
           plank(p,x,h-2,33,23,62,18);
-          box(p,x,h+19,45,1.4,32-j*3,3,brass,'metal',0,0,side*.43);
+          // Stepped brass end stops cap the exposed wood, including its
+          // otherwise unlit lower edge when the camera is below the soffit.
+          box(p,x,h-28,44,22.8,6,4,bronze,'metal');
+          box(p,x,h-23,46,21,1.5,2,0xffb153,'neon');
+          box(p,x,h-3,44,2.8,43,4,bronze,'metal');
+          box(p,x,h-9,47,1.3,24,2,brass,'neon');
         }
       }
       // Compound arch with continuous polished brass highlights, not a painted trim.
@@ -369,6 +374,16 @@
         };
         glazing.customProgramCacheKey=()=> 'backlit-diffuser';
       }
+      // Mipmap bias compensates for oblique lettering on small marquees.
+      const previous=glazing.onBeforeCompile;
+      glazing.onBeforeCompile=shader=>{
+        previous.call(glazing,shader);
+        for(const kind of ['map','emissivemap']){
+          const name=kind+'_fragment',chunk=T.ShaderChunk[name];
+          shader.fragmentShader=shader.fragmentShader.replace('#include <'+name+'>',
+            chunk.replace(/texture2D\( (map|emissiveMap), (vMapUv|vEmissiveMapUv) \)/g,'texture2D( $1, $2, -.73 )'));
+        }
+      };
       const face=new T.Mesh(glass,glazing);
       face.rotation.x=rx;face.position.set(x,y,z);g.add(face);
     }
@@ -413,10 +428,51 @@
       }
       pass.geometry.push(proxy.applyMatrix4(screen.matrix).translate(x,0,z));
     }
+    // Pressed, two-tone cabinet returns. The swept contour keeps both
+    // speaker towers inside the existing footprint and above the controls.
+    function returns(g,accent,beat){
+      const row=[[78,80,46],[78,90,47],[76,100,46],[76,161,39],[78,175,39],[78,186,49]];
+      for(const s of [-1,1]){
+        const section=[[-6,1],[-5,4],[-3,5],[2,5],[5,3],[6,-5],[-6,-5]];
+        const xyz=[],rgb=[],idx=[];
+        const base=new T.Color(accent),step=section.length;
+        for(let i=0;i<row.length;i++){
+          const [x,y,z]=row[i];
+          for(let j=0;j<step;j++){
+            const [u,v]=section[j];xyz.push(s*(x+u),y,z+v);
+            const light=[.14,.82,1.19,.77,.46,.09,.1][j];
+            const k=i===0||i===row.length-1?.38:1;
+            rgb.push(base.r*light*k+.04,base.g*light*k+.025,base.b*light*k+.013);
+            if(i===row.length-1)continue;
+            const a=i*step+j,b=i*step+(j+1)%step;
+            if(s===1)idx.push(a,b,a+step,b,b+step,a+step);
+            else idx.push(a,a+step,b,b,a+step,b+step);
+          }
+        }
+        const geo=new T.BufferGeometry();
+        geo.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
+        geo.setAttribute('color',new T.Float32BufferAttribute(rgb,3));
+        geo.setIndex(idx);geo.computeVertexNormals();
+        part(g,geo,0,0,0,accent,'metal');
+        // Recessed drivers and small concentric tweeters on the music row.
+        if(beat){
+          for(const [y,z,r] of [[171,44,8],[97,51,6]]){
+            cyl(g,s*76,y,z,r,r,4,0xdeb16a,'metal',Math.PI/2,14);
+            cyl(g,s*76,y,z+2,r*.84,r*.84,2,black,'shell',Math.PI/2,14);
+            cyl(g,s*76,y,z+3,r*.30,r*.51,2,0x758999,'metal',Math.PI/2,12);
+          }
+        }
+        box(g,s*76,134,47,2,48,2,0xffe2b2,'neon',0,-.115);
+        box(g,s*77,188,52,10,4,15,0xe5ae5d,'metal');
+      }
+      box(g,0,229,49,151,3,15,0xd3a564,'metal');
+      for(let j=-4;j<=4;j++)box(g,j*16.5,229,57,7,1.8,1.4,j%2?accent:0xffcd84,'neon');
+    }
     function cabinet(m,g,color,color2,marquee){
       g.userData.housing=true;
       const x=g.position.x,z=g.position.z;
       const beat=m.corner==='rhythm',accent=beat?({taiko:0xff452c,starrhythm:0xf73bcb,bandstudio:0x21b8ff}[m.id]||ice):color;
+      returns(g,accent,beat);
       // Moulded side cheeks, inset monitor, brushed kick plate and top vents.
       box(g,0,10,4,150,18,100,black,'shell',5);
       box(g,0,42,0,142,70,86,iron,'shell',8);
@@ -562,6 +618,31 @@
         fold.computeVertexNormals();
         part(g,fold,(i-5.5)*14.3,201,6,i%2?tint:0xebd5ac,'seat');
       }
+      // The side facing the aisle is visible at the edge of portrait
+      // framing. Wrap it in the same slatted cherry as the front panel.
+      for(const side of [-1,1]){
+        for(let j=-4;j<=4;j++){
+          const z=9.3*j;
+          plank(g,side*75.6,42,z,3.8,78,8.7);
+          if(!(j%2))box(g,side*77.9,42,z,1,68,1.4,0xcf8a48,'metal');
+        }
+        for(const y of [6,79,91]){
+          box(g,side*(y===91?80:77),y,0,3.2,4,91,0xcf8941,'metal');
+        }
+        for(const z of [-40,40])box(g,side*77.8,42,z,2,78,4,0xf4cd8f,'metal');
+      }
+      // Scalloped canvas hems with stitched piping and tensioned cords.
+      for(let j=0;j<10;j++){
+        const x=(j-4.5)*15,b=new T.Shape();
+        b.moveTo(-7.5,0);b.lineTo(-7.5,-8);b.quadraticCurveTo(0,-19,7.5,-8);
+        b.lineTo(7.5,0);b.closePath();
+        const hem=new T.ExtrudeGeometry(b,{depth:1.4,curveSegments:5,bevelEnabled:false});
+        part(g,hem,x,172,62,j%2?tint:0xffe6b9,'seat');
+        cyl(g,x,167,64,1.6,1.6,1.7,0xffd58a,'metal',Math.PI/2,8);
+      }
+      for(const side of [-1,1])pendant(g,side*62,167,58,20,.39);
+      box(g,0,94,55,161,4,4,0xfbc366,'metal');
+      box(g,0,89,55,156,1.6,4,0xffb255,'neon');
       plank(g,0,92,47,163,12,16,0,true);
       plank(g,0,172,54,159,18,9,0,true);
       for(let j=-7;j<=7;j++){
@@ -981,7 +1062,97 @@
       cyl(g,0,30,0,22,22,4,gold,'metal',0,12);
       canopy(g,0,32,0,42,0,i);
     }
+    // Fluted glass, built from a turned section with opaque opal gradients.
+    // The brass neck, diffuser and stepped finial share the wall batches.
+    function pendant(p,x,y,z,drop,s){
+      const brass=0xd8943b;
+      cyl(p,x,y-drop/2,z,1.7,1.7,drop,brass,'metal',0,6);
+      const at=y-drop;
+      const profile=[[0,-35],[6,-32],[7,-28],[13,-24],[19,-12],[20,1],[16,16],[9,23],[0,24]];
+      const glass=new T.LatheGeometry(profile.map(([u,v])=>new T.Vector2(s*u,s*v)),20);
+      const pos=glass.attributes.position,rgb=[],c=new T.Color();
+      for(let i=0;i<pos.count;i++){
+        const a=Math.floor(i/profile.length),ridge=a%2;
+        const y=pos.getY(i)/s;
+        const shade=.36+.84*Math.exp(-((y/19)**2));
+        pos.setX(i,pos.getX(i)*(1-.12*ridge));pos.setZ(i,pos.getZ(i)*(1-.12*ridge));
+        c.setRGB(1,.28+.4*shade,.04+.3*shade*shade).multiplyScalar(shade*(1-.38*ridge));
+        rgb.push(c.r,c.g,c.b);
+      }
+      glass.setAttribute('color',new T.Float32BufferAttribute(rgb,3));glass.computeVertexNormals();
+      part(p,glass,x,at,z,0xffab54,'neon');
+      for(const [dy,r,b,h] of [[26,6,14,9],[19,15,16,3],[-16,19,18,2],[-26,14,7,7],[-35,7,2,11]]){
+        cyl(p,x,at+s*dy,z,r*s,b*s,h*s,brass,'metal',0,14);
+      }
+      for(let j=0;j<5;j++){
+        const a=Math.PI*j/4;
+        box(p,x+17.4*s*Math.cos(a),at+s,z+17.4*s*Math.sin(a),1.5*s,36*s,1.6*s,0x935827,'metal');
+      }
+    }
+    // Backlit transom above the lettering. Fold each pane onto a curved
+    // soffit so the brass dividers and the glass separate in a side view.
+    function transom(p,h){
+      const n=32,brass=0xe6ac58;
+      function band(i,t){
+        const u=i/n*2-1;
+        return new T.Vector3((224+155*t)*u,h+31+78*t*(1-u*u*.99),15-23*t+8*t*t);
+      }
+      const xyz=[],rgb=[],idx=[];
+      for(let j=0;j<n;j++){
+        const base=xyz.length/3;
+        const tint=new T.Color([0xd7892b,0x0b7c89,0x137381,0xffbd55][j%4]);
+        for(let k=0;k<=4;k++){
+          const t=k*.25;
+          for(let i=0;i<2;i++){
+            const pt=band(j+i,t);xyz.push(pt.x,pt.y,pt.z);
+            const bright=(.13+.98*Math.sin(t*Math.PI))*(i?.84:1);
+            rgb.push(tint.r*bright,tint.g*bright,tint.b*bright);
+          }
+          const a=base+k*2;
+          if(k<4)idx.push(a,a+1,a+2,a+1,a+3,a+2);
+        }
+      }
+      for(let j=0;j<=n;j++){
+        const first=band(j,0),last=band(j,1);
+        const v=last.clone().sub(first),o=first.lerp(last,.5);
+        const rib=box(p,o.x,o.y,o.z+2,j%4?2.7:4.4,v.length(),6,brass,'metal');
+        rib.quaternion.setFromUnitVectors(new T.Vector3(0,1,0),v.normalize());
+      }
+      const wall=new T.BufferGeometry();
+      wall.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
+      wall.setAttribute('color',new T.Float32BufferAttribute(rgb,3));
+      wall.setIndex(idx);wall.computeVertexNormals();
+      part(p,wall,0,0,0,0xffffff,'neon');
+      const path=new T.CatmullRomCurve3(Array.from({length:n+1},(_,i)=>band(i,1)));
+      for(const [dz,r,c,k] of [[0,10,0x462326,'shell'],[8,5,brass,'metal'],[12,2,0xffd178,'neon']]){
+        part(p,new T.TubeGeometry(path,n,r,6,false),0,0,dz,c,k);
+      }
+      for(const side of [-1,1]){
+        const x=side*232;
+        // A folded brass sunburst, clear of the text and the glass pendants.
+        const hub=side*313;
+        for(let j=-4;j<=4;j++){
+          const a=j*.34;
+          plume(p,hub,h-20,49,Math.sin(a)*55,Math.cos(a)*45,0,j%2?3:5,j%2?0x0da59c:brass);
+        }
+        cyl(p,hub,h-20,54,13,15,6,brass,'metal',Math.PI/2,16);
+        cyl(p,hub,h-20,58,9,10,4,0x154048,'shell',Math.PI/2,16);
+        part(p,new T.OctahedronGeometry(7),hub,h-20,61,0xffca77,'neon');
+        // Stepped brackets carry the light fittings out over the gap
+        // between two machines. Keep the lettering and walkways clear.
+        box(p,x,h+30,22,65,9,49,0x633627,'shell',2);
+        box(p,x,h+25,23,60,2,46,brass,'metal');
+        pendant(p,x,h+24,38,73,1.05);
+        pendant(p,x+side*41,h+19,29,48,.58);
+        addGlow(p,x,h-50,64,0xff9027,164,.42);
+        for(let j=0;j<3;j++){
+          const start=side*(268+j*14);
+          plume(p,start,h+8,41,side*42,53-9*j,6,7,j===1?0x29d7c6:brass);
+        }
+      }
+    }
     function musicSign(p,h){
+      transom(p,h);
       // Dark baffle hides lettering in the row behind the music gallery.
       box(p,0,h-58,-10,397,46,16,0x0d2634,'shell',4);
       for(let j=-16;j<=16;j++)box(p,j*11,h-58,0,5,37,4,0x153945,'metal');
@@ -1043,7 +1214,7 @@
           enamel.addColorStop(.56,music?'#0e232d':'#16112d');enamel.addColorStop(1,'#080e26');
           ctx.fillStyle=enamel;ctx.fillRect(0,0,W,H);
           ctx.textAlign='center';ctx.textBaseline='middle';
-          ctx.shadowColor='#'+tint.toString(16).padStart(6,'0');ctx.shadowBlur=music?9:16;
+          ctx.shadowColor='#'+tint.toString(16).padStart(6,'0');ctx.shadowBlur=music?2:6;
           ctx.font=music?'italic 1000 128px sans-serif':'900 84px sans-serif';
           ctx.fillStyle=music?'#ffe5f0':'#fff6e5';
           if(music){
@@ -1053,7 +1224,7 @@
             ctx.fillStyle=letters;ctx.fillText('PlayWeb',512,77,528);
           }else ctx.fillText(c.name,W/2,101,936);
           if(music){
-            ctx.font='800 34px sans-serif';ctx.fillStyle='#8dffff';
+            ctx.font='900 36px sans-serif';ctx.fillStyle='#8dffff';
             ctx.fillText('★    M U S I C    A R C A D E    ★',512,161);
           }
         });
@@ -1130,6 +1301,24 @@
         const c=plume(dais,0,.35,0,54,0,2.8,3.6,0x078a96);
         c.rotation.set(-Math.PI/2,0,a+Math.PI/8);c.scale.z=.058;
       }
+      // Champlevé sectors with a hand-cut bevel. Keep the brass hands on
+      // top and avoid coplanar overlap with the enamel backing.
+      const cells=[],facets=[],indices=[];
+      for(let j=0;j<16;j++){
+        const a=j*Math.PI/8;
+        const seed=cells.length/3;
+        for(const [r,theta,k] of [[18,0,.54],[45,-.11,.75],[60,0,.48],[45,.11,.31],[44,0,1]]){
+          cells.push(r*Math.cos(a+theta),k*.07+.319,r*Math.sin(a+theta));
+          const ink=new T.Color(j%2?0x1b707d:0x316180).multiplyScalar(k);
+          facets.push(ink.r,ink.g,ink.b);
+        }
+        for(let i=0;i<4;i++)indices.push(seed+i,seed+4,seed+(i+1)%4);
+      }
+      const enamel=new T.BufferGeometry();
+      enamel.setAttribute('position',new T.Float32BufferAttribute(cells,3));
+      enamel.setAttribute('color',new T.Float32BufferAttribute(facets,3));
+      enamel.setIndex(indices);enamel.computeVertexNormals();
+      part(dais,enamel,0,0,0,0x114348,'metal');
       const jewel=part(dais,new T.IcosahedronGeometry(11,1),0,.56,0,0x06a4ab,'shell');
       jewel.scale.y=.05;
       batch(dais);
@@ -1157,6 +1346,7 @@
         for(const m of opts.machines.concat(opts.slotUnits||[])){
           if(m.id==='slot')continue;
           const c=(m.grad||'').match(/#[a-f\d]{6}/i)?.[0]||'#ff6030';
+          if(m.corner==='rhythm')pool(m.x,m.y-46,170,180,'#f69f47',.23);
           pool(m.x,m.y+82,187,278,c,.34);
           pool(m.x-15,m.y,148,86,'#000002',.97);
           // Counter spill and contact shade under the chair and kickplate.
