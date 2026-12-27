@@ -2726,6 +2726,29 @@ function jpTextures(){
       x2.stroke(); }
     jpSpeckle(x2, w, h, 160, ['#a8743e', '#e0aa6c'], 2, 5, 31);
   }, 1, 1);
+  // Longitudinal bridge boards. The grain curves around knots, with a
+  // dark rebate and a narrow exposed edge along each board.
+  JP_TEX.deck = jpCanvasTex(512,256,(ctx,w,h)=>{
+    for(let row=0;row<8;row++){
+      const y=row*32, knot=42+416*hash(row+98);
+      ctx.fillStyle=['#ae875c','#b5936c','#a58365','#ba9a73'][row%4];
+      ctx.fillRect(0,y,w,32);
+      for(let line=0;line<24;line++){
+        const d=hash(line+row*37), py=y+1+d*30;
+        ctx.strokeStyle=line%3?'rgba(73,43,31,.24)':'rgba(247,211,146,.34)';
+        ctx.lineWidth=.5+hash(row+line)*1.3;ctx.beginPath();
+        for(let x=0;x<=w;x+=6){
+          const grain=(d-.5)*10*Math.exp(-((x-knot)**2)/1200);
+          ctx.lineTo(x,py+grain+.91*Math.sin(x*.048+line));
+        }
+        ctx.stroke();
+      }
+      ctx.strokeStyle='rgba(75,43,30,.48)';ctx.lineWidth=1.1;
+      for(let r=1;r<=3;r++){ctx.beginPath();ctx.ellipse(knot,y+16,r*4,r*1.42,.03,0,6.283);ctx.stroke();}
+      ctx.fillStyle='#503426';ctx.fillRect(0,y,w,2);
+      ctx.fillStyle='#d2b688';ctx.fillRect(0,y+2,w,1.3);
+    }
+  },1,1);
   JP_TEX.stone = jpCanvasTex(256, 256, (x2, w, h) => {
     x2.fillStyle = '#e8e2d4'; x2.fillRect(0, 0, w, h);
     const bh = 42;
@@ -2964,6 +2987,7 @@ function jpUpgradeModels(self){
    self.pitMat, self.blockMat, self.blockTopMat].forEach(m => { m.needsUpdate = true; });
   /* セグメントごとにテクスチャ繰り返しを長さへ合わせる（伸び防止） */
   self.segMats = []; self.topMats = [];
+  self.trailMaps = []; self.bridgeMaps = [];
   self.segs.forEach(m => {
     const mat = self.groundMat.clone(); mat.map = tex.dirt.clone(); mat.map.needsUpdate = true;
     m.material = mat; m.receiveShadow = true; self.segMats.push(mat);
@@ -2971,6 +2995,7 @@ function jpUpgradeModels(self){
   self.tops.forEach(m => {
     const mat = self.topMat.clone(); mat.map = tex.grass.clone(); mat.map.needsUpdate = true;
     m.material = mat; m.receiveShadow = true; self.topMats.push(mat);
+    self.trailMaps.push(mat.map); self.bridgeMaps.push(tex.deck.clone());
   });
   /* レール=丸い縁木、枕木=木目、支柱=旋盤プロファイルの石柱、縁キャップ=警告ストライプ */
   const railGeo = new T.CylinderGeometry(0.055, 0.055, 1, 10); railGeo.rotateZ(Math.PI / 2);
@@ -3380,8 +3405,8 @@ function jpPropSystem(self){
       parts.forEach(part => {
         const im = new T.InstancedMesh(part.geo, part.mat, slots.length);
         if(part.kind==='crown')slots.forEach((slot,i)=>{
-          const c=new T.Color(/fall/.test(name)?0xd18a45:slot.v>.52?0x718f48:0x406940);
-          im.setColorAt(i,c.lerp(new T.Color(self.propLeafHex),.21).multiplyScalar(slot.layer==='near'?.62:.8));
+          const c=new T.Color(/fall/.test(name)?0xd18a45:slot.v>.52?0x94a542:0x548452);
+          im.setColorAt(i,c.lerp(new T.Color(self.propLeafHex),.21).multiplyScalar(slot.layer==='near'?1.08:1.21));
         });
         if(part.kind==='leaf')slots.forEach((slot,i)=>{
           const amber=slot.v*slot.v;
@@ -3416,6 +3441,11 @@ function jpPropSystem(self){
         _dummy.position.set(slot.x, slot.y, slot.zPos);
         _dummy.rotation.set(0, slot.rot, 0);
         _dummy.scale.setScalar(slot.s);
+        if(/^tree/.test(slot.model)){
+          const spread=.65+.32*hash(slot.i+39);
+          _dummy.scale.x*=spread; _dummy.scale.z*=spread;
+          _dummy.scale.y*=.96+.29*hash(slot.i+23);
+        }
         _dummy.updateMatrix();
         im.setMatrixAt(slot.instIdx, _dummy.matrix);
       });
@@ -3954,9 +3984,12 @@ Jp3d.prototype.applyTheme = function(st){
   if (meadow){
     this.farGroundMat.color.set(0x93a861);
     this.segMats.forEach(m => m.color.set(0xc39968));
-    this.topMats.forEach(m => m.color.set(0xcada8b));
+    this.topMats.forEach(m => m.color.set(0xdad2bc));
     this.railMat.color.set(0xb68343); this.railMat.emissive.set(0x382611);
   }
+  // Each segment has independent UV transforms on the bridge and trail.
+  const routeMaps=meadow?this.bridgeMaps:this.trailMaps;
+  this.topMats.forEach((m,i)=>{m.map=routeMaps[i];});
   const P = this.propMats;
   const conf = {
     plains:  { leaf: 0x629038, parts: ['trunk', 'cone', 'ball'] },
@@ -4057,7 +4090,11 @@ Jp3d.prototype.draw = function(){
     m.position.set(cx, -0.3, 0); m.scale.set(len, 0.6, 3.2);
     this.tops[i].position.set(cx, 0.02, 0); this.tops[i].scale.set(len, 0.07, 3.3);
     if (this.segMats && this.segMats[i].map) this.segMats[i].map.repeat.set(Math.max(1, len * 0.55), 1);
-    if (this.topMats && this.topMats[i].map) this.topMats[i].map.repeat.set(Math.max(1, len * 0.9), 2.4);
+    if (this.topMats && this.topMats[i].map) {
+      const map=this.topMats[i].map, bridge=map===this.bridgeMaps[i];
+      map.repeat.set(bridge?len/5.4:Math.max(1,len*.9),bridge?1:2.4);
+      map.offset.x=bridge?((effScroll+iv[0])/540)%1:0;
+    }
   });
   this.rails.forEach((m, i) => {
     const iv = intervals[Math.floor(i / 2)];

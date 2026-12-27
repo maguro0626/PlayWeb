@@ -57,12 +57,12 @@ window.CrepeScene=(()=>{
    el.replaceChildren(backdrop,screen);
    const scene=new T.Scene(),cam=new T.OrthographicCamera(-1,1,1,-1,.1,22);
    scene.add(fixed,moving);
-   scene.environment=PWStage.environment(T,'asmr');scene.environmentIntensity=.72;
+   scene.environment=PWStage.environment(T,'asmr');scene.environmentIntensity=.64;
    renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.025;
    renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;
    cam.position.set(0,-slope*8,tilt*8);cam.lookAt(0,0,0);
-   scene.add(new T.HemisphereLight(0xfff7ef,0xba8c7a,1.12));
-   const key=new T.DirectionalLight(0xfff3dc,2.49);
+   scene.add(new T.HemisphereLight(0xfff7ef,0xba8c7a,.86));
+   const key=new T.DirectionalLight(0xfff0d3,2.78);
    key.position.set(-4.25,4.35,6.6);scene.add(key);key.castShadow=true;
    Object.assign(key.shadow.camera,{top:1.68,bottom:-1.68,left:-1.68,right:1.68,near:4,far:14});
    key.shadow.mapSize.set(512,512);key.shadow.bias=-.00036;key.shadow.normalBias=.004;key.shadow.radius=3.5;
@@ -107,7 +107,19 @@ window.CrepeScene=(()=>{
    ring(stove,1.095,.027,brass,0,0,-.077);
    cylinder(stove,1.07,1.09,.062,metal,0,0,-.049,112);
    ring(stove,1.052,.021,metal,0,0,-.013);
-   const iron=tex(maps.iron);
+   // Machine marks and oil patina follow the brushed iron surface.
+   const machine=canvas(768),patina=rng(554);
+   machine.drawImage(maps.iron,0,0,768,768);
+   for(let j=0;j<490;j++){
+     const a=patina()*tau;
+     machine.beginPath();machine.arc(384,384,patina()*384,a,a+.19+patina()*1.85);
+     machine.strokeStyle=j%2?'#fff3c61e':'#24131f35';machine.lineWidth=.36+patina();machine.stroke()
+   }
+   const sheen=machine.createLinearGradient(0,0,512,768);
+   sheen.addColorStop(0,'#f1c98812');sheen.addColorStop(.18,'#fff1c32e');
+   sheen.addColorStop(.4,'#1a102333');sheen.addColorStop(1,'#1407196a');
+   machine.fillStyle=sheen;machine.fillRect(0,0,768,768);
+   const iron=tex(machine.canvas);
    cylinder(stove,1.035,1.035,.03,mat('white',{map:iron,bumpMap:iron,bumpScale:.02,roughness:.59,metalness:.34}),0,0,-.018,112);
    ring(stove,1.021,.004,brass,0,0,-.003);
    const plate=group(fixed);
@@ -137,6 +149,7 @@ window.CrepeScene=(()=>{
    const crustGLSL=`
      uniform vec3 batter;
      uniform float toast, darken;
+     varying float spreadRadius;
      vec3 bakeColor(vec3 pattern,vec2 coord){
        // Steam pockets take colour at their edges before the centre sets.
        // Use the same stable UV field on the griddle and on the folded mesh.
@@ -145,11 +158,20 @@ window.CrepeScene=(()=>{
        float cell = smoothstep(.09,.78,pattern.g);
        float lace = smoothstep(.07,.36,pattern.g)*(1.-smoothstep(.36,.69,pattern.g));
        float edge = clamp(fwidth(pattern.g)*3.,0.,1.);
-       float setHeat=clamp(toast+toast*(1.-toast)*(.7*rim+.36*lace-.3*cell),0.,1.);
-       pattern *= mix(vec3(.73,.46,.27),vec3(1.04,.995,.91),cell);
+       float setHeat=clamp(toast+toast*(1.-toast)*(.86*rim+.72*lace-.21*cell),0.,1.);
+       float toastSpot=1.-smoothstep(.12,.45,pattern.g);
+       pattern *= mix(vec3(.69,.44,.25),vec3(1.06,1.,.94),cell);
+       pattern *= 1.-toastSpot*vec3(.19,.29,.35);
        pattern *= mix(vec3(1.),vec3(.49,.26,.13),rim*.85);
-       pattern *= 1.-vec3(.17,.29,.46)*lace*edge;
-       vec3 cooked = mix(sqrt(batter), sqrt(pattern), setHeat);
+       pattern *= 1.-vec3(.3,.41,.49)*lace*edge;
+       // The liquid meniscus follows the actual edge of the pour. A
+       // bright reflection thins out as this portion of batter sets.
+       float liquid=1.-smoothstep(.02,.42,toast);
+       float lip=smoothstep(.82,.99,spreadRadius);
+       float glint=max(0.,1.-abs(spreadRadius-.942)*32.);
+       vec3 wet=batter*(1.-liquid*(.24*lip+.08*lace));
+       wet+=liquid*(.39+.46*cell)*glint*vec3(.8,.91,1.);
+       vec3 cooked = mix(sqrt(wet), sqrt(pattern), setHeat);
        cooked = mix(cooked, vec3(.353,.132,.047), darken*(.86+.32*rim+.17*lace));
        return cooked*cooked;
      }
@@ -157,6 +179,8 @@ window.CrepeScene=(()=>{
    const breadMat=mat('white',{map:breadTex,bumpMap:breadTex,bumpScale:.007,side:T.DoubleSide,roughness:.68});
    breadMat.onBeforeCompile=shader=>{
      Object.assign(shader.uniforms,{batter,toast,darken:char});
+     shader.vertexShader='attribute float radius;varying float spreadRadius;\n'+
+       shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nspreadRadius=radius;');
      shader.fragmentShader=crustGLSL+shader.fragmentShader.replace('#include <map_fragment>',
        'diffuseColor.rgb *= bakeColor(texture2D(map, vMapUv).rgb,vMapUv);')
    };
@@ -167,7 +191,10 @@ window.CrepeScene=(()=>{
      vertexShader:`
        varying vec2 sampleUV;
        varying vec3 irradiance;
+       attribute float radius;
+       varying float spreadRadius;
        void main(){
+         spreadRadius=radius;
          vec3 n = normalize(normalMatrix * normal);
          float key = max(dot(n, normalize(vec3(-3.,6.,5.4))),0.);
          float fill = max(dot(n, normalize(vec3(2.,-2.54,1.88))),0.);
@@ -187,6 +214,8 @@ window.CrepeScene=(()=>{
    });
    const columns=160,rows=36,grid=new T.PlaneGeometry(1,1,columns,rows);
    const pos=grid.attributes.position,uv=grid.attributes.uv;
+   grid.setAttribute('radius',new T.BufferAttribute(Float32Array.from(
+     {length:pos.count},(_,i)=>1-Math.floor(i/(columns+1))/rows),1));
    const crust=mesh(moving,grid,breadMat);crust.frustumCulled=false;
    // Parametric fan, from the centre of the circular griddle to a folded cornet.
    function spread(s){
@@ -194,13 +223,15 @@ window.CrepeScene=(()=>{
      for(let j=0,k=0;j<=rows;j++)for(let i=0;i<=columns;i++,k++){
        const u=i/columns,a=(u-.5)*tau,l=1-j/rows,r=rim(s,PI/2-a)*l;
        const x=sin(a)*r,y=cos(a)*r;
-       let px=x,py=y,pz=.009+.004*sin(x*14+y*18)*sin(y*26)+.008*(l**6)*cos(a*27);
+       let px=x,py=y,pz=.009+.004*sin(x*14+y*18)*sin(y*26)+(.001+.007*s.cover)*(l**6)*cos(a*27);
        if(s.chef){
          const c=s.chef;
          pz+=.004*(c.portion-40)/70+.021*(1-c.blend)*sin(x*66)*cos(y*86);
          if(s.turning)pz+=.14*sin(PI*s.turning)*(x*x+sin(PI*y))
        }
-       pz+=f*.027*sin(35*a+10*l)*l**8;
+       // Thin, crimped edge around the folded lip. Perturb the high
+       // frequencies only near the rim, keeping the centre in contact.
+       pz+=f*(.032*sin(35*a+10*l)+.015*cos(59*a-13*l))*l**8;
        if(f>0){
          const ang=atan2(x,1+y),b=ang*2.94,v=hypot(x,1+y)/2;
          const w=.71*v*(1+.041*cos(b*13)+.028*sin(21*b)*l**3);
@@ -213,23 +244,53 @@ window.CrepeScene=(()=>{
      pos.needsUpdate=uv.needsUpdate=true;grid.computeVertexNormals();
    }
    const paper=group(moving);
-   const sleeve=axis(new T.CylinderGeometry(.406,.028,1.04,72,1,true,PI));
+   // Develop a gently fluted cone. Use the same profile for the seal
+   // so the adhesive follows the paper, including when viewed edge-on.
+   function wrapPoint(points,j,a,y,lift=0){
+     const fold=.002*cos(a*18+y)+.0016*sin(a*11-2*y);
+     const r=.217+y*.378/1.04+fold*(.56+y)+lift;
+     points.setXYZ(j,r*sin(a),y,r*cos(a))
+   }
+   const sleeve=new T.CylinderGeometry(.406,.028,1.04,96,12,true,PI);
+   const wrapperPos=sleeve.attributes.position;
+   for(let j=0;j<wrapperPos.count;j++)
+     wrapPoint(wrapperPos,j,PI+tau*sleeve.attributes.uv.getX(j),wrapperPos.getY(j));
+   sleeve.computeVertexNormals();
    const wrappers=maps.papers.map(tex);
-   const jacket=mesh(paper,sleeve,mat('white',{map:wrappers[0],side:T.DoubleSide}));
-   jacket.rotation.x=-PI/2+.28;jacket.position.set(0,-.536,.275);
-   const label=mesh(paper,new T.CircleGeometry(.167,48),mat('white',{map:tex(maps.seal),transparent:true,alphaTest:.25}),0,-.436,.636);
-   label.rotation.x=.642;
+   const fibers=canvas(256),fiber=rng(4182);
+   fibers.fillStyle='#bdbdbd';fibers.fillRect(0,0,256,256);
+   for(let i=0;i<3300;i++){
+     const x=fiber()*256,y=fiber()*256;
+     fibers.strokeStyle=i%3?'#ffffff45':'#43312544';
+     fibers.beginPath();fibers.moveTo(x,y);fibers.lineTo(x+fiber()*9,y+fiber()*4);fibers.stroke()
+   }
+   const linen=tex(fibers.canvas);linen.wrapS=linen.wrapT=T.RepeatWrapping;linen.repeat.set(6,2);
+   const jacket=mesh(paper,sleeve,mat('white',{map:wrappers[0],bumpMap:linen,bumpScale:.003,roughness:.78,side:T.DoubleSide}));
+   jacket.rotation.x=.28;jacket.position.set(0,-.536,.275);
+   ring(jacket,.406,.007,brass,0,.518,0).rotation.x=PI/2;
+   const sticker=new T.PlaneGeometry(.335,.335,28,20),sealPos=sticker.attributes.position;
+   for(let j=0;j<sealPos.count;j++){
+     const y=.19+.94*sealPos.getY(j);
+     wrapPoint(sealPos,j,sealPos.getX(j)/(.217+y*.378/1.04),y,.004);
+   }
+   sticker.computeVertexNormals();
+   mesh(jacket,sticker,glossy('white',{map:tex(maps.seal),transparent:true,alphaTest:.25,roughness:.41}));
    // Contact shadows under the folded pastry and paper.
    const foot=shadow(paper,.052,.285,.002,.756);foot.scale.y=.572;foot.material=ao.clone();foot.material.opacity=.66;
    const sleeveShadow=shadow(paper,.045,-.32,.002,.43);sleeveShadow.scale.y=.77;sleeveShadow.material=foot.material;
    const whip=mat('#fff9e9',{roughness:.54}),sample=[];
+   const whipped=whip.clone();whipped.vertexColors=true;whipped.side=T.DoubleSide;
    // Star nozzle: spiral centreline, fluted cross-section, tapered tip.
    function swirl(){
-     const n=104,m=24,g=new T.PlaneGeometry(1,1,m,n),p=g.attributes.position;
+     const n=104,m=24,g=new T.PlaneGeometry(1,1,m,n),p=g.attributes.position,colors=[];
+     // Soft occlusion inside each of the six ridges of the rosette.
      for(let j=0,k=0;j<=n;j++)for(let i=0;i<=m;i++,k++){
        const t=j/n,a=t*15.3,b=i/m*tau,r=.57*(1-t)**.8,thick=.47*(1-.28*t)*(1-t**8)*(1+.24*cos(6*b+1.5*a));
-       p.setXYZ(k,(r+thick*cos(b))*cos(a),(r+thick*cos(b))*sin(a),.24+1.13*t+thick*sin(b)+t**12*.28)
+       const ridge=.5+.5*cos(6*b+1.5*a),warm=(1-ridge)*(.29-.12*t)+.19*clamp(-sin(b));
+       colors.push(1-.58*warm,1-warm,1-1.43*warm);
+       p.setXYZ(k,(r+thick*cos(b))*cos(a)+.13*t**10,(r+thick*cos(b))*sin(a),.24+1.13*t+thick*sin(b)+t**12*.28)
      }
+     g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
      g.computeVertexNormals();return g
    }
    const cream=swirl();whip.side=T.DoubleSide;
@@ -265,16 +326,30 @@ window.CrepeScene=(()=>{
    }
    function makeFood(id){
      const p=new T.Group(),rnd=rng(92+id),m=fruitMats[id];
-     if(id===0)mesh(p,cream,whip);
+     if(id===0)mesh(p,cream,whipped);
      else if(cuts[id]){
        const path=new T.Shape();
        if(id===1){path.moveTo(0,-1);path.bezierCurveTo(-.44,-.96,-1.4,.88,-.42,.96);path.quadraticCurveTo(0,.86,.42,.96);path.bezierCurveTo(1.4,.88,.44,-.96,0,-1)}
        else path.absarc(0,0,.96,0,tau,false);
        const g=new T.ExtrudeGeometry(path,{depth:.24,bevelSize:.05,bevelThickness:.07,bevelSegments:3,curveSegments:20});
-       const uv=g.attributes.uv;
-       for(let j=0;j<uv.count;j++)uv.setXY(j,.5+uv.getX(j)*.5,.5+uv.getY(j)*.5);
+       const uv=g.attributes.uv,xyz=g.attributes.position;
+       // Fan the UVs around the sides of each slice. Preserve the full
+       // cross-section on both cuts. Edge colour darkens near the board.
+       const tones=[],firstSide=g.groups[1].start;
+       for(let j=0;j<uv.count;j++){
+         const x=xyz.getX(j),y=xyz.getY(j),z=xyz.getZ(j);
+         const r=1+.009*sin(13*x+6*y)+.006*cos(18*y-4*x);
+         xyz.setXYZ(j,x*r,y*r,z+.009*sin(x*11+y*5)*cos(y*8));
+         const q=clamp((z+.07)/.38);
+         const shade=j<firstSide?.995:.52+.48*q;
+         tones.push(shade,shade,shade);
+         if(j<firstSide)uv.setXY(j,.5+x*.5,.5+y*.5);
+         else uv.setXY(j,.5+.45*sin(3*atan2(y,x)),.09+q*.21);
+       }
+       g.setAttribute('color',new T.Float32BufferAttribute(tones,3));g.computeVertexNormals();
        const pulp=tex(cuts[id]);
-       mesh(p,g,[glossy('#ffefeb',{map:pulp,bumpMap:pulp,bumpScale:.021,roughness:.42,clearcoat:.25}),m],0,0,.094);
+       const skinMat=m.clone();skinMat.vertexColors=true;
+       mesh(p,g,[glossy('#fff2e8',{map:pulp,bumpMap:pulp,bumpScale:.028,roughness:.33,clearcoat:.46}),skinMat],0,0,.094);
      }else if(id===4){
        // Powdery indigo bloom, indented calyx and its five sepals. Both
        // the variation in pigment and the stem belong to the fruit mesh.
@@ -316,9 +391,12 @@ window.CrepeScene=(()=>{
    function food(id){return (sample[id]??=makeFood(id)).clone()}
    // Bowls at the edge of the worktop.
    const bowls=[];
+   const cupProfile=[[0,-.175],[.187,-.175],[.25,-.13],[.298,-.076],[.315,-.01],[.312,.017],[.284,.017],[.269,-.054],[.223,-.102],[0,-.126]];
+   const cup=axis(new T.LatheGeometry(cupProfile.map(q=>new T.Vector2(...q)),56));
    for(let j=0;j<4;j++){
      const p=group(fixed),rnd=rng(j*56),id=[1,4,3,2][j];
-     cylinder(p,.318,.225,.18,porcelain,0,0,-.084);
+     mesh(p,cup,porcelain);
+     ring(p,.286,.007,brass,0,0,.023);
      ring(p,.304,.024,j%2?jam:aqua,0,0,.01);shadow(p,.03,-.02,-.201,.41);
      // Identical slices in each crock share a single set of draw calls.
      const source=food(id).children[0],pose=new T.Object3D();
@@ -326,9 +404,9 @@ window.CrepeScene=(()=>{
      const slices=new T.InstancedMesh(source.geometry,source.material,7);
      slices.castShadow=slices.receiveShadow=true;
      for(let k=0;k<7;k++){
-       const a=k*tau/6,r=k===6?0:.18;
-       pose.position.set(r*sin(a),r*cos(a),k*.011);
-       pose.scale.setScalar(.123);pose.rotation.set(rnd()*.38-.18,.12,a);
+       const a=k*tau/6+sin(k*3.7)*.092,r=k===6?0:.174;
+       pose.position.set(r*sin(a),r*cos(a),k*.012-.021);
+       pose.scale.setScalar(.123);pose.rotation.set(rnd()*.57-.285,.18,a+.24*sin(7*k));
        pose.updateMatrix();slices.setMatrixAt(k,pose.matrix.multiply(source.matrix))
      }
      slices.computeBoundingSphere();p.add(slices);
@@ -557,7 +635,7 @@ window.CrepeScene=(()=>{
      const serving=s.phase==='album'||s.phase==='result';
      if(serving!==photo){
        photo=serving;resize(w,h);cached='';
-       renderer.shadowMap.enabled=photo||quality<3
+       renderer.shadowMap.enabled=key.castShadow=photo||quality<3
      }
      const prep=s.phase==='weigh'||s.phase==='mix',cut=s.phase==='slice';
      const zoom=s.zoom||1;
@@ -587,9 +665,9 @@ window.CrepeScene=(()=>{
        crust.material=quality>=2&&s.serve===0?panMat:breadMat;
        batter.value.setHex([0xffebae,0x9f573a,0xbad564][s.base]);
        const heat=CrepeArt.face(s);
-       breadMat.bumpScale=.022*heat;
+       breadMat.bumpScale=.023*Math.max(heat,s.serve*.34);
        breadMat.roughness=.33+.45*clamp(heat*1.7);
-       toast.value=clamp(heat*1.5,.36*s.serve,1)*(s.base?.56:1);
+       toast.value=clamp(heat*1.5,.45*s.serve,1)*(s.base?.56:1);
        char.value=clamp((heat-.76)*2.1,0,.65);
        const k=s.born+':'+s.pour+':'+s.cover+':'+s.fold+':'+(s.turning||0)+':'+!!s.chef?.reverse;
        if(prev!==k){spread(s);prev=k}
@@ -611,7 +689,9 @@ window.CrepeScene=(()=>{
    PWStage.finishScene(T,scene,'crepe_biyori');
    return {screen,backdrop,resize,draw,quality(q){
      quality=q;if(q===2)resize(w,h);
-     if(q===3&&!photo)renderer.shadowMap.enabled=false
+     // Retire the directional shadow as well as its update pass. A cached
+     // depth map otherwise leaves a tool silhouette on the next dish.
+     if(q===3&&!photo)renderer.shadowMap.enabled=key.castShadow=false
    }}
  }
  // The light renderer uses the same pan coordinates, gestures and saved recipes.

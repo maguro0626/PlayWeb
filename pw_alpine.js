@@ -45,7 +45,7 @@ window.PWAlpine = function(T, scene, view) {
        diffuseColor.rgb*=.24+1.28*stone;
     `).replace('#include <fog_fragment>',`
        #ifdef USE_FOG
-         float haze=.64*smoothstep(fogNear*.64,fogFar*1.08,vFogDepth);
+         float haze=.84*smoothstep(fogNear*.5,fogFar*1.09,vFogDepth);
          gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,haze);
        #endif
     `);
@@ -53,15 +53,15 @@ window.PWAlpine = function(T, scene, view) {
   const leaf = new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide});
   // Two contiguous ridgelines with differently eroded gullies, a saddle and a snow line.
   function terrain(far) {
-    const cols = 208, rows = far ? 16 : 12, p=[],color=[],index=[],trees=[];
+    const cols = 240, rows = far ? 19 : 12, p=[],color=[],index=[],trees=[];
     const foot = orchard ? -.58 : runner ? -.44 : -.07;
-    const rise = far ? (runner?5.1:orchard?11.2:8.4) : (runner?2.35:3.35);
+    const rise = far ? (runner?6.24:orchard?11.2:7.85) : (runner?2.52:3.35);
     const nearZ = runner ? (far?-12:-6) : (far?-14:-7.5);
     const depth = runner ? (far?12:7) : (far?15:8);
     for(let i=0;i<=cols;i++){
       const a=tau*i/cols,x=span*(i/cols-.5);
       const saddle = .5-.5*cos(a*2.0+(runner ? .86:0));
-      const crest = .49+.34*saddle+.1*sin(a*7+1.63)+.08*sin(a*12)+.042*sin(a*22)+.025*cos(a*37);
+      const crest = .41+.44*saddle+.086*sin(a*7+1.63)+.063*sin(a*12)+.023*sin(a*22)+.027*cos(a*37);
       for(let j=0;j<=rows;j++){
         const f=j/rows,bend=sin(a*8+f*4)+.56*sin(a*19+f*5);
         const z=nearZ-depth*f, u=a+.035*sin(a*10+f*6);
@@ -73,8 +73,8 @@ window.PWAlpine = function(T, scene, view) {
         const burin=(.026*sin(a*81+f*8)+.021*sin(a*49-f*11)+.027*cos(a*26+f*15))*wedge;
         const y=foot+rise*(h+(far?burin:.67*burin))*(orchard ? .58+.28*gap : 1);
         p.push(x,y,z);
-        const stone = new T.Color(0x545866).lerp(new T.Color(0xa58c74),.55+.28*bend);
-        const snow = smooth((h-.83+.14*gully+.055*sin(a*32+f*9))/.19);
+        const stone = new T.Color(0x384055).lerp(new T.Color(0xa68b6a),.45+.32*bend);
+        const snow = smooth((h-.75+.18*gully+.092*sin(a*32+f*9))/.145);
         if(far)stone.lerp(new T.Color(0xffeed5),snow).lerp(new T.Color(0x6f89a6),.38*(1-f));
         else stone.set(0x36574e).lerp(new T.Color(0xb2a855),.36+.22*bend+.12*sin(u*39+f*9));
         const erosion=.85+.29*cos(a*61+f*13)+.16*sin(a*89+f*32);
@@ -86,6 +86,22 @@ window.PWAlpine = function(T, scene, view) {
         }
         if(!far && (!orchard || abs(x)>1.4+f*1.35) && i>0 && i<cols && j>0 && j<rows && random()<.19+.07*bend) {
           trees.push([x,y-.1,z,.49+random()*.95+(runner?0:.38)]);
+        }
+      }
+    }
+    // Continue the same indexed surface with a second, more distant skyline.
+    // Different periods expose the high cirques through gaps in the nearer pass.
+    if(far){
+      for(let i=0;i<=cols;i++){
+        const a=tau*i/cols, x=span*(i/cols-.5);
+        const ridge=.83+.18*cos(a*4+1.64)+.081*sin(a*9)+.038*sin(a*31)+.014*cos(a*71);
+        for(let j=0;j<4;j++){
+          const k=p.length/3, t=j/3;
+          const face=.5+.35*sin(19*a+5*t)+.15*sin(39*a+3*t);
+          p.push(x,rise*(t*ridge+.03*face),nearZ-depth-2-6*t);
+          const c=new T.Color(0x46597a).lerp(new T.Color(0xffefd6),smooth(3*t-2)*face);
+          color.push(c.r,c.g,c.b);
+          if(i&&j)index.push(k-5,k-1,k-4,k-1,k,k-4);
         }
       }
     }
@@ -119,12 +135,12 @@ window.PWAlpine = function(T, scene, view) {
       }
     }
     line(128,242,128,23,6,155);
-    for(let i=0;i<56;i++){
+    for(let i=0;i<32;i++){
       const t=2.4*i,l=90*Math.sqrt(random()),x=384+l*sin(t),y=129+l*cos(t);
       line(384,238,x,y,2.4,140);
       for(let j=0;j<43;j++){
-        const w=26*Math.sqrt(random()),a=t+j*2.4;
-        const k=Math.round(132+random()*75-y*.31+.4*w);
+        const w=23*Math.sqrt(random()),a=t+j*2.4;
+        const k=Math.round(144+random()*88-y*.30+.41*w);
         ctx.fillStyle='rgb('+k+','+k+','+k+')';
         ctx.beginPath();ctx.ellipse(x+w*sin(a),y+w*cos(a),2.4+random()*3,4+random()*3,a,0,tau);ctx.fill();
       }
@@ -134,7 +150,12 @@ window.PWAlpine = function(T, scene, view) {
   }
   const twigs=new T.MeshLambertMaterial({map:branchMap(),alphaTest:.40,vertexColors:true,side:T.DoubleSide});
   twigs.onBeforeCompile=s=>{
-    s.fragmentShader=s.fragmentShader.replace('#include <normal_fragment_begin>',
+    s.fragmentShader=s.fragmentShader.replace('#include <color_fragment>',`
+      #include <color_fragment>
+      // Trunk vertices use the opaque atlas corner to keep bark neutral even
+      // when the instance carries a strong seasonal leaf tint.
+      if(vMapUv.x<.02 && vMapUv.y>.97)diffuseColor.rgb=vec3(.118,.063,.031);
+    `).replace('#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\n normal*=faceDirection;');
   };
   function crown(broad,near){
@@ -142,31 +163,47 @@ window.PWAlpine = function(T, scene, view) {
     const v=(x,y,z,u,w,q,dx,dy,dz)=>{
       p.push(x,y,z);color.push(q,q,q);uv.push(u,w);norm.push(dx,dy,dz);
     };
-    for(let j=0;j<4;j++){
-      const a=j*PI/2,x=sin(a),z=cos(a),i=j*2,r=(i+2)%8;
-      v(.018*x,0,.018*z,.012,.982,.63,x,0,z);
-      v(.008*x,.93,.008*z,.012,.982,.44,x,0,z);
-      idx.push(i,i+1,r,r,i+1,r+1);
-    }
-    const count=near?24:12;
-    for(let j=0;j<count;j++){
-      const a=j*2.4+random()*.38,dx=sin(a),dz=cos(a);
-      const i=p.length/3,t=j/(count-1),k=.72+t*.89+random()*.14;
-      const h=broad?.45+t*.39:.25+t*.70;
-      const width=(broad?.167+.063*sin(PI*t):.03+.145*(1-t))*(.9+.25*random());
-      const depth=broad?.15*sin(PI*t):.006;
-      for(const s of [-1,1]){
-        const r=s*width,angle=s*(.02+.04*random()),u=(broad?.5:0)+(s+1)*.25;
-        v(dx*depth+r*dz,h+(broad?width:.089)+angle,dz*depth-r*dx,u,.986,k*1.51,dx*.57,.85,dz*.57);
-        const d=broad?depth+width*.72:width*1.36;
-        v(dx*d+r*dz,h-(broad?width*.62:.12*(1-t))+angle,dz*d-r*dx,u,.019,k*.72,dx*.86,.53,dz*.86);
+    function stem(base,tip,r1,r2){
+      const start=p.length/3;
+      const [x0,y0,z0]=base,[x1,y1,z1]=tip;
+      for(let j=0;j<5;j++){
+        const a=j*tau/5,x=sin(a),z=cos(a),i=start+j*2,r=start+(j*2+2)%10;
+        v(x0+r1*x,y0,z0+r1*z,.012,.982,.63,x,0,z);
+        v(x1+r2*x,y1,z1+r2*z,.012,.982,.44,x,0,z);
+        idx.push(i,i+1,r,r,i+1,r+1);
       }
-      idx.push(i,i+1,i+2,i+1,i+3,i+2);
+    }
+    stem([0,0,0],[0,.96,0],near?.021:.014,.004);
+    // Broadleaves grow on staggered forks. The inner and outer sprays
+    // share a single origin, opening small windows through the canopy.
+    const forks=broad?9:near?24:12;
+    for(let j=0;j<forks;j++){
+      const a=j*2.4+random()*.68,t=j/(forks-1);
+      const h=broad?.31+t*.43:.23+t*.73;
+      const reach=(broad?.096+.154*sin(PI*(.21+t*.76)):.03+.15*(1-t))*(.69+.63*random());
+      const x=sin(a)*reach,z=cos(a)*reach;
+      const lift=broad?.13+random()*.09:-.046*(1-t);
+      if(near)stem([0,h,0],[x,h+lift,z],broad?.008:.005,.002);
+      const sprays=broad?4:1;
+      for(let k=0;k<sprays;k++){
+        const angle=a+(k-1.5)*(broad?.9:0),dx=sin(angle),dz=cos(angle);
+        const i=p.length/3,bright=.82+t*.79+random()*.24;
+        const width=(broad?.085+random()*.079:reach*.88);
+        const inner=broad?.45+k*.16:.04;
+        const y=h+lift*inner+(broad?.049*random():0);
+        for(const s of [-1,1]){
+          const r=s*width,skew=s*(.014+.042*random()),u=(broad?.5:0)+(s+1)*.25;
+          const q=broad?width*.42:reach;
+          v(x*inner+dx*q+r*dz,y+(broad?width*.99:.091)+skew,z*inner+dz*q-r*dx,u,.986,bright*1.42,dx*.52,.85,dz*.52);
+          v(x*inner+r*dz,y-(broad?width*.69:.084*(1-t))+skew,z*inner-r*dx,u,.019,bright*.64,dx*.87,.49,dz*.87);
+        }
+        idx.push(i,i+1,i+2,i+1,i+3,i+2);
+      }
     }
     const g=geom(p,color,idx);
     g.setAttribute('normal',new T.Float32BufferAttribute(norm,3));
     g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
-    if(near)g.scale(broad?1.57:1.72,broad?1.54:1.88,broad?1.57:1.72);
+    if(near)g.scale(broad?1.42:1.94,broad?1.54:1.88,broad?1.42:1.94);
     return g;
   }
   const m=new T.Object3D();
@@ -267,11 +304,13 @@ window.PWAlpine = function(T, scene, view) {
         varying vec3 q;
         void main(){
           float n=texture2D(cells,q.xz*vec2(.016,.075)).r;
-          float wave=sin(16.*q.z+2.*q.x+n*4.)*.26+.62*n;
+          float fine=texture2D(cells,q.xz*vec2(.068,.27)+.19*n).r;
+          float eddy=texture2D(cells,q.xz*vec2(.031,.122)+vec2(.63,.11)).r;
+          float wave=.16*sin(17.*q.z+1.36*q.x+n*6.+fine*2.+eddy*4.)+.36*n+.36*fine+.28*eddy;
           float edge=smoothstep(.2,2.8,q.z);
           vec3 c=mix(vec3(.007,.044,.058),vec3(.038,.26,.25),wave+.23*edge);
           c+=horizon*(.055+.2*edge)*smoothstep(.41,.81,wave);
-          c+=light*.7*smoothstep(.8,.92,wave);
+          c+=light*(.29+.97*edge)*smoothstep(.82,.94,wave);
           c*=.53+.57*smoothstep(-1.4,1.5,q.z);
           gl_FragColor=vec4(c,1.);
           #include <tonemapping_fragment>
@@ -320,13 +359,13 @@ window.PWAlpine = function(T, scene, view) {
       void main(){
         vec3 d=normalize(dir);
         float dist=length(d-sun);
-        float air=1.-exp(-5.4*max(0.,d.y-sun.y+.24));
+        float air=1.-exp(-7.9*max(0.,d.y-sun.y+.21));
         vec3 rgb=mix(horizon,top,air);
-        vec2 uv=d.xy*vec2(.047,.113);
+        vec2 uv=d.xy*vec2(.058,.138);
         float field=texture2D(cells,uv).r*.55+texture2D(cells,uv*2.44).r*.26+
                     texture2D(cells,uv*5.77).r*.13+texture2D(cells,uv*11.3).r*.06;
-        float cloud=smoothstep(.44,.70,field);
-        vec3 lining=mix(light*1.5,mix(top,horizon,.6)*.78,smoothstep(.49,.76,field));
+        float cloud=smoothstep(.465,.69,field);
+        vec3 lining=mix(light*1.72,mix(top,horizon,.47)*.76,smoothstep(.51,.71,field));
         rgb=mix(rgb,lining,cloud*.77);
         rgb+=light*(.4*exp(-4.*dist)+.88*exp(-19.*dist)+3.*(1.-smoothstep(.022,.026,dist)));
         gl_FragColor=vec4(rgb,1.);
@@ -337,6 +376,49 @@ window.PWAlpine = function(T, scene, view) {
   dome.userData.keep=true;dome.frustumCulled=false;dome.renderOrder=990;scene.add(dome);
   return {
     treeTemplate,grove,
+    // Texture coordinates in world space survive batching and changes of
+    // scale, so the cut strips in a field don't turn into stretched lines.
+    meadowMaterial(material){
+      material.onBeforeCompile=s=>{
+        s.uniforms.alpineCells={value:cells};
+        s.vertexShader='varying vec2 pasture;\n'+s.vertexShader.replace('#include <begin_vertex>',`
+          #include <begin_vertex>
+          pasture=(modelMatrix*vec4(position,1.)).xz;
+        `);
+        s.fragmentShader='varying vec2 pasture; uniform sampler2D alpineCells;\n'+s.fragmentShader
+          .replace('#include <color_fragment>',`
+            #include <color_fragment>
+            float tufts=texture2D(alpineCells,pasture*.052).r;
+            float drift=texture2D(alpineCells,pasture*.0037).r;
+            float area=texture2D(alpineCells,pasture*.0011).r;
+            diffuseColor.rgb*=mix(vec3(.39,.62,.47),vec3(1.16,1.06,.81),.53*area+.47*drift);
+            diffuseColor.rgb*=.65+.63*tufts;
+          `);
+      };
+      return material;
+    },
+    streamMaterial(material){
+      material.roughness=.29;
+      material.onBeforeCompile=s=>{
+        s.uniforms.alpineCells={value:cells};
+        s.fragmentShader='uniform sampler2D alpineCells;\n'+s.fragmentShader
+          .replace('#include <color_fragment>',`
+            #include <color_fragment>
+            vec2 stream=vMapUv*vec2(.035,.19);
+            float n=texture2D(alpineCells,stream).r;
+            float ripple=texture2D(alpineCells,stream*2.37+vec2(n*.036,.6)).r;
+            float edge=smoothstep(.21,.50,abs(vMapUv.x-.5));
+            float glint=smoothstep(.66,.91,.53*n+.47*ripple);
+            diffuseColor.rgb*=vec3(.55,.71,.63)*(.38+.49*n+.44*ripple);
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.014,.068,.047),edge*.53);
+            diffuseColor.rgb+=vec3(.58,.77,.8)*glint;
+          `).replace('#include <normal_fragment_maps>',`
+            #include <normal_fragment_maps>
+            normal=normalize(normal+vec3(.16*(ripple-.5),.32*(n-.5),0.));
+          `);
+      };
+      return material;
+    },
     move(scroll){
       flow.value=scroll;
       const start=runner?2.15:0;
@@ -346,7 +428,7 @@ window.PWAlpine = function(T, scene, view) {
       }
     },
     colors(top,horizon,night,ground){
-      weather.top.value.set(top).multiplyScalar(night ? .6:.58);
+      weather.top.value.set(top).multiplyScalar(night ? .6:.82);
       weather.horizon.value.set(horizon);
       weather.light.value.set(night?0x7283ac:0xffdfa2);
       lit.color.set(0xffffff).lerp(new T.Color(ground),night ? .48:.16);

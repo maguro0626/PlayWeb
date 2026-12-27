@@ -52,16 +52,33 @@ window.DiveWorld=async function(host){
       #include <color_fragment>
       vec2 detailUV=samplePoint.xy+vec2(.48,.73)*samplePoint.z;
       ${coat?`
-        vec3 fibre=texture2D(oceanDetail,detailUV*vec2(.77,.21)).rgb;
+        // Comb the coat around the muzzle. Strand direction follows
+        // the head, including during the roll, instead of the camera.
+        detailUV.x-=.28*samplePoint.y*samplePoint.x;
+        detailUV.y+=.27*samplePoint.x*samplePoint.x;
+        vec3 fibre=texture2D(oceanDetail,detailUV*vec2(1.31,.26)).rgb;
         float locks=texture2D(oceanDetail,detailUV*vec2(.32,.082)+fibre.g*.022).b;
-        diffuseColor.rgb*=.64+.3*fibre.b+.22*fibre.g+.21*locks;
+        diffuseColor.rgb*=.51+.48*fibre.b+.26*fibre.g+.26*locks;
+        diffuseColor.rgb+=vec3(.092,.047,.023)*smoothstep(.67,.96,fibre.b)*locks;
       `:`
         vec3 mineral=texture2D(oceanDetail,detailUV*.219).rgb;
         float caustic=texture2D(oceanDetail,detailUV*.194+vec2(oceanT*.024,0.)).r;
-        diffuseColor.rgb*=vec3(.52,.6,.7)+mineral.g*vec3(.89,.76,.68);
+        vec3 strata=texture2D(oceanDetail,detailUV*vec2(.47,1.29)+mineral.g*.067).rgb;
+        float bed=smoothstep(-.21,1.6,samplePoint.y);
+        float fleck=smoothstep(.37,.93,strata.g+.28*mineral.g);
+        diffuseColor.rgb*=vec3(.23,.31,.39)+mineral.g*vec3(.78,.63,.58)+vec3(.52,.49,.41)*fleck;
+        diffuseColor.rgb*=.57+.52*bed;
         diffuseColor.rgb+=caustic*vec3(.043,.156,.14);
       `}
     `);
+   if(!coat)prog.fragmentShader=prog.fragmentShader.replace('#include <fog_fragment>',`
+      #include <fog_fragment>
+      // The water column veils the distant cliffs first. Store the
+      // incident light in display space, matching the background pass.
+      float haze=smoothstep(5.,32.,vFogDepth);
+      float sunward=smoothstep(-.25,.54,-vViewPosition.y/vFogDepth);
+      gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(.38,.9,.97),(.018+.244*haze)*sunward);
+   `);
    if(coat)prog.fragmentShader=prog.fragmentShader.replace('#include <opaque_fragment>',`
       float silver=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
       float fringe=silver*silver*smoothstep(-.48,.8,normal.y);
@@ -92,7 +109,31 @@ window.DiveWorld=async function(host){
    for(let i=0;i<count;i++)b.idx.push(base+(g.index?g.index.getX(i):i));
   }
   const oval=(c,x,y,z,w,h,d,m,rz=0,rx=0,ry=0,l=16)=>add(geo('s'+l,()=>new T.SphereGeometry(1,software?Math.max(6,Math.round(l*.78)):l,Math.max(software?4:6,Math.floor(l*(software?.53:.7))))),c,x,y,z,w,h,d,rx,ry,rz,m);
-  const rock=(c,x,y,z,w,h,d,ry=0,rz=0)=>add(geo('r',()=>new T.DodecahedronGeometry(1)),c,x,y,z,w,h,d,.1,ry,rz,'stone');
+  // Eroded shelf cross sections share indexed rings. Keep the top
+  // irregular and the rim rolled over so grazing light catches its lip.
+  const rock=(c,x,y,z,w,h,d,ry=0,rz=0)=>{
+   const id=Math.floor(37*Math.abs(z+ry))%7,small=d<.5;
+   const shell=geo('shelf'+id+'/'+small,()=>{
+    const pts=[0,-1,0],idx=[],sides=small?6:8;
+    const rings=small?[[.96,-.34],[.76,.59]]:[[.6,-.88],[1,-.27],[.95,.49],[.71,.81]];
+    for(const [r,u] of rings){
+     const start=pts.length/3;
+     for(let j=0;j<sides;j++){
+      const a=tau*j/sides,b=a+id;
+      const radius=r*(1+.123*Math.sin(3*b+u)+.075*Math.cos(7*b-u));
+      pts.push(radius*Math.sin(a),u+r*(.19*Math.cos(3*b)+.12*Math.sin(5*b+u)),radius*Math.cos(a));
+      const l=start+j,m=start+(j+1)%sides;
+      if(start===1)idx.push(0,m,l);
+      else idx.push(l-sides,m-sides,l,m-sides,m,l)
+     }
+    }
+    const cap=pts.length/3;pts.push(0,1,0);
+    for(let j=0;j<sides;j++)idx.push(cap-sides+j,cap-sides+(j+1)%sides,cap);
+    const g=new T.BufferGeometry();
+    g.setAttribute('position',new T.Float32BufferAttribute(pts,3));g.setIndex(idx);g.computeVertexNormals();return g
+   });
+   add(shell,c,x,y,z,w,h,d,.1,ry,rz,'stone');
+  };
   const rod=(c,x,y,z,r,h,m='brass',rz=0,rx=0,top=1,l=14)=>add(geo('c'+l+'/'+top,()=>new T.CylinderGeometry(top,1,1,l)),c,x,y,z,r,h,r,rx,0,rz,m);
   const hoop=(c,x,y,z,r,d,m='brass',rx=0,ry=0,rz=0,sy=1)=>add(geo('h'+d/r,()=>new T.TorusGeometry(1,d/r,d/r<.11?4:8,software?22:32)),c,x,y,z,r,r*sy,r,rx,ry,rz,m);
   function path(c,pts,r,m='fur',steps=12){
@@ -156,6 +197,9 @@ window.DiveWorld=async function(host){
    const a=pi*(j*.19-.32),dx=s*.321*Math.cos(a);
    face.oval(j===1?0xffeda6:0xc88625,x+dx,.103+.321*Math.sin(a),.792-dx*s*.36,.024,.024,.028,'brass',0,0,0,7);
   }
+  // Flexible goggle gasket and the second reflection at the waterline.
+  face.path(0x96ebee,[[x+s*.19,.247,.756],[x+s*.22,.184,.746],[x+s*.227,.15,.743]],.009,'light',5);
+  eye.path(0xda8638,[[x-.048,-.084,.882],[x,-.1,.887],[x+.061,-.077,.88]],.012,'candy',6);
   face.oval(teal,s*.83,.117,.3,.102,.174,.123,'candy');
   face.oval(gold,s*.85,.117,.374,.067,.087,.083,'brass');
   face.path(0x4b2020,[[0,-.237,.966],[s*.075,-.303,.942],[s*.171,-.27,.941]],.019);
@@ -167,6 +211,7 @@ window.DiveWorld=async function(host){
  for(let j=-1;j<2;j++)face.oval(j?0xb66032:0xd97a35,j*.112,.736,.046,.11,.176-Math.abs(j)*.05,.112,'fur',-.56-j*.37);
  face.path(black,[[.71,-.28,.25],[.986,-.2,.17],[.999,.534,.062],[.937,.879,.078]],.066,'candy');
  face.rod(gold,.945,.895,.078,.104,.262,'brass',.124);
+ for(let j=0;j<3;j++)face.rod(j===1?teal:lemon,.951-.006*j,.809+.046*j,.078,.108,.025,'candy',.124);
  face.rod(coral,.93,1.012,.077,.111,.1,'candy',.124);
  face.rod(black,.921,1.069,.078,.081,.02,'candy',.124);
  face.bake(head);eye.bake(eyes);
@@ -177,6 +222,7 @@ window.DiveWorld=async function(host){
  suit.star(0xfff295,0,-.689,.583,.091,'light');
  for(const s of [-1,1]){
   suit.path(teal,[[s*.38,-.754,.39],[s*.42,-.451,.407],[s*.31,-.13,.34],[s*.33,-.134,-.267],[s*.36,-.69,-.418]],.07,'candy');
+  suit.path(lemon,[[s*.379,-.721,.455],[s*.403,-.44,.479],[s*.319,-.165,.409]],.012,'brass',7);
   suit.oval(lemon,s*.365,-.583,.475,.07,.051,.023,'brass');
   // Twin bottles and valves on the back.
   suit.rod(gold,s*.174,-.454,-.514,.171,.66);
@@ -204,6 +250,7 @@ window.DiveWorld=async function(host){
   fin.oval(teal,0,-.34,.035,.204,.145,.198,'candy');
   fin.oval(aqua,0,-.512,.169,.229,.31,.091,'candy',0,-.36);
   for(let i=-1;i<=1;i++)fin.oval(0x076077,i*.096,-.54,.26,.017,.205,.019,'candy',i*.086,-.36);
+  fin.path(0x8effef,[[-.157,-.581,.221],[-.125,-.702,.235],[0,-.782,.245],[.125,-.702,.235],[.157,-.581,.221]],.018,'candy',8);
   fin.bake(leg);flippers.push(leg);
  }
  suit.bake(torso);
@@ -243,35 +290,50 @@ window.DiveWorld=async function(host){
    #include <colorspace_fragment>
  }`}));
  backdrop.frustumCulled=false;backdrop.renderOrder=-10;scene.add(backdrop);
- const ground=new T.Mesh(new T.PlaneGeometry(130,89,86,65),new T.ShaderMaterial({uniforms,vertexShader:`
+ // Concentrate vertices inside the visible wedge, where the ripples
+ // pass close to the swimmer. The fade is complete at 48 world units.
+ uniforms.lane={value:0};
+ const ground=new T.Mesh(new T.PlaneGeometry(2,2,46,35),new T.ShaderMaterial({uniforms,vertexShader:`
  varying vec3 p;uniform float clock;
  void main(){
-  vec3 v=position;
+  float t=.5*(position.y+1.);
+  float distanceToEye=1.+50.*t*t;
+  vec3 v=vec3(position.x*(2.+distanceToEye*1.62),distanceToEye-40.,0.);
   p=vec3(v.x,v.y-clock*2.5,0.);
   v.z=.18*sin(p.x+sin(p.y*.65))+.09*cos(p.y+p.x*.47);
   gl_Position=projectionMatrix*modelViewMatrix*vec4(v,1.);
- }`,fragmentShader:`varying vec3 p;uniform float clock;uniform vec3 high,low;uniform sampler2D detail;
+ }`,fragmentShader:`varying vec3 p;uniform float clock,lane;uniform vec3 high,low;uniform sampler2D detail;
  void main(){
   float t=clock*.47;vec2 v=p.xy*.86;
   float a=sin(v.x*1.3+t+sin(v.y*1.6))+cos(v.y*1.5-t+sin(v.x*1.31));
   float b=sin(v.x*1.93-t+cos(v.y*.83))+cos(v.y*2.9+t+sin(v.x*1.69));
   vec3 stone=texture2D(detail,p.xy*.45).rgb;
-  float ripples=sin(p.y*18.+1.8*a+.4*b+sin(p.x*4.))*.035;
-  vec3 sand=mix(low,vec3(.77,.648,.409),.45)*(.69+.28*stone.g+.07*stone.b+ripples);
+  // Asymmetric sand ripples, coarse grains and lit drifts. Varying
+  // the crest spacing avoids the appearance of a tiled floor.
+  vec3 grit=texture2D(detail,p.xy*1.27).rgb;
+  float slope=sin(p.y*16.+1.8*a+.4*b+sin(p.x*4.)+stone.g*.97);
+  float ripples=.099*slope+.051*slope*slope+.21*(grit.g-.45);
+  vec3 sand=mix(low,vec3(.81,.74,.427),.55)*(.56+.33*stone.g+.16*stone.b+ripples);
   vec3 c=mix(sand,low,.27+.22*smoothstep(1.5,5.,abs(v.x))+.105*a)+.038*b;
   c+=texture2D(detail,p.xy*.16+vec2(.03*t,.016*t)).r*vec3(.11,.21,.24);
   c+=vec3(.48,.97,1.)*(.31/(1.+36.*a*a)+.13/(1.+30.*b*b));
-  c=mix(c,low,smoothstep(.968,.998,gl_FragCoord.z));
-  gl_FragColor=vec4(c,1.);
+  float bank=smoothstep(lane-.9,lane+.65,abs(p.x)+.43*stone.g+.11*b);
+  c*=1.-.39*bank;
+  c=mix(c,low,.84*smoothstep(.973,.998,gl_FragCoord.z));
+  // Blend the far plane into the actual refracted sky, including the
+  // bright shafts on wide screens.
+  float visibility=1.-smoothstep(19.,48.,1./gl_FragCoord.w);
+  gl_FragColor=vec4(c,visibility);
   #include <colorspace_fragment>
  }`}));
+ ground.material.transparent=true;ground.frustumCulled=false;ground.renderOrder=-2;
  ground.rotation.x=-pi/2;ground.position.z=-32;scene.add(ground);
  // A sunken sanctuary far beyond the collectible lane. Profiles of the
  // cliffs, suspended arch and flanking towers all share one stone batch.
  const horizon=group(scene),temple=kit(),ruinRand=D.random(674);
  for(const side of [-1,1]){
   for(let j=0;j<14;j++){
-   const x=.33+j*.296,z=.42*ruinRand()-.19,h=.7+ruinRand()*.64+Math.sin(x*2.29)*.31;
+   const x=.56+j*.296,z=.42*ruinRand()-.64,h=(.7+ruinRand()*.64+Math.sin(x*2.29)*.31)*(j?.91:.39);
    temple.rock(j%2?0x173661:0x11425d,x*side,h*.31,z,.33,h*.7,.35,ruinRand(),.11*ruinRand());
    temple.rock(0x25797c,x*side,h*.9,z,.31,.14,.36,ruinRand());
    if(!(j%2))temple.rock(0x133354,x*side,h*.46,-.55,.39,h*.83,.29,ruinRand());
@@ -287,27 +349,43 @@ window.DiveWorld=async function(host){
    temple.path(j%2?0x58a9a1:0xcb9964,[[.27*side,1.77,.36],[.56*side,h-.113,.48],[x*side,h,.37],[side*(x+.207),h+.232,.32]],.021,j%2?'stone':'gilt',9)
   }
  }
+ for(let j=-4;j<=4;j++){
+  const a=j*pi/10,x=.742*Math.sin(a),y=1.062+.99*Math.cos(a);
+  temple.gem(j%2?0x61cfc9:0xe7c277,x,y,.456,.043,.069,.033,'gilt',-a);
+ }
+ // A stepped foundation ties the half-buried arc into the reef.
+ for(let j=0;j<4;j++)temple.rod(j%2?0x2f879a:0x1c5c79,0,.024+.06*j,.52,.842-.048*j,.071,'stone');
  temple.hoop(0x205469,0,1.073,.29,.71,.088,'stone',0,0,0,1.34);
- temple.hoop(0xcc9564,0,1.05,.409,.718,.019,'gilt',0,0,0,1.34);
+ temple.hoop(0xcc9564,0,1.05,.446,.718,.019,'gilt',0,0,0,1.34);
+ temple.hoop(0xf6ca83,0,1.05,.448,.642,.009,'gilt',0,0,0,1.34);
  temple.hoop(0x72d1c0,0,2.14,.36,.139,.022,'gilt');
  temple.gem(0xecba66,0,2.14,.35,.049,.211,.052,'gilt');
  temple.bake(horizon);
+ const reefDetail=D.random(313);
  const reef=[],fronds=[0xfc5e5b,0xfda33c,0xf5518b,0xf2b935,0xc16bff];
  for(let i=0;i<8;i++){
   const g=group(scene),k=kit();
   for(let j=0;j<10;j++){
    const x=rand()*3,y=.27+rand()*.71,z=rand()*6-3;
    k.rock([0x185378,0x216891,0x266592,0x175074][j%4],x,y-.68,z,1.19,y+.25,1.36,rand()*3,rand()-.5);
-   k.rock(0x1196a4,x,y*2-.67,z,.97,.23,1.13,rand()*3);
+   k.rock([0x138b9e,0x1b978f,0x449f8f,0x1d7da4][j%4],x,y*2-.67,z,.97,.36,1.13,rand()*3);
+   if(j<5){
+    const dx=reefDetail()*.65-.76,dz=z+reefDetail()*2-1;
+    k.rock(j%2?0x6bbb9a:0x2a877e,dx,.06,dz,.29,.19,.43,reefDetail()*3);
+    k.rock(0x357183,dx+.31,.043,dz+.3,.21,.14,.22);
+   }
   }
   for(let j=0;j<5;j++){
    const x=-.08+rand()*1.79,z=rand()*5-2.5;
    const c=fronds[(i+j)%5],h=.6+rand()*1.35;
    k.path(c,[[x,.44,z],[x-.25,1+h*.25,z],[x+.025,1+h*.71,z],[x-.08,1+h,z]],.086,'stone',7);
    for(let t=0;t<5;t++){
-    const y=1+h*(t*.107+.12),dx=t%2===0?.46:-.63;
-    k.path(c,[[x-.14,y,z],[x+dx*.8,y+.08,z],[x+dx,y+.39,z],[x+dx-.031,y+.62,z]],.064,'stone',6);
-    k.oval(0xffdd93,x+dx-.031,y+.62,z,.083,.108,.083,'stone',0,0,0,7);
+    const y=1+h*(t*.107+.12),dx=(t%2===0?.46:-.63)*(.72+.75*reefDetail()),dz=z+reefDetail()*.56-.28;
+    k.path(c,[[x-.14,y,z],[x+dx*.8,y+.08,z],[x+dx,y+.39,dz],[x+dx-.031,y+.62,dz]],.064,'stone',6);
+    const tip=t%2?0xffd19a:0xffebba;
+    k.add(geo('polyp',()=>new T.IcosahedronGeometry(1)),tip,x+dx-.031,y+.62,dz,.083,.108,.083,0,0,0,'stone');
+    k.path(c,[[x+dx*.93,y+.255,dz],[x+dx*1.27,y+.314,dz+.081],[x+dx*1.4,y+.491,dz+.14]],.043,'stone',2);
+    k.gem(tip,x+dx*1.4,y+.496,dz+.14,.056,.09,.056,'stone');
    }
    // Keep the legacy stream stable for rock, school and bubble positions.
    for(let t=0;t<5;t++)rand();
@@ -320,7 +398,15 @@ window.DiveWorld=async function(host){
   if(i%3===0){
    for(let j=0;j<2;j++){
     const h=3+j*1.93;
-    k.rod(0x6399a6,.78,h/2,-1+j*1.62,.419,h,'stone',.083);
+    // Align the bands, grooves and abacus with the column axis.
+    const z=-1+j*1.62;
+    k.rod(0x6399a6,.78,h/2,z,.419,h,'stone');
+    for(let n=0;n<9;n++){
+     const a=tau*n/9;
+     k.rod(0x367787,.78+.416*Math.cos(a),h/2,z+.416*Math.sin(a),.046,h-.18,'stone',0,0,1,5);
+    }
+    k.rod(0x6bbab2,.78,h-.142,z,.464,.334,'stone',0,0,1.36);
+    k.rod(0x468695,.78,.66,z,.681,.61,'stone',0,0,.71);
     for(let n=0;n<3;n++)k.rod(0xffba48,.78,h-.15-n*.54,-1+j*1.62,.476,.127,'stone');
     k.rod(0x7acbbf,.75,h+.07,-1+j*1.62,.687,.253,'stone');
    }
@@ -383,8 +469,10 @@ window.DiveWorld=async function(host){
   for(let j=0;j<14;j++){
    const x=rand()*5-2.5,y=rand()*2,z=rand()*3,side=i%2?1:-1;
    f.oval(i%2?0x45e0f7:0xffb838,x,y,z,.26,.109,.08,'stone',0,0,0,8);
-   f.gem(0xffc057,x-.235*side,y,z,.105,.109,.022,'stone');
-   f.oval(ink,x+.15*side,y+.031,z+.062,.023,.023,.017,'stone',0,0,0,6)
+   f.gem(0xffbc56,x-.235*side,y,z,.105,.109,.022,'stone');
+   f.gem(0xffe19b,x-.049*side,y+.092,z,.08,.072,.023,'stone');
+   f.gem(0xfff3d4,x-.056*side,y-.021,z+.071,.093,.046,.021,'stone');
+   f.gem(ink,x+.15*side,y+.031,z+.062,.031,.031,.02,'stone')
   }
   f.bake(g);schools.push(g)
  }
@@ -392,7 +480,7 @@ window.DiveWorld=async function(host){
  const pixels=new Uint8Array(64*64*4);
  for(let i=0;i<4096;i++){
   const r=Math.hypot(i%64-31.5,Math.floor(i/64)-31.5)/32;
-  pixels.set([255,255,255,255*Math.pow(Math.max(0,1-r*r),4)],i*4);
+  pixels.set([255,255,255,255*Math.exp(-5.6*r*r)*Math.max(0,Math.min(1,6*(1-r)))],i*4);
  }
  const soft=new T.DataTexture(pixels,64,64);soft.needsUpdate=true;
  const cloud=new T.BufferGeometry(),dots=[];
@@ -480,7 +568,7 @@ window.DiveWorld=async function(host){
   size=inTitle?Math.max(ratio,Math.min(1.14,devicePixelRatio,Math.sqrt(920000/W/H))):ratio;renderer.setPixelRatio(size);renderer.setSize(W,H,false);
   cam.fov=Math.atan(h/8)*360/pi;cam.aspect=aspect;cam.position.set(0,h*.48,8);
   cam.updateProjectionMatrix();cam.projectionMatrix.elements[9]=-.28;cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
-  ground.position.y=-.54*h-.45*k;
+  ground.position.y=-.54*h-.45*k;uniforms.lane.value=w*.745;
  }
  resize();
  PWStage.finishScene(T,scene,'rakko');
