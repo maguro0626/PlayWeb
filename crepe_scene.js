@@ -171,7 +171,12 @@ window.CrepeScene=(()=>{
        float glint=max(0.,1.-abs(spreadRadius-.942)*32.);
        vec3 wet=batter*(1.-liquid*(.24*lip+.08*lace));
        wet+=liquid*(.39+.46*cell)*glint*vec3(.8,.91,1.);
-       vec3 cooked = mix(sqrt(wet), sqrt(pattern), setHeat);
+       // Preserve matcha and cocoa in the centre. Only the dry edge and
+       // raised bubbles should fully take on the caramel colour.
+       float flavour = 1.-smoothstep(.38,.82,batter.r);
+       vec3 infused = batter * (.55 + .65 * cell);
+       vec3 base = mix(pattern,infused,flavour*.84*(1.-.67*rim-.23*lace));
+       vec3 cooked = mix(sqrt(wet), sqrt(base), setHeat);
        cooked = mix(cooked, vec3(.353,.132,.047), darken*(.86+.32*rim+.17*lace));
        return cooked*cooked;
      }
@@ -663,7 +668,7 @@ window.CrepeScene=(()=>{
      if(paper.visible){const t=clamp((s.fold-.58)/.42);paper.position.y=t-1;paper.scale.setScalar(t)}
      if(crust.visible){
        crust.material=quality>=2&&s.serve===0?panMat:breadMat;
-       batter.value.setHex([0xffebae,0x9f573a,0xbad564][s.base]);
+       batter.value.setHex([0xffebae,0x743326,0x90b945][s.base]);
        const heat=CrepeArt.face(s);
        breadMat.bumpScale=.023*Math.max(heat,s.serve*.34);
        breadMat.roughness=.33+.45*clamp(heat*1.7);

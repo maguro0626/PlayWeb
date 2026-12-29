@@ -565,7 +565,15 @@
  }
  function ingredients(){
    const i=s.active;
-   foods.forEach((_,n)=>{const b=$('food'+n);b.classList.toggle('picked',n===i);b.setAttribute('aria-pressed',String(n===i))});
+   const counts=new Array(foods.length).fill(0);
+   for(const d of s.drops)counts[d.i]++;
+   foods.forEach(([name],n)=>{
+     const b=$('food'+n);
+     b.classList.toggle('picked',n===i);
+     b.setAttribute('aria-pressed',String(n===i));
+     b.setAttribute('aria-label',name+'、'+counts[n]+'個');
+     if(counts[n])b.dataset.count=counts[n];else delete b.dataset.count;
+   });
    if(s.chef){
      $('undo').disabled=!s.history.length;$('remove').disabled=!s.selected;$('wrap').disabled=false;
      if(s.moving){info(s.selected?foods[s.selected.i][0]+'をドラッグで移動':'動かす具材を選ぼう');return}

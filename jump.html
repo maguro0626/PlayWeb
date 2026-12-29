@@ -3039,8 +3039,8 @@ function jpUpgradeModels(self){
   };
   /* 障害物トゲ: 石台＋黒曜石スパイク群＋赤い結晶（判定の山型シルエットは維持） */
   const spikeBaseMat = std(0x8a7a63, { map: tex.stone, roughness: 0.95 });
-  const obsidianMat = std(0x332a45, { flatShading: true, roughness: 0.32, metalness: 0.3, emissive: 0x20060a });
-  const spikeTipMat = std(0xff4655, { flatShading: true, emissive: 0x8f1020, roughness: 0.4 });
+  const obsidianMat = std(0x661334, { flatShading: true, roughness: 0.32, metalness: 0.3, emissive: 0x20060a });
+  const spikeTipMat = std(0xff4655, { flatShading: true, emissive: 0xff1729, roughness: 0.4 });
   self.spikeMat = obsidianMat;
   self.spikes.forEach(g => {
     while (g.children.length) g.remove(g.children[0]);
@@ -3054,8 +3054,8 @@ function jpUpgradeModels(self){
       const cz = i % 2 ? -0.09 : 0.09;
       coneParts.push({ geo: new T.ConeGeometry(s[2], s[1], 6),
         x: s[0], y: 0.04 + s[1] / 2, z: cz, ry: i * 0.7 });
-      tipParts.push({ geo: new T.ConeGeometry(s[2] * 0.42, s[1] * 0.24, 6),
-        x: s[0], y: 0.04 + s[1] * 0.92, z: cz, ry: i * 0.7 });
+      tipParts.push({ geo: new T.ConeGeometry(s[2] * 0.58, s[1] * 0.48, 6),
+        x: s[0], y: 0.04 + s[1] * 0.76, z: cz, ry: i * 0.7 });
     });
     tipParts.push({ geo: new T.OctahedronGeometry(0.07), x: 0.42, y: 0.18, z: 0.34, sy: 1.7 });
     const cones = new T.Mesh(jpMergeGeos(coneParts), obsidianMat);
@@ -3089,8 +3089,8 @@ function jpUpgradeModels(self){
   });
   /* コイン: 旋盤プロファイル＋両面の星エンボス＋縁リング */
   self.coinMat.metalness = 0.9; self.coinMat.roughness = 0.22;
-  self.coinMat.emissive.set(0x7a4a00);
-  const coinStarMat = std(0xffe08a, { metalness: 0.85, roughness: 0.25, emissive: 0xa86a00 });
+  self.coinMat.emissive.set(0xdf7203);
+  const coinStarMat = std(0xffec72, { metalness: 0.68, roughness: 0.24, emissive: 0xffce48 });
   const coinGeo = jpCoinGeo(), starGeo = jpStarGeo(0.075, 0.034, 0.02);
   const rimGeo = new T.TorusGeometry(0.128, 0.015, 8, 30);
   const starsGeo = jpMergeGeos([
@@ -3978,9 +3978,11 @@ Jp3d.prototype.applyTheme = function(st){
   const night = st.theme === 'night' || st.theme === 'sky' || st.theme === 'castle';
   this.stars.visible = night;
   const meadow = st.theme === 'plains';
-  const horizon = meadow ? 0xffe8ba : st.bg[1];
-  this.alpine.colors(meadow ? 0x3370ab : st.bg[0], horizon, night, st.ground);
-  this.scene.fog.color.set(meadow ? 0xc4d2d5 : horizon);
+  const horizon = meadow ? 0xc4efff : st.bg[1];
+  this.alpine.colors(meadow ? 0x258adf : st.bg[0], horizon, night, st.ground);
+  this.scene.fog.color.set(meadow ? 0xbae4ff : horizon);
+  this.scene.fog.near = meadow ? 9.4 : 14;
+  this.scene.fog.far = meadow ? 31 : 34;
   if (meadow){
     this.farGroundMat.color.set(0x93a861);
     this.segMats.forEach(m => m.color.set(0xc39968));
@@ -4167,7 +4169,8 @@ Jp3d.prototype.draw = function(){
     const m = this.coins3d[coi++];
     m.visible = true;
     m.position.set(this.X(cx), this.Y(c.y + Math.sin(frame * 0.05 + c.ph) * 3), 0);
-    m.rotation.y = frame * 0.09 + c.ph;
+    // Never turn a collectible completely edge-on against moving foliage.
+    m.rotation.y = Math.sin(frame * 0.072 + c.ph) * 1.02;
     const pulse = 1 + Math.sin(frame * 0.12 + c.ph) * 0.08;
     m.scale.setScalar(pulse);
   }
@@ -4468,6 +4471,7 @@ function loop(ts){
   lastTs = ts;
   if (dt > 250) dt = 250;
   if (gameState === 'COUNTDOWN'){
+    if (!countT) jumpHint.textContent = '長押しで高く跳ぶ';
     countT += dt;
     const remain = Math.ceil((1050 - countT) / 350);
     if (remain !== countShown && remain >= 1){
@@ -4499,6 +4503,13 @@ function loop(ts){
   } else {
     frame++;
     if (gameState === 'MENU' || gameState === 'CLEAR' || gameState === 'OVER') updateParticles();
+  }
+  if (gameState === 'PLAYING' && player) {
+    // Display the same input window as pressJump(), including coyote time.
+    const hint = player.grounded || frame <= player.coyoteUntil ? '長押しで高く跳ぶ'
+      : player.jumpsLeft > 0 ? 'もう一度で空中ジャンプ'
+      : frame <= player.bufferUntil ? '着地ジャンプ予約中' : '着地直前でも押せるよ';
+    if (jumpHint.textContent !== hint) jumpHint.textContent = hint;
   }
   draw();
 }
@@ -4538,6 +4549,7 @@ container.addEventListener('pointerdown', e => {
 window.addEventListener('pointerup', () => releaseJump());
 window.addEventListener('pointercancel', () => releaseJump());
 const jumpBtn = document.getElementById('jump-btn');
+const jumpHint = jumpBtn.querySelector('small');
 jumpBtn.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); pressJump(); });
 jumpBtn.addEventListener('pointerup', e => { e.stopPropagation(); releaseJump(); });
 window.PWInput?.onReset(() => { releaseJump(); });
