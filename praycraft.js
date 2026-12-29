@@ -1843,6 +1843,14 @@ function editBlock(x, y, z, id) {
   return old;
 }
 let mineState = { key: null, progress: 0, lastSound: 0 };
+const mineCue=document.getElementById('mineCue');
+function showMineCue(label,progress=0,warn=false){
+  if(!label){mineCue.hidden=true;return}
+  if(mineCue.textContent!==label)mineCue.textContent=label;
+  mineCue.hidden=false;
+  mineCue.classList.toggle('warn',warn);
+  mineCue.style.setProperty('--progress',Math.min(1,progress));
+}
 function updateMining(dt) {
   const target = (G.role === 'player' && !G.dead && !panelState.open && !menuOpen) ? raycast(reach()) : null;
   if (target) {
@@ -1850,14 +1858,19 @@ function updateMining(dt) {
     highlight.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
   } else highlight.visible = false;
   if (!input.mine || !target) {
+    if(!mineCue.hidden)showMineCue('');
     mineState = { key: null, progress: 0, lastSound: 0 };
     crackMesh.visible = false;
     return;
   }
   // attack mobs first if one is closer than the block
-  if (tryAttackMob(target.dist)) { mineState.progress = 0; crackMesh.visible = false; return; }
+  if (tryAttackMob(target.dist)) { showMineCue(''); mineState.progress = 0; crackMesh.visible = false; return; }
   const def = BLOCKS[target.id];
-  if (!def || def.hard === Infinity) { crackMesh.visible = false; return; }
+  if (!def || def.hard === Infinity) {
+    showMineCue(def?def.name+'は掘れません':'',0,true);
+    mineState.key=null; mineState.progress=0; crackMesh.visible=false;
+    return;
+  }
   const key = `${target.x},${target.y},${target.z}`;
   if (mineState.key !== key) mineState = { key, progress: 0, lastSound: 0 };
   const held = heldItem();
@@ -1868,6 +1881,10 @@ function updateMining(dt) {
   const canDrop = !def.tier || (tool && tool.kind === def.tool && tool.tier >= def.tier);
   const mineTime = CREATIVE ? 0.02 : def.hard / speed * (canDrop ? 1 : 2.2);
   mineState.progress += dt / Math.max(0.05, mineTime);
+  if(!CREATIVE){
+    const hint=canDrop?'':def.tool==='pick'?' ・ 採取には強いツルハシが必要':' ・ 道具が必要';
+    showMineCue(def.name+hint,mineState.progress,!canDrop);
+  }
   player.swingAt = performance.now();
   if (performance.now() - mineState.lastSound > 240) {
     mineState.lastSound = performance.now();
@@ -1879,6 +1896,7 @@ function updateMining(dt) {
   if (mineState.progress >= 1) {
     mineState = { key: null, progress: 0, lastSound: 0 };
     crackMesh.visible = false;
+    showMineCue('');
     breakBlock(target, canDrop);
   }
 }
@@ -3415,7 +3433,13 @@ function setupTouch() {
     touchButtons.jump = true; input.jump = true;
   }, () => { touchButtons.jump = false; input.jump = false; });
   bindBtn('btnSneak', () => { touchButtons.sneak = true; }, () => { touchButtons.sneak = false; });
-  bindBtn('btnMine', () => { input.mine = true; }, () => { input.mine = false; });
+  bindBtn('btnMine', () => {
+    if (input.mine) return;
+    input.mine = true;
+    // A complete touch can fall between two frames. Creative has no mining
+    // cost, so resolve its first block on press. Held mining uses normal dt.
+    if (CREATIVE && G.started) updateMining(.05);
+  }, () => { input.mine = false; });
   // A brief tap may end before the next frame on a busy device. The normal
   // placement cooldown prevents a second edit, and held actions keep their dt.
   bindBtn('btnPlace', () => { input.place = true; if(G.started)updatePlace(0); }, () => { releaseBow(); input.place = false; });

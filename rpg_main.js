@@ -875,25 +875,27 @@ function fieldMove(dx,dy){
     if(table&&table.length){stopAmbient();setTimeout(()=>spawnWild(FLD.loc,table),250)}
   }
 }
+// The prompt and action must resolve the same tile, including corners where
+// two people or buildings are within reach. Prefer the player's facing.
+function fieldTarget(){
+  if(!FLD)return null;
+  for(const [dx,dy] of [FLD.dir||[0,-1],[0,-1],[0,1],[-1,0],[1,0]]){
+    const x=FLD.px+dx,y=FLD.py+dy,type=tileAt(x,y);
+    const subject=type==='sign'?FLD.sign:
+      type==='bldg'?FLD.bldgs.find(b=>b.x===x&&b.y===y):
+      type==='npc'?FLD.npcs.find(n=>n.x===x&&n.y===y):null;
+    if(subject)return {type,subject,x,y};
+  }
+  return null;
+}
 function fieldAction(){
   if(!FLD)return;
-  /* 向いている方向を最優先で調べ、対象が無ければ他の3方向も探す（従来の寛容さは維持）。
-     固定順だけだと隣接する別の施設・人が先にヒットし、目的の施設が開かないことがあった */
-  const base=[[0,-1],[0,1],[-1,0],[1,0]];
-  const dirs=[];
-  if(Array.isArray(FLD.dir))dirs.push(FLD.dir);
-  base.forEach(d=>{if(!dirs.some(x=>x[0]===d[0]&&x[1]===d[1]))dirs.push(d)});
-  for(const[dx,dy]of dirs){
-    const x=FLD.px+dx,y=FLD.py+dy;const t=tileAt(x,y);
-    if(t==='sign'&&FLD.sign){showDialog('🪧','看板',FLD.sign.msg,'とじる',null);return}
-    if(t==='bldg'){
-      const b=FLD.bldgs.find(b=>b.x===x&&b.y===y);
-      if(b){buildingAction(b);return}
-    }
-    if(t==='npc'){
-      const n=FLD.npcs.find(n=>n.x===x&&n.y===y);
-      if(n){npcAction(n);return}
-    }
+  const target=fieldTarget();
+  if(target){
+    if(target.type==='sign')showDialog('🪧','看板',target.subject.msg,'とじる',null);
+    else if(target.type==='bldg')buildingAction(target.subject);
+    else npcAction(target.subject);
+    return;
   }
   setFieldMsg('近くに調べるものはない。');
 }

@@ -2957,18 +2957,25 @@ function updateMovement(dt){
   }
   poseChibi(F.avatar,F.walkPhase,clamp(F.speed/3.4,0,1));
 }
-function updateActionPrompt(){
+function updateActionPrompt(pal){
   const btn=el('mr3d-action');if(!btn||!FLD)return;
-  let label='調べる',near=false;
-  const dirs=[FLD.dir||[0,1],[0,-1],[0,1],[-1,0],[1,0]];
-  for(const [dx,dy] of dirs){
-    const t=tileTypeAt(FLD.px+dx,FLD.py+dy);
-    if(t==='npc'){label='はなす';near=true;break}
-    if(t==='bldg'){label='はいる';near=true;break}
-    if(t==='sign'){label='よむ';near=true;break}
-  }
+  const target=fieldTarget();
+  const label=target?{npc:'はなす',bldg:'はいる',sign:'よむ'}[target.type]:'調べる';
   if(btn.textContent!==label)btn.textContent=label;
-  btn.classList.toggle('near',near);
+  btn.classList.toggle('near',!!target);
+  if(!F.targetRing&&target){
+    const T=S.THREE;
+    F.targetRing=new T.Mesh(new T.TorusGeometry(.56,.045,6,36),
+      new T.MeshStandardMaterial({color:0xffdf63,emissive:0xd77e16,roughness:.35}));
+    F.targetRing.rotation.x=-Math.PI/2;
+    F.scene.add(F.targetRing);
+  }
+  if(!F.targetRing)return;
+  F.targetRing.visible=!!target;
+  if(target){
+    const {x,y}=target,w=tileToWorld(x,y);
+    F.targetRing.position.set(w.x,fieldHeight(x,y,pal)+.09,w.z);
+  }
 }
 /* ---------- 仮想スティック（まじょさば方式の浮遊スティック） ---------- */
 function bindStick(wrap){
@@ -3057,7 +3064,7 @@ function fieldLoop(now){
   if(F.waterMat)F.waterMat.uniforms.uTime.value=F.elapsed;
   if(F.clouds)F.clouds.rotation.y=F.elapsed*.004;
   F.exitGlows.forEach((m,i)=>{m.opacity=.26+Math.sin(F.elapsed*2.6+i*2)*.11});
-  updateActionPrompt();
+  updateActionPrompt(pal);
   /* カメラ追従（見下ろし斜め、端では注視点をクランプして破綻を防ぐ） */
   const aspect=F.camera.aspect;
   const dist=aspect<.8?11.7:aspect<1.3?10.9:9.2;
