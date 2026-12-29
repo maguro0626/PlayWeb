@@ -107,7 +107,8 @@
       m=new T.MeshPhongMaterial({shininess:Math.max(4,90*(1-source.roughness)),
         specular:source.metalness>.3?0x777777:0x252525});
       for(const k of ['color','emissive','vertexColors','side','depthWrite','depthTest','alphaTest',
-        'transparent','blending','toneMapped','polygonOffset','polygonOffsetFactor','polygonOffsetUnits']){
+        'transparent','blending','toneMapped','polygonOffset','polygonOffsetFactor','polygonOffsetUnits',
+        'alphaMap','normalMap','normalScale','bumpMap','bumpScale','emissiveMap','flatShading','fog']){
         m[k]=source[k];
       }
       source.addEventListener('dispose',()=>m.dispose());
@@ -115,6 +116,7 @@
     }
     if(!!m.map!==!!source.map)m.needsUpdate=true;
     m.map=source.map;m.opacity=source.opacity;m.emissiveIntensity=source.emissiveIntensity;
+    if(source.bumpMap!==m.bumpMap){m.bumpMap=source.bumpMap;m.needsUpdate=true}
     return m;
   }
   // Two inlaid wires on a toroidal wooden rail. A turned brass button
@@ -342,7 +344,7 @@
         pwTimber*=smoothstep(.31,.57,pwRough);
       #endif
       float pwHeight=pwSwatch.r*(pwTimber+pwMetal*.53)+pwSwatch.g*pwFelt;
-      diffuseColor.rgb*=1.+pwHeight*.37+pwSwatch.b*.18*pwFelt;
+      diffuseColor.rgb*=1.+pwHeight*.21+pwSwatch.b*.12*pwFelt;
     `:studio?`
       float pwHeight=mix(pwSwatch.a,pwSwatch.r,pwMetal);
       diffuseColor.rgb*=1.+pwSwatch.b*.13*pwRough+pwHeight*.09;
@@ -405,7 +407,17 @@
         // fur and lacquer pick up reflected light from the opposite side.
         vec3 pwN=inverseTransformDirection(normal,viewMatrix);
         float pwSky=smoothstep(-.4,.84,pwN.y);
-        outgoingLight*=.83+.17*pwSky;
+        // A tinted terminator and broad reflected light round out the
+        // silhouettes. Leave all printed faces, numbers and cutouts alone.
+        #ifndef USE_MAP
+          float pwFacing=dot(pwN,normalize(vec3(-.44,.79,.51)));
+          float pwSoft=smoothstep(-.19,.26,pwFacing);
+          vec3 pwShadow=mix(${cool},vec3(1.),.64);
+          outgoingLight*=mix(pwShadow,vec3(1.06,1.03,1.),pwSoft);
+          outgoingLight+=diffuseColor.rgb*(.16-.09*pwSoft);
+          outgoingLight+=${warm}*smoothstep(.51,.93,pwEdge)*pwSky*.115;
+        #endif
+        outgoingLight*=.86+.14*pwSky;
         outgoingLight+=pwTint*(pwLamp*(.14+.45*pwMetal)*pwGloss
           +${cool}*pwEdge*pwEdge*(.023+.085*pwGloss)*(.47+.76*pwSky));
         // A broad key and a long narrow fill are fixed to the room. Their
@@ -460,7 +472,10 @@
     return latestSurface=report;
   }
   function setup(T,renderer,scene,id){
-    const lite=compact.has(id)&&lowGPU();
+    // Keep the normal material path on mobile GPUs. Software rasterizers
+    // lack efficient per-sample cube filtering, especially for card faces.
+    const tabletop=profiles.get(id)==='table';
+    const lite=(compact.has(id)||(tabletop&&id!=='shogi')||['caring','asmr','bandstudio'].includes(id))&&lowGPU();
     if(lite)renderer.shadowMap.enabled=false;
     const palette=palettes[id];
     const lights=[];
@@ -495,6 +510,9 @@
     const stats={profile:id,revision:T.REVISION,calls:0,fps:0,level:0,history:[]};
     const stage={lights,rim,bounce,stats,start:0,epoch:visibilityEpoch,count:0,limit:lite?1:Infinity,lite,restore:[]};
     if(lite){scene.environment=null;stats.level=3}
+    if(tabletop||id==='minesweeper'||id==='tetris'){
+      renderer.toneMapping=T.NeutralToneMapping;
+    }
     stage.surface=installFinish(T,scene,id,lite);
     stages.set(scene,stage);return stage;
   }
