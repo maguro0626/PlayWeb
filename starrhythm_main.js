@@ -4263,7 +4263,8 @@ function sr3dBuild(THREE) {
   S.fixtures.forEach(function (o) { o.visible = false; });
   S.panels.forEach(function (o) { o.visible = false; });
   S.truss.visible = false;
-  S.hangStars.forEach(function (o) { o.visible = false; });
+  // Keep ornament centres on the side walls, clear of the four lanes.
+  S.hangStars.forEach(function(o){ o.visible=true; });
   S.deck.visible = false;
   S.nebulaGlows.forEach(function (o) { o.material.opacity = .095; });
   /* ---- ノーツ用プール（毎フレーム生成しない） ----
@@ -4577,7 +4578,9 @@ function sr3dLayout() {
     var hk = sr3dPos(hs, cx + hs.userData.fx * CW, CH * 0.045, -380);
     var hsc = CH * hs.userData.drop * hk;
     hs.scale.set(hsc, hsc, hsc);
-    hs.userData.star.scale.set(0.11, 0.11, 0.11);
+    var size=Math.min(CW,CH)*.034*hk/hsc;
+    hs.userData.star.scale.setScalar(size);
+    hs.userData.star.rotation.z=Math.PI;
   });
   var dkk = sr3dPos(S.deck, cx, CH * 0.955, -250);
   S.deck.scale.set(CW * 1.25 * dkk, CH * 0.62 * dkk, Math.min(CW, CH) * dkk);
@@ -4619,6 +4622,7 @@ function sr3dRender(t, dt) {
     var hs2 = S.hangStars[hi2];
     hs2.rotation.z = Math.sin(t * 0.9 + hs2.userData.ph) * 0.07;
     hs2.userData.star.rotation.y = Math.sin(t * 1.3 + hs2.userData.ph) * 0.55;
+    hs2.userData.star.material.emissiveIntensity=.46+.34*bp+.7*comboPulse;
   }
   S.ring1.rotation.z = t * 0.14;
   S.ring2.rotation.z = -t * 0.20;
@@ -4652,7 +4656,8 @@ function sr3dRender(t, dt) {
     sr3dPos(cry, cry.userData.sx, cry.userData.sy + Math.sin(t * 1.5 + cry.userData.ph) * 9, cry.userData.z);
   }
   for (var si = 0; si < S.spots.length; si++) {
-    S.spots[si].material.opacity = 0.004 + bp * 0.007 + comboPulse * 0.015;
+    S.spots[si].visible=fever||comboPulse>.05;
+    S.spots[si].material.opacity = .018 + bp*.012 + comboPulse*.028;
     S.spots[si].rotation.z = Math.PI + (si - 1.5) * 0.18 + Math.sin(t * 0.55 + si * 1.7) * 0.10;
   }
   for (var l = 0; l < 4; l++) {

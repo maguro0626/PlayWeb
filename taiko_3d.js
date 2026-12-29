@@ -529,7 +529,8 @@ function pw3dInit(THREE) {
   M.bannerB = texMat(bannerTexB, 0.9, { side: THREE.DoubleSide });
   M.pine = std(0x1e3a2c, 0.95);
   M.stone = std(0x5a5a62, 0.9);
-  M.hair = std(0x241610, 0.55);
+  M.fur = std(0xffefc8, .78);
+  M.ear = std(0xff9888, .82);
   M.whiteCloth = std(0xf2ead8, 0.9);
   M.cheek = new THREE.MeshBasicMaterial({ color: 0xe88a7a, toneMapped: false });
   M.blob = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.42, depthWrite: false });
@@ -556,7 +557,7 @@ function pw3dInit(THREE) {
   M.flashDon = new THREE.MeshBasicMaterial({ color: 0xe5381a, transparent: true, opacity: 0, depthWrite: false, toneMapped: false });
   M.flashKatsu = new THREE.MeshBasicMaterial({ color: 0x4bccbe, transparent: true, opacity: 0, depthWrite: false, toneMapped: false });
   M.happiA = texMat(clothATex, 0.9, null, 0.35); M.happiB = texMat(clothBTex, 0.9, null, 0.35);
-  M.dancerSkin = std(0xe8c49c, 0.75); M.sash = texMat(pw3dTex(128, 128, pw3dClothPainter('#e3d3ae', '#b09a6a', 909), 2, 1), 0.9);
+  M.sash = texMat(pw3dTex(128, 128, pw3dClothPainter('#e3d3ae', '#b09a6a', 909), 2, 1), 0.9);
   /* 板張り床: 板ごとの色差・木目・継ぎ目・釘まで描いた手続きテクスチャ */
   var floorTex = pw3dTex(512, 512, pw3dWoodPainter('#54341e', '#2e1a0c', '#8a6238', 1111, 5), 6, 6);
   M.floor = texMat(floorTex, 0.62, { emissive: new THREE.Color(0xff7a3c), emissiveIntensity: 0.04 }, 0.9);
@@ -708,7 +709,8 @@ function pw3dBuildLayout() {
   var root = new THREE.Group();
   pw3d.layout = root;
   var lg = laneGeom();
-  var floorY = pw3dY(deps.CH * 0.92, 0);
+  var wide = deps.CW > 1.5 * deps.CH;
+  var floorY = pw3dY(deps.CH * (wide ? .982 : .92), 0);
   function box(w, h, d, mat, x, y, z, rz, ry) {
     var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     m.position.set(x, y, z);
@@ -722,7 +724,7 @@ function pw3dBuildLayout() {
   wall.position.set(0, deps.CH * 0.12, -900);
   root.add(wall);
   var moon = new THREE.Mesh(new THREE.SphereGeometry(38, 28, 20), M.moon);
-  moon.position.set(pw3dX(deps.CW * 0.85, -720), pw3dY(46, -720), -720);
+  moon.position.set(pw3dX(deps.CW * .5, -720), pw3dY(33, -720), -720);
   root.add(moon);
   var moonHalo = new THREE.Sprite(M.glow);
   moonHalo.scale.set(230, 230, 1);
@@ -816,8 +818,8 @@ function pw3dBuildLayout() {
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22 }));
   judgeLine.position.set(pw3dX(lg.judgeX, -6), pw3dY(lg.y, -6), -6);
   root.add(judgeLine);
-  [0.22, 0.52, 0.82].forEach(function (pu) {
-    pw3dPath(pu, lg, tmp, -34);
+  [.055, .945].forEach(function (pu) {
+    tmp.set(pw3dX(deps.CW * pu,-208), pw3dY(lg.y,-208), -208);
     var topY = tmp.y - halfH - 8;
     var postH = Math.max(30, topY - floorY);
     var post = new THREE.Mesh(new THREE.CylinderGeometry(5, 6.5, postH, 12), M.woodDarkV);
@@ -828,8 +830,8 @@ function pw3dBuildLayout() {
     collar.position.set(tmp.x, topY - 7, tmp.z);
     root.add(collar);
     var brace = pw3dBevBox(5, postH * 0.52, 5, 1.6, M.wood);
-    brace.position.set(tmp.x + postH * 0.13, floorY + postH * 0.26, tmp.z);
-    brace.rotation.z = 0.52;
+    brace.position.set(tmp.x + (pu<.5?-1:1) * postH * .13, floorY + postH * 0.26, tmp.z);
+    brace.rotation.z = pu < .5 ? .52 : -.52;
     root.add(brace);
     var base = pw3dBevBox(30, 9, 26, 3, M.stone);
     base.position.set(tmp.x, floorY + 4, tmp.z);
@@ -841,9 +843,10 @@ function pw3dBuildLayout() {
   pw3dPath(0.97, lg, tmp, -170);
   var gate = new THREE.Group();
   gate.position.copy(tmp);
+  gate.position.x = 0;
   gate.position.y += lg.h * 0.42; /* 柱の下端を帯の下辺付近で止める */
-  gate.rotation.y = -0.16;
-  var gw = lg.h * 1.95, gh = lg.h * 1.9;
+  gate.rotation.y = 0;
+  var gw = Math.min(lg.h * 1.64, deps.CW*.47), gh = lg.h * 1.34;
   [-1, 1].forEach(function (s) {
     var pil = new THREE.Mesh(new THREE.CylinderGeometry(6.4, 8.6, gh, 18), M.vermillionV);
     pil.position.set(s * gw / 2, 0, 0);
@@ -1058,12 +1061,14 @@ function pw3dBuildLayout() {
       pw3d.lanterns.push({ m: lan, x: lan.position.x, y: lan.position.y, ph: i * 1.37, local: false });
     }
   }
-  lanternString(deps.CW * 0.03, 6, -50, deps.CW * 0.46, lg.y - lg.h * 1.15, -600, 9);
-  lanternString(deps.CW * 0.99, 6, -50, deps.CW * 0.60, lg.y - lg.h * 1.25, -620, 9);
+  if (lg.y-lg.h/2>64) {
+    lanternString(-10, 0, -50, deps.CW * .39, 9, -600, 7);
+    lanternString(deps.CW+10, 0, -50, deps.CW * .61, 9, -600, 7);
+  }
   /* 踊り子（立体のちび人形。拍で跳ねる） */
-  var dancerFrac = [0.065, 0.935, 0.14, 0.86, 0.215, 0.785];
+  var dancerFrac = wide ? [.26,.74,.15,.85,.36,.64] : [.095,.905,.15,.85,.215,.785];
   dancerFrac.forEach(function (fr, i) {
-    var z = -130 - (i % 3) * 55;
+    var z = (wide ? -86 : -60) - Math.floor(i/2)*70;
     var g = new THREE.Group();
     var happi = i % 2 ? M.happiB : M.happiA;
     /* 法被: 青海波の布＋裾の広がり＋白襟＋帯と結び目 */
@@ -1082,24 +1087,19 @@ function pw3dBuildLayout() {
     var knot2 = pw3dBevBox(10, 7, 5, 2, M.sash);
     knot2.position.set(13, 31, -6); knot2.rotation.y = 0.5;
     g.add(knot2);
-    /* 頭: 髪・鉢巻と垂れ・目・頬・口 */
-    var head = new THREE.Mesh(new THREE.SphereGeometry(12.5, 22, 16), M.dancerSkin);
-    head.position.y = 66; g.add(head);
-    var hair = new THREE.Mesh(new THREE.SphereGeometry(12.9, 22, 14), M.hair);
-    hair.scale.set(1, 0.82, 1);
-    hair.position.set(0, 70.5, -2.2);
-    g.add(hair);
-    var bun = new THREE.Mesh(new THREE.SphereGeometry(5.6, 12, 10), M.hair);
-    bun.position.set(0, 79, -5);
-    g.add(bun);
-    var band = new THREE.Mesh(new THREE.TorusGeometry(12.4, 3.1, 9, 24), i % 2 ? M.sash : M.happiB);
-    band.position.y = 71.5; band.rotation.x = Math.PI / 2 - 0.16; g.add(band);
-    [-1, 1].forEach(function (s) { /* 鉢巻の結び目の垂れ */
-      var tail = pw3dBevBox(4.2, 15, 1.6, 0.8, i % 2 ? M.sash : M.happiB);
-      tail.position.set(s * 4.5, 64, -11.5);
-      tail.rotation.z = s * 0.30; tail.rotation.x = 0.22;
-      g.add(tail);
+    /* 招き猫の踊り子。耳と内耳、頬、口元は独立した曲面。 */
+    var head=new THREE.Mesh(new THREE.SphereGeometry(18.6,22,16), M.fur);
+    head.scale.y=.88; head.position.y=67; g.add(head);
+    [-1,1].forEach(function(side){
+      var ear=new THREE.Mesh(new THREE.ConeGeometry(8.6,18,14), M.fur);
+      ear.position.set(side*12,80,0); ear.rotation.z=-side*.28;
+      g.add(ear);
+      var inner=new THREE.Mesh(new THREE.ConeGeometry(5.1,11,10), M.ear);
+      inner.position.set(side*12.7,81,4.5); inner.scale.z=.5;
+      inner.rotation.z=ear.rotation.z; g.add(inner);
     });
+    var band=new THREE.Mesh(new THREE.TorusGeometry(14,2.5,8,24),i%2?M.happiB:M.happiA);
+    band.position.y=76; band.rotation.x=Math.PI/2-.07; g.add(band);
     /* 法被の胸紋（白丸＋点。文字なし） */
     var crest = new THREE.Mesh(new THREE.CircleGeometry(4.6, 20), M.whiteCloth);
     crest.position.set(0, 44, 13.4);
@@ -1108,33 +1108,39 @@ function pw3dBuildLayout() {
     crestDot.position.set(0, 44, 13.6);
     g.add(crestDot);
     [-1, 1].forEach(function (s) {
-      var eye = new THREE.Mesh(new THREE.SphereGeometry(1.45, 8, 8), M.face);
-      eye.position.set(s * 4.4, 66.5, 11.8); eye.scale.z = 0.45;
-      g.add(eye);
-      var cheek = new THREE.Mesh(new THREE.SphereGeometry(2.5, 10, 8), M.cheek);
-      cheek.position.set(s * 7.6, 62.8, 10.2); cheek.scale.set(1, 0.62, 0.32);
-      g.add(cheek);
+      var eye=new THREE.Mesh(new THREE.SphereGeometry(2.35,10,8),M.face);
+      eye.position.set(s*7,67,17.3); eye.scale.set(.9,1.27,.6); g.add(eye);
+      var glint=new THREE.Mesh(new THREE.SphereGeometry(.88,7,5),M.whiteCloth);
+      glint.position.set(s*7-.6,68,18.6); g.add(glint);
+      var cheek=new THREE.Mesh(new THREE.SphereGeometry(3.3,10,8),M.cheek);
+      cheek.position.set(s*10.8,62.7,14.6);
+      cheek.rotation.y=s*.6; cheek.scale.set(1,.55,.36); g.add(cheek);
+      var mouth=new THREE.Mesh(new THREE.TorusGeometry(2, .7, 6, 10,Math.PI),M.face);
+      mouth.position.set(s*2,63.4,18.5); mouth.rotation.z=Math.PI; g.add(mouth);
     });
-    var mouth = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.75, 7, 14, Math.PI), M.face);
-    mouth.position.set(0, 62.4, 12.1); mouth.rotation.z = Math.PI;
-    g.add(mouth);
+    var nose=new THREE.Mesh(new THREE.SphereGeometry(1.65,8,6),M.ear);
+    nose.position.set(0,64.3,18.6); g.add(nose);
+    var arms=[];
     [-1, 1].forEach(function (s) {
-      /* 袖（広がる法被の袖）＋腕＋手＋鳴子 */
+      /* 肩を軸に、鳴子ごと腕を左右交互に振る */
+      var shoulder=new THREE.Group();
+      shoulder.position.set(s*12,46,0); g.add(shoulder); arms.push(shoulder);
+      function raise(part){part.position.sub(shoulder.position); shoulder.add(part);}
       var sleeve = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 8.6, 24, 12, 1, true), happi);
       sleeve.position.set(s * 17.5, 54, 0);
       sleeve.rotation.z = s * 2.42;
-      g.add(sleeve);
-      var arm = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 17, 10), M.dancerSkin);
+      raise(sleeve);
+      var arm = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 17, 10), M.fur);
       arm.position.set(s * 26.5, 66, 0);
       arm.rotation.z = s * 2.55;
-      g.add(arm);
-      var hand = new THREE.Mesh(new THREE.SphereGeometry(4.1, 12, 9), M.dancerSkin);
+      raise(arm);
+      var hand = new THREE.Mesh(new THREE.SphereGeometry(4.1, 12, 9), M.fur);
       hand.position.set(s * 31, 73.5, 0);
-      g.add(hand);
+      raise(hand);
       var naruko = pw3dBevBox(11, 4.2, 7.5, 1.6, M.wood);
       naruko.position.set(s * 33.5, 77, 1);
       naruko.rotation.z = s * 0.7;
-      g.add(naruko);
+      raise(naruko);
       /* 脚: 股引＋足袋 */
       var leg = new THREE.Mesh(new THREE.CylinderGeometry(4.9, 4.2, 19, 10), i % 2 ? M.happiA : M.woodDark);
       leg.position.set(s * 7, 9, 0);
@@ -1144,12 +1150,12 @@ function pw3dBuildLayout() {
       tabi.position.set(s * 9.2, 2.2, 3.4);
       g.add(tabi);
     });
-    var ds = clamp(deps.CH / 640, 0.6, 1.1);
+    var ds = wide ? Math.min(deps.CH*.0037,deps.CW*.00135) : Math.min(deps.CH*.00154,deps.CW*.0025);
     g.scale.setScalar(ds);
     g.position.set(pw3dX(deps.CW * fr, z), floorY, z);
     root.add(g);
     var dBlob = pw3dBlob(root, g.position.x, floorY + 1.1, z, 30 * ds, 13 * ds, true);
-    pw3d.dancers.push({ g: g, y: floorY, ph: i * 0.9, blob: dBlob });
+    pw3d.dancers.push({ g: g, y: floorY, ph: i * 0.9, arms: arms, ds: ds, blob: dBlob });
   });
   /* 大太鼓（長胴太鼓：胴・革面・鋲・台座・撥。面に文字なし） */
   var bd = bigDrumGeom();
@@ -1382,7 +1388,11 @@ function pw3dRender(t, dt, lg, playState, theme, warm) {
     if (dn.blob) dn.blob.visible = dn.g.visible;
     if (!dn.g.visible) continue;
     var bob = Math.abs(Math.sin((beatPh + dn.ph * 0.13) * Math.PI));
-    dn.g.position.y = dn.y + bob * 9;
+    dn.g.position.y = dn.y + bob * 8 * dn.ds;
+    var swing=Math.sin(beatPh*Math.PI*2+dn.ph);
+    dn.arms[0].rotation.z=-.38+.36*swing;
+    dn.arms[1].rotation.z=.38+.36*swing;
+    dn.g.rotation.z=.065*swing;
     dn.g.rotation.y = Math.sin(t * 1.4 + dn.ph) * 0.28;
   }
   /* 花びら落下 */

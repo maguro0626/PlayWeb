@@ -32,6 +32,21 @@ for(const id of targets){
  if(id==='suica'){await p.touchscreen.tap(187,394);events.push('drop')}
  if(id==='minesweeper')await click('.cell');
  await p.waitForTimeout(id==='uno'?2900:900);
+ await p.waitForTimeout(850);
+ const pt=await p.evaluate(id=>{
+ if(id==='reversi'){const m=legalMoves(board,turn)[0];return __pw3d.project(m.r,m.c)}
+ if(id==='shogi')return PW3D.projectCell(6,4);
+ if(id==='hanahuda')return __pw3d.project(playerHand[0].id);
+ if(id==='majan')return __MAJAN3D.handScreen()[2];
+ if(id==='daihugou')return PW3D_DAIHUGOU.handScreenPos((playableOptions(game.players[0])[0]?.cards[0]||game.players[0].hand[0]).id);
+ if(id==='uno')return __uno3d.project(G.players[0].hand.findIndex(c=>canPlay(c,topCard(),G.activeColor)))||__uno3d.projectDraw();
+ if(id==='blockblast')return __pw3d.project(-3.15,-.27,7.05)
+ },id);
+ if(pt){
+ if(id==='blockblast'){const dest=await p.evaluate(()=>__pw3d.project(-1,.3,-1));await p.mouse.move(pt.x,pt.y);await p.mouse.down();await p.mouse.move(dest.x,dest.y,{steps:3});await p.mouse.up()}
+ else await p.touchscreen.tap(pt.x,pt.y);
+ events.push(JSON.stringify(pt))
+ }
  for(const width of [390,844]){
  if(width===844)await p.setViewportSize({width,height:390});
  await p.evaluate(()=>resetFrames());

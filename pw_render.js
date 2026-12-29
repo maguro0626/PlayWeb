@@ -109,6 +109,36 @@
         }
       });
     }
-    return { render, reset, stats, lightCabinet };
+    // Marquee lamps use two draws regardless of bulb count. Move the light
+    // around the bezel only while a reel can be stopped. No new event timers.
+    function marquee(parent,positions,tint) {
+      const socket = new T.InstancedMesh(new T.TorusGeometry(1,.24,6,16),
+        new T.MeshStandardMaterial({color:0xffc56b,metalness:.74,roughness:.28}),positions.length);
+      const bulb = new T.InstancedMesh(new T.SphereGeometry(.86,10,8),
+        new T.MeshStandardMaterial({color:0xffffff,roughness:.26}),positions.length);
+      const mat = new T.Matrix4();
+      positions.forEach(([x,y,z,r],i)=>{
+        socket.setMatrixAt(i,mat.makeScale(r,r,r).setPosition(x,y,z));
+        bulb.setMatrixAt(i,mat.makeScale(r,r,r*.85).setPosition(x,y,z));
+      });
+      parent.add(socket,bulb);
+      const cool=new T.Color(tint).multiplyScalar(.74);
+      const warm=new T.Color(0xffb152).multiplyScalar(1.7);
+      const bright=new T.Color(0xffeb9d).multiplyScalar(4);
+      const still=matchMedia('(prefers-reduced-motion: reduce)');
+      let prev;
+      function sync(now,enabled){
+        const phase=enabled&&!still.matches?Math.floor(now/145)%6:-1;
+        if(phase===prev)return;
+        prev=phase;
+        for(let i=0;i<positions.length;i++){
+          bulb.setColorAt(i,phase===i%6?bright:i%2===0?warm:cool);
+        }
+        bulb.instanceColor.needsUpdate=true;
+      }
+      sync(0,false);
+      return sync;
+    }
+    return { render, reset, stats, lightCabinet, marquee };
   };
 })();

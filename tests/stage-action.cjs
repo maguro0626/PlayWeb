@@ -9,6 +9,25 @@ const launch={
 };
 const targets=process.argv.length>2?process.argv.slice(2):Object.keys(launch);
 const qs={slot:'?arcade=1&unit=slot1&no=1&setting=5',majosaba_slot:'?arcade=1&unit=majo1&no=1&setting=5'};
+// Measure the first uninterrupted span through each projected control centre.
+// Ray priority, enlarged hit proxies and viewport clipping all affect the result.
+function cabinetTargets(){
+ const api=window.__SLOT3D||window.__MAJO_UI;
+ const centers=api.centers?.()||api.layout().centers;
+ const targets={};
+ for(const [act,{x,y}]of Object.entries(centers)){
+   function scan(dx,dy){
+     let d=0;
+     while(++d<140){
+       const a=x+d*dx,b=y+d*dy;
+       if(a<0||a>=innerWidth||b<0||b>=innerHeight||api.pickAt(a,b)!==act)break;
+     }
+     return d-1;
+   }
+   targets[act]={w:scan(-1,0)+scan(1,0)+1,h:scan(0,-1)+scan(0,1)+1,hit:api.pickAt(x,y)===act};
+ }
+ return targets;
+}
 function instrument(config){
  if(config.slot)localStorage.setItem('pw_slot_medals_v1',JSON.stringify({medals:40}));
  let seed=59569987;Math.random=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296);
@@ -141,6 +160,13 @@ function instrument(config){
      });
      assert(hud.hudSongWrap[2]<=hud.soulCircle[0]&&hud.soulCircle[2]<hud.ctrlRow[0],'song, gauge or controls overlap');
      assert(hud.ctrlRow[3]<=hud.stageWrap[1]&&hud.hudLeft[2]<=hud.hudSongWrap[0]&&hud.hudSong[2]>hud.hudSong[0],'HUD clips the stage');
+    }
+    if(qs[id]){
+     data.controls=await p.evaluate(cabinetTargets);
+     for(const name of ['maxbet','bet1','lever','stop0','stop1','stop2','lend']){
+      const target=data.controls[name];
+      assert(target?.hit&&target.w>=44&&target.h>=44,id+' '+name+' '+JSON.stringify(target));
+     }
     }
     const filename=dir+'/'+id+'-'+width;
     await p.screenshot({path:filename+'.jpg',quality:92,scale:'device'});
