@@ -503,9 +503,9 @@ window.DiveWorld=async function(host){
   if(name==='ruby'){k.gem(c,0,0,0,.314,.5,.314,'light');k.hoop(lemon,0,0,0,.52,.045,'brass',0,.19)}
   else{
    k.oval(c,0,0,0,.222,.222,.222,'candy',0,0,0,10);
-   k.oval(name==='pearl'?0xd9ffff:0xffeb63,-.016,.025,.055,.196,.183,.172,'light',0,0,0,10);
+   k.oval(name==='pearl'?0x93fff5:0xffeb63,-.016,.025,.055,.196,.183,.172,'light',0,0,0,10);
    k.oval(0xffffff,-.072,.102,.179,.061,.061,.025,'light',0,0,0,8);
-   k.hoop(name==='pearl'?0xfffaca:lemon,0,0,0,.274,.021,'light',-.51,.21,0);
+   k.hoop(name==='pearl'?0xfff697:lemon,0,0,0,.274,.033,'light',-.51,.21,0);
   }
   batch(name,k)
  }
@@ -541,6 +541,11 @@ window.DiveWorld=async function(host){
   k.hoop(puff?0xff673b:0x9a114b,0,-.139,.483,.074,.037,'fur');
   batch(type,k,12);
  }
+ const warning=kit();
+ warning.hoop(0xff5528,0,0,0,.72,.037,'light');
+ warning.rod(0xffeb9a,0,.94,0,.065,.24,'light');
+ warning.oval(0xffeb9a,0,.75,0,.059,.059,.059,'light');
+ batch('warning',warning,3);
  const sparks=kit();sparks.star(0xfff594,0,0,0,.103,'light');batch('spark',sparks,96);
  const balls=kit();balls.hoop(0x83ebff,0,0,0,.117,.009,'light');balls.oval(0xddffff,-.055,.068,0,.031,.023,.014,'light');
  batch('air',balls,64);
@@ -653,6 +658,7 @@ window.DiveWorld=async function(host){
    const pulse=o.kind==='puff'?1+.098*Math.cos(time*5+o.phase):1;
    const stretch=o.kind==='jelly'?1+.105*Math.sin(time*6+o.phase):1;
    assets[o.kind].draw(dx,dy,z,r*pulse,0,o.kind==='ruby'?time*2:Math.sin(time*2+o.phase)*.16,o.kind==='ring'?time*.7:Math.sin(time*2.7+o.phase)*.1,stretch);
+   if(enemy&&D.threat(s,o))assets.warning.draw(dx,dy,z,r*(1+.035*Math.sin(time*14)));
    if(!enemy)glow(dx,dy,z+.05,r*(o.kind==='ring'?2.8:1.41),o.kind==='pearl'?0x76faff:0xffae3e)
   }
   if(menu){

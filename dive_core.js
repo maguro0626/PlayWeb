@@ -86,6 +86,16 @@ function dash(s,fx){
 function position(o,t){
  return [o.x+Math.sin(o.phase+2.85*t)*o.amp,o.y+(o.kind==='jelly'?.085*Math.sin(o.phase+2.34*t):0)]
 }
+// Project an unchanged stick or touch target to the centre of the next
+// collision window. This is a hint only, never part of the saved world.
+function threat(s,o){
+ if(s.phase!=='swim'||s.taken[o.id]||(o.kind!=='puff'&&o.kind!=='jelly'))return false;
+ const lead=o.t-s.time;
+ if(lead<-.17||lead>.86||s.safe>0||s.dash>0)return false;
+ const t=Math.max(0,lead),f=Math.exp(-16*t);
+ const [x,y]=position(o,s.time+t);
+ return Math.hypot((x-s.tx-(s.x-s.tx)*f)*1.33,y-s.ty-(s.y-s.ty)*f)<=.26
+}
 const step=1/60;
 function tick(s,level,emit){
  if(s.phase==='ready'){s.time+=step;if(s.time>=1.8){s.time=0;s.phase='swim';emit('go',0,0)}return}
@@ -142,5 +152,5 @@ function decode(data,round,seed){
  b[4].slice(0,7).forEach((v,i)=>{if(Number.isSafeInteger(v))for(let j=0;j<24;j++)if(v&(1<<j))s.taken[24*i+j]=1});
  return s;
 }
-root.DiveCore={clamp,zones,perks,random,course,make,start,choices,choose,dash,step,tick,position,encode,decode,has};
+root.DiveCore={clamp,zones,perks,random,course,make,start,choices,choose,dash,step,tick,position,threat,encode,decode,has};
 })(globalThis);

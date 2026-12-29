@@ -174,9 +174,11 @@ function hud(){
  $('call').textContent=s.phase==='ready'?Math.ceil(1.8-s.time):s.phase==='result'?(s.finish==='hurt'?'救助':'帰還'):s.phase==='choose'?'道具選び':s.time<.5?'GO!':'';
  $('aim').hidden=watching||Math.hypot(s.tx-s.x,s.ty-s.y)<.07;
  if(!$('aim').hidden){$('aim').style.left=50+37.25*s.tx+'%';$('aim').style.top=60-24.15*s.ty+'%'}
+ const danger=!watching&&map.items.some(o=>D.threat(s,o));
+ $('tip').classList.toggle('danger',danger);
  $('dash').style.setProperty('--fill',s.charge*100+'%');$('dash').classList.toggle('ready',s.charge>=.999);
  $('dash').textContent=s.dash?'無敵！':s.charge>=.999?'» ダッシュ':Math.ceil((1-s.charge)/(D.has(s,1)?.34:.17))+' 秒';
- $('tip').textContent=watching?'お宝 '+s.pearls+' 個':s.phase==='ready'||s.time<4&&s.zone===0?'なぞって移動\n真珠を追いかけよう':s.zone===0&&s.time<7?'敵はダッシュで弾こう！':(s.bank?'確保 '+num(s.bank)+'点\n':'')+D.perks.filter((_,i)=>D.has(s,i)&&i!==2&&(i!==5||s.shield)).map(p=>p[0]).join('・')
+ $('tip').textContent=danger?(s.charge>=.999?'！ いまダッシュ':'！ 敵をよけよう'):watching?'お宝 '+s.pearls+' 個':s.phase==='ready'||s.time<4&&s.zone===0?'なぞって移動\n真珠を追いかけよう':s.zone===0&&s.time<7?'敵はダッシュで弾こう！':(s.bank?'確保 '+num(s.bank)+'点\n':'')+D.perks.filter((_,i)=>D.has(s,i)&&i!==2&&(i!==5||s.shield)).map(p=>p[0]).join('・')
 }
 const canSwim=()=>!paused&&!watching&&mode!=='menu'&&mode!=='wait'&&['ready','swim'].includes(s.phase)&&!window.PWAccount?.overlayOpen?.();
 function dash(){unlock();if(canSwim())D.dash(s,emit)}

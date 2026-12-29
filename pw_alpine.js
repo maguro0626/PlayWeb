@@ -42,7 +42,7 @@ window.PWAlpine = function(T, scene, view) {
     shader.fragmentShader='varying vec2 cliff; uniform sampler2D relief;\n'+shader.fragmentShader.replace('#include <color_fragment>',`
        #include <color_fragment>
        float stone=texture2D(relief,cliff).r*.63+texture2D(relief,cliff.yx*2.5).r*.37;
-       diffuseColor.rgb*=.24+1.28*stone;
+       diffuseColor.rgb*=.76+.57*stone;
     `).replace('#include <fog_fragment>',`
        #ifdef USE_FOG
          float haze=.84*smoothstep(fogNear*.5,fogFar*1.09,vFogDepth);
@@ -73,18 +73,18 @@ window.PWAlpine = function(T, scene, view) {
         const burin=(.026*sin(a*81+f*8)+.021*sin(a*49-f*11)+.027*cos(a*26+f*15))*wedge;
         const y=foot+rise*(h+(far?burin:.67*burin))*(orchard ? .58+.28*gap : 1);
         p.push(x,y,z);
-        const stone = new T.Color(0x384055).lerp(new T.Color(0xa68b6a),.45+.32*bend);
+        const stone = new T.Color(0x406cb1).lerp(new T.Color(0x97c9d7),.45+.32*bend);
         const snow = smooth((h-.75+.18*gully+.092*sin(a*32+f*9))/.145);
-        if(far)stone.lerp(new T.Color(0xffeed5),snow).lerp(new T.Color(0x6f89a6),.38*(1-f));
-        else stone.set(0x36574e).lerp(new T.Color(0xb2a855),.36+.22*bend+.12*sin(u*39+f*9));
-        const erosion=.85+.29*cos(a*61+f*13)+.16*sin(a*89+f*32);
+        if(far)stone.lerp(new T.Color(0xfffcf6),snow).lerp(new T.Color(0x6f89a6),.38*(1-f));
+        else stone.set(0x087f75).lerp(new T.Color(0xbada57),.36+.22*bend+.12*sin(u*39+f*9));
+        const erosion=1.05+.15*cos(a*61+f*13)+.16*sin(a*89+f*32);
         stone.multiplyScalar((.64+.28*f)*erosion);
         color.push(stone.r,stone.g,stone.b);
         if(i&&j){
           const d=i*(rows+1)+j,c=d-1,b=d-rows-1,prev=b-1;
           index.push(prev,c,b,c,d,b);
         }
-        if(!far && (!orchard || abs(x)>1.4+f*1.35) && i>0 && i<cols && j>0 && j<rows && random()<.19+.07*bend) {
+        if(!far && (!orchard || abs(x)>1.4+f*1.35) && i>0 && i<cols && j>0 && j<rows && random()<.108+.064*bend) {
           trees.push([x,y-.1,z,.49+random()*.95+(runner?0:.38)]);
         }
       }
@@ -174,6 +174,25 @@ window.PWAlpine = function(T, scene, view) {
       }
     }
     stem([0,0,0],[0,.96,0],near?.021:.014,.004);
+    // Round inner masses under the branch tips. Sample a white atlas texel
+    // and let the normal and vertex colour carry the gradient. No extra calls.
+    if (broad) {
+      const lobe = new T.SphereGeometry(1,8,6);
+      const pos = lobe.attributes.position;
+      for (let b=0;b<6;b++){
+        const a=b*tau/5,top=b===5,x=top?0:.16*sin(a),z=top?0:.16*cos(a);
+        const y=top?.803:.598+.047*sin(2*a);
+        const start=p.length/3;
+        for(let j=0;j<pos.count;j++){
+          const nx=pos.getX(j),ny=pos.getY(j),nz=pos.getZ(j);
+          const r=(top?.249:.193)*(1+.032*sin(nx*6+ny*4+nz*5));
+          v(x+nx*r,y+ny*r*1.1,z+nz*r,.025,.978,
+            (top?1.34:.87)+.48*ny,nx,ny,nz);
+        }
+        for(const i of lobe.index.array)idx.push(start+i);
+      }
+      lobe.dispose();
+    }
     // Broadleaves grow on staggered forks. The inner and outer sprays
     // share a single origin, opening small windows through the canopy.
     const forks=broad?9:near?24:12;
@@ -211,7 +230,7 @@ window.PWAlpine = function(T, scene, view) {
   trees.forEach(([x,y,z,h],i)=>{
     m.position.set(x,y,z);m.scale.set(h,h*(orchard?1:1.25),h);m.rotation.y=tau*random();
     m.updateMatrix();firs.setMatrixAt(i,m.matrix);
-    firs.setColorAt(i,new T.Color([0x345448,0x4c8056,0x648f54,0x9ba846,0x3f6953,0x48604b,0xb88537][i%7]));
+    firs.setColorAt(i,new T.Color([0x1b766e,0x27a772,0x72b638,0xc0c63c,0x32886d,0x4b8b5c,0xee9364][i%7]));
   });
   firs.computeBoundingSphere();valley.add(firs);
   const branches=[];
@@ -308,8 +327,8 @@ window.PWAlpine = function(T, scene, view) {
           float eddy=texture2D(cells,q.xz*vec2(.031,.122)+vec2(.63,.11)).r;
           float wave=.16*sin(17.*q.z+1.36*q.x+n*6.+fine*2.+eddy*4.)+.36*n+.36*fine+.28*eddy;
           float edge=smoothstep(.2,2.8,q.z);
-          vec3 c=mix(vec3(.007,.044,.058),vec3(.038,.26,.25),wave+.23*edge);
-          c+=horizon*(.055+.2*edge)*smoothstep(.41,.81,wave);
+          vec3 c=mix(vec3(.009,.11,.26),vec3(.042,.56,.68),wave+.23*edge);
+          c+=horizon*(.035+.15*edge)*smoothstep(.59,.77,wave);
           c+=light*(.29+.97*edge)*smoothstep(.82,.94,wave);
           c*=.53+.57*smoothstep(-1.4,1.5,q.z);
           gl_FragColor=vec4(c,1.);
@@ -344,7 +363,7 @@ window.PWAlpine = function(T, scene, view) {
   }
   // Sky radiance in linear light. Filtered noise on a dome, no screen-space overlay.
   const dome = new T.Mesh(new T.SphereGeometry(46,20,12),new T.ShaderMaterial({
-    side:T.BackSide,depthWrite:false,uniforms:weather,
+    side:T.BackSide,depthWrite:false,uniforms:{...weather,flow},
     vertexShader:`
       varying vec3 dir;
       void main(){
@@ -356,18 +375,19 @@ window.PWAlpine = function(T, scene, view) {
       varying vec3 dir;
       uniform sampler2D cells;
       uniform vec3 sun, top, light, horizon;
+      uniform float flow;
       void main(){
         vec3 d=normalize(dir);
         float dist=length(d-sun);
         float air=1.-exp(-7.9*max(0.,d.y-sun.y+.21));
         vec3 rgb=mix(horizon,top,air);
-        vec2 uv=d.xy*vec2(.058,.138);
+        vec2 uv=d.xy*vec2(.051,.087)+vec2(.00038*flow,0.);
         float field=texture2D(cells,uv).r*.55+texture2D(cells,uv*2.44).r*.26+
                     texture2D(cells,uv*5.77).r*.13+texture2D(cells,uv*11.3).r*.06;
-        float cloud=smoothstep(.465,.69,field);
-        vec3 lining=mix(light*1.72,mix(top,horizon,.47)*.76,smoothstep(.51,.71,field));
-        rgb=mix(rgb,lining,cloud*.77);
-        rgb+=light*(.4*exp(-4.*dist)+.88*exp(-19.*dist)+3.*(1.-smoothstep(.022,.026,dist)));
+        float cloud=smoothstep(.557,.62,field);
+        vec3 lining=mix(light*2.6,mix(top,horizon,.81)*1.2,smoothstep(.52,.74,field));
+        rgb=mix(rgb,lining,cloud*.92);
+        rgb+=light*(.14*exp(-6.*dist)+.67*exp(-21.*dist)+3.*(1.-smoothstep(.022,.026,dist)));
         gl_FragColor=vec4(rgb,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -428,7 +448,7 @@ window.PWAlpine = function(T, scene, view) {
       }
     },
     colors(top,horizon,night,ground){
-      weather.top.value.set(top).multiplyScalar(night ? .6:.82);
+      weather.top.value.set(top).multiplyScalar(night ? .6:1.07);
       weather.horizon.value.set(horizon);
       weather.light.value.set(night?0x7283ac:0xffdfa2);
       lit.color.set(0xffffff).lerp(new T.Color(ground),night ? .48:.16);

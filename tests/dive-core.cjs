@@ -40,3 +40,15 @@ assert.equal(lost.finish,'hurt');assert.equal(lost.score,200);
 assert.equal(saved.hp,1);assert.equal(saved.shield,0);assert.equal(saved.score,500);
 assert.equal(smash.hp,1);assert.equal(smash.score,620);
 console.log('100 courses x 3 depths, cash out, powers, damage, guard, dash and snapshot round trips OK');
+
+// Warn for a projected collision and clear the prompt on steering or immunity.
+{
+ const s=D.make(41);D.start(s);
+ const o={id:0,x:0,y:0,t:.54,kind:'puff',phase:0,amp:0};
+ assert.ok(D.threat(s,o));
+ s.tx=.8;assert.equal(D.threat(s,o),false);
+ s.tx=0;s.safe=.6;assert.equal(D.threat(s,o),false);
+ s.safe=0;assert.equal(D.threat(s,{...o,kind:'pearl'}),false);
+ assert.equal(D.threat(s,{...o,t:1.5}),false);
+ s.taken[0]=1;assert.equal(D.threat(s,o),false);
+}
