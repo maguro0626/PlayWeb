@@ -1937,8 +1937,8 @@ function steelTopTex(alt){
   return tileUV(canvasTex('steel'+alt,256,function(g,s){
     var r=rng(alt?12345:6789);
     var gr=g.createLinearGradient(0,0,alt?0:s,s);
-    if(alt){ gr.addColorStop(0,'#6dbcca'); gr.addColorStop(.45,'#287282'); gr.addColorStop(1,'#194457'); }
-    else{ gr.addColorStop(0,'#56a4b8'); gr.addColorStop(.45,'#236176'); gr.addColorStop(1,'#12384d'); }
+    if(alt){ gr.addColorStop(0,'#79edf7'); gr.addColorStop(.45,'#2787ae'); gr.addColorStop(1,'#194457'); }
+    else{ gr.addColorStop(0,'#56a4b8'); gr.addColorStop(.45,'#1e75a5'); gr.addColorStop(1,'#12384d'); }
     g.fillStyle=gr; g.fillRect(0,0,s,s);
     var hl=g.createRadialGradient(s*.3,s*.24,8,s*.3,s*.24,s*.85);
     hl.addColorStop(0,'rgba(255,255,255,.11)'); hl.addColorStop(.55,'rgba(255,255,255,.02)');
@@ -2060,9 +2060,9 @@ function soilTex(n, boom){
     g.strokeStyle='rgba(255,255,255,.13)'; g.lineWidth=3;
     g.beginPath(); g.moveTo(6,5); g.lineTo(s-6,5); g.stroke();
     if(n>0){
-      g.font='900 170px "Arial Black","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+      g.font='900 193px "Arial Black","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
       g.textAlign='center'; g.textBaseline='middle'; g.lineJoin='round';
-      g.shadowColor=NUM_COLORS[n]; g.shadowBlur=22;
+      g.shadowColor=NUM_COLORS[n]; g.shadowBlur=10;
       g.strokeStyle='rgba(2,4,10,.92)'; g.lineWidth=22;
       g.strokeText(String(n),s/2,s/2+6);
       g.shadowBlur=0;
@@ -2086,7 +2086,7 @@ function soilBumpTex(n, boom){
       pg.addColorStop(0,'#c8c8c8'); pg.addColorStop(1,'#6a6a6a');
       g.fillStyle=pg; g.beginPath(); g.arc(x,y,rad,0,7); g.fill(); }
     if(n>0){
-      g.font='900 170px "Arial Black","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+      g.font='900 193px "Arial Black","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
       g.textAlign='center'; g.textBaseline='middle'; g.lineJoin='round';
       g.shadowColor='#ffffff'; g.shadowBlur=10;
       g.fillStyle='#e8e8e8'; g.fillText(String(n),s/2,s/2+6);
@@ -2236,7 +2236,7 @@ function topMat(kind, alt, n, boom){
   var m;
   if(kind==='steel'){
     m=new THREE.MeshPhysicalMaterial({ map:steelTopTex(alt), bumpMap:steelBumpTex(alt), bumpScale:.3,
-      roughnessMap:steelRoughTex(alt), roughness:.75, metalness:.34,
+      roughnessMap:steelRoughTex(alt), roughness:.66, metalness:.22,
       clearcoat:.2, clearcoatRoughness:.42, envMapIntensity:.68 });
   }else{
     m=new THREE.MeshStandardMaterial({ map:soilTex(n,boom), bumpMap:soilBumpTex(n,boom), bumpScale:.8,
@@ -2436,7 +2436,35 @@ function disposeGroup(gr){
 var sharedGeo={};
 function geo(key, make){ if(!sharedGeo[key]){ sharedGeo[key]=make(); sharedGeo[key].userData.shared=true; } return sharedGeo[key]; }
 
+/* Keep cell meshes as pick proxies. Render one batch per face, including
+   the matrix of the opening, hover or press animation. */
+var tileBatches=new Map(), tilesDirty=true;
+function updateTileBatches(){
+  if(!tilesDirty) return;
+  tilesDirty=false;
+  const matrix=new THREE.Matrix4();
+  for(const batch of tileBatches.values()) batch.count=0;
+  for(const tile of tiles){
+    const box=tile.box, face=box.material[0];
+    let batch=tileBatches.get(face);
+    if(!batch){
+      batch=new THREE.InstancedMesh(box.geometry,box.material,tiles.length);
+      batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      batch.count=0;
+      batch.frustumCulled=false;
+      batch.receiveShadow=true;
+      frameGroup.add(batch);
+      tileBatches.set(face,batch);
+    }
+    tile.grp.updateMatrix();
+    box.updateMatrix();
+    batch.setMatrixAt(batch.count++,matrix.multiplyMatrices(tile.grp.matrix,box.matrix));
+  }
+  for(const batch of tileBatches.values()) batch.instanceMatrix.needsUpdate=true;
+}
 function rebuild(){
+  tileBatches.clear();
+  tilesDirty=true;
   lastCells=cells; lastW=W; lastH=H; tiles=[]; wonFxDone=false; boomFxDone=false;
   if(scorchDisc){ scorchDisc.visible=false; scorchDisc.material.opacity=0; }
   if(boomLight) boomLight.intensity=0;
@@ -2546,6 +2574,7 @@ function rebuild(){
     var x=c.x-(W-1)/2, z=c.y-(H-1)/2, alt=(c.x+c.y)%2;
     var grp=new THREE.Group(); grp.position.set(x,0,z); grp.userData.idx=i;
     var box=new THREE.Mesh(tileGeo,[topMat('steel',alt,0,false),sideSteel]);
+    box.visible=false;
     box.userData.idx=i; box.receiveShadow=true; grp.add(box);
     var flag=new THREE.Group(); flag.position.y=.36; flag.visible=false;
     /* 仰角80°では垂直の旗布がほぼ線に潰れるため、奥へ倒して布面をカメラへ向ける */
@@ -2592,6 +2621,7 @@ function cellKey(c){
 /* リベットはタイルの浮き（ホバー）・押し込み（プレス）・開封に追従させる */
 var RIVET_CORNERS=[[-.325,-.325],[.325,-.325],[-.325,.325],[.325,.325]];
 function updateRivets(i){
+  tilesDirty=true;
   if(!rivets || !tiles[i]) return;
   var t=tiles[i], s=t.grp.scale.x, on=t.rivetOn?1:0;
   var m=new THREE.Matrix4(), q=new THREE.Quaternion();
@@ -2842,6 +2872,7 @@ function frame(now){
   for(var i=0;i<tiles.length;i++){
     var t=tiles[i];
     if(t.anim){
+      tilesDirty=true;
       var p=(now-t.anim.t0)/t.anim.dur;
       if(p>=0){
         if(!t.anim.applied){ t.anim.applied=true; applyTile(t,t.anim.c,t.anim.key,false);
@@ -2904,6 +2935,7 @@ function frame(now){
     if(over) scorchDisc.material.opacity+= (0.52-scorchDisc.material.opacity)*Math.min(1,dt*3.5);
     else { scorchDisc.visible=false; scorchDisc.material.opacity=0; }
   }
+  updateTileBatches();
   placeCamera(now);
   PWStage.draw(window.THREE, renderer, scene, camera, 'minesweeper');
 }
@@ -2919,6 +2951,8 @@ function pick(e){
   var hits=raycaster.intersectObjects(pickGroup.children,true);
   for(var i=0;i<hits.length;i++){
     var o=hits[i].object;
+    // Raycaster also intersects hidden flag cloth above neighbouring cells.
+    if(!o.parent.visible) continue;
     while(o && o.userData.idx===undefined) o=o.parent;
     if(o) return o.userData.idx;
   }

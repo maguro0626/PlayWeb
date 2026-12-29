@@ -323,7 +323,14 @@ html,body{overscroll-behavior:none;}
   .side.left .stat .v{font-size:16px}
   main{padding-top:2px;padding-bottom:2px}
 }
-</style><link rel="stylesheet" href="puzzle.css?v=258"></head>
+</style><link rel="stylesheet" href="puzzle.css?v=258"><style>
+.touch .tbtn.rot-main{color:#072946;background:linear-gradient(#9ffdf6,#39e1dc);border-color:#affbf6}
+.touch .tbtn.rot-main .tlab,.touch .tbtn.rot-main .tic{color:inherit}
+.touch .tbtn.hold{background:linear-gradient(#424a9a,#393479);border-color:#7b7edf}
+.touch .tbtn.drop{background:linear-gradient(#ff5165,#d81e43);border-color:#ff968a}
+.touch .tbtn .tlab{font-weight:800}
+</style>
+</head>
 <body data-puzzle="tetris">
 <header>
   <div class="logo">TETRIS</div>
@@ -1207,16 +1214,14 @@ function ttEarnCoins(){
 
 /* ============ ループ ============ */
 // Compute the lane and completed rows from this piece, not the next queue.
-let dropKey='',gridRevision=0;
+let dropKey='',gridRevision=0,dropPreview=null;
 function showDrop(){
   const track=$('fallTrack'),board=$('board');
-  if(state!=='playing'||!cur){track.hidden=true;dropKey='';return}
-  const gy=ghostY(),key=[gridRevision,cur.type,cur.x,cur.y,gy,cur.shape.join('|'),board.clientWidth,board.clientHeight,board.offsetTop,board.offsetLeft].join(':');
+  if(state!=='playing'||!cur){track.hidden=true;dropKey='';dropPreview=null;return}
+  const solid=window.__tt3?.mode==='3d'&&window.__tt3.ready;
+  const gy=ghostY(),key=[gridRevision,cur.type,cur.x,cur.y,gy,cur.shape.join('|'),solid?'3d':[board.clientWidth,board.clientHeight,board.offsetTop,board.offsetLeft]].join(':');
   if(key===dropKey)return;
   dropKey=key;
-  const rect=board.getBoundingClientRect(),wrap=$('boardWrap').getBoundingClientRect();
-  Object.assign(track.style,{left:(rect.left-wrap.left)+'px',top:(rect.top-wrap.top)+'px',width:rect.width+'px',height:rect.height+'px'});
-  track.hidden=false;
   let l=COLS,r=0,b=-1,end=ROWS;
   const rows=new Map();
   cur.shape.forEach((row,dy)=>row.forEach((v,dx)=>{
@@ -1227,9 +1232,16 @@ function showDrop(){
     if(!rows.has(y))rows.set(y,grid[y].slice());
     rows.get(y)[x]=1;
   }));
+  const filled=[];
+  for(const [y,row] of rows)if(row.every(Boolean))filled.push(y);
+  dropPreview={l,r,top:Math.max(b,0),end,filled};
+  if(solid){track.hidden=true;return}
+  const rect=board.getBoundingClientRect(),wrap=$('boardWrap').getBoundingClientRect();
+  Object.assign(track.style,{left:(rect.left-wrap.left)+'px',top:(rect.top-wrap.top)+'px',width:rect.width+'px',height:rect.height+'px'});
+  track.hidden=false;
   Object.assign($('fallBeam').style,{left:l*10+'%',width:(r-l)*10+'%',top:Math.max(b,0)*5+'%',height:Math.max(0,end-Math.max(b,0))*5+'%','color':COLORS[cur.type]});
   const marks=$('fillRows');marks.replaceChildren();
-  for(const [y,row] of rows)if(row.every(Boolean)){
+  for(const y of filled){
     const mark=document.createElement('i');mark.style.top=y*5+'%';marks.append(mark);
   }
 }
@@ -2228,6 +2240,7 @@ requestAnimationFrame(loop);
 
   var THREE = null, renderer = null, scene = null, camera = null;
   var settledMesh = null, insetMesh = null, curMesh = null, curInsetMesh = null;
+  var lane, guideLights;
   var ghostMesh = null, ghostMat = null, trailMesh = null, frameMat = null, dustPts = null;
   var glintMesh = null, curGlintMesh = null, curLight = null, shineMat = null;
   var ghostEdges = [], blobShadows = [], contactShadows = [];
@@ -2418,7 +2431,7 @@ requestAnimationFrame(loop);
     for(var i = 0; i < COLS; i++){
       if(i % 2 === 0){ g.fillStyle = 'rgba(120,160,255,0.045)'; g.fillRect(i * 51.2, 0, 51.2, 1024); }
     }
-    g.strokeStyle = 'rgba(160,190,255,0.13)'; g.lineWidth = 1;
+    g.strokeStyle = 'rgba(160,190,255,0.22)'; g.lineWidth = 2;
     for(var x = 1; x < COLS; x++){ g.beginPath(); g.moveTo(x * 51.2 + 0.5, 0); g.lineTo(x * 51.2 + 0.5, 1024); g.stroke(); }
     for(var y = 1; y < ROWS; y++){ g.beginPath(); g.moveTo(0, y * 51.2 + 0.5); g.lineTo(512, y * 51.2 + 0.5); g.stroke(); }
     /* ダイヤ格子（宝石モチーフ）のうっすらした地模様 */
@@ -2462,7 +2475,7 @@ requestAnimationFrame(loop);
       g.save(); g.translate(128, 256); g.rotate(0.42); g.translate(-128, -256);
       g.fillStyle = lg; g.fillRect(x0, -160, w, 832); g.restore();
     }
-    band(18, 64, 0.16); band(96, 22, 0.10); band(196, 40, 0.07);
+    band(18, 52, 0.07); band(96, 18, 0.04); band(196, 32, 0.03);
     var edgeL = g.createLinearGradient(0, 0, 14, 0);
     edgeL.addColorStop(0, 'rgba(140,230,255,0.5)'); edgeL.addColorStop(1, 'rgba(140,230,255,0)');
     g.fillStyle = edgeL; g.fillRect(0, 0, 14, 512);
@@ -2514,7 +2527,7 @@ requestAnimationFrame(loop);
 
     /* 井戸: 背面板（グリッド焼き込み） */
     var back = new THREE.Mesh(
-      new THREE.PlaneGeometry(10.7, 20.7),
+      new THREE.PlaneGeometry(10.24, 20.45),
       new THREE.MeshStandardMaterial({ map: tt3BackTexture(), roughness: 0.55, metalness: 0.2 })
     );
     back.position.set(0, 0, -0.68); scene.add(back);
@@ -2636,6 +2649,12 @@ requestAnimationFrame(loop);
       scene.add(m);
       return m;
     }
+    /* 3Dの投影に揃う着地ガイド。左右の縁と消去予定段の印を1回で描く。 */
+    lane = new THREE.Mesh(new THREE.PlaneGeometry(1,1),
+      new THREE.MeshBasicMaterial({transparent:true,opacity:.115,depthWrite:false}));
+    scene.add(lane);
+    guideLights = makeInstanced(PWStage.rail(THREE,.09,1,.11),
+      new THREE.MeshStandardMaterial({roughness:.28,emissive:0x524c45}), 10);
     settledMesh = makeInstanced(blockGeo, blockMat, COLS * ROWS);
     insetMesh = makeInstanced(blockGeo, insetMat, COLS * ROWS);
     curMesh = makeInstanced(blockGeo, blockMat, 4);
@@ -2849,6 +2868,31 @@ requestAnimationFrame(loop);
     if(trailMesh.instanceColor) trailMesh.instanceColor.needsUpdate = true;
 
     /* 落下中ピース＋ゴースト＋影 */
+    var lightCount = 0;
+    lane.visible = false;
+    if(dropPreview && cur && state==='playing'){
+      var guide = dropPreview, h = guide.end - guide.top;
+      if(h > 0){
+        var centerY = cellY(guide.top)+(1-h)*.5;
+        lane.visible = true;
+        lane.position.set((guide.l+guide.r-COLS)*.5,centerY,-.47);
+        lane.scale.set(guide.r-guide.l,h,1);
+        lane.material.color.copy(colOf(cur.type));
+        for(var side of [guide.l,guide.r]){
+          tt3SetInst(guideLights,lightCount++,side-COLS/2,centerY,-.41,
+            .55,h,1,lane.material.color);
+        }
+      }
+      for(var row of guide.filled){
+        for(var x of [-5.12,5.12])tt3SetInst(guideLights,lightCount++,x,cellY(row),.52,
+          3,.83,2,tmpColor.setHex(0xffd029));
+      }
+    }
+    guideLights.count=lightCount;
+    if(lightCount){
+      guideLights.instanceMatrix.needsUpdate=true;
+      guideLights.instanceColor.needsUpdate=true;
+    }
     var ci = 0;
     blobShadows.forEach(function(b){ b.visible = false; });
     contactShadows.forEach(function(b){ b.visible = false; });
