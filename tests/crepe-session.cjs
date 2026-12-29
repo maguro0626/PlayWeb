@@ -1,7 +1,7 @@
 // Start the repository on 3032 and wrangler dev --local on 8788.
 // Three Chromium profiles, real FloorDO and GameSessionDO sockets, no cloud accounts.
 const {chromium}=require('playwright'),assert=require('node:assert/strict');
-const base='http://127.0.0.1:3032/',id='crepe_biyori',out=process.env.PW_PROOF;
+const base=process.env.PW_BASE||'http://127.0.0.1:3032/',id='crepe_biyori',out=process.env.PW_PROOF;
 (async()=>{
  const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
  const pages=[],errors=[];

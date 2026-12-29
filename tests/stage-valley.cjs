@@ -6,7 +6,7 @@ require('node:assert/strict').match(base,/^http:\/\/(?:localhost|127\.0\.0\.1):[
  const b=await chromium.launch({executablePath:process.env.CHROMIUM||'/usr/bin/chromium',args:['--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
  fs.mkdirSync(dir,{recursive:true});
  try{
- for(const id of ["jump","mofusen"]){
+ for(const id of ['jump','mofusen'].filter(id=>process.argv.length===2||process.argv.slice(2).includes(id))){
   const p=await b.newPage({viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true,locale:'ja-JP',serviceWorkers:'block'});
   p.setDefaultTimeout(135000);
   const errors=[];
@@ -65,6 +65,11 @@ require('node:assert/strict').match(base,/^http:\/\/(?:localhost|127\.0\.0\.1):[
     const [T,r,s,c]=last3d;
     let runner=null;
     if(id==='jump'){
+      const jump=document.querySelector('#jump-btn').getBoundingClientRect();
+      const field=document.querySelector('#game-container').getBoundingClientRect();
+      if(document.getElementById('pwHeader').getBoundingClientRect().top!==0)throw Error('Navigation moved');
+      if(jump.width<44||jump.height<44||jump.top<field.bottom-1||jump.bottom>innerHeight)
+        throw Error('Jump button obstructs course or falls outside viewport');
       // Check the projected character after jumping and again on rotation.
       // The camera formerly aimed beyond the left edge on narrow phones.
       const centre=jp3d.char.g.getWorldPosition(new T.Vector3()).project(c);
