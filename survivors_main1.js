@@ -3663,6 +3663,7 @@ function hudWidth(key, el, val){ if (hudCache[key] !== val) { hudCache[key] = va
 function hudStyle(key, el, prop, val){ if (hudCache[key] !== val) { hudCache[key] = val; el.style[prop] = val; } }
 function updateHud(){
   const me = localPlayer();
+  $('hpFill').classList.toggle('critical',me.hp>0&&me.hp<=maxHp(me)*.25);
   hudWidth('hpW', $('hpFill'), clamp(me.hp / maxHp(me) * 100, 0, 100).toFixed(1) + '%');
   { /* 12: 遅れて減るHPゴーストバー（回復時は即追随、減少時は0.45秒待ってからゆっくり追う） */
     const mh = maxHp(me), nowMs = performance.now(), dts = Math.min(.05, (nowMs - (updateHud._gT || nowMs)) / 1000); updateHud._gT = nowMs;

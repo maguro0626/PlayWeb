@@ -718,6 +718,13 @@ function initPaddle(){
   paddle = { x: VW/2, y: VH - 34, w: VW * d.paddleRatio, h: 13, baseW: VW * d.paddleRatio, vx: 0, tx: VW/2 };
 }
 function ballSpeed(){ const d = DIFF[diff]; return d.speedBase + stage * d.speedInc; }
+// Follow the actual launch vector and fold the guide at the same side walls
+// as the physics simulation. Use distance along the ray, even at shallow angles.
+function launchPoint(b,d){
+  const t=d/(Math.hypot(b.vx,b.vy)||1),span=VW-2*b.r;
+  const x=b.x-b.r+b.vx*t,period=span*2;
+  return {x:b.r+span-Math.abs(((x%period)+period)%period-span),y:b.y+b.vy*t};
+}
 function makeBall(onPaddle = true){
   const spd = ballSpeed();
   const ang = -Math.PI/2 + (Math.random() - 0.5) * 0.6;
@@ -1490,7 +1497,9 @@ function drawAimGuide(now){
   ctx.save();
   ctx.strokeStyle = `rgba(255,178,36,${0.55 + Math.sin(now * 0.006) * 0.2})`;
   ctx.lineWidth = 2.5; ctx.setLineDash([5, 8]);
-  ctx.beginPath(); ctx.moveTo(b.x, b.y - b.r - 4); ctx.lineTo(b.x, b.y - 86); ctx.stroke();
+  ctx.beginPath();
+  for(let d=b.r+4;d<=86;d+=2){const p=launchPoint(b,d);ctx.lineTo(p.x,p.y)}
+  ctx.stroke();
   ctx.setLineDash([]);
   ctx.font = '800 12px sans-serif'; ctx.textAlign = 'center';
   const tw = ctx.measureText('タップで発射').width + 18;
@@ -1968,7 +1977,10 @@ BzPixi.prototype.drawAimGuide = function(now){
   if(!b || gameState !== 'playing'){ this.aimText.visible = false; return; }
   g.lineStyle(2.5, 0xffb224, 0.55 + Math.sin(now * 0.006) * 0.2);
   const y0 = b.y - b.r - 4, y1 = b.y - 86;
-  for(let y = y0; y > y1; y -= 13){ g.moveTo(b.x, y); g.lineTo(b.x, Math.max(y1, y - 5)); }
+  for(let y=y0;y>y1;y-=13){
+    const a=launchPoint(b,b.y-y),c=launchPoint(b,b.y-y+5);
+    g.moveTo(a.x,a.y);g.lineTo(c.x,c.y);
+  }
   g.lineStyle(0);
   /* ラベルの下地ピル */
   const tw = this.aimText.width + 18;
@@ -3729,8 +3741,8 @@ function frame3d(ts){
     var dot = aimDots[ad];
     dot.visible = showAim;
     if(showAim){
-      var dy = stuck.y - stuck.r - 10 - ad * 13;
-      dot.position.set(wx(stuck.x), wy(dy), 16);
+      var point=launchPoint(stuck,stuck.r+10+ad*13);
+      dot.position.set(wx(point.x),wy(point.y),16);
       var ds = 2.4 + Math.sin(now * 0.008 - ad * 0.7) * 0.7;
       dot.scale.set(ds, ds, ds);
       dot.material.opacity = 0.45 + Math.sin(now * 0.006) * 0.2 + ad * 0.04;
