@@ -283,7 +283,7 @@
         const facade=Math.max(0,normal.z);
         const recess=1-facade*.39*(Math.max(0,1-Math.abs(height-66)/29)
           +Math.max(0,1-Math.abs(height-181)/25));
-        const light=(.24+.23*normal.y+.85*key)*ao*recess;
+        const light=(.32+.25*normal.y+.87*key)*ao*recess;
         const blue=Math.max(0,-normal.x)*.038,red=Math.max(0,normal.x)*.033;
         c.setXYZ(i,c.getX(i)*light*1.08+red+(emission?.r||0),
           c.getY(i)*light+blue*.58+(emission?.g||0),
@@ -468,11 +468,59 @@
       box(g,0,229,49,151,3,15,0xd3a564,'metal');
       for(let j=-4;j<=4;j++)box(g,j*16.5,229,57,7,1.8,1.4,j%2?accent:0xffcd84,'neon');
     }
+    // Convex enamel stars. The bevel and crown have separate normals and catch
+    // the key light independently of the cabinet's paint. Batch with the case.
+    function badge(p,x,y,z,r,tint,angle=0) {
+      const xyz=[0,0,r*.4],idx=[];
+      for(const [scale,d] of [[.85,.22],[1,0],[.96,-.16]]){
+        for(let i=0;i<10;i++){
+          const a=Math.PI*.5+i*Math.PI/5,rad=r*(i%2?.56:1)*scale;
+          xyz.push(rad*Math.cos(a),rad*Math.sin(a),d*r);
+        }
+      }
+      for(let i=1;i<=10;i++){
+        const j=i%10+1;
+        idx.push(0,i,j);
+        for(const k of [0,10])idx.push(k+i,k+i+10,k+j,k+j,k+i+10,k+j+10);
+      }
+      const shape=new T.BufferGeometry();
+      shape.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
+      shape.setIndex(idx);shape.computeVertexNormals();
+      part(p,shape,x,y,z,tint,'shell',0,angle);
+    }
+    // Strings sag under the pennants, with a small fold in each fabric face.
+    function festoon(p,h,width,accent) {
+      for(const side of [-1,1]){
+        const point=t=>new T.Vector3(side*(165+(width*.5-184)*t),
+          h-19-47*Math.sin(Math.PI*t)-16*t,44+18*Math.sin(t*Math.PI));
+        const wire=new T.CatmullRomCurve3(Array.from({length:9},(_,i)=>point(i/8)));
+        part(p,new T.TubeGeometry(wire,18,1.6,5,false),0,0,0,0xffdda5,'metal');
+        for(let i=0;i<7;i++){
+          const a=point((i+.09)/7),b=point((i+.91)/7),c=point((i+.5)/7);
+          const tip=c.clone().add(new T.Vector3(-side*4,-28,3));
+          c.y-=11;c.z+=5;
+          const fold=new T.BufferGeometry().setFromPoints([a,b,c,tip]);
+          fold.setIndex(side===1?[0,2,1,0,3,2,2,3,1]:[0,1,2,0,2,3,2,1,3]);
+          fold.computeVertexNormals();
+          part(p,fold,0,0,0,[gold,accent,0x40e2c2,0xff6262][i%4],'seat');
+        }
+      }
+    }
     function cabinet(m,g,color,color2,marquee){
       g.userData.housing=true;
       const x=g.position.x,z=g.position.z;
       const beat=m.corner==='rhythm',accent=beat?({taiko:0xff452c,starrhythm:0xf73bcb,bandstudio:0x21b8ff}[m.id]||ice):color;
       returns(g,accent,beat);
+      // Rounded cream shell, lacquer sides and recessed coin deck.
+      const enamel=new T.Color(accent).lerp(new T.Color(0xffffff),.12).getHex();
+      for(const side of [-1,1]){
+        box(g,side*74,132,34,22,133,26,enamel,'shell',10,-.1);
+        box(g,side*77,42,28,13,65,49,enamel,'shell',6);
+        box(g,side*76,205,31,19,50,56,0xffe8b4,'shell',9);
+        badge(g,side*74,207,62,9.8,0xffbe18,side*-.18);
+      }
+      box(g,0,72,64,169,18,42,0xffe8bc,'shell',8,.12);
+      box(g,0,70,85,136,5,4,accent,'shell',2,.12);
       // Moulded side cheeks, inset monitor, brushed kick plate and top vents.
       box(g,0,10,4,150,18,100,black,'shell',5);
       box(g,0,42,0,142,70,86,iron,'shell',8);
@@ -484,7 +532,7 @@
         screen.position.set(0,131,42);screen.rotation.x=-.116;g.add(screen);
         displayGlass(screen,x,z);
       }
-      box(g,0,205,17,160,49,76,0x161d29,'shell',8);
+      box(g,0,205,17,160,49,76,enamel,'shell',12);
       box(g,0,206,54,154,43,6,0x95a3be,'metal',3);
       plate(g,marquee,0,206,57.3,149,38);
       for(let j=-4;j<=4;j++)box(g,j*11,229.6,5,6,1,24,black);
@@ -595,7 +643,7 @@
       // Rounded upholstered cushion with exposed piping at the seam.
       const seat=new T.LatheGeometry([[28,47],[28.6,50],[27.3,52],[25.6,53.1],[22,53.6],[0,54]]
         .map(([r,y])=>new T.Vector2(r,y)),20);
-      part(g,seat,0,0,0,0x20294f,'seat');
+      part(g,seat,0,0,0,accent,'seat');
       cyl(g,0,48,0,29,29.1,1.4,0xf4cb8a,'metal',0,20);
       cyl(g,0,8,0,25,25.4,1.4,0xbbb3ac,'metal',0,18);
       cyl(g,0,31,0,9,8.8,5,0x202534,'shell',0,12);
@@ -948,7 +996,7 @@
       for(let i=0;i<20;i++){
         const x=i%5*56-112,z=Math.floor(i/5)*56-84;
         tiles.setMatrixAt(i,pose.makeTranslation(x,.05,z));
-        inks.push(new T.Color([0x00bddd,0x366ce2,0x8253dc,0xe2389e,0xff4169][i%5]));
+        inks.push(new T.Color([0x00bddd,0x366ce2,0xf6ae29,0xe2389e,0xff4169][i%5]));
         // Directional arrows cut from rim-lit inlay.
         const angle=i%5<2?-Math.PI/2:i%5>2?Math.PI/2:0;
         for(const side of [-1,1]){
@@ -1234,7 +1282,12 @@
           if(!music)for(let n=0;n<4;n++){
             box(p,side*(208+n*20),h,22,9,45-n*8,7,n%2?tint:ice,'neon',1,0,side*.45);
           }
-          addGlow(p,side*187,h,music?51:24,music?0xffbb4d:side>0?tint:ice,180,music?.43:.28);
+          addGlow(p,side*187,h,music?51:24,music?0xffbb4d:side>0?tint:ice,155,music?.26:.19);
+        }
+        festoon(p,h,w,tint);
+        for(const side of [-1,1]){
+          badge(p,side*(w/2-20),h+6,29,36,0xffbc25,side*.21);
+          badge(p,side*164,h,55,music?22:17,0xffc52a,side*-.14);
         }
         if(music){
           gallery(p,h);musicSign(p,h);
@@ -1251,7 +1304,7 @@
       // sun blinds and separate rooflines give real parallax from the aisle.
       for(let i=-12;i<=12;i++){
         const x=i*285, h=350+165*Math.sin(7*i+5)+110*Math.cos(41*i);
-        box(rig,x,h*.5,-1560,264,h,215,0x101529);
+        box(rig,x,h*.5,-1560,264,h,215,0x326388);
         box(rig,x,h-5,-1560,270,13,222,black);
         for(let j=0;j<8;j++)for(let k=0;k<5;k++){
           const y=h-32-j*36;
@@ -1328,7 +1381,7 @@
       // are reprojected as the camera moves, with roughness varying by tile.
       const atlas=canvasTex(3072,1440,(ctx,w,h)=>{
         ctx.scale(w/opts.world.w,h/opts.world.h);
-        ctx.fillStyle='#22252d';ctx.fillRect(0,0,opts.world.w,opts.world.h);
+        ctx.fillStyle='#257782';ctx.fillRect(0,0,opts.world.w,opts.world.h);
         ctx.fillStyle='#301528';ctx.fillRect(0,0,opts.ox,opts.world.h);
         function pool(x,y,w,h,color,alpha){
           ctx.save();ctx.translate(x,y);ctx.scale(w,h);
@@ -1338,7 +1391,9 @@
         }
         for(const c of opts.corners){
           if(c.key==='entrance')continue;
-          ctx.lineWidth=3;ctx.strokeStyle=c.color;
+          ctx.fillStyle=c.color+'88';
+          ctx.beginPath();ctx.roundRect(c.x,c.y,c.w,c.h,35);ctx.fill();
+          ctx.lineWidth=4;ctx.strokeStyle='#ffe59c';
           ctx.beginPath();ctx.roundRect(c.x,c.y,c.w,c.h,35);ctx.stroke();
           ctx.strokeStyle=c.color+'77';ctx.lineWidth=1.5;
           ctx.beginPath();ctx.roundRect(c.x+9,c.y+9,c.w-18,c.h-18,30);ctx.stroke();
@@ -1436,14 +1491,20 @@
             // Both reflections use the same microrelief. Filter out sparse
             // sparkles with derivatives before perturbing screen-space UVs.
             vec2 bump=clamp(vec2(dFdx(grain),dFdy(grain)),vec2(-.28),vec2(.28));
-            v+=bump*.0045;
+            v+=bump*.002;
             // A single filtered sample suffices for the smaller reflection target.
             ${opts.economy?'vec3 r=textureLod(mirror,v,2.48-polish*1.56).rgb;':`
             vec3 r=textureLod(mirror,v,2.05-polish*1.65).rgb;
             r=mix(r,textureLod(mirror,v,3.6).rgb,.31);`}
             float fres=1.-normalize(cameraPosition-world).y;
             vec3 albedo=texture2D(alb,tex).rgb;
-            vec3 c=albedo*(.46+tile*.105+.47*grain);
+            // Glazed checker tiles. Preserve painted guides and the baked contact
+            // masks, including at cabinet feet. The slot wing keeps its burgundy.
+            float checker=mod(dot(floor(coord),vec2(1.)),2.);
+            float daylight=step(-1360.,world.x);
+            float lightness=clamp(dot(albedo,vec3(.2,.65,.15))*6.,0.,1.);
+            vec3 glaze=mix(albedo,vec3(.56,.80,.75)*lightness,.46*checker*daylight);
+            vec3 c=glaze*(.68+tile*.065+.24*grain);
             vec3 view=normalize(cameraPosition-world);
             vec3 ray=reflect(-view,normalize(vec3(bump.x*.04,1.,bump.y*.04)));
             float granite=clamp(dot(albedo,vec3(.25,.6,.15))*104.,.1,1.);
@@ -1451,11 +1512,11 @@
             vec3 strips=coves(world,ray,.45);
             float fleck=speckle(floor(world.xz*1.8));
             vec3 mirrored=mix(vec3(dot(r,vec3(.22,.69,.09))),r,.8);
-            c+=mirrored*(.136+.48*fres*fres)*polish*granite;
+            c+=mirrored*(.084+.32*fres*fres)*polish*granite;
             c+=strips*(.108+.12*fres)*polish*contact;
             c*=1.+fleck*.095;
             c*=.6+.46*granite;
-            c*=.48+.52*seam;
+            c*=.72+.28*seam;
             c+=.011*(1.-smoothstep(.0,d,abs(edge-.014)));
             c+=vec3(.033,.029,.037)*(1.-smoothstep(.0,.009+d,abs(edge-.026)))
               *smoothstep(.72,1.,fract(coord.y));
@@ -1471,12 +1532,12 @@
       plane.rotation.x=-Math.PI/2;scene.add(plane);
     }
     function lighting(){
-      scene.background=new T.Color(0x32274d);
+      scene.background=new T.Color(0x6dc6de);
       scene.environment=PWStage.environment(T,'arcade');
       scene.environmentIntensity=.88;
-      scene.fog=new T.FogExp2(0x323349,.0006);
-      scene.add(new T.HemisphereLight(0xb9ccff,0x7f5941,.85));
-      const key=new T.DirectionalLight(0xffe2bd,2.82);
+      scene.fog=new T.FogExp2(0x7fb3cd,.00043);
+      scene.add(new T.HemisphereLight(0xfff6ec,0xcdb5a2,1.05));
+      const key=new T.DirectionalLight(0xffebb9,2.97);
       key.position.set(-420,880,420);
       key.shadow.mapSize.set(1024,1024);
       Object.assign(key.shadow.camera,{left:-790,right:790,top:790,bottom:-790,near:12,far:2450});

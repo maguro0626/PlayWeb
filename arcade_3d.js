@@ -150,6 +150,14 @@
       }
       g.textAlign = 'center'; g.textBaseline = 'middle';
       var title = m.title, fs = 73;
+      if(title.length>=10){
+        const split=title.indexOf(' ')>0?title.indexOf(' '):Math.ceil(title.length/2);
+        g.font='900 49px sans-serif';
+        g.fillStyle='#fff9e4';
+        g.fillText(title.slice(0,split),256,40,442);
+        g.fillText(title.slice(split).trim(),256,91,442);
+        return;
+      }
       g.font = '900 ' + fs + 'px sans-serif';
       while (g.measureText(title).width > 472 && fs > 24) {
         fs -= 2; g.font = '900 ' + fs + 'px sans-serif';
@@ -2227,7 +2235,7 @@
   function buildCat() {
     const g=new T.Group(),inner=new T.Group(),face=new T.Group(),tail=new T.Group(),feet=[];
     g.add(inner);inner.add(face,tail);
-    const cream=0xffe8ca,mask=0x593323;
+    const cream=0xfff5d9,mask=0x20b997;
     // Colour the undercoat on the actual surface. The dark points fade
     // into warm cream fur instead of ending at a hard material seam.
     function coat(parent,x,y,z,w,h,d,c,shade,kind='seat'){
@@ -2245,12 +2253,11 @@
       const o=hall.part(parent,geo,x,y,z,c,kind);o.scale.set(w,h,d);
       return o;
     }
-    coat(inner,0,21,-2,18.5,15.8,25,cream,(u,v,f)=>.42*Math.max(0,v-.38*f)**2);
+    coat(inner,0,21,-2,18.5,15.8,25,cream,(u,v,f)=>T.MathUtils.smoothstep(v-.32*f,-.46,.25));
     coat(inner,0,23,13,14,16,13,cream);
-    face.position.set(0,38,19);
+    face.position.set(0,40,19);face.scale.setScalar(1.26);
     coat(face,0,0,0,17.5,15.6,15.3,cream,(u,v,f)=>{
-      const spot=Math.exp(-3*((Math.abs(u)-.32)**2+(v-.04)**2));
-      return .48*v*v+.45*Math.max(0,v)+spot*Math.max(0,f)*1.12;
+      return T.MathUtils.smoothstep(v+.58*Math.abs(u)-.25*f,.03,.21);
     });
     for(const s of [-1,1]){
       // Pinnae with a folded outer lip and a recessed pink inner membrane.
@@ -2259,14 +2266,14 @@
         4,10,6, 16,4,4, 15,21,1, 6,10,6.8, 15,6,5, 14,18,2.6, 11,10,3.4, 12,8,-8
       ],3));
       ear.setAttribute('color',new T.Float32BufferAttribute(
-        [mask,mask,mask,0xc27a5a,0xd88973,0xfda881,0x6c352c,mask].flatMap(c=>new T.Color(c).toArray()),3));
+        [mask,mask,mask,0xffb397,0xfe9587,0xffb994,0xfc7c77,mask].flatMap(c=>new T.Color(c).toArray()),3));
       const ix=[0,1,4,0,4,3,1,2,5,1,5,4,2,0,3,2,3,5,3,4,6,4,5,6,5,3,6,1,0,7,2,1,7,0,2,7];
       ear.setIndex(s>0?ix:ix.reverse());ear.scale(s,1,1);ear.computeVertexNormals();
       hall.part(face,ear,0,0,0,mask,'seat');
       coat(face,s*7,1.6,13.2,3.65,4.28,2.1,0x190f15);
-      coat(face,s*7,1.6,14.1,3.29,3.87,1.95,0x1e97c2,null,'iris');
-      coat(face,s*6.8,2.2,15.45,2.25,3.15,1.06,0x081127,null,'iris');
-      coat(face,s*6.8-1,3.6,16.35,1.03,1.03,.48,0xfffbea,null,'neon');
+      coat(face,s*7,1.6,14.1,3.58,4.16,1.95,0x553324,null,'iris');
+      coat(face,s*6.8,2.2,15.45,2.84,3.53,1.06,0x181426,null,'iris');
+      coat(face,s*6.8-1,3.6,16.35,1.31,1.31,.48,0xfffbea,null,'neon');
       coat(face,s*3.1,-3.6,14,4.8,3.48,3.1,0xffefd6);
       for(let j=0;j<3;j++){
         const strand=new T.QuadraticBezierCurve3(new T.Vector3(s*5,-3-j,16),
@@ -2275,16 +2282,16 @@
       }
       for(const f of [-1,1]){
         const leg=new T.Group();leg.position.set(s*10,17,f*13);inner.add(leg);
-        coat(leg,0,-6,0,5.3,10,5.2,cream,(a,b)=>Math.max(0,-b)**2);
-        coat(leg,0,-13.5,1.6,5.35,3.6,6.3,mask);
-        for(let toe=-1;toe<=1;toe++)coat(leg,toe*2.6,-14,6,1.94,2.5,2.44,0x8b5c40);
+        coat(leg,0,-6,0,5.3,10,5.2,cream,(a,b)=>Math.max(0,b+.4)**2);
+        coat(leg,0,-13.5,1.6,5.35,3.6,6.3,cream);
+        for(let toe=-1;toe<=1;toe++)coat(leg,toe*2.6,-14,6,1.94,2.5,2.44,cream);
         hall.batch(leg);feet.push({leg,side:s*f});
       }
     }
     coat(face,0,-1.93,17.28,2,1.34,1.24,0xaf4f54);
-    const ribbon=new T.TorusGeometry(12.4,1.94,7,24);
-    hall.part(inner,ribbon,0,29,16,0xb62837,'seat',Math.PI*.62);
-    coat(inner,0,25,29,3.65,4,3.65,0xffb933,null,'metal');
+    const ribbon=new T.TorusGeometry(14.2,3.15,8,24);
+    hall.part(inner,ribbon,0,29,16,0xff4b19,'seat',Math.PI*.62);
+    coat(inner,0,21,32,4.3,4.4,4.3,0xffb933,null,'metal');
     tail.position.set(0,22,-21);
     const curve=new T.CatmullRomCurve3([[0,0,0],[1,7,-8],[2,20,-10],[7,28,-7],[11,30,-2]].map(v=>new T.Vector3(...v)));
     const brush=new T.TubeGeometry(curve,22,5.1,10,false),rgb=[];
@@ -2299,8 +2306,10 @@
     coat(tail,11,30,-2,5.12,5.12,5.12,mask);
     hall.batch(inner);hall.batch(face);hall.batch(tail);
     g.add(blobShadow(33,28,.87));
-    const lb=labelSprite('翠ちゃん 🐱',26,'#ffffff','rgba(10,14,34,.82)');
-    lb.position.y=78;g.add(lb);scene.add(g);
+    const lb=labelSprite('翠ちゃん',22,'#ffffff','rgba(4,33,52,.96)');
+    lb.material.map.minFilter=T.LinearFilter;
+    lb.material.toneMapped=false;
+    lb.position.y=84;g.add(lb);scene.add(g);
     return {group:g,inner,face,tail,feet,caption:lb,bubble:null,bubbleText:''};
   }
 
@@ -2715,8 +2724,11 @@
       var walking = c.state === 'walk' || c.state === 'follow';
       const gait=walking?Math.sin(c.walkPh||0):0;
       catObj.inner.position.y=Math.abs(gait)*.7;
-      catObj.face.rotation.y=-catObj.inner.rotation.y*(walking?.15:.42)+.07*Math.sin(clock*1.3);
-      catObj.face.rotation.x=-.13+.04*Math.sin(clock*2.4);
+      catObj.face.rotation.y=-catObj.inner.rotation.y*(walking?.22:.68)+.07*Math.sin(clock*1.3);
+      const pleased=c.bubbleUntil>Date.now();
+      catObj.face.rotation.x=-.19+.04*Math.sin(clock*2.4);
+      catObj.face.rotation.z=pleased?.21*Math.sin(clock*6):.055*Math.sin(clock*2);
+      catObj.tail.rotation.x=pleased?.26*Math.sin(clock*12):0;
       catObj.tail.rotation.z=.46*Math.sin(clock*2.4);
       for(const {leg,side} of catObj.feet){
         leg.rotation.x=gait*side*.39;

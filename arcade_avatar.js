@@ -429,7 +429,7 @@
     function face(head,av,hair,style){
       // Preserve the local coordinate system of hats, glasses and hair.
       head.position.y=110.85;
-      head.scale.set(.46,.482,.484);
+      head.scale.set(.563,.554,.552);
       const features=group(head);
       // Rounded cheeks, softened chin, flattened eye sockets. Blush is baked
       // into skin vertices so that it follows the silhouette in profile.
@@ -452,12 +452,12 @@
           +1.59*bell((hx-13)/6.9)*bell((Y+5)/4.9);
         const Z=z*(z>0?26.5:25.8)+Math.max(0,z)*(2.58*x*x+structure)+jaw;
         a.setXYZ(i,X,Y,Z);
-        const c=new T.Color(0xf4bc98);
+        const c=new T.Color(0xffcaa6);
         const warmth=Math.exp(-(((Math.abs(X)-15)/6)**2+((Y+6.2)/3.9)**2));
         if(Z>0){
-          c.lerp(new T.Color(0xe57c69),warmth*.49);
+          c.lerp(new T.Color(0xe57c69),warmth*.59);
           const fringe=9+.2*X+3*Math.sin(.24*X);
-          c.multiplyScalar(1-.38*orbit*bell((Y-1.6)/5)-.24*bell((Y+8.76)/1.42)*bell(X/4));
+          c.multiplyScalar(1-.22*orbit*bell((Y-1.6)/5)-.24*bell((Y+8.76)/1.42)*bell(X/4));
           c.multiplyScalar(1-.19*bell((Y+16.25)/1.62)*bell(X/4.79)-.22*bell((Y-fringe)/3.76));
           c.lerp(new T.Color(0xe3745a),.18*bell((Y+6.3)/3.16)*bell(X/3.8));
           c.multiplyScalar(1-.21*Math.max(0,y+.05)-.12*Math.max(0,-y-.65));
@@ -469,7 +469,7 @@
       const eyes=[];
       for(const s of [-1,1]){
         const eye=group(head,s*9.3,.31,23.44);
-        eye.scale.set(.848,.505,.95);
+        eye.scale.set(.93,.734,1.03);
         eye.rotation.y=s*.37;eyes.push(eye);
         const lens=group(eye),lid=group(eye);
         lens.name='lens';lid.name='lid';lid.visible=false;
@@ -507,7 +507,7 @@
       sweep(lips,[[-5.84,.9,24.92],[-3.51,-.78,25.72],[0,-1.07,26.34],
         [3.51,-.78,25.72],[5.84,.9,24.92]],.92,0xe78e75);
       sweep(lips,[[-6.19,1.25,24.87],[-3.42,-.02,26.41],[0,-.18,27.13],
-        [3.42,-.02,26.41],[6.19,1.25,24.87]],.37,0x793c38);
+        [3.42,-.02,26.41],[6.19,1.25,24.87]],.37,0x5f2826);
       batch(lips);
       if(av.outfit===18)bauble(features,0,-4.5,27.8,4.5,0xe20c22);
       batch(features);
