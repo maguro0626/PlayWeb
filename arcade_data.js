@@ -272,9 +272,9 @@ window.PW_ARCADE_SLOT_COUNTER = window.PW_ARCADE_COUNTERS.slot;
 宝箱は日付シードで出現場所が日替わりになる隠し要素。 */
 window.PW_ARCADE_FUN_SPOTS = [
 { id: 'mogura', label: '🔨 もぐらたたき台', sub: '30秒・無料でコイン稼ぎ', action: '🔨 遊ぶ', emoji: '🔨', name: 'もぐらたたき', x: 600, y: 450, color: '#b45309'},
-{ id: 'pusher', label: '🪙 コイン落とし', sub: '1枚5コイン・払い出しあり', action: '🪙 遊ぶ', emoji: '🪙', name: 'コイン落とし', x: 1275, y: 450, color: '#1d4ed8'},
+{ id: 'pusher', label: '🪙 コイン落とし', sub: '1枚50コイン・払い出しあり', action: '🪙 遊ぶ', emoji: '🪙', name: 'コイン落とし', x: 1275, y: 450, color: '#1d4ed8'},
 { id: 'shateki', label: '🎯 射的屋台', sub: '10発勝負・景品を撃ち落とせ', action: '🎯 遊ぶ', emoji: '🎯', name: '射的', x: 2060, y: 450, color: '#b91c1c'},
-{ id: 'janken', label: '✊ じゃんけん道場', sub: 'タロウと3本先取・勝てば30コイン', action: '✊ 勝負', emoji: '✊', name: 'じゃんけん', x: 660, y: 1000, color: '#15803d'},
+{ id: 'janken', label: '✊ じゃんけん道場', sub: 'タロウと3本先取・勝てば300コイン', action: '✊ 勝負', emoji: '✊', name: 'じゃんけん', x: 660, y: 1000, color: '#15803d'},
 { id: 'roulette', label: '🎡 抽選ルーレット', sub: '1日3回・無料の大抽選会', action: '🎡 回す', emoji: '🎡', name: 'ルーレット', x: 1000, y: 1030, color: '#7c3aed'},
 ];
 (function () {
