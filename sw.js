@@ -469,7 +469,7 @@ const ASSETS = [
   ["taiko_tones.js",5167,"e1c9c3342a26650f176d50397f47476777fb3debc812d182160ed0c745d51e25"],
   ["tetris.html",163436,"de8261c40514f76fbeedeb0fbfd663f6c725859f53669307b638dd74f65a013d"],
   ["uno.html",224940,"4f090097414b4bce64b1ea5c51c56a3a5bdf966e43345e8f3b2a8a082e9158ef"],
-  ["updates.js",134831,"cddc82624cc0fc8136ad57afcfc047c0b2f5ea3222cf060f62eb8558d1299118"]
+  ["updates.js",134974,"f8b62140ecf34ed59bacee165c05e0c02109f1c498fdbc487bbec58736ee37fd"]
 ];
 const core=new Set(CORE.split(/\s+/));
 const urlFor=name=>new URL(name,self.registration.scope).href;
