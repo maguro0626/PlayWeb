@@ -39,6 +39,7 @@ if(out)fs.mkdirSync(out,{recursive:true});
         }else{
           await p.tap('#chOpen');assert((await state()).chestOpened);
         }
+        await p.waitForTimeout(200);
         const sizes=await p.evaluate(()=>{
           const shell=document.querySelector('#funModal>.glass');
           for(const el of shell.querySelectorAll('button, canvas, #funTitle')){

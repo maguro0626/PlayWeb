@@ -57,12 +57,15 @@ try{
   }
   return process.env.PW_PROOF && c.screenshot({path:process.env.PW_PROOF+'/'+(solo?'solo-':'race-')+id+'-'+n+'.png'})};
  if(!solo){
-   await c.waitForURL(/pw_role=spectator/);await c.waitForFunction(()=>window.__pwSession?.connected);
+   await c.waitForURL(/pw_role=spectator/,{waitUntil:'domcontentloaded'});await c.waitForFunction(()=>window.__pwSession?.connected);
    await c.waitForTimeout(1550);
    const state=()=>c.evaluate(()=>({seat:__pwSession.seat,phase:__pwSession.phase,asSpec:__pwSession.spectator,panel:document.getElementById('pwOppPanel')?.innerText,overlay:document.getElementById('onlineOv')?.offsetWidth,grid:typeof grid!=='undefined'&&grid?.flat().filter(Boolean).length}));
    console.log('watch',await state());await snap('watch');await c.setViewportSize({width:844,height:390});await c.waitForTimeout(350);await snap('wide');await c.setViewportSize({width:390,height:844});console.log('errors',errors.slice(0,4));
    assert((await state()).asSpec);
-   if(id==='blockblast')assert.match((await state()).panel,/ホスト.*ゲスト/);
+   if(id==='blockblast'){
+     assert.match((await state()).panel,/ホスト.*ゲスト/);
+     assert.equal(await c.locator('#pw3dCv').count(),0,'No unused 3D practice board under the spectator panel');
+   }
    if(id==='tetris'){assert.equal((await state()).overlay,0);assert((await state()).grid>0)}
    await a.evaluate(()=>__pwSession.setSpectateAllowed(false));await c.waitForSelector('#pwSpecPaused');
    if(id==='tetris')await a.keyboard.press('Space');
