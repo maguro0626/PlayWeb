@@ -21,6 +21,12 @@ assert.match(base,/^http:\/\/(localhost|127\.0\.0\.1):\d+\/$/);
     await page.waitForSelector('#gateOffline');
     await page.waitForTimeout(650);
     await shot('gate320');
+    await page.tap('#pwTabAccount');
+    assert.equal(await page.getAttribute('#pwTabAccount','aria-expanded'),'true');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'pwDrawerClose');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getAttribute('#pwTabAccount','aria-expanded'),'false');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'pwTabAccount');
     await page.tap('#gateOffline');
     assert(await page.evaluate(()=>PW_ARCADE_MACHINES.every(m=>!!PW_MACHINE_GUIDES[m.id]?.[0])));
     await page.evaluate(()=>{
@@ -43,10 +49,21 @@ assert.match(base,/^http:\/\/(localhost|127\.0\.0\.1):\d+\/$/);
     await page.fill('#glSearch','');
     await page.tap('[data-f=fav]');
     assert.deepEqual(await games(),['オセロ']);
-    await page.tap('[data-f=all]');
+    await page.fill('#glSearch','存在しないゲーム');
+    await page.tap('#glReset');
+    assert.equal(await page.inputValue('#glSearch'),'');
+    assert.equal(await page.getAttribute('[data-f=all]','aria-pressed'),'true');
+    assert.equal((await games()).length,27);
+    // Scrolling must leave the search field in place. Typing resets only the results.
+    const top=async()=>page.locator('#glSearch').evaluate(e=>e.getBoundingClientRect().top);
+    const initial=await top();
+    assert(await page.locator('#gameList').evaluate(e=>{e.scrollTop=300;return e.scrollTop>0}));
+    assert.equal(await top(),initial);
     await page.fill('#glSearch',' ｽﾀｰ ﾘｽﾞﾑ ');
+    assert.equal(await page.locator('#gameList').evaluate(e=>e.scrollTop),0);
+    assert.equal(await top(),initial);
     assert.deepEqual(await games(),['スターリズム']);
-    await page.tap('.glRow .tt');
+    await page.locator('.glRow .detail').press('Enter');
     await page.waitForSelector('#panel.open');
     assert.match(await page.textContent('#pGuide'),/判定/);
     for(const [width,height] of [[320,568],[568,320],[844,390],[390,844]]){
@@ -64,6 +81,10 @@ assert.match(base,/^http:\/\/(localhost|127\.0\.0\.1):\d+\/$/);
       assert(layout.guideAboveActions&&layout.buttons.every(([,w,h,hit])=>hit&&w>=44&&h>=44));
       await shot('seat'+width);
     }
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'panelClose');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#panel.open',{state:'detached'});
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'mapToggle');
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

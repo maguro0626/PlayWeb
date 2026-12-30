@@ -8,7 +8,7 @@ const version=fs.readFileSync(path.join(root,'sw.js'),'utf8').match(/game-platfo
 const next=String(Number(version)+1);
 const futureHTML=fs.readFileSync(path.join(root,'arcade.html'),'utf8').replaceAll('v'+version,'v'+next).replaceAll('?v='+version,'?v='+next);
 const htmlDigest=require('node:crypto').createHash('sha256').update(futureHTML).digest('hex');
-const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8',
+const mime={'.css':'text/css','.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8',
   '.png':'image/png','.webp':'image/webp','.json':'application/json'};
 let fixture='current';
 const server=http.createServer((req,res)=>{
@@ -88,7 +88,7 @@ const server=http.createServer((req,res)=>{
         const card=document.querySelector('.gateTitle').getBoundingClientRect();
         return {over,buttons:rects.map(r=>[r.width,r.height]),
           visible:rects.every(r=>r.top>=46&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth),
-          clear:rects[0].bottom<=card.top||rects[0].right<=card.left,
+          clear:rects.every(r=>r.bottom<=card.top||r.top>=card.bottom||r.right<=card.left||r.left>=card.right),
           atCentre:rects.map(r=>document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('a,button')?.id)};
       });
       console.log(width,JSON.stringify(dims));await snap('gate-'+width);

@@ -2359,7 +2359,7 @@
       '<span class="pw-gtitle">' + esc(pageTitle()) + '</span>' +
       '<nav class="pw-tabs">' +
       '<button class="pw-tab on" id="pwTabMain">メイン</button>' +
-      '<button class="pw-tab" id="pwTabAccount">アカウント<span class="pw-dot"></span><span id="pwTabBadge"></span></button>' +
+      '<button class="pw-tab" id="pwTabAccount" aria-controls="pwDrawer" aria-expanded="false">アカウント<span class="pw-dot"></span><span id="pwTabBadge"></span></button>' +
       '</nav>';
     if (document.body.firstChild) document.body.insertBefore(headerEl, document.body.firstChild);
     else document.body.appendChild(headerEl);
@@ -2409,6 +2409,7 @@
     var tab = headerEl.querySelector('#pwTabAccount');
     if (tab) {
       tab.classList.toggle('on', drawerOpen);
+      tab.setAttribute('aria-expanded', String(drawerOpen));
       var dot = tab.querySelector('.pw-dot');
       if (dot) dot.style.background = me ? '#3ED6A5' : '';
       tab.title = me ? (me.username + '（ログイン中）')
@@ -2595,12 +2596,16 @@
     drawerWrapEl.classList.add('open');
     setDrawerHitState();
     updatePill(); updateModal();
+    if (changed) drawerWrapEl.querySelector('#pwDrawerClose').focus({preventScroll:true});
     notifyFriendsView();
     if (changed) emitOverlay('drawer');
   }
   function closeModal() {
     if (!drawerWrapEl) { drawerOpen = false; return; }
     var changed = drawerOpen;
+    if (drawerWrapEl.contains(document.activeElement)) {
+      headerEl.querySelector('#pwTabAccount').focus({preventScroll:true});
+    }
     drawerOpen = false;
     drawerWrapEl.classList.remove('open');
     setDrawerHitState();
@@ -3595,7 +3600,7 @@
 })();
 
 /* ============================================================
-   共通UI v269「MARQUEE」ローダー
+   共通UI v270ローダー
    account.js を読む全ページ（ゲーセン＋各ゲーム）に共通クロームの
    デザインシステム pw-ui.css / pw-ui.js を波及させる。
    head 内で同期実行されるため、body 描画前にスタイルが入る。
@@ -3606,11 +3611,11 @@
     if (document.querySelector('link[data-pw-ui]')) return;
     var link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = 'pw-ui.css?v=269';
+    link.href = 'pw-ui.css?v=270';
     link.setAttribute('data-pw-ui', '1');
     document.head.appendChild(link);
     var script = document.createElement('script');
-    script.src = 'pw-ui.js?v=269';
+    script.src = 'pw-ui.js?v=270';
     script.defer = true;
     document.head.appendChild(script);
   } catch (e) { /* 共通UIが無くてもゲームは従来どおり動く */ }

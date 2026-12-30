@@ -1,5 +1,5 @@
 /* ============================================================
-   PlayWeb 共通UI v269「MARQUEE」アイコン層
+   PlayWeb 共通UI v270アイコン層
    機能層（ヘッダー/メニュー/ドロワー/シートの操作ボタン）の絵文字を、
    線の太さ・角の丸みをそろえた自前SVGアイコンに置き換える。
    neaticons 無料SVGの取得経路が確認できなかったため同等の線画で統一
@@ -14,7 +14,7 @@
   window.__pwMarqueeUiLoaded = true;
 
   var P = {
-    joystick: '<circle cx="9" cy="5.2" r="3.1" fill="currentColor" stroke="none"/><path d="M9.8 7.8 11 14.5"/><rect x="3" y="14.5" width="18" height="6" rx="2.5"/><circle cx="16.6" cy="17.5" r="1.15"/><circle cx="13.2" cy="17.5" r=".45" fill="currentColor"/>',
+    gamepad: '<path d="M6.2 5.3C3.5 5.5 2.5 8.1 2 11l-.9 5.1c-.6 3.3 2.2 4.7 4.3 2.7l2.7-2.6h7.8l2.7 2.6c2.1 2 4.9.6 4.3-2.7L22 11c-.5-2.9-1.5-5.5-4.2-5.7-2.4-.2-3.4.7-5.8.7s-3.4-.9-5.8-.7Z" fill="#126af0" stroke="none"/><path d="M5.2 11h4.4M7.4 8.8v4.4" stroke-width="1.6"/><g fill="currentColor" stroke="none"><circle cx="15.5" cy="12" r="1.15"/><circle cx="18" cy="9.5" r="1.15"/></g>',
     globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3.2 9h17.6M3.2 15h17.6"/>',
     refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.8V8h-4.2"/>',
     home: '<path d="m4 11 8-7 8 7M6.5 9.5V20h11V9.5M10 20v-5h4v5"/>',
@@ -38,6 +38,7 @@
     logout: '<path d="M14.5 4H6.5v16h8M10.5 12h10m0 0-3.8-3.8M20.5 12l-3.8 3.8"/>',
     play: '<path d="M7 4.8v14.4L19 12Z"/>',
     swords: '<path d="m4.5 4.5 11 11M19.5 4.5l-11 11M14 18.5l1.8 1.8M8.2 20.3 10 18.5"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
     grid: '<rect x="3.5" y="3.5" width="7.4" height="7.4" rx="2"/><rect x="13.1" y="3.5" width="7.4" height="7.4" rx="2"/><rect x="3.5" y="13.1" width="7.4" height="7.4" rx="2"/><rect x="13.1" y="13.1" width="7.4" height="7.4" rx="2"/>'
   };
   function svg(name) {
@@ -58,20 +59,19 @@
   }
   /* 先頭絵文字をアイコンに替えてテキストは残す */
   function iconText(el, name) {
-    if (!el) return;
+    if (!el || el.querySelector('.pw-label')) return;
     var text = '';
     Array.prototype.forEach.call(el.childNodes, function (n) {
       if (n.nodeType === 3) text += n.textContent;
     });
     var label = text.replace(EMOJI_HEAD, '').trim();
     var key = name + '|' + label;
-    if (el.dataset.pwIc === key && el.querySelector('.pw-ic')) return;
     el.dataset.pwIc = key;
     var keep = [];
     Array.prototype.forEach.call(el.childNodes, function (n) {
       if (n.nodeType === 1 && !n.classList.contains('pw-ic')) keep.push(n);
     });
-    el.innerHTML = svg(name) + '<span>' + label.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>';
+    el.innerHTML = svg(name) + '<span class="pw-label">' + label.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>';
     keep.forEach(function (n) { el.appendChild(n); });
   }
 
@@ -91,7 +91,9 @@
   function apply() {
     try {
       var home = document.querySelector('.pw-home');
-      if (home) iconOnly(home, 'joystick');
+      if (home) iconOnly(home, 'gamepad');
+      var tab = document.getElementById('pwTabAccount');
+      if (tab && !tab.querySelector('.pw-ic')) tab.insertAdjacentHTML('afterbegin', svg('user'));
       var head = document.querySelector('.pw-drawer-head > span');
       if (head && !head.querySelector('.pw-ic')) iconText(head, 'user');
       Object.keys(ONLY).forEach(function (id) { iconOnly(document.getElementById(id), ONLY[id]); });
@@ -110,12 +112,16 @@
       }
       Object.keys(TEXT).forEach(function (id) {
         var el = document.getElementById(id);
-        if (el && el.textContent.trim()) iconText(el, TEXT[id]);
+        if (!el || !el.textContent.trim()) return;
+        var name = TEXT[id];
+        if (id === 'recruitBtn') name = /^sit/.test(el.dataset.act) ? 'user' : 'swords';
+        if (id === 'mapToggle' && el.getAttribute('aria-expanded') === 'true') name = 'close';
+        iconText(el, name);
       });
     } catch (e) { /* アイコン置換の失敗でゲームを止めない */ }
   }
   function start() {
-    document.body.classList.add('pw-ui-v269');
+    document.body.classList.add('pw-ui-v270');
     apply();
     var queued = false;
     var mo = new MutationObserver(function () {
