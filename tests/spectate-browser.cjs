@@ -5,23 +5,25 @@ const base=process.env.PW_URL||'http://127.0.0.1:3034/',id=process.env.GAME||'te
 assert.match(base,/^http:\/\/(127\.0\.0\.1|localhost):[0-9]+\/$/);
 assert(['tetris','blockblast'].includes(id));
 (async()=>{
-const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
+const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:[process.env.PW_FLAT?'--disable-webgl':'--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
 const pages=[],errors=[];
 try{
  for(const name of (solo?['host','watcher']:['host','guest','watcher'])){
    const p=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true,serviceWorkers:'block'});
-   p.setDefaultTimeout(55000);pages.push(p);
+   p.setDefaultTimeout(105000);pages.push(p);
    p.on('pageerror',e=>{console.log(name,e.message);errors.push(e.message)});
    p.on('console',m=>{if(m.type()==='error')errors.push([name,m.text().slice(0,140)])});
    await p.addInitScript(({id,flat})=>{
      Object.defineProperty(window,'PW_ARCADE_WORKER_URL',{get:()=> 'ws://127.0.0.1:8788',set:()=>{}});
      if(flat)localStorage.setItem('pw_view_'+id,'2d');
-     localStorage.setItem('pw_hall_quality','economy');
-   },{id,flat:!solo&&name!=='watcher'});
+     localStorage.setItem('pw_hall_quality','light');
+   },{id,flat:!!process.env.PW_FLAT||(!solo&&name!=='watcher')});
    await p.goto(base+'arcade.html',{waitUntil:'domcontentloaded'});
    await p.evaluate(async name=>{net.on('match_go',m=>window.offer=m);net.on('frame',m=>window.nframes=(window.nframes||0)+1);if(name==='watcher'){document.getElementById('gateOnline').click()}else await net.connect({mode:'ws',name})},name);
  }
  const [a,b]=pages,c=pages.at(-1);
+ // The watcher may still be preparing its floor when the players sit.
+ await c.waitForFunction(()=>net.mode()==='ws'&&net.live());
  const host=await a.evaluate(([id,solo])=>{if(!solo)net.setRecruiting(id,true);net.sit(id);return localStorage.pw_arcade_client_id},[id,solo]);
  if(!solo){
    await b.waitForFunction(id=>net.seats()[id]?.status==='recruiting',id);

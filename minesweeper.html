@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <link rel="icon" href="icon-192.png">
-<script src="pw_stage.js?v=267"></script>
+<script src="pw_stage.js?v=268"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>マインスイーパ - PlayWeb</title>
@@ -387,6 +387,13 @@ body{background:
    3D時はピンチ案内だけにし、案内バー内でも切れないようにする */
 #boardWrap.view3d.pannable ~ #hintBar #panHint{display:none!important}
 #hintBar{overflow:hidden}
+.hud{gap:5px;align-items:center}
+#boardScale{min-width:44px;min-height:44px;padding:3px;font-size:13px;white-space:nowrap}
+#boardScale[aria-pressed=true]{color:#143039;background:#79f4df}
+@media(max-width:365px),(max-height:560px) and (orientation:landscape){
+  .hud .lcd{min-width:60px;padding:4px;font-size:18px}
+  .hud #face{width:44px;height:44px;font-size:23px}
+}
 #hintBar span{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 @media (orientation:landscape) and (max-height:560px){
   #hintBar span{padding:2px 10px;font-size:11px}
@@ -416,6 +423,7 @@ body{background:
   <div class="hud">
     <div class="lcdWrap"><span class="lcdLabel">残り地雷</span><div class="lcd" id="mineCount">010</div></div>
     <button id="face" title="リスタート">😊</button>
+    <button id="boardScale" class="hbtn" aria-pressed="false" aria-label="大きいマスに切り替え">拡大</button>
     <div class="lcdWrap"><span class="lcdLabel">タイム</span><div class="lcd blue" id="timer">000</div></div>
   </div>
   <div id="boardWrap"><div id="board"></div><div id="board3d"></div><div id="fxLayer"></div><canvas id="boomFx"></canvas></div>
@@ -1032,6 +1040,7 @@ function calcCellSize(){
   const wrap = $('boardWrap');
   const availW = (wrap && wrap.clientWidth) || (vw - chrome);
   const availH = (wrap && wrap.clientHeight) || Infinity;
+  if($('boardScale').getAttribute('aria-pressed')==='true')return {size:46,gap:2};
   const MIN_CELL = 26; // これ未満は指で押せない（収まらない分はパンで見る）
   /* ギャップ 3/2/1px のうち、縦横とも収まる範囲でセルが最大になる組み合わせを選ぶ */
   let best = { size: 6, gap: 1 };
@@ -1048,7 +1057,7 @@ function applyBoardSize(){
   if(!W || !cells) return;
   const bd = $('board'); if(!bd) return;
   const { size, gap } = calcCellSize();
-  const fs = size>=28?17 : size>=20?14 : size>=16?12 : size>=12?11 : size>=9?9 : 8;
+  const fs = size>=44?24 : size>=28?17 : size>=20?14 : size>=16?12 : size>=12?11 : size>=9?9 : 8;
   const br = Math.min(7, Math.max(2, Math.round(size * 0.22))) + 'px'; // 小さいセルでは角丸も弱めて四角く保つ
   bd.style.gap = gap + 'px';
   bd.style.gridTemplateColumns = `repeat(${W}, ${size}px)`;
@@ -1858,6 +1867,16 @@ var THREE=null, renderer=null, scene=null, camera=null, raycaster=null;
 var tiles=[], pickGroup=null, frameGroup=null, hoverFrame=null, dust=null;
 var lastCells=null, lastW=0, lastH=0, rafId=0, ready=false, failed=false;
 var zoom=1, panTX=0, panTZ=0, fitDist=14, shakeT=0, wonFxDone=false, boomFxDone=false, userZoom=false;
+const scaleButton=document.getElementById('boardScale');
+scaleButton.onclick=()=>{
+  const large=scaleButton.getAttribute('aria-pressed')!=='true';
+  scaleButton.setAttribute('aria-pressed',String(large));
+  scaleButton.textContent=large?'標準':'拡大';
+  applyBoardSize();
+  userZoom=false;
+  panTX=panTZ=0;
+  if(ready)resize();
+};
 var boomLight=null, boomBalls=[], scorchDisc=null; /* 本格爆発: 閃光ライト/火球/焦げ跡 */
 var lastTap={x:0,y:0}, hoverIdx=-1, pressIdx=-1;
 var NUM_COLORS=['','#5ea8ff','#35d07f','#ff6b5e','#b18cff','#ffb020','#2dd4d4','#ff7ac0','#cfd6e2'];
@@ -2819,8 +2838,8 @@ function resize(){
     var tilePx=Math.abs(b.x-a.x)/2*w;
     /* 初級・中級は盤面全体が収まることを優先（寄せない）。上級のみ初期表示で
        タイル26pxまで寄せてパン/ピンチ併用（ピンチで引けば全体表示に戻れる） */
-    var minTile = W>=30 ? 26 : 18;
-    zoom = tilePx<minTile ? Math.min(3.6, minTile/Math.max(4,tilePx)) : 1;
+    var minTile = scaleButton.getAttribute("aria-pressed")==="true" ? 60 : W>=30 ? 26 : 18;
+    zoom = tilePx<minTile ? Math.min(12, minTile/Math.max(4,tilePx)) : 1;
     if(zoom<=1.01){ zoom=1; panTX=0; panTZ=0; }
   }
   wrap.classList.toggle('zoomable', W>=16 || zoom>1.01);
@@ -2991,7 +3010,7 @@ function bindInput(el){
       var a=pointers[ids[0]], b=pointers[ids[1]];
       var d=Math.hypot(a.x-b.x,a.y-b.y);
       userZoom=true;
-      zoom=Math.max(1,Math.min(3.6, zoom*d/pinchD)); pinchD=d;
+      zoom=Math.max(1,Math.min(12, zoom*d/pinchD)); pinchD=d;
       if(zoom<=1.01){ zoom=1; panTX=0; panTZ=0; }
       return;
     }
@@ -3028,7 +3047,7 @@ function bindInput(el){
   el.addEventListener('pointerleave',function(){ hoverIdx=-1; });
   el.addEventListener('wheel',function(e){
     e.preventDefault(); userZoom=true;
-    zoom=Math.max(1,Math.min(3.6, zoom*(e.deltaY<0?1.12:0.89)));
+    zoom=Math.max(1,Math.min(12, zoom*(e.deltaY<0?1.12:0.89)));
     if(zoom<=1.01){ zoom=1; panTX=0; panTZ=0; }
   },{passive:false});
 }

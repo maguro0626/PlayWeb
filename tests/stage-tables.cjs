@@ -31,7 +31,9 @@ for(const id of targets){
  if(id==='tetris'){await p.keyboard.press('Space');events.push('Space')}
  if(id==='suica'){await p.touchscreen.tap(187,394);events.push('drop')}
  if(id==='minesweeper')await click('.cell');
- await p.waitForTimeout(id==='uno'?2900:900);
+ await p.waitForTimeout(900);
+ if(id==='majan')await p.waitForFunction(()=>window.__MAJAN3D?.handScreen().length>=13,null,{timeout:75000});
+ if(id==='uno')await p.waitForFunction(()=>G.phase==='playing'&&G.players[0].hand.length>=7,null,{timeout:75000});
  await p.waitForTimeout(850);
  const pt=await p.evaluate(id=>{
  if(id==='reversi'){const m=legalMoves(board,turn)[0];return __pw3d.project(m.r,m.c)}
