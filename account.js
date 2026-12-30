@@ -3593,3 +3593,25 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
+
+/* ============================================================
+   共通UI v269「MARQUEE」ローダー
+   account.js を読む全ページ（ゲーセン＋各ゲーム）に共通クロームの
+   デザインシステム pw-ui.css / pw-ui.js を波及させる。
+   head 内で同期実行されるため、body 描画前にスタイルが入る。
+   読み込み失敗時は従来UIのまま（ゲームを止めない）。
+   ============================================================ */
+(function () {
+  try {
+    if (document.querySelector('link[data-pw-ui]')) return;
+    var link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'pw-ui.css?v=269';
+    link.setAttribute('data-pw-ui', '1');
+    document.head.appendChild(link);
+    var script = document.createElement('script');
+    script.src = 'pw-ui.js?v=269';
+    script.defer = true;
+    document.head.appendChild(script);
+  } catch (e) { /* 共通UIが無くてもゲームは従来どおり動く */ }
+})();
