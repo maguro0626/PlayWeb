@@ -1077,6 +1077,8 @@ function buildRealEl(song, r, b64) {
     el.addEventListener('loadedmetadata', markReady);
     el.addEventListener('ended', function () { if (playing && curSong && curSong.id === song.id) finishSong(); });
     el.addEventListener('error', function () {
+      // 連続で曲を送ったとき、解放した旧曲の load() が出す通知を無視する。
+      if (realAudio[song.id] !== r) return;
       if (r.state !== 'ready') {
         r.state = 'error';
         pendingStart = false;
@@ -1161,7 +1163,9 @@ function loadPartViaScript(song, idx) {
 function loadPartData(song, idx) {
   window.PW_AUDIO_PARTS = window.PW_AUDIO_PARTS || {};
   if (!window.PW_AUDIO_PARTS[song.id]) window.PW_AUDIO_PARTS[song.id] = [];
-  if (typeof window.PW_AUDIO_PARTS[song.id][idx] === 'string' && window.PW_AUDIO_PARTS[song.id][idx]) return Promise.resolve();
+  // 選曲を切り替えるとキャッシュの参照先が変わる。開始時の配列にだけ書く。
+  var parts = window.PW_AUDIO_PARTS[song.id];
+  if (typeof parts[idx] === 'string' && parts[idx]) return Promise.resolve();
   var viaFetch = (typeof fetch === 'function')
     ? fetch(partFileUrl(song, idx)).then(function (res) {
         if (!res || !res.ok) throw new Error('part fetch failed');
@@ -1169,7 +1173,7 @@ function loadPartData(song, idx) {
       }).then(function (text) {
         var payload = extractPartPayload(text);
         if (payload === null) throw new Error('part format');
-        window.PW_AUDIO_PARTS[song.id][idx] = payload;
+        parts[idx] = payload;
       })
     : Promise.reject(new Error('no fetch'));
   return viaFetch.catch(function () { return loadPartViaScript(song, idx); });
@@ -1259,7 +1263,7 @@ function initAudioDl() {
     dlDismissed = true;
     m.classList.add('hidden');
     if (!dlRunning) showDlNotice();
-    toast('選んだ曲は演奏時に読み込みます');
+
   });
   var noticeBtn = $('dlNoticeBtn');
   if (noticeBtn) noticeBtn.addEventListener('click', function () {
@@ -1581,6 +1585,12 @@ var popups = [], drumPulse = { don: 0, katsu: 0 }, particles = [];
 var comboShown = 0, comboPopT = 0; /* コンボ大表示の弾みアニメ用 */
 var drumWaves = []; /* 大太鼓を叩いた時の波紋（上限つき） */
 var zoneFlash = { don: 0, katsu: 0 }, hitFx = [], bursts = [];
+var effectSelect = $('effectSelect');
+try { effectSelect.value = localStorage.getItem('pw_taiko_effects') || 'normal'; } catch(e) {}
+if (!effectSelect.value) effectSelect.value = 'normal';
+effectSelect.onchange = function () {
+  try { localStorage.setItem('pw_taiko_effects', effectSelect.value); } catch(e) {}
+};
 var flyNotes = [], gaugeFlyRect = null; /* 叩けたノーツが魂ゲージへ飛ぶ演出（固定プール） */
 var lastHitType = null; /* 直近の打撃種別（テスト検証用） */
 var CW = 0, CH = 0, DPR = 1;
@@ -2481,7 +2491,7 @@ function renderGenreTabs() {
   });
   $('genreTabs').innerHTML = html;
   document.querySelectorAll('#genreTabs button').forEach(function (b) {
-    b.addEventListener('click', function () { ensureAudio(); selGenre = b.dataset.g; renderSongList(); blip(); });
+    b.addEventListener('click', function () { ensureAudio(); pendingStart = false; selGenre = b.dataset.g; renderSongList(); blip(); });
   });
 }
 function renderSongList() {
@@ -2490,16 +2500,26 @@ function renderSongList() {
   renderFilterChips();
   renderRatingBar();
   refreshEditorGate();
+  // 選曲画面だけ表示中の曲とスタート対象を同期。譜面テスト・対戦の指定は優先する。
+  var choices = SONGS.filter(function (s) {
+    return songVisible(s) && (selGenre === 'すべて' || s.cat === selGenre) && songMatchesFilter(s);
+  });
+  if (mode === 'solo' && !playing && !edSession && !testPlayActive && !pendingStart) {
+    if (choices.length && !choices.some(function (s) { return s.id === selSong; })) {
+      stopPreview();
+      selSong = choices[0].id;
+    } else if (!choices.length) stopPreview();
+    if (selDiff === 'ura' && !isUraUnlocked(selSong)) {
+      selDiff = 'oni'; renderSongList(); return;
+    }
+  }
   /* 再描画（ロード後2秒/5秒・フォーカス復帰時など）でスクロール位置が先頭に戻らないよう保持する */
   var slEl = $('songList');
   var keepScroll = slEl ? (slEl.scrollTop || 0) : 0;
   var html = '';
   var dailyId = dailySongId();
   var cm = loadClearMap(); /* FC／全良の目印用にクリアマップを1回だけ読む */
-  SONGS.forEach(function (s) {
-    if (!songVisible(s)) return;
-    if (selGenre !== 'すべて' && s.cat !== selGenre) return;
-    if (!songMatchesFilter(s)) return;
+  choices.forEach(function (s) {
     var best = getBest(s.id, selDiff);
     var rank = getRank(s.id, selDiff);
     var cols = SONG_COLORS[s.id] || ['#888', '#444'];
@@ -2510,11 +2530,12 @@ function renderSongList() {
     var mk = ce ? (ce.p ? '<span class="pf"> 👑全良</span>' : (ce.f ? ' FC' : '')) : '';
     html += '<button class="songTile' + (s.id === selSong ? ' on' : '') + (isDaily ? ' daily' : '') + '" data-song="' + s.id + '" style="--sc:' + cols[0] + ';--sc2:' + cols[1] + '"><span class="jacket"' + (art ? ' style="background-image:url(' + art + ')"' : '') + '>' + s.emo + '</span><span class="tNm">' + (isFav(s.id) ? '★' : '') + (s.real ? '🎵' : '') + (isDaily ? '📅' : '') + s.title + '</span><span class="tRk">' + (best === null ? '未プレイ' : rank + 'ランク') + (officialEntry(s.id, selDiff) ? ' ✏️' : '') + mk + '</span></button>';
   });
-  if (!html) html = '<p class="help">条件に合う曲がありません</p>';
+  if (!html) html = '<div class="pickEmpty">条件に合う曲がありません<button type="button" id="pickReset">すべての曲を表示</button></div>';
   $('songList').innerHTML = html;
+  if ($('pickReset')) $('pickReset').onclick = function () { selFilter = 'all'; selGenre = 'すべて'; renderSongList(); };
   if (slEl && keepScroll) slEl.scrollTop = keepScroll;
   document.querySelectorAll('.songTile').forEach(function (b) {
-    b.addEventListener('click', function () { ensureAudio(); selSong = b.dataset.song; var sg = songById(selSong); if (sg.real) ensureRealAudio(sg); renderSongList(); blip(); });
+    b.addEventListener('click', function () { ensureAudio(); pendingStart = false; selSong = b.dataset.song; var sg = songById(selSong); if (sg.real) ensureRealAudio(sg); renderSongList(); blip(); });
   });
   renderSongDetail();
 }
@@ -2557,7 +2578,7 @@ function pwDragScroll(el, axis) {
     if (el.__pwSuppressClickAt && Date.now() - el.__pwSuppressClickAt < 1000) { el.__pwSuppressClickAt = 0; e.preventDefault(); e.stopPropagation(); }
   }, true);
 }
-pwDragScroll($('songList'), 'y');
+/* 選曲の横送りは taiko_select.js がタッチ・マウスを共通処理する。 */
 pwDragScroll($('genreTabs'), 'x');
 pwDragScroll($('diffSeg'), 'x'); /* v120 追加4: 難易度スライドもドラッグ対応＋クリック誤発防止 */
 
@@ -2753,6 +2774,10 @@ function renderDiffSeg() {
       if (diffTapCommitted && diffTapCommitted.d === b.dataset.d && Date.now() - diffTapCommitted.t < 600) { diffTapCommitted = null; return; }
       ensureAudio(); setDiff(b.dataset.d); blip();
     });
+  });
+  seg.querySelectorAll('button').forEach(function (b) {
+    b.setAttribute('aria-pressed', String(b.classList.contains('on')));
+    if (b.classList.contains('locked')) b.querySelector('.lv').textContent = '未解放';
   });
   var on = seg.querySelector('button.on');
   if (on && seg.scrollWidth > seg.clientWidth) {
@@ -3650,6 +3675,26 @@ function renderSongDetail() {
   if (mb) mb.addEventListener('click', function () { renderMascotModal(); $('mascotModal').classList.remove('hidden'); });
   var fb = $('favBtn');
   if (fb) fb.addEventListener('click', function () { var on = toggleFav(selSong); toast(on ? '★ お気に入りに追加しました' : 'お気に入りを解除しました'); renderSongList(); });
+  var fav = $('favBtn');
+  fav.setAttribute('aria-pressed', String(isFav(selSong)));
+  fav.setAttribute('aria-label', isFav(selSong) ? 'お気に入りから外す' : 'お気に入りに追加');
+  fav.textContent = isFav(selSong) ? '★' : '☆';
+  var stats = document.createElement('div');
+  stats.className = 'pickStats';
+  var seconds = Math.round(d.duration);
+  stats.textContent = s.cat + '　' + Math.round(s.bpm) + ' BPM　' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  fav.before(stats);
+  var records = document.createElement('section');
+  records.className = 'pickRecords';
+  records.setAttribute('aria-label', '難易度ごとの自己ベスト');
+  records.innerHTML = DIFF_KEYS.map(function (key) {
+    var value = getBest(s.id,key);
+    var bestLabel = key === 'ura' && !isUraUnlocked(s.id) ? '未解放'
+      : value == null ? '未プレイ' : value.toLocaleString() + ' 点';
+    return '<div data-d="' + key + '" class="' + (selDiff === key ? 'current' : '') + '">' +
+      DIFFS[key].label + '<strong>' + bestLabel + '</strong></div>';
+  }).join('');
+  detEl.append(records);
   renderDiffSeg();
 }
 function setDiff(df) {
@@ -4167,7 +4212,7 @@ function applyJudge(nt, res) {
     spawnPopup(nt, res);
     spawnHitFx(nt, res);
     if (combo % 10 === 0) celebrationT = performance.now();
-    if(res==='good'&&$('soulCircle').animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    if(res==='good'&&effectSelect.value==='festive'&&$('soulCircle').animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
       // 飛翔ノーツの着弾に合わせて魂ゲージを弾ませる。
       $('soulCircle').animate([
         {transform:'scale(1)'}, {transform:'scale(1.18) rotate(6deg)',offset:.24},
@@ -4262,12 +4307,13 @@ function spawnHitFx(nt, res) {
   /* 本家再現：良／可で叩けたノーツだけが判定枠から跳ね上がり、画面上部を
      右へ飛んで魂ゲージ右端の「魂」円へ終着する。不可では飛ばない。
      固定プール上限24で、描画は焼き込みスプライトのみ */
+  if (window.TaikoFestival && effectSelect.value === 'quiet') return;
   if (res === 'good' || res === 'ok') {
     var target = gaugeFlyTarget(nowMs);
     flyNotes.push({
       don: nt.type === 'don', good: res === 'good', expr: noteExpr(), t0: nowMs,
       x0: lg.judgeX, y0: lg.y, x1: target.x, y1: target.y, targetR: target.r || 19,
-      /* 短い横画面でも「良」の右を通って魂へ飛ばす */
+      /* 旧描画にフォールバックした時の制御点 */
       cx: lg.judgeX + clamp((target.x - lg.judgeX) * 0.24, 14, 60),
       cy: target.y - 6
     });
@@ -5005,7 +5051,7 @@ function drawFestival(t, lg, playState, use3d) {
   var barSteps = (curSong.beatsPerBar || 4) * 4;
   var state = {
     w:CW, h:CH, dpr:DPR, lg:lg, use3d:use3d, parade:isAutoPlay() || window.__pwSpectating, drum:bigDrumGeom(),
-    radius:noteRadius(), targetRadius:judgeRadius(), fxScale:fxScale(), celebration:now - celebrationT,
+    radius:noteRadius(), targetRadius:judgeRadius(), fxScale:fxScale(), effects:effectSelect.value, celebration:now - celebrationT,
     now:now, beat:step / 4, score:displayScore, combo:combo, fever:playState === 'fever',
     difficulty:$('hudDiff').textContent, chart:chart, first:notePtr, time:laneTime, approach:curApproach,
     firstBar:Math.floor(step / barSteps), lastBar:Math.ceil(endStep / barSteps), barTime:festivalBarTime,
@@ -5827,7 +5873,7 @@ function roundRect(x, y, w, h, r) {
    実行タイミングは従来どおりこの位置。状態値は getter で常時最新を渡す ---- */
 var __pw3d = window.__PW_TAIKO_3D__({
   clamp: clamp, $: $, toast: toast, laneGeom: laneGeom,
-  gridStepAt: gridStepAt, bigDrumGeom: bigDrumGeom,
+  gridStepAt: gridStepAt, bigDrumGeom: bigDrumGeom, mascotSkin: mascotSkin, loadMascot: loadMascot,
   get CW() { return CW; }, get CH() { return CH; },
   get curSong() { return curSong; }, get curData() { return curData; },
   get chart() { return chart; }, get playing() { return playing; },
@@ -6455,7 +6501,7 @@ function renderFilterChips() {
   if (!el) return;
   el.innerHTML = FILTERS.map(function (f) { return '<button data-f="' + f[0] + '"' + (f[0] === selFilter ? ' class="on"' : '') + '>' + f[1] + '</button>'; }).join('');
   el.querySelectorAll('button').forEach(function (b) {
-    b.addEventListener('click', function () { selFilter = b.dataset.f; renderSongList(); blip(); });
+    b.addEventListener('click', function () { pendingStart = false; selFilter = b.dataset.f; renderSongList(); blip(); });
   });
 }
 function randomPick() {
@@ -6832,7 +6878,7 @@ function mascotSVG(size) {
   var w = loadMascot().wear || {};
   var s = size || 52;
   var sk = mascotSkin();
-  var cream = sk.fur, line = sk.line, pink = sk.ear, eye = sk.eye;
+  var cream = sk.fur, line = '#34201e', pink = sk.ear, eye = sk.eye;
   var g = '';
   g += '<path d="M76 84 q18 -2 15 -20" fill="none" stroke="' + cream + '" stroke-width="7" stroke-linecap="round"/>';
   g += '<line x1="25" y1="66" x2="9" y2="42" stroke="#c98d4e" stroke-width="4.5" stroke-linecap="round"/><circle cx="9" cy="42" r="3.4" fill="#e2543e"/>';
@@ -6855,6 +6901,8 @@ function mascotSVG(size) {
   g += '<ellipse cx="62" cy="96" rx="7" ry="3.6" fill="' + cream + '" stroke="' + line + '" stroke-width="1.2"/>';
   g += '<circle cx="25" cy="66" r="5" fill="' + cream + '" stroke="' + line + '" stroke-width="1.2"/>';
   g += '<circle cx="75" cy="66" r="5" fill="' + cream + '" stroke="' + line + '" stroke-width="1.2"/>';
+  // 大きな顔、小さな法被。帽子・アクセサリーも顔と同じ座標で拡大。
+  g += '<g transform="translate(50 58) scale(1.30 1.08) translate(-50 -58)">';
   g += '<path d="M31 25 L37 6 L48 19 Z" fill="' + cream + '" stroke="' + line + '" stroke-width="1.6" stroke-linejoin="round"/>';
   g += '<path d="M69 25 L63 6 L52 19 Z" fill="' + cream + '" stroke="' + line + '" stroke-width="1.6" stroke-linejoin="round"/>';
   g += '<path d="M35 20 L38 11 L44 18 Z" fill="' + pink + '"/>';
@@ -6886,6 +6934,7 @@ function mascotSVG(size) {
     g += '<path d="M33 17 L38 3 L46 12 L50 1 L54 12 L62 3 L67 17 Z" fill="#ffc93c" stroke="#d97706" stroke-width="1.4" stroke-linejoin="round"/>';
     g += '<circle cx="50" cy="11" r="2.2" fill="#e2543e"/><circle cx="40" cy="12.6" r="1.6" fill="#5ea0ff"/><circle cx="60" cy="12.6" r="1.6" fill="#5ea0ff"/>';
   }
+  g += '</g>';
   if (w.acc === 'bell') {
     g += '<path d="M36 55 q14 7 28 0" fill="none" stroke="#e63946" stroke-width="3.6"/>';
     g += '<circle cx="50" cy="60.5" r="4.6" fill="#ffc93c" stroke="#d97706" stroke-width="1.2"/>';
@@ -6894,9 +6943,15 @@ function mascotSVG(size) {
     g += '<path d="M33 53 q17 8 34 0 l0 6 q-17 7 -34 0 z" fill="#e2543e"/>';
     g += '<path d="M60 58 l3.4 12 l-7 1.4 l-2 -11.4 z" fill="#c93a26"/>';
   }
-  return '<svg viewBox="0 0 100 102" width="' + s + '" height="' + Math.round(s * 1.02) + '" role="img" aria-label="マスコット にゃん太">' + g + '</svg>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -6 100 108" width="' + s + '" height="' + Math.round(s * 1.02) + '" role="img" aria-label="マスコット にゃん太">' + g + '</svg>';
 }
-function renderMascotStage() { var el = $('mascotStage'); if (el) el.innerHTML = mascotSVG(52); }
+function renderMascotStage() {
+  var svg = mascotSVG(176);
+  $('mascotStage').innerHTML = svg;
+  if (window.TaikoFestival) TaikoFestival.dress(svg);
+  if ($('pickCat')) $('pickCat').innerHTML = svg;
+  if (pw3d) pw3d.builtKey = '';
+}
 /* ---------------- マスコット「にゃん太」の演奏中アニメーション ----------------
    既存の rAF ループ（draw）から毎フレーム呼ばれ、#mascotStage の transform を
    書き換えるだけ（追加のタイマー／rAF は作らない。文字列が変わった時だけ書く）。
@@ -6918,12 +6973,12 @@ function updateMascotAnim(now, tSong) {
     if (stepF < 0) stepF = 0;
     var beatF = stepF / 4, ph = beatF - Math.floor(beatF);
     var bounce = Math.sin(ph * Math.PI);
-    var ty = -3.5 * bounce;
+    var ty = -2 * bounce;
     var rot = (Math.floor(beatF) % 2 ? -1 : 1) * 2.4 * bounce;
     var sc = 1, tx = 0;
     /* ノーツを叩いた直後のはね（180ms で減衰） */
     var hk = 1 - (now - mascotHopT) / 180;
-    if (hk > 0) { ty -= 7 * hk * hk; sc += 0.05 * hk; }
+    if (hk > 0) { ty -= 3 * hk * hk; sc += 0.05 * hk; }
     /* ミスのしょんぼり揺れ（260ms で減衰） */
     var sk = 1 - (now - mascotSadT) / 260;
     if (sk > 0) { tx += Math.sin((now - mascotSadT) / 28) * 1.8 * sk; rot -= 3 * sk; }
@@ -6931,7 +6986,7 @@ function updateMascotAnim(now, tSong) {
     var jk = (now - mascotJoyT) / 620;
     if (jk >= 0 && jk < 1) {
       var js = Math.sin(jk * Math.PI);
-      ty -= 10 * js;
+      ty -= 5 * js;
       rot += Math.sin(jk * Math.PI * 4) * 5 * (1 - jk);
       sc += 0.09 * js;
     }

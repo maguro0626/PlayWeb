@@ -531,6 +531,9 @@ function pw3dInit(THREE) {
   M.pine = std(0x1e3a2c, 0.95);
   M.stone = std(0x5a5a62, 0.9);
   M.fur = std(0xffefc8, .78);
+  M.catCoat = std(0x335dcd, .84);
+  M.catRed = std(0xd83134, .8);
+  M.catEyes = new THREE.MeshBasicMaterial({color:0x291914,toneMapped:false});
   M.ear = std(0xff9888, .82);
   M.whiteCloth = std(0xf2ead8, 0.9);
   M.cheek = new THREE.MeshBasicMaterial({ color: 0xe88a7a, toneMapped: false });
@@ -1067,11 +1070,21 @@ function pw3dBuildLayout() {
     lanternString(deps.CW+10, 0, -50, deps.CW * .61, 9, -600, 7);
   }
   /* 踊り子（立体のちび人形。拍で跳ねる） */
+  // 衣装の読み出しと立体の組み立てはステージ再構築時だけ行う。
+  var suit = deps.loadMascot().wear || {}, skin = deps.mascotSkin();
+  M.fur.color.set(skin.fur);
+  M.ear.color.set(skin.ear);
+  M.catEyes.color.set(skin.eye);
+  M.catCoat.color.set(suit.body === 'tux' ? 0x21202e : suit.body === 'sailor' ? 0x243585 : 0x255cdb);
   var dancerFrac = wide ? [.26,.74,.15,.85,.36,.64] : [.095,.905,.15,.85,.215,.785];
   dancerFrac.forEach(function (fr, i) {
     var z = (wide ? -86 : -60) - Math.floor(i/2)*70;
     var g = new THREE.Group();
-    var happi = i % 2 ? M.happiB : M.happiA;
+    var happi = suit.body ? M.catCoat : M.fur;
+    function accessory(geometry,material,x,y,z) {
+      var part = new THREE.Mesh(geometry,material);
+      part.position.set(x,y,z); g.add(part); return part;
+    }
     /* 法被: 青海波の布＋裾の広がり＋白襟＋帯と結び目 */
     var body = new THREE.Mesh(new THREE.CylinderGeometry(12.5, 16.5, 36, 18), happi);
     body.position.y = 35; g.add(body);
@@ -1099,8 +1112,30 @@ function pw3dBuildLayout() {
       inner.position.set(side*12.7,81,4.5); inner.scale.z=.5;
       inner.rotation.z=ear.rotation.z; g.add(inner);
     });
-    var band=new THREE.Mesh(new THREE.TorusGeometry(14,2.5,8,24),i%2?M.happiB:M.happiA);
-    band.position.y=76; band.rotation.x=Math.PI/2-.07; g.add(band);
+    if (suit.hat === 'cap') {
+      accessory(new THREE.SphereGeometry(17.8,20,10,0,Math.PI*2,0,Math.PI/2),M.catRed,0,74,0);
+      accessory(new THREE.SphereGeometry(14,16,8),M.catRed,0,74,12).scale.set(1,.12,.8);
+    } else if (suit.hat === 'hachimaki') {
+      accessory(new THREE.TorusGeometry(15.3,2.6,8,24),M.whiteCloth,0,75,0).rotation.x=Math.PI/2-.07;
+      accessory(new THREE.SphereGeometry(2.6,8,6),M.catRed,0,74,17.8);
+    } else if (suit.hat === 'crown') {
+      accessory(new THREE.CylinderGeometry(10,9,6,14),M.gold,0,83,4);
+      for (var ci=-1;ci<=1;ci++) {
+        accessory(new THREE.ConeGeometry(4,9,8),M.gold,ci*7,89,6);
+        accessory(new THREE.SphereGeometry(1.5,8,5),M.catRed,ci*7,85,12);
+      }
+    }
+    if (suit.acc === 'scarf' || suit.acc === 'bell') {
+      accessory(new THREE.TorusGeometry(13,suit.acc==='scarf'?3.8:1.8,8,20),M.catRed,0,52,0).rotation.x=Math.PI/2;
+      if (suit.acc==='bell') accessory(new THREE.SphereGeometry(4,12,8),M.gold,0,48,15);
+      else accessory(new THREE.BoxGeometry(6,13,3),M.catRed,8,46,13).rotation.z=.33;
+    } else if (suit.acc === 'glasses') {
+      accessory(new THREE.BoxGeometry(12,2,2),M.face,0,67,18.5);
+    }
+    if (suit.body === 'tux' || suit.body === 'sailor') {
+      for (var side of [-1,1])
+        accessory(new THREE.ConeGeometry(3.7,6,8),M.catRed,side*3,45,14).rotation.z=side*Math.PI*.5;
+    }
     /* 法被の胸紋（白丸＋点。文字なし） */
     var crest = new THREE.Mesh(new THREE.CircleGeometry(4.6, 20), M.whiteCloth);
     crest.position.set(0, 44, 13.4);
@@ -1108,15 +1143,17 @@ function pw3dBuildLayout() {
     var crestDot = new THREE.Mesh(new THREE.CircleGeometry(1.9, 14), happi);
     crestDot.position.set(0, 44, 13.6);
     g.add(crestDot);
+    crest.visible = crestDot.visible = suit.body === 'happi';
     [-1, 1].forEach(function (s) {
-      var eye=new THREE.Mesh(new THREE.SphereGeometry(2.35,10,8),M.face);
+      if (suit.acc==='glasses') accessory(new THREE.BoxGeometry(12,8,2),M.face,s*7.5,67,18.6).rotation.y=s*.24;
+      var eye=new THREE.Mesh(new THREE.SphereGeometry(2.35,10,8),M.catEyes);
       eye.position.set(s*7,67,17.3); eye.scale.set(.9,1.27,.6); g.add(eye);
       var glint=new THREE.Mesh(new THREE.SphereGeometry(.88,7,5),M.whiteCloth);
       glint.position.set(s*7-.6,68,18.6); g.add(glint);
       var cheek=new THREE.Mesh(new THREE.SphereGeometry(3.3,10,8),M.cheek);
       cheek.position.set(s*10.8,62.7,14.6);
       cheek.rotation.y=s*.6; cheek.scale.set(1,.55,.36); g.add(cheek);
-      var mouth=new THREE.Mesh(new THREE.TorusGeometry(2, .7, 6, 10,Math.PI),M.face);
+      var mouth=new THREE.Mesh(new THREE.TorusGeometry(2, .7, 6, 10,Math.PI),M.catEyes);
       mouth.position.set(s*2,63.4,18.5); mouth.rotation.z=Math.PI; g.add(mouth);
     });
     var nose=new THREE.Mesh(new THREE.SphereGeometry(1.65,8,6),M.ear);

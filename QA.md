@@ -1,5 +1,30 @@
 # PlayWeb QA
 
+## 2026-12-31　v273　ブロック数独の立体盤・詰めパズルと、太鼓の曲札・判定・着せ替え
+
+### ブロック数独
+
+- v272（1339392）と同じ盤面・手駒を使い、中央の一マスを埋めて行と列を同時に消した。Chromium、Playwright、タッチ、DPR 2、390×844と844×390。作業環境 /workspace/scratch/blocks273/ の before、first、second、final、verified に撮影。2Dと3Dの配置前、ドラッグ、消去を個別に比較。final は演出を撮るため時計を固定したカット、verified は実時間。比較ページは /workspace/PlayWeb-v273.html。
+- 旧3Dは奥のマスが小さく、手前の駒が盤面を隠した。真上からの正投影で揃え、面取りと金属の縁で立体感を出した。初稿で空きマスの面が重なって出た黒い筋を修正し、手駒も大きくした。2Dはマスの境界とブロックの縁の明暗を分けた。横のスキンボタンが窮屈だったので余白を調整した。消す場所の予告、光の走る方向、同時消しの色と加点を確認。縦横と両表示すべてで実際のタッチ移動から1手・2列・58点になり、はみ出しとページエラーはゼロ。
+- モード／音／最初から／表示／ヒント／スキンの実寸は縦が幅87／47／98／45／67／67、横が87／47／98／44／46／56、全て高さ44 CSS px。各中心でタップ先を照合。ステージ一覧は320×568、568×320、1280×720も追加検査。
+- tests/block-journey.cjs は異なる36面と2028年の全366日について同じシードからの再生成、配置可否、毎手の消去、最後の空盤をゲーム本体の関数で確認。第36面ではヒント、取り消し、9手で全消し、星、日替わり、エンドレスの再開を確認した。高負荷時に固定待ち時間内に配牌が完了しないケースを検出し、本体は消去処理が済むまで入力を保留、試験も実際の配牌を待つように修正。星はこのブラウザの blocksudoku_journey_v1 に別保存。
+- 盤面セットから1.4秒間の実時間の描画コールバックは2D縦57.8／横25.7 fps、3D縦5.0／横25.0 fps。並行試験中のSwiftShaderで初回描画と待機を含む。描画をまとめて同じ3D盤面の描き直しに必要なWebGL呼び出しは185から83に減少。静止時の中央値0。2DはCanvas。縦3Dのソフトウェア描画には負荷が残る。
+
+### 太鼓
+
+- /workspace/scratch/fes/ の before、first、revised、release、launch、silver、dressed-2d、dressed-3d、3d に旧版、初稿、修正後、着せ替えと計測を保存。「Amenoshita2」ふつうで縦390×844の1打目、横844×390の2打目をタップ。撮影時は「良」が音符の22ms後、「可」が84ms前（幅320では140ms後）、演出は打撃から100msの位置を検査。検証用の時刻制御は本体に入れていない。
+- 曲札の矢印と隣の曲名、横のスタート表記、幅320の通知、狭い譜面での判定の欠けを見直した。横長の重複画像を難易度ごとの自己記録に変更。素早く曲を切り替えた時の古い試聴のエラーとスワイプの取りこぼしも修正。tests/taiko-selection.cjs で曲送り、キー操作、タッチ、絞り込み、該当なし、お気に入り、衣装、画面回転、演奏開始を検査。
+- 「可」は白い丸付きの光線と淡い金の光、「良」は金の花火。次の音符が近いときは範囲と時間を縮める。標準時は最長で良275ms、可235ms。演出はひかえめ／標準／にぎやかから選べる。毛色と衣装は既存の所持品と選択を使い、テスト時のみ王冠・法被・鈴を解放して選曲、2D、3Dで照合。
+- tests/taiko-festival.cjs で上記2画面と320×568、568×320、768×900、1280×720のノーツ実描画幅31px、判定枠37px、ドン／カッの判定、停止・再開・音・終了・オート記録除外を確認。表示・消音・停止は44×44、終了は最小54.17×44 CSS px。tests/taiko-tones.cjs のオプション16操作も44px以上。tests/taiko-editor.cjs の64分音符、既存譜面、テスト演奏、5回のテンポ変更も通過。
+- 時計を固定する前の2D縦390は1.4秒で33.9 fps。tests/stage-action.cjs taiko では幅390／844／700／1024／568の3D舞台が276／300／296／295／292ドローコール、動く譜面が44.4／53.2／53.4／48.4／56.5 fps。舞台の描き直しと譜面を分けて計測。
+- tests/update-browser.cjs でv272からv273への更新、模擬次版、オフライン復帰、保存データの保持を確認。tools/pack-assets.cjs --check はコア64件、全413件。iPhoneのSafariでのタッチ感と音の遅延、長時間の発熱、実機間のオンライン対戦は未検証。
+
+### 参照した設計とライセンス
+
+- ブロック数独は [blocksdoku](https://github.com/tomaswrobel/blocksdoku)（MIT）の行・列・区画の消去と [blokie](https://github.com/gary-z/blokie)（ライセンス未確認、READMEのみ）の空きマスの考え方を参照。立体の描画集約には同梱の [three.js](https://github.com/mrdoob/three.js)（MIT）の InstancedMesh を使用。光の加減速は [tween.js](https://github.com/tweenjs/tween.js)（MIT）のイージングを参照。
+- 太鼓は提供画像と公式の[遊び方](https://taiko.namco-ch.net/taiko/howto/)、[判定](https://taiko.namco-ch.net/taiko/en/howto/onpu.php#timing)、[きせかえ](https://taiko.namco-ch.net/taiko/costume/)、[家庭用の演奏ゲーム](https://dondafulfestival-20th.taiko-ch.net/mode/play.php)を比較。曲の選択から難易度の決定までの流れと、判定の色・位置を確認。
+- [osu!](https://github.com/ppy/osu/tree/master/osu.Game.Rulesets.Taiko)（MIT）の譜面と判定演出のレイヤー分離、[canvas-confetti](https://github.com/catdad/canvas-confetti)（ISC）の粒子の減衰と動きを減らす設定、[Embla Carousel](https://github.com/davidjerleke/embla-carousel)（MIT）のドラッグとクリックの区別を参照。[OpenTaiko](https://github.com/gtensha/OpenTaiko)（GPLv3）はREADMEと選曲画面の構図のみ確認。外部リポジトリからコード、キャラクター、画像、楽曲は取り込んでいない。
+
 ## 2026-12-31　v272　太鼓のノーツ寸法と打撃・コンボ演出
 
 - PlayWeb v270（d84b787）の寸法と v271（0d8892e）の描画を比較した。レーン高で拡大していたノーツを直径31 CSS px、判定枠を37 CSS pxに戻した。2D／3Dは演奏中同じ譜面描画を使う。判定時間、譜面、速度、打面の入力範囲は維持した。

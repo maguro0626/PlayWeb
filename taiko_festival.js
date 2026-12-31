@@ -165,42 +165,20 @@ window.TaikoFestival = (function () {
     path(c, 'M-41 -14C-65 8 -23 31 -46 47', null, ink, 9);
     path(c, 'M-41 -14C-65 8 -23 31 -46 47', null, '#26b699', 5);
   }
+  // 着せ替えと同じSVGを、装備が変わった時だけデコード。スコアや判定から独立。
+  let cat = null;
+  function dress(svg) {
+    cat = new Image();
+    cat.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
   function dancer(c, kind, up) {
     for (const side of [-1, 1]) {
-      const dy = up === (side < 0) ? -6 : 0;
-      oval(c, side * 16, 49 + dy, 11, 8, ivory, ink, 3.5, -.23 * side);
       c.save(); c.scale(side, 1);
-      const lift = up ? -21 : 6;
-      path(c, 'M30 7Q45 27 50 ' + (lift + 5), null, ink, 14);
-      path(c, 'M30 7Q45 27 50 ' + (lift + 5), null, ivory, 8);
-      if (kind === 0) {
-        oval(c, 53, lift, 16, 16, '#fa5289', ink, 3.5);
-        for (let i = 0; i < 5; i++) blossom(c, 53 + 10 * Math.sin(i * 1.26), lift + 10 * Math.cos(i * 1.26), 8, true);
-        blossom(c, 53, lift, 9, true);
-      } else if (kind === 1 && side < 0) group(c, 49, lift + 5, .85, .72, fan);
-      else oval(c, 46, lift + 3, 9, 11, ivory, ink, 3);
+      if (kind === 0) blossom(c, 51, up ? -14 : 4, 17, true);
+      if (kind === 1 && side < 0) group(c, 52, up ? -4 : 10, .65, .52, fan);
+      if (kind === 2) sparkle(c, 59, up ? -16 : 3, 13, '#fff6d2');
       c.restore();
     }
-    if (kind === 2) path(c, 'M-48 7L-71 44 Q0 56 71 44 L47 7Z', '#ff9fbb', ink, 4);
-    head(c, true, up);
-    if (kind === 2) {
-      path(c, 'M-37 13Q-55 19 -59 4L-36 -30 Q0 -61 36 -30 L59 4 Q55 19 37 13 L28 -16 Q0 -41 -28 -16Z', '#ff9dbb', ink, 3.5);
-      blossom(c, 40, -18, 11, false);
-    }
-  }
-  function leader(c) {
-    c.translate(90, 57); c.rotate(-.18);
-    for (const sign of [-1, 1]) {
-      oval(c, sign * 36 - 4, 45, 14, 10, ivory, ink, 3);
-    }
-    path(c, 'M-48 -35L24 -45L33 37L-29 50 C-94 60 -96 -25 -48 -35Z', '#61c7c6', ink, 3.6);
-    path(c, 'M-64 -22 Q-83 34 -30 48', null, ivory, 4);
-    path(c, 'M-28 -7 Q-34 -22 -39 -32 M50 9 L63 21', null, ink, 19);
-    path(c, 'M-28 -7 Q-34 -22 -39 -32 M50 9 L63 21', null, ivory, 12);
-    oval(c, -40, -35, 14, 13, ivory, ink, 3); oval(c, 63, 21, 12, 12, ivory, ink, 3);
-    group(c, 22, -3, 1.1, .22, c => head(c, true));
-    path(c, 'M-12 -37 L24 -52 L51 -39 Q23 -45 -12 -29Z', '#264671', ink, 2);
-    oval(c, 22, -45, 6, 6, ivory);
   }
   // 32本の光条と二重の星。中心と外輪は別の速度で散る。
   function chrysanthemum(c) {
@@ -249,9 +227,25 @@ window.TaikoFestival = (function () {
       c.translate(41, 41); head(c, red, false);
     }));
     const flower = sprite(200, 200, 1.8, c => { c.translate(100, 100); chrysanthemum(c); });
-    const crowns = [crown('#52f7ff'), crown('#ff7d29')];
+    const silver = sprite(200, 200, 1.8, c => {
+      c.translate(100, 100);
+      const glow = c.createRadialGradient(0, 0, 24, 0, 0, 96);
+      glow.addColorStop(0, '#fffad9'); glow.addColorStop(.54, '#ffb944d9'); glow.addColorStop(1, '#ff752400');
+      oval(c, 0, 0, 96, 96, glow);
+      oval(c, 0, 0, 69, 69, null, '#fff7d6', 1.7);
+      for (let i = 0; i < 16; i++) {
+        c.rotate(tau / 16);
+        path(c, 'M-1 -37L-4 -75Q0 -83 4 -75L1 -37Z', '#fff');
+        oval(c, 0, -85, 5.2, 5.2, '#fff');
+        if (i % 3 === 0) sparkle(c, 12, -80, 7, '#fff');
+      }
+      oval(c, 0, 0, 40, 40, '#fff', '#fff', 5);
+      oval(c, 0, 0, 37, 37, '#fff', '#8c8892', 4.8);
+      for (const side of [-1, 1]) oval(c, 16 * side, -4, 6, 7, '#87848a');
+      path(c, 'M-13 5Q-9 15 0 6 Q8 15 13 5M-10 9Q0 34 10 9', null, '#8c8892', 2.5);
+    });
     const fireworks = [crown('#00faff', '#1250d6'), crown('#ffea52', '#f31a52')];
-    cache = { w, h, scale, crowns, fireworks, panel, bandH: band.h, bg:null, plate, dancers, notes, flower };
+    cache = { w, h, scale, silver, fireworks, panel, bandH: band.h, bg:null, plate, dancers, notes, flower };
     return cache;
   }
   function stage(c, state) {
@@ -259,13 +253,6 @@ window.TaikoFestival = (function () {
     const a = assets(w, h, dpr, lg);
     const floor = lg.top + lg.h, ground = h - floor;
     const jump = reduced.matches ? 0 : Math.abs(Math.sin(beat * Math.PI));
-    const flag = document.getElementById('festivalDrummer');
-    if (!flag.width || !flag.dataset.ready) {
-      flag.width = 360; flag.height = 230;
-      const fc = flag.getContext('2d'); fc.scale(2, 2); fc.lineJoin = 'round'; leader(fc);
-      flag.dataset.ready = 'true';
-    }
-    flag.style.transform = 'translateY(' + (-jump * 4).toFixed(1) + '%) rotate(' + (jump * 3).toFixed(1) + 'deg)';
     if (!lg.panel) {
       const count = document.getElementById('festivalCombo');
       if (count.textContent !== String(combo)) count.textContent = combo;
@@ -308,6 +295,7 @@ window.TaikoFestival = (function () {
       if (i >= 2) c.scale(-1, 1);
       c.rotate((jump - .5) * .19 * (i % 2 ? 1 : -1));
       c.drawImage(a.dancers[kind * 2 + frame], -size * .83, -size * .65, size * 1.66, size * 1.30);
+      if (cat && cat.naturalWidth) c.drawImage(cat, -size * .51, -size * .59, size * 1.02, size * 1.1);
       c.restore();
   }
   // 外輪の火の粉。光跡と先端の星をあらかじめ焼き、広がりと回転だけを毎フレーム変える。
@@ -346,91 +334,73 @@ window.TaikoFestival = (function () {
     c.drawImage(img, -size, -size, size * 2, size * 2);
     c.restore();
   }
-  function burst(c, age, state, good) {
-    const {lg, radius, fxScale} = state;
+  // 近い次音に合わせて光を細く短く。ノーツと読み仮名は常に最前面。
+  function burst(c, age, state, good, gap) {
+    const {lg, radius, effects} = state;
     const x = lg.judgeX, y = lg.y;
-    if (reduced.matches || !good) {
-      const p = Math.min(1, age / 370), ring = radius * (reduced.matches ? 1.15 : 1 + p);
-      c.save(); c.globalAlpha = 1 - p;
-      oval(c, x, y, ring, ring, good ? '#ffcf45bb' : '#ffffff36', good ? '#fff776' : '#f8ffff', 3);
-      c.restore();
-      return;
-    }
-    // 芯は判定枠に残し、外輪だけを遅れて大きく散らす。ノーツはこの後に描画。
-    const p = Math.min(1, age / 560), r = lg.h * .495;
-    const bloom = 1 - (1 - Math.min(1, age / 130)) ** 3;
-    const outer = Math.max(0, (age - 48) / 512);
-    const alpha = Math.min(1, (1 - p) * 2.1);
-    const don = state.hits[state.hits.length - 1].don;
-    c.save();
-    // 左のスコアとコンボに光がかからないようにする。
-    c.beginPath(); c.rect(lg.panel, 0, state.w - lg.panel, lg.top + lg.h + 3); c.clip();
-    flare(c, cache.crowns[+don], x, y, r * (.81 + 1.22 * Math.sqrt(outer)), .08 + outer * .31, alpha);
-    flare(c, cache.flower, x, y, r * (.52 + bloom * .63 + p * .12), 0, alpha);
-    c.globalAlpha = alpha;
-    const n = 28 * fxScale;
-    for (let i = 0; i < n; i++) {
-      const a = tau * i / n + .14, reach = r * (.79 + Math.sqrt(p) * (.8 + .23 * (i % 5)));
-      const sx = x + Math.cos(a) * reach, sy = y + Math.sin(a) * reach + p * p * r * .48;
-      const size = r * (.06 + (i % 3) * .045) * (.8 + .2 * Math.sin(i + p * 17));
-      sparkle(c, sx, sy, size * 1.6, i % 2 ? '#ff9a23' : don ? '#ff6555' : '#38eaff');
-      sparkle(c, sx, sy, size, '#fffbd0');
-    }
-    c.restore();
-  }
-
-  function flight(c, upper, f, state) {
-    const age = (state.now - f.t0) / 500;
-    const {judgeX:x, y, top} = state.lg;
-    const color = f.don ? '#ff6b34' : '#1be0ff';
-    if (age < 1) {
-      // 光の尾は譜面より後ろ。打った瞬間の中心から魂の位置へ向かう。
-      const count = f.good ? 10 * state.fxScale : 0;
-      for (let i = count; i >= 0; i--) {
-        const t0 = age - i * .012;
-        if (t0 < 0) continue;
-        const t = 1 - (1 - t0) ** 2;
-        const xx = x + 2 * (f.cx - x) * t * (1 - t) + (f.x1 - x) * t * t;
-        const yy = y * (1 - t) ** 2 + 2 * (1 - t) * t * (top - state.radius) + t * t * f.y1;
-        const r = state.radius * (1 - age * .56);
-        const opacity = Math.min(1, (1 - age) * 5);
-        for (const surface of [c, upper]) {
-          if (i) {
-            const k = 1 - i / (count + 1);
-            surface.globalAlpha = opacity * k * .82;
-            oval(surface, xx, yy, r * k, r * k, i % 3 ? '#ffe241' : color);
-            sparkle(surface, xx, yy + (i % 2 ? 1 : -1) * r * 1.15, 6 * k, '#fff');
-          } else {
-            surface.globalAlpha = opacity;
-            surface.drawImage(cache.notes[+f.don], xx - r, yy - r, 2 * r, 2 * r);
-          }
-          surface.globalAlpha = 1;
+    const quiet = reduced.matches || effects === 'quiet';
+    const rich = effects === 'festive';
+    const space = Math.max(0, gap - radius - 4);
+    const dense = Math.min(1, space / 29);
+    const duration = quiet ? 155 : (good ? 275 : 235) * (.69 + dense * .31) + (rich ? 90 : 0);
+    if (age >= duration) return;
+    const p = age / duration;
+    const r = Math.min(lg.h * .44, good ? 48 : 42) * (rich ? 1.12 : 1);
+    const fade = Math.min(1, (1 - p) * 1.75) * (.5 + dense * .5);
+    c.save(); c.beginPath();
+    c.rect(lg.panel, lg.top, state.w - lg.panel, lg.h); c.clip();
+    if (quiet) {
+      c.globalAlpha = fade;
+      oval(c, x, y, 19, 19, good ? '#ffcf4544' : '#ffffff25', good ? '#ffe58c' : ivory, 3);
+    } else {
+      const k = 1 - (1 - Math.min(1, age / 86)) ** 3;
+      const size = Math.min(Math.max(28, space * 1.08), r * (.68 + .36 * k + .09 * p));
+      flare(c, good ? cache.flower : cache.silver, x, y, size, 0, fade);
+      if (good && space > size + 4 && state.fxScale === 1) {
+        c.globalAlpha = fade;
+        for (let i = 0; i < 6; i++) {
+          const a = i * tau / 6 + p * .22 + .22;
+          sparkle(c, x + Math.cos(a) * size, y + Math.sin(a) * size, 4.8 * (1 - p), '#fff2a0');
         }
       }
     }
-    if (f.good && age > .76) {
-      const p = (age - .76) / .60;
-      const r = f.targetR * (1.1 + .97 * Math.sqrt(p));
-      for (const surface of [c, upper]) {
-        flare(surface, cache.crowns[+f.don], f.x1, f.y1, r, p * .27, 1 - p);
-      }
+    c.restore();
+  }
+  // 上帯だけに短い金の尾を流す。標準では譜面と同色の飛翔ノーツは出さない。
+  function flight(upper, f, state) {
+    const rich = state.effects === 'festive';
+    const age = (state.now - f.t0) / (rich ? 390 : 280);
+    if (age < 0 || age > 1 || (!rich && !f.good)) return;
+    const x = state.lg.judgeX;
+    upper.save();
+    for (let i = 5; i >= 0; --i) {
+      const t = age - i * .018;
+      if (t < 0) continue;
+      const k = 1 - (1 - t) ** 2;
+      const xx = x + (f.x1 - x) * k, yy = -4 + (f.y1 + 4) * k;
+      const r = (1 - i / 6) * (rich ? 9 : 4);
+      upper.globalAlpha = (rich ? 1 : .68) * Math.min(1, (1 - age) * 6);
+      if (rich && !i) upper.drawImage(cache.notes[+f.don], xx-r, yy-r, r*2, r*2);
+      else oval(upper, xx, yy, r, r, i ? '#ffd542' : '#fffbd3');
     }
+    upper.restore();
   }
 
   // 金色の打面の波と、10コンボごとの左右の打ち上げ。舞台の中だけで描く。
   function stageFx(c, state) {
-    if (reduced.matches) return;
+    if (reduced.matches || state.effects === 'quiet') return;
+    const rich = state.effects === 'festive';
     const {lg, w, h, drum, hits, now, celebration, fxScale} = state;
     const floor = lg.top + lg.h + 4, height = h - floor;
     const hit = hits[hits.length - 1];
     c.save(); c.beginPath(); c.rect(0, floor, w, height); c.clip();
     if (hit && hit.res === 'good' && (!state.parade || state.use3d)) {
-      const p = Math.min(1, (now - hit.t0) / 420);
-      const r = drum.R * (1 + .26 * Math.sqrt(p));
-      c.globalAlpha = (1 - p) * .85;
-      oval(c, drum.x, drum.y, r, r, null, hit.don ? '#ff8c19' : '#00cddd', 7 * (1 - p));
+      const p = Math.min(1, (now - hit.t0) / (rich ? 360 : 210));
+      const r = drum.R * (1 + (rich ? .2 : .085) * Math.sqrt(p));
+      c.globalAlpha = (1 - p) * (rich ? .85 : .53);
+      oval(c, drum.x, drum.y, r, r, null, hit.don ? '#ff8c19' : '#00cddd', (rich ? 6 : 3) * (1 - p));
       oval(c, drum.x, drum.y, r, r, null, '#fffde1', 2.5 * (1 - p));
-      for (let i = 0; i < 16 * fxScale; i++) {
+      for (let i = 0; rich && i < 16 * fxScale; i++) {
         const a = tau * i / (16 * fxScale) + p * .36;
         const reach = r + i % 3 * 7;
         sparkle(c, drum.x + reach * Math.sin(a), drum.y + reach * Math.cos(a), 11 - p * 7, '#fff');
@@ -439,16 +409,16 @@ window.TaikoFestival = (function () {
     if (celebration >= 0 && celebration < 1080) {
       const p = celebration / 1080;
       const big = Math.floor(state.combo / 10) % 5 === 0;
-      const max = Math.min(w * .21, height * .46);
+      const max = Math.min(w * .18, height * .44) * (rich ? 1 : big ? .70 : .46);
       for (let i = 0; i < (big ? 4 : 2); i++) {
         const k = Math.max(0, (p - .09 * i) * 1.45);
         if (k <= 0 || k >= 1) continue;
-        const x = w * (i < 2 ? .16 : .29), y = floor + height * (i < 2 ? .32 : .65);
+        const x = w * (i < 2 ? .11 : .21), y = floor + height * (i < 2 ? .25 : .52);
         const r = max * Math.sqrt(k);
-        flare(c, cache.fireworks[i % 2], i % 2 ? w - x : x, y, r, k * .27, (1 - k) * 1.75);
+        flare(c, cache.fireworks[i % 2], i % 2 ? w - x : x, y, r, k * .27, (1 - k) * (rich ? 1.75 : 1.15));
       }
       const colors = ['#ff4664','#07bfd5','#ff9133','#fff','#ee52b5'];
-      for (let i = 0; i < (big ? 66 : 28) * fxScale; i++) {
+      for (let i = 0; i < (rich ? (big ? 48 : 20) : (big ? 16 : 0)) * fxScale; i++) {
         const x = w * (.02 + p * (.07 + (i * .137) % .40));
         const y = h - height * (3.55 * p * (1 - p) * (.55 + (i * .39) % .56));
         c.save(); c.translate(i % 2 ? w - x : x, y); c.rotate(i + p * 9);
@@ -486,13 +456,16 @@ window.TaikoFestival = (function () {
     oval(c, x, y, jr, jr, '#fffaee14', '#fff9ee', 2.7);
     oval(c, x, y, jr * .81, jr * .81, '#00000027', '#fffcf19c', 1.5);
     const hit = hits[hits.length - 1];
-    if (hit) burst(c, now - hit.t0, state, hit.res === 'good');
+    if (hit) {
+      let i = state.first;
+      while (i < chart.length && chart[i].judged) i++;
+      burst(c, now - hit.t0, state, hit.res === 'good', i < chart.length ? (chart[i].t - time) * speed : Infinity);
+    }
     const upper = document.getElementById('festivalFlight').getContext('2d');
     upper.clearRect(0, -101, w, 102);
-    if (!reduced.matches) {
-      // 高密度の連打でも描画量を制限。判定・得点は全音符に対して処理済み。
-      for (let i = Math.max(0, flying.length - 6 * state.fxScale); i < flying.length; i++)
-        flight(c, upper, flying[i], state);
+    if (!reduced.matches && state.effects !== 'quiet') {
+      const limit = state.effects === 'festive' ? 3 : 1;
+      for (let i = Math.max(0, flying.length - limit); i < flying.length; i++) flight(upper, flying[i], state);
     }
     // 手前の音を最後に重ねる。密集時も次に叩く色と中心を隠さない。
     let last = state.first;
@@ -523,5 +496,5 @@ window.TaikoFestival = (function () {
       c.restore();
     }
   }
-  return { stage, stageFx, lane };
+  return { stage, stageFx, lane, dress };
 })();
