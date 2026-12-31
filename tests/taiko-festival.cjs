@@ -34,6 +34,16 @@ if(out)fs.mkdirSync(out,{recursive:true});
       assert.deepEqual(issues,[]);
     }
     await p.setViewportSize({width:390,height:844});
+    // Capture the actual sprite size at the lane centre as well as the geometry API.
+    await p.evaluate(()=>{
+      const c=document.getElementById('cv').getContext('2d'), draw=c.drawImage;
+      window.noteWidths=new Set();
+      c.drawImage=function(sprite,x,y,w,h){
+        const j=__taiko.judgeGeom();
+        if (w===h && x>j.x && Math.abs(y+h/2-j.y)<.01) noteWidths.add(w);
+        return draw.apply(this,arguments);
+      };
+    });
     await p.tap('#startBtn');
     await p.waitForFunction(()=>__taiko.state().playing);
     await p.waitForFunction(async()=>(await PWPlays.read('taiko'))?.plays===1);
@@ -66,12 +76,13 @@ if(out)fs.mkdirSync(out,{recursive:true});
       });
       const m=metrics;
       console.log(width,'drum',m.r.toFixed(1),'buttons',JSON.stringify(m.buttons));
+      assert.equal(m.judge.noteR*2,31);assert.equal(m.judge.r*2,37);
       assert.equal(m.stageW,width);assert.equal(m.combo,height>=width);
       assert.equal(m.inside,'don');assert.equal(m.outside,'katsu');
       assert(m.r>=44 && m.y+m.r<=m.bottom+1 && m.bottom<=height+1 && !m.blocked.sceneErrStreak && !m.blocked.spriteKill);
       assert(m.buttons.every(([,w,h,hit])=>w>=44 && h>=44 && hit));
       const note=await p.evaluate(i=>{
-        const n=notes[i];testTime=n.t+.022;
+        noteWidths.clear();const n=notes[i];testTime=n.t+.022;
         performance.now=realtime;return n;
       },i);
       await p.waitForTimeout(70);
@@ -85,6 +96,7 @@ if(out)fs.mkdirSync(out,{recursive:true});
       assert.equal(result.lastHit,note.type);
       assert.equal(result.counts.good,i+1);
       await p.waitForTimeout(110);
+      assert.deepEqual(await p.evaluate(()=>[...noteWidths]),[31]);
       await snap('hit'+width);
       await p.evaluate(()=>{performance.now=realtime});
     }
@@ -95,9 +107,35 @@ if(out)fs.mkdirSync(out,{recursive:true});
     await p.waitForSelector('#startBtn');
     await p.evaluate(()=>__taiko.v118.setAuto(true));
     await p.tap('#startBtn');await p.waitForFunction(()=>__taiko.state().playing);
-    await p.waitForTimeout(600);
+    await p.waitForFunction(()=>__taiko.realInfo().started);
+    // Hold the chart on each milestone. Count the fireworks in the stage pass
+    // separately from the lane, dancers and flying notes.
+    await p.evaluate(()=>{
+      const a=__taiko.diag.audioEl(), stage=TaikoFestival.stageFx;
+      window.testTime=.3;
+      Object.defineProperty(a,'currentTime',{configurable:true,get:()=>testTime});
+      window.fxTime=realtime();
+      performance.now=()=>fxTime;
+      TaikoFestival.stageFx=(ctx,state)=>{
+        const draw=ctx.drawImage;
+        window.fireworks=0;
+        ctx.drawImage=function(){fireworks++;return draw.apply(this,arguments)};
+        try{stage(ctx,state)}finally{ctx.drawImage=draw}
+      };
+    });
+    for(const [combo,expected] of [[10,2],[50,4],[60,0]]){
+      if(combo===60)await p.emulateMedia({reducedMotion:'reduce'});
+      await p.evaluate(n=>{fxTime+=1600;testTime=notes[n-1].t+.001},combo);
+      await p.waitForFunction(n=>__taiko.state().combo===n,combo);
+      await p.evaluate(async()=>{
+        fxTime+=435;
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      });
+      assert.equal(await p.evaluate(()=>fireworks),expected);
+      await snap('combo'+combo);
+    }
     assert.equal(await p.evaluate(async()=>(await PWPlays.read('taiko')).plays),1);
     assert.deepEqual(errors,[]);
-    console.log('Manual Good, rotation, pause, mute, exit, auto-play exclusion passed');
+    console.log('Manual Good, rotation, pause, mute, exit, fireworks, reduced motion, auto-play exclusion passed');
   }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

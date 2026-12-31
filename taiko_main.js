@@ -2012,6 +2012,7 @@ function fitCanvas(src) {
     flight.width = Math.ceil(CW * DPR); flight.height = Math.ceil(100 * DPR);
     flight.getContext('2d').setTransform(DPR, 0, 0, DPR, 0, flight.height);
     gaugeFlyRect = null;
+    if (CW !== beforeCw || CH !== beforeCh) flyNotes.length = 0;
   }
   diagBoxRefresh(); /* v136: 表示ボックス実寸の相乗り更新（fit のスナップショットに載せる） */
   /* v135: 寸法が実際に変わった時だけ診断ログに残す（呼ぶだけでは残さない） */
@@ -3760,6 +3761,7 @@ function startSong() {
   judgeDts = [];
   lastHitType = null;
   vocalHits = 0;
+  celebrationT = -1e9;
   popups = []; hitFx = []; bursts = []; flyNotes = []; drumWaves = []; comboShown = 0; particles = initParticles(curSong.theme);
   mascotHopT = mascotSadT = mascotJoyT = -1e9; /* マスコットのリアクション状態も曲ごとにリセット */
   pwCoinToken = 'taiko:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
@@ -4164,8 +4166,13 @@ function applyJudge(nt, res) {
     gauge = clamp(gauge + gaugeDelta(res, chart.length), 0, 100);
     spawnPopup(nt, res);
     spawnHitFx(nt, res);
+    if (combo % 10 === 0) celebrationT = performance.now();
     if(res==='good'&&$('soulCircle').animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
-      $('soulCircle').animate([{transform:'scale(1)'},{transform:'scale(1.15) rotate(5deg)',offset:.22},{transform:'scale(1)'}],{duration:220});
+      // 飛翔ノーツの着弾に合わせて魂ゲージを弾ませる。
+      $('soulCircle').animate([
+        {transform:'scale(1)'}, {transform:'scale(1.18) rotate(6deg)',offset:.24},
+        {transform:'scale(.97) rotate(-3deg)',offset:.7}, {transform:'scale(1)'}
+      ], {delay:380, duration:270});
     }
     /* マスコット「にゃん太」のリアクション（updateMascotAnim が拾う） */
     mascotHopT = performance.now();
@@ -4174,7 +4181,7 @@ function applyJudge(nt, res) {
     if (cvKey) playComboVoice(cvKey, true); /* コンボ節目ボイス（節目ちょうどに到達した時だけ1回） */
   } else {
     counts.bad++;
-    combo = 0;
+    combo = 0; celebrationT = -1e9;
     gauge = clamp(gauge + gaugeDelta('bad', chart.length), 0, 100);
     spawnPopup(nt, 'bad');
     mascotSadT = performance.now(); /* ミスでは小さくしょんぼり揺れる */
@@ -4237,7 +4244,7 @@ function gaugeFlyTarget(nowMs) {
         if (gr.width > 0 && sr.width > 0) {
           gaugeFlyRect = {
             key: key, at: nowMs,
-            x: gr.left + gr.width / 2 - sr.left,
+            r: sc.offsetWidth / 2, x: gr.left + gr.width / 2 - sr.left,
             y: gr.top + gr.height / 2 - sr.top
           };
         }
@@ -4245,12 +4252,12 @@ function gaugeFlyTarget(nowMs) {
     } catch (e) { /* 取得できなければ下の既定位置を使う */ }
   }
   if (!gaugeFlyRect) return { x: CW - 26, y: -16 };
-  return { x: gaugeFlyRect.x, y: gaugeFlyRect.y };
+  return { x: gaugeFlyRect.x, y: gaugeFlyRect.y, r:gaugeFlyRect.r };
 }
 function spawnHitFx(nt, res) {
   var lg = laneGeom();
   var nowMs = performance.now();
-  hitFx.push({ res: res, x: lg.judgeX, y: lg.y, t0: nowMs, col: nt.type === 'don' ? '229,56,26' : '75,204,190' });
+  hitFx.push({ don: nt.type === 'don', res: res, x: lg.judgeX, y: lg.y, t0: nowMs, col: nt.type === 'don' ? '229,56,26' : '75,204,190' });
   if (hitFx.length > 6) hitFx.shift();
   /* 本家再現：良／可で叩けたノーツだけが判定枠から跳ね上がり、画面上部を
      右へ飛んで魂ゲージ右端の「魂」円へ終着する。不可では飛ばない。
@@ -4258,10 +4265,10 @@ function spawnHitFx(nt, res) {
   if (res === 'good' || res === 'ok') {
     var target = gaugeFlyTarget(nowMs);
     flyNotes.push({
-      don: nt.type === 'don', expr: noteExpr(), t0: nowMs,
-      x0: lg.judgeX, y0: lg.y, x1: target.x, y1: target.y,
-      /* 制御点は判定枠のすぐ上：まず真上へ跳ねてから上部を右へ進む */
-      cx: lg.judgeX + clamp((target.x - lg.judgeX) * 0.10, 14, 60),
+      don: nt.type === 'don', good: res === 'good', expr: noteExpr(), t0: nowMs,
+      x0: lg.judgeX, y0: lg.y, x1: target.x, y1: target.y, targetR: target.r || 19,
+      /* 短い横画面でも「良」の右を通って魂へ飛ばす */
+      cx: lg.judgeX + clamp((target.x - lg.judgeX) * 0.24, 14, 60),
       cy: target.y - 6
     });
     if (flyNotes.length > 24) flyNotes.shift();
@@ -4555,8 +4562,9 @@ var glowSpriteCacheT = {};
    キャッシュは全て上限つき（無制限増殖禁止）。
    ============================================================ */
 var DISPLAY_FONT = "'TaikoDisplay','Hiragino Maru Gothic ProN','Hiragino Kaku Gothic ProN',sans-serif";
-function noteRadius(laneH) { return clamp(laneH * .208, 15.5, 38); }
-function judgeRadius(laneH) { return noteRadius(laneH) * 1.115; }
+// 演奏用は縦横・解像度・表示モードにかかわらず v270 と同じ CSS px。
+function noteRadius() { return 15.5; }
+function judgeRadius() { return 18.5; }
 function judgeTextPx() { return Math.round(clamp((CH || 600) * 0.045, 20, 38)); }
 function comboDigitPx() { return (CH >= CW) ? 42 : 36; }
 var displayFontReady = false, displayFontTried = false;
@@ -4670,7 +4678,7 @@ function getBannerSprite(n) {
   bannerSpriteCache[n] = sp;
   return sp;
 }
-var milestoneShown = 0, milestoneT = -1e9;
+var milestoneShown = 0, milestoneT = -1e9, celebrationT = -1e9;
 var displayScore = 0;
 /* バースト形状スプライト（リング／星／雫）：色ごとに1枚 */
 var shapeSpriteCache = {};
@@ -4991,12 +4999,13 @@ function drawFestival(t, lg, playState, use3d) {
   var step = curSong.real ? gridStepAt(curSong, laneTime) : laneTime / curData.stepDur;
   var endStep = curSong.real ? gridStepAt(curSong, laneTime + curApproach) : (laneTime + curApproach) / curData.stepDur;
   while (popups.length && now - popups[0].t0 >= 500) popups.shift();
-  while (flyNotes.length && now - flyNotes[0].t0 >= 500) flyNotes.shift();
-  while (hitFx.length && now - hitFx[0].t0 >= 430) hitFx.shift();
+  while (flyNotes.length && now - flyNotes[0].t0 >= 680) flyNotes.shift();
+  while (hitFx.length && now - hitFx[0].t0 >= 560) hitFx.shift();
   while (drumWaves.length && now - drumWaves[0].t0 >= 520) drumWaves.shift();
   var barSteps = (curSong.beatsPerBar || 4) * 4;
   var state = {
-    w:CW, h:CH, dpr:DPR, lg:lg, use3d:use3d, parade:isAutoPlay() || window.__pwSpectating, drum:bigDrumGeom(), radius:noteRadius(lg.h),
+    w:CW, h:CH, dpr:DPR, lg:lg, use3d:use3d, parade:isAutoPlay() || window.__pwSpectating, drum:bigDrumGeom(),
+    radius:noteRadius(), targetRadius:judgeRadius(), fxScale:fxScale(), celebration:now - celebrationT,
     now:now, beat:step / 4, score:displayScore, combo:combo, fever:playState === 'fever',
     difficulty:$('hudDiff').textContent, chart:chart, first:notePtr, time:laneTime, approach:curApproach,
     firstBar:Math.floor(step / barSteps), lastBar:Math.ceil(endStep / barSteps), barTime:festivalBarTime,
@@ -5006,6 +5015,7 @@ function drawFestival(t, lg, playState, use3d) {
   TaikoFestival.stage(ctx, state);
   if (!use3d) { pwSkinBackdrop(t); if (!state.parade) drawBigDrum(t); }
   if (use3d && pw3d.holdStage) drawDrumRipples(state.drum);
+  TaikoFestival.stageFx(ctx, state);
   TaikoFestival.lane(ctx, state);
   pwSkinLaneFrame(lg.top + lg.h / 2, lg.h);
   var age = now - milestoneT;
@@ -5022,8 +5032,7 @@ function drawFestival(t, lg, playState, use3d) {
 function drawScene(t, dt) {
   var theme = curSong ? curSong.theme : 'wafu';
   var nowMs0 = performance.now();
-  /* 節目（50コンボごと）は小さなバナーのみ。画面シェイクは譜面読み取りを
-     邪魔するため廃止した */
+  /* 50コンボごとのバナー。譜面を動かさず舞台側だけで祝う。 */
   if (playing && combo >= 50 && combo % 50 === 0 && combo !== milestoneShown) {
     milestoneShown = combo; milestoneT = nowMs0;
   }
