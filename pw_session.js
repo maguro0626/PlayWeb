@@ -272,6 +272,7 @@
           setTimeout(function () {
             if (!api.connected || api._ws !== socket || api.phase !== 'playing' || api.round !== msg.round ||
                 (api.spectator && !api.specAllowed)) return;
+            if (!api.spectator) window.PWPlays?.match(opts.machineId || game, msg.round);
             if (opts.onStart) opts.onStart(msg, api);
           }, Math.min(wait, 1500));
           return;

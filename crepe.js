@@ -442,6 +442,7 @@
    d.x=u;d.y=v;dirty=true
  }
  function begin(kind,order,player=1,replay,chef,base=0){
+   if (!replay && kind !== 'watch' && player === 1) window.PWPlays?.start('crepe_biyori');
    wake();note(640);note(840,.15,.09);popup('');resetClock();
    const v=stored();if(order==null)order=kind==='duel'?Math.floor(Math.random()*orders.length):v.count%orders.length;
    s={kind,player,order,chef,scale:1,history:[],stock:{},thickness:6,paper:0,angleStep:0,spin:0,tilt:0,zoom:1,phase:chef?'weigh':'pour',t:0,pour:0,angle:PI/2,edge:new Array(64).fill(0),heat:0,base,cover:0,

@@ -1,5 +1,5 @@
 /* ============================================================
-   PlayWeb 共通UI v270アイコン層
+   PlayWeb 共通UI v271アイコン層
    機能層（ヘッダー/メニュー/ドロワー/シートの操作ボタン）の絵文字を、
    線の太さ・角の丸みをそろえた自前SVGアイコンに置き換える。
    neaticons 無料SVGの取得経路が確認できなかったため同等の線画で統一
@@ -88,6 +88,24 @@
     specIntrudeBtn: 'swords', ppIntrudeBtn: 'swords', ppMatchBtn: 'swords',
     logRefresh: 'list', bulletinPost: 'pencil'
   };
+  var page = location.pathname.split('/').pop().replace(/\.html$/i, '');
+  var game = page && !/^(arcade|index|plaza|pwdiag|taiko)$/.test(page);
+  /* 音量アイコンの状態は各ゲームが更新したラベルから読み取る。
+     一部のゲームは off クラスを使わず、絵文字だけが消音の手がかり。 */
+  function soundIcon(btn) {
+    if (btn.querySelector('.pw-ic')) return;
+    var text = btn.textContent.trim();
+    var muted = /🔇|✕|×|OFF|ミュート/i.test(text);
+    var name = muted ? 'mute' : 'volume';
+    btn.setAttribute('aria-label', 'サウンド');
+    btn.setAttribute('aria-pressed', String(!muted));
+    if (btn.matches('.subBtn, #btn-sound-setup, #set-sound') ||
+        (page === 'reversi' || page === 'suica' || page === 'jump' || page === 'daihugou')) {
+      iconText(btn, name);
+    } else {
+      iconOnly(btn, name);
+    }
+  }
   function apply() {
     try {
       var home = document.querySelector('.pw-home');
@@ -96,9 +114,18 @@
       if (tab && !tab.querySelector('.pw-ic')) tab.insertAdjacentHTML('afterbegin', svg('user'));
       var head = document.querySelector('.pw-drawer-head > span');
       if (head && !head.querySelector('.pw-ic')) iconText(head, 'user');
+      iconOnly(document.getElementById('pwDrawerClose'), 'close');
+      Object.keys(TEXT).forEach(function (id) {
+        if (page !== 'arcade' && !/^pw[af]/.test(id)) return;
+        var el = document.getElementById(id);
+        if (!el || !el.textContent.trim()) return;
+        var name = TEXT[id];
+        if (id === 'recruitBtn') name = /^sit/.test(el.dataset.act) ? 'user' : 'swords';
+        if (id === 'mapToggle' && el.getAttribute('aria-expanded') === 'true') name = 'close';
+        iconText(el, name);
+      });
+      if (page !== 'arcade') return;
       Object.keys(ONLY).forEach(function (id) { iconOnly(document.getElementById(id), ONLY[id]); });
-      var snd = document.getElementById('soundBtn');
-      if (snd) iconOnly(snd, snd.classList.contains('off') ? 'mute' : 'volume');
       var coin = document.getElementById('coinPill');
       if (coin && !coin.querySelector('.pw-ic')) {
         var num = coin.querySelector('#coinNum');
@@ -110,18 +137,21 @@
         var mt = mode.textContent;
         iconText(mode, mt.indexOf('オンライン') >= 0 ? 'globe' : mt.indexOf('再接続') >= 0 ? 'refresh' : 'home');
       }
-      Object.keys(TEXT).forEach(function (id) {
-        var el = document.getElementById(id);
-        if (!el || !el.textContent.trim()) return;
-        var name = TEXT[id];
-        if (id === 'recruitBtn') name = /^sit/.test(el.dataset.act) ? 'user' : 'swords';
-        if (id === 'mapToggle' && el.getAttribute('aria-expanded') === 'true') name = 'close';
-        iconText(el, name);
-      });
     } catch (e) { /* アイコン置換の失敗でゲームを止めない */ }
   }
   function start() {
-    document.body.classList.add('pw-ui-v270');
+    document.body.dataset.pwPage = page;
+    if (game) document.body.classList.add('pw-game');
+    if (game || page === 'arcade' || page === 'taiko') {
+      var soundObserver = new MutationObserver(function (records) {
+        records.forEach(function (record) { soundIcon(record.target); });
+      });
+      document.querySelectorAll('#soundBtn, #muteBtn, #sound-btn, #btn-sound-game, #btn-sound-setup, #titleMuteBtn, #pauseMuteBtn, #set-sound').forEach(function (btn) {
+        if (btn.querySelector('#sound-icon')) return;
+        soundIcon(btn);
+        soundObserver.observe(btn, { childList:true });
+      });
+    }
     apply();
     var queued = false;
     var mo = new MutationObserver(function () {
@@ -130,7 +160,15 @@
       /* HUDの毎フレーム更新で走り続けないよう間引く（アイコンは120ms遅れで十分） */
       setTimeout(function () { queued = false; apply(); }, 120);
     });
-    mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+    /* ゲームのフレームごとのスコア・タイマー更新は監視しない。 */
+    if (page === 'arcade') {
+      mo.observe(document.body, { childList:true, subtree:true, characterData:true });
+    } else {
+      mo.observe(document.body, { childList:true });
+      document.querySelectorAll('#pwHeader, #pwDrawerWrap, #pwProfileWrap').forEach(function (el) {
+        mo.observe(el, { childList:true, subtree:true });
+      });
+    }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();

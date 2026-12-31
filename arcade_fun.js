@@ -187,6 +187,7 @@
     }
     bodyEl.querySelector('#mgStart').onclick = function () {
       score = 0; combo = 0; playing = true;
+      window.PWPlays?.start('mogura');
       endAt = Date.now() + 30000;
       this.disabled = true; this.textContent = 'プレイ中'; sync(); msg('10コンボから1点プラス！');
       spawn(); loop();
@@ -297,6 +298,7 @@
     }
     bodyEl.querySelector('#shStart').onclick = function () {
       ending = false; shots = 10; score = 0; playing = true; last = performance.now();
+      window.PWPlays?.start('shateki');
       bodyEl.querySelector('#shShots').textContent = shots;
       bodyEl.querySelector('#shScore').textContent = 0;
       this.disabled = true; this.textContent = 'プレイ中'; msg('狙って撃て！');
@@ -435,6 +437,7 @@
       dropX = Math.max(40, Math.min(W - 40, (e.clientX - rect.left) / rect.width * W));
       if (!e.isPrimary || e.button !== 0) return;
       if (!spend(50)) { msg('🪙 コインが足りない（1枚50コイン）'); sfx('error'); return; }
+      window.PWPlays?.once('pusher', cv);
       var s = load(); s.pusherSpent = (s.pusherSpent || 0) + 50; save(s);
       active = true;
       coins.push({ x: dropX, y: 74, vx: 0, vy: 40, gold: Math.random() < 0.06 });
@@ -500,6 +503,7 @@
     bodyEl.querySelector('#roSpin').onclick = function () {
       if (spinning || left() <= 0) return;
       var s = load(); s.rouletteSpins++; save(s);
+      window.PWPlays?.start('roulette');
       // 当選を先に決めて、そのセグメントが針（真上）に来る角度へ止める
       var total = WEIGHTS.reduce(function (a, b) { return a + b; }, 0);
       var pick = Math.random() * total, idx = 0;
@@ -564,6 +568,7 @@
       btn.onclick = function () {
         if (busy || over) return;
         busy = true;
+        window.PWPlays?.once('janken', HANDS);
         var mine = +btn.dataset.i;
         // タロウの傾向: グー45% チョキ30% パー25%（読み合い要素）
         var r = Math.random();

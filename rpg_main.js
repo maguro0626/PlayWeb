@@ -359,6 +359,7 @@ function showBag(){noteMenuReturn();showScreen('sc-bag');renderBag()}
 function validLocId(id){return LOCS.some(l=>l.id===id)?id:'masara'}
 /* セーブ読み込み時: 保存された現在地が有効ならそのまま、無効なら開始の町へ安全に戻す */
 function enterWorld(){
+  window.PWPlays?.start('rpg');
   G.currentLoc=validLocId(G.currentLoc);
   G.flags['visited_'+G.currentLoc]=true;
   openField(G.currentLoc,'load');
@@ -380,6 +381,7 @@ function backToWorld(){
 
 // TITLE
 function startNew(){
+  window.PWPlays?.start('rpg');
   G={playerName:'ゆうしゃ',starterSp:'A',currentLoc:'masara',party:[],box:[],orbs:5,goodOrbs:0,superOrbs:0,items:{},money:1000,badges:[],defeatedTrainers:[],e4Progress:0,flags:{},seen:[],caught:[]};
   showScreen('sc-intro');
   document.getElementById('intro-s1').classList.remove('hidden');

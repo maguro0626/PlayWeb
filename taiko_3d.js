@@ -39,7 +39,8 @@ var clamp = deps.clamp, $ = deps.$, toast = deps.toast, laneGeom = deps.laneGeom
      法被/鉢巻/鳴子まで作り込む。CC0太鼓GLBは約1.9MB級で単一HTML
      肥大化＋撥/革面アニメ分離不可のため不採用（ライセンス問題なし）。
    ================================================================ */
-var pwView = '3d';
+// 新規プレイヤーには祭りの絵巻を表示。保存済みの表示選択は優先する。
+var pwView = '2d';
 try { var pwViewSaved = localStorage.getItem('pw_view_taiko'); if (pwViewSaved === '2d' || pwViewSaved === '3d') pwView = pwViewSaved; } catch (e) {}
 var pw3d = { ready: false, loading: false, failed: false, THREE: null, renderer: null, scene: null, camera: null,
   layout: null, builtKey: '', notes: [], lanterns: [], dancers: [], waves: [], petals: null, petalVel: null,
@@ -1432,6 +1433,7 @@ function pw3dRender(t, dt, lg, playState, theme, warm) {
   }
   /* 判定枠（z=0 平面。位置・実寸・入力反応の量は2Dと一致） */
   var jg = pw3d.judge.g;
+  jg.visible = !deps.festivalLane;
   jg.position.set(pw3dX(lg.judgeX, 0), pw3dY(lg.y, 0), 0);
   var js = 1 + pd * 0.04 + pk * 0.03;
   jg.scale.set(js, js, 1);
@@ -1441,7 +1443,7 @@ function pw3dRender(t, dt, lg, playState, theme, warm) {
      出現から判定到達まで2Dと同一の平面配置・実寸31px・無回転。
      判定を過ぎたノーツも2D同様に同じ大きさで左へ抜ける */
   var used = 0;
-  if (!warm && !pw3d.holdStage && (deps.playing || deps.chart.length)) {
+  if (!deps.festivalLane && !warm && !pw3d.holdStage && (deps.playing || deps.chart.length)) {
     for (var i = 0; i < deps.chart.length && used < pw3d.notes.length; i++) {
       var nt = deps.chart[i];
       if (nt.judged) continue;

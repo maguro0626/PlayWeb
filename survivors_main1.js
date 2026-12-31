@@ -3361,6 +3361,7 @@ function startGame(){
   initAudio();
   coopMode = false;
   resetGame();
+  window.PWPlays?.start('survivors');
   S.state = 'play';
   $('titleScr').classList.remove('show');
   $('endScr').classList.remove('show');

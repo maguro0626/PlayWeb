@@ -1725,6 +1725,7 @@ function beginPlay(song) {
   pwCoinToken = 'starrhythm:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
   playing = true;
   // 選曲グリッドの解除をMutationObserverより先に行い、演奏用の高さで測る。
+  if (!curPlayOpts.auto && !curPlayOpts.test && !window.__pwSpectating) window.PWPlays?.start('starrhythm');
   wrapEl.classList.remove('shelf','matchShelf');
   wrapEl.classList.add('playing');
   wrapEl.classList.add('ingame');

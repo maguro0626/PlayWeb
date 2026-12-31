@@ -3600,7 +3600,7 @@
 })();
 
 /* ============================================================
-   共通UI v270ローダー
+   共通UI v271ローダー
    account.js を読む全ページ（ゲーセン＋各ゲーム）に共通クロームの
    デザインシステム pw-ui.css / pw-ui.js を波及させる。
    head 内で同期実行されるため、body 描画前にスタイルが入る。
@@ -3611,11 +3611,11 @@
     if (document.querySelector('link[data-pw-ui]')) return;
     var link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = 'pw-ui.css?v=270';
+    link.href = 'pw-ui.css?v=271';
     link.setAttribute('data-pw-ui', '1');
     document.head.appendChild(link);
     var script = document.createElement('script');
-    script.src = 'pw-ui.js?v=270';
+    script.src = 'pw-ui.js?v=271';
     script.defer = true;
     document.head.appendChild(script);
   } catch (e) { /* 共通UIが無くてもゲームは従来どおり動く */ }

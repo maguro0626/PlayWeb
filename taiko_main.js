@@ -595,7 +595,7 @@ function setMuted(m) {
      ミュート解除で待機中の消音まで解けてしまわないよう、消音を再固定する */
   Object.keys(realAudio).forEach(function (k) { var r = realAudio[k]; if (r && r.el) { if (r.el === songGateEl) silenceRealEl(r.el); else r.el.muted = m; } });
   var b = document.getElementById('muteBtn');
-  if (b) b.textContent = m ? '🔇' : '🔊';
+  if (b) { b.textContent = m ? '🔇' : '🔊'; b.setAttribute('aria-pressed', String(!m)); }
 }
 function toneAt(freq, t, dur, type, vol, slideTo) {
   if (!AC) return;
@@ -2005,7 +2005,14 @@ function fitCanvas(src) {
   gradCache = {};
   bgSpriteCache = {};
   laneSpriteCache = {};
-  if (ingameNow) lockStageSize(CH);
+  if (ingameNow) {
+    lockStageSize(CH);
+    var flight = $('festivalFlight');
+    $("cv3d").style.clipPath = "inset(" + laneGeom().top + "px 0 0)";
+    flight.width = Math.ceil(CW * DPR); flight.height = Math.ceil(100 * DPR);
+    flight.getContext('2d').setTransform(DPR, 0, 0, DPR, 0, flight.height);
+    gaugeFlyRect = null;
+  }
   diagBoxRefresh(); /* v136: 表示ボックス実寸の相乗り更新（fit のスナップショットに載せる） */
   /* v135: 寸法が実際に変わった時だけ診断ログに残す（呼ぶだけでは残さない） */
   if (CW !== beforeCw || CH !== beforeCh || DPR !== beforeDpr || stagePinned !== beforePin) {
@@ -2630,7 +2637,10 @@ function saveCustomEntry(songId, diff, notes) {
   var all = loadCustomCharts();
   if (!all[songId]) all[songId] = {};
   all[songId][diff] = { notes: notes, updatedAt: Date.now() };
-  saveJsonKey(CUSTOM_CHARTS_KEY, all);
+  try {
+    localStorage.setItem(CUSTOM_CHARTS_KEY, JSON.stringify(all));
+    return true;
+  } catch (e) { return false; }
 }
 function deleteCustomEntry(songId, diff) {
   var all = loadCustomCharts();
@@ -2755,12 +2765,14 @@ var ed = null; /* {songId, diff, notes:[[step,type]], tool, snap, cellW, undo:[]
 var edPlay = { playing: false, time: 0, raf: 0, timer: null, fromStep: 0, t0: 0, nextStep: 0, follow: true, followSL: 0, seNotes: null, seIdx: 0, startSL: null }; /* startSL: 再生を始めた時の表示位置（停止時に戻るため） */
 var edPlayPan = null; /* 再生中のキャンバスドラッグ（パン）候補 {x, sl, moved} */
 var edSeCount = { don: 0, katsu: 0 }; /* エディタのプレビュー/テストプレイで鳴らした打撃SE数（検証用） */
-var ED_ZOOMS = [10, 16, 24, 36];
+var ED_ZOOMS = [10, 16, 24, 36, 44, 64, 88, 128, 176];
+var ED_FINEST = 0.25; /* 64分音符 */
 function edSong() { return songById(ed.songId); }
 function edData() { return buildSongData(edSong()); }
-function edTotalSteps() { var d = edData(); return Math.max(16, Math.ceil(d.duration / d.stepDur) + 16); }
+function edTotalSteps() { return edData().totalSteps + 16; }
 function edLoadChart() {
   var ce = customEntry(ed.songId, ed.diff);
+  ed.custom = !!ce;
   if (ce) ed.notes = ce.notes.map(function (p) { return [+p[0], p[1] === 'katsu' ? 'katsu' : 'don']; });
   else {
     var oe = officialEntry(ed.songId, ed.diff);
@@ -2768,6 +2780,14 @@ function edLoadChart() {
     else ed.notes = stepsFromChart(buildChart(edSong(), ed.diff));
   }
   ed.undo = []; ed.redo = []; ed.sel = null; ed.dirty = false;
+  edSelectFineGrid();
+}
+function edSelectFineGrid() {
+  if (ed.notes.some(function (n) { return n[0] % .5 !== 0; })) {
+    ed.snap = ED_FINEST;
+    ed.cellW = 44 / ed.snap;
+  }
+  edSyncTools();
 }
 function openEditor(songId, diff) {
   if (!isEditorUser()) return;
@@ -2790,10 +2810,15 @@ function edSyncUi() {
   if (!ed) return;
   $('edSongSel').innerHTML = SONGS.map(function (s) { return '<option value="' + s.id + '"' + (s.id === ed.songId ? ' selected' : '') + '>' + s.emo + ' ' + s.title + '</option>'; }).join('');
   $('edDiffSel').innerHTML = DIFF_KEYS.map(function (k) { return '<option value="' + k + '"' + (k === ed.diff ? ' selected' : '') + '>' + DIFFS[k].label + '</option>'; }).join('');
-  document.querySelectorAll('.edPal').forEach(function (b) { b.classList.toggle('on', b.dataset.tool === ed.tool); });
-  document.querySelectorAll('.edSnap').forEach(function (b) { b.classList.toggle('on', parseFloat(b.dataset.snap) === ed.snap); });
-  $('edZoomVal').textContent = ed.cellW;
-  setEdSeVol(edSeVol, false); /* v157: ドン・カツ音量スライダーを保存値へ同期 */
+  edSyncTools();
+  setEdSeVol(edSeVol, false);
+}
+function edSyncTools() {
+  document.querySelectorAll('.edPal,.edSnap').forEach(function (b) {
+    var active = b.dataset.tool ? b.dataset.tool === ed.tool : +b.dataset.snap === ed.snap;
+    b.classList.toggle('on', active);
+    b.setAttribute('aria-pressed', String(active));
+  });
 }
 function closeEditor() {
   edStopPlayback();
@@ -2809,17 +2834,17 @@ function requestCloseEditor() {
     edExitArmed = true;
     toast('未保存の変更があります。もう一度押すと終了します');
     var b = $('edExitBtn');
-    if (b) b.textContent = '⚠ 未保存の変更があります（もう一度押すと終了）';
+    if (b) b.textContent = '終了？';
     setTimeout(function () {
       edExitArmed = false;
       var b2 = $('edExitBtn');
-      if (b2) b2.textContent = '🚪 エディタを終了';
+      if (b2) b2.textContent = '終了';
     }, 3500);
     return;
   }
   edExitArmed = false;
   var b3 = $('edExitBtn');
-  if (b3) b3.textContent = '🚪 エディタを終了';
+  if (b3) b3.textContent = '終了';
   closeEditor();
 }
 /* v122: テストプレイ終了後にエディタへ戻る（曲・難易度・ノーツ・スクロール位置を復元） */
@@ -2837,97 +2862,100 @@ function returnToEditor() {
   resetStage();
   ed = { songId: s.songId, diff: s.diff, notes: s.notes.map(function (p2) { return [+p2[0], p2[1]]; }), tool: s.tool, snap: s.snap, cellW: s.cellW, undo: [], redo: [], sel: null, dirty: s.dirty };
   edSyncUi();
+  ed.custom = !!customEntry(ed.songId, ed.diff);
   $('editorPanel').classList.remove('hidden');
   edRender();
   var w = $('edStageWrap');
   if (w) w.scrollLeft = s.scrollLeft || 0;
   edRender();
 }
+/* 保存単位は従来通り16分を1とする。グリッドの最初のマスの中央が時刻0。
+   ノーツ・波形・再生カーソル・タップに共通の原点を使う。 */
+function edOrigin() { return ed.snap * ed.cellW / 2; }
+function edStepAtLeft(wrap) { return Math.max(0, Math.floor(wrap.scrollLeft / ed.cellW / ed.snap) * ed.snap); }
+function edLaneHeight(h) { return Math.min(90, Math.max(44, h - 80)); }
 function edRender() {
   if (!ed) return;
   var wrap = $('edStageWrap'), inner = $('edStageInner'), cv = $('edCanvas');
-  if (!wrap || !cv) return;
-  var song = edSong(), d = edData();
-  var total = edTotalSteps();
-  inner.style.width = Math.ceil(total * ed.cellW) + 30 + 'px';
-  var W = wrap.clientWidth, H = Math.max(110, wrap.clientHeight || 150);
+  var song = edSong(), d = edData(), total = edTotalSteps();
+  var W = wrap.clientWidth, H = wrap.clientHeight;
+  if (!W || !H) return;
+  inner.style.width = Math.ceil(total * ed.cellW) + 'px';
   var off = wrap.scrollLeft;
   var dpr = window.devicePixelRatio || 1;
-  cv.style.width = W + 'px'; cv.style.height = H + 'px';
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  }
   var x = cv.getContext('2d');
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
-  var laneY = Math.round(H / 2), laneH = 76;
-  x.fillStyle = '#171017'; x.fillRect(0, 0, W, H);
+  var laneY = Math.round(H / 2), laneH = edLaneHeight(H);
+  var top = laneY - laneH / 2, bottom = top + laneH;
   var st0 = Math.max(0, Math.floor(off / ed.cellW) - 1);
   var st1 = Math.min(total, Math.ceil((off + W) / ed.cellW) + 1);
+  function at(step) { return step * ed.cellW + edOrigin() - off; }
+  x.fillStyle = '#0d1320'; x.fillRect(0, 0, W, H);
   if (song.real && song.chorus) {
-    x.fillStyle = 'rgba(255,201,60,.08)';
+    x.fillStyle = '#fbc05015';
     song.chorus.forEach(function (sg) {
-      var a = gridStepAt(song, sg[0]) * ed.cellW - off;
-      var b = gridStepAt(song, sg[1]) * ed.cellW - off;
+      var a = at(gridStepAt(song, sg[0])), b = at(gridStepAt(song, sg[1]));
       if (b > 0 && a < W) x.fillRect(a, 0, b - a, H);
     });
   }
-  if (song.real) {
-    x.fillStyle = 'rgba(255,255,255,.35)';
-    for (var st = st0; st < st1; st++) {
-      var v = onsetStr(song, st);
-      if (v > 0.03) x.fillRect(st * ed.cellW + 1 - off, 4, Math.max(1, ed.cellW - 2), v * 16);
+  x.fillStyle = '#ffffff0d'; x.fillRect(0, top, W, laneH);
+  var cell = ed.cellW * ed.snap;
+  for (var step = st0; step < st1; step += ed.snap) {
+    var gx = step * ed.cellW - off;
+    if (gx < -2 || gx >= W) continue;
+    x.fillStyle = step % 4 === 0 ? '#7dbbffac' : step % 1 === 0 ? '#92b3dc68' : '#92b3dc30';
+    x.fillRect(gx, top, step % 4 === 0 ? 2 : 1, laneH);
+    if (step % 4 === 0) {
+      x.fillStyle = '#bfccde'; x.font = '11px system-ui';
+      x.fillText(String(Math.floor(step / 16) + 1) + '.' + (step / 4 % 4 + 1), gx + 4, top - 7);
+    }
+    if (step % 1 === 0 && song.real) {
+      var v = onsetStr(song, step);
+      if (v > 0) {
+        x.fillStyle = '#7199d283';
+        x.fillRect(gx + 1, bottom + 1, ed.cellW - 2, Math.min(42, bottom - laneY, H - bottom - 22) * v / 9);
+      }
     }
   }
-  x.fillStyle = 'rgba(255,255,255,.05)'; x.fillRect(0, laneY - laneH / 2, W, laneH);
-  x.strokeStyle = 'rgba(255,255,255,.25)';
-  x.beginPath(); x.moveTo(0, laneY - laneH / 2); x.lineTo(W, laneY - laneH / 2); x.moveTo(0, laneY + laneH / 2); x.lineTo(W, laneY + laneH / 2); x.stroke();
-  for (var i = st0; i <= st1; i++) {
-    var gx = i * ed.cellW - off;
-    x.strokeStyle = i % 4 === 0 ? 'rgba(255,255,255,.28)' : 'rgba(255,255,255,.08)';
-    x.beginPath(); x.moveTo(gx, laneY - laneH / 2); x.lineTo(gx, laneY + laneH / 2); x.stroke();
-    if (i % 16 === 0) { x.fillStyle = 'rgba(255,255,255,.45)'; x.font = '9px sans-serif'; x.fillText(String(i / 4 + 1), gx + 2, laneY - laneH / 2 - 5); }
-  }
-  /* スライド範囲の端マーカー：譜面の「はじめ」と「おわり」の位置を明示する
-     （ラベルは小節番号と重ならないようレーンの下側に出す） */
-  var xStartM = -off, xEndM = total * ed.cellW - off;
-  if (xStartM >= -40 && xStartM <= W + 40) {
-    x.strokeStyle = '#4ade80'; x.lineWidth = 2.5;
-    x.beginPath(); x.moveTo(xStartM + 1, laneY - laneH / 2); x.lineTo(xStartM + 1, laneY + laneH / 2); x.stroke();
-    x.fillStyle = '#4ade80'; x.font = '900 9px sans-serif'; x.fillText('▶ はじめ', xStartM + 4, laneY + laneH / 2 + 11);
-  }
-  if (xEndM >= -40 && xEndM <= W + 40) {
-    x.strokeStyle = '#ff8a5c'; x.lineWidth = 2.5;
-    x.beginPath(); x.moveTo(xEndM - 1, laneY - laneH / 2); x.lineTo(xEndM - 1, laneY + laneH / 2); x.stroke();
-    x.fillStyle = '#ff8a5c'; x.font = '900 9px sans-serif'; x.fillText('おわり ◀', xEndM - 36, laneY + laneH / 2 + 11);
-  }
-  var R = Math.min(17, Math.max(8, ed.cellW * 0.44));
+  x.fillStyle = '#9aafc9'; x.font = '11px system-ui'; x.textAlign = 'center';
+  x.fillText('‹  左右にスライド  ›', W / 2, H - 8);
+  x.textAlign = 'left';
+  if (!off) { x.fillStyle = '#82e6bc'; x.fillText('はじめ', 10, H - 8); }
+  if (wrap.scrollWidth - W - off < 1) { x.fillStyle = '#ffae90'; x.fillText('おわり', W - 44, H - 8); }
+  var R = Math.min(17, cell * .39);
   ed.notes.forEach(function (p) {
-    if (p[0] < st0 - 1 || p[0] > st1 + 1) return;
-    var cx = p[0] * ed.cellW + ed.cellW / 2 - off;
+    var cx = at(p[0]);
+    if (cx < -R || cx > W + R) return;
     x.beginPath(); x.arc(cx, laneY, R, 0, Math.PI * 2);
-    x.fillStyle = p[1] === 'katsu' ? '#5ea0ff' : '#ff5a48'; x.fill();
-    x.lineWidth = 2.5; x.strokeStyle = 'rgba(255,255,255,.85)'; x.stroke();
-    x.beginPath(); x.arc(cx, laneY, R * 0.45, 0, Math.PI * 2); x.fillStyle = 'rgba(255,255,255,.9)'; x.fill();
+    x.fillStyle = p[1] === 'katsu' ? '#5ea0ff' : '#ff6656'; x.fill();
+    if (R >= 5) {
+      x.lineWidth = Math.min(2, R * .18); x.strokeStyle = '#ffffffde'; x.stroke();
+      x.beginPath(); x.arc(cx, laneY, R * .38, 0, Math.PI * 2); x.fillStyle = '#ffffffe6'; x.fill();
+    }
     if (ed.sel && Math.abs(ed.sel.step - p[0]) < 1e-9) {
-      x.beginPath(); x.arc(cx, laneY, R + 4, 0, Math.PI * 2); x.lineWidth = 3; x.strokeStyle = '#ffc93c'; x.stroke();
+      x.beginPath(); x.arc(cx, laneY, R + 3, 0, Math.PI * 2); x.lineWidth = 2; x.strokeStyle = '#ffd873'; x.stroke();
     }
   });
   if (edPlay.playing || edPlay.time > 0) {
-    var px = (song.real ? gridStepAt(song, edPlay.time) : (edPlay.time / d.stepDur)) * ed.cellW - off;
-    if (px >= -2 && px <= W + 2) {
-      x.strokeStyle = '#ffc93c'; x.lineWidth = 2.5;
-      x.beginPath(); x.moveTo(px, 0); x.lineTo(px, H); x.stroke();
-    }
+    var px = at(song.real ? gridStepAt(song, edPlay.time) : (edPlay.time / d.stepDur));
+    x.fillStyle = '#ffda72'; x.fillRect(px - 1, 0, 2, H);
   }
-  $('edInfo').textContent = song.title + '（' + DIFFS[ed.diff].label + '） ・ ノーツ ' + ed.notes.length + '音' + (customEntry(ed.songId, ed.diff) ? ' ・ カスタム譜面を編集中' : ' ・ 公式譜面をもとに編集') + (ed.dirty ? ' ・ 未保存の変更あり' : '');
+  $('edInfo').textContent = ed.notes.length + '音 ・ ' + (ed.custom ? 'カスタム' : '公式') + (ed.dirty ? ' ・ 未保存' : '');
   edUploadBtnRefresh();
   $('edUndoBtn').disabled = !ed.undo.length;
   $('edRedoBtn').disabled = !ed.redo.length;
-  $('edPlayBtn').textContent = edPlay.playing ? '⏸ とめる' : '▶ ここから再生';
+  $('edZoomOut').disabled = ed.cellW <= ED_ZOOMS[0];
+  $('edZoomIn').disabled = ed.cellW >= ED_ZOOMS[ED_ZOOMS.length - 1];
+  $('edZoomVal').textContent = ed.cellW;
+  $('edPlayBtn').textContent = edPlay.playing ? 'Ⅱ 停止' : '▶ 再生';
   var fb = $('edFollowBtn');
-  if (fb) {
-    fb.classList.toggle('hidden', !edPlay.playing);
-    fb.classList.toggle('on', !!edPlay.follow);
-    fb.textContent = edPlay.follow ? '🎯 追従中' : '🎯 追従する';
-  }
+  fb.classList.toggle('hidden', !edPlay.playing);
+  fb.classList.toggle('on', !!edPlay.follow);
+  fb.textContent = edPlay.follow ? '追従中' : '追従する';
   edUpdateScrollBar();
 }
 /* スライドできる範囲の可視化：#edScrollTrack 全体を譜面全体に見立て、
@@ -2938,12 +2966,17 @@ function edUpdateScrollBar() {
   if (!wrap || !thumb || !pos) return;
   var sw = wrap.scrollWidth, cw = wrap.clientWidth, sl = wrap.scrollLeft;
   var max = Math.max(0, sw - cw);
-  thumb.style.width = (sw > 0 ? Math.max(4, cw / sw * 100) : 100) + '%';
-  thumb.style.left = (sw > 0 ? sl / sw * 100 : 0) + '%';
-  if (!ed) { pos.textContent = ''; return; }
+  var track = $('edScrollTrack');
+  var thumbWidth = Math.min(track.clientWidth, Math.max(26, track.clientWidth * cw / sw));
+  thumb.style.width = thumbWidth + 'px';
+  thumb.style.left = (max ? sl / max * (track.clientWidth - thumbWidth) : 0) + 'px';
   var totalBars = Math.max(1, Math.ceil(edTotalSteps() / 16));
-  var curBar = Math.min(totalBars, Math.floor((sl / Math.max(1, ed.cellW)) / 16) + 1);
-  pos.textContent = max <= 0 ? '全' + totalBars + '小節（全部見えています）' : curBar + ' / ' + totalBars + ' 小節あたり';
+  var curBar = Math.floor(edStepAtLeft(wrap) / 16) + 1;
+  pos.textContent = curBar + ' / ' + totalBars + ' 小節';
+  track.setAttribute('aria-valuemin','1');
+  track.setAttribute('aria-valuemax',totalBars);
+  track.setAttribute('aria-valuenow',curBar);
+  track.setAttribute('aria-valuetext',pos.textContent);
 }
 /* ズーム変更：今見ている位置（ビューポート中心のステップ）を保ったまま拡縮する。
    中心ステップを旧 cellW で求めておき、新 cellW で同じ中心になるよう scrollLeft を再計算する */
@@ -2951,7 +2984,7 @@ function edSetZoom(nw) {
   if (!ed || nw === ed.cellW) return;
   var wrap = $('edStageWrap');
   var cw = wrap.clientWidth || 0;
-  var centerStep = (wrap.scrollLeft + cw / 2) / ed.cellW;
+  var centerStep = wrap.scrollLeft ? (wrap.scrollLeft + cw / 2) / ed.cellW : 0;
   ed.cellW = nw;
   $('edZoomVal').textContent = nw;
   edRender(); /* 先に内側の幅を新しいズームで確定させてからスクロール位置を合わせる */
@@ -2980,7 +3013,7 @@ function edRedo() {
   edRender();
 }
 function edNoteIdxNear(rawStep) {
-  var best = -1, bd = 0.51;
+  var best = -1, bd = ed.snap / 2;
   for (var i = 0; i < ed.notes.length; i++) {
     var dd = Math.abs(ed.notes[i][0] - rawStep);
     if (dd < bd) { bd = dd; best = i; }
@@ -2990,23 +3023,16 @@ function edNoteIdxNear(rawStep) {
 var edDrag = null; /* {idx, origStep, moved, undoPushed} */
 var edErasing = false;
 var edScrollDrag = null; /* ルーラー（上部の小節番号帯）ドラッグでタイムラインを左右へ動かす */
-/* スライド（横スクロール）専用ゾーンの判定：y はステージ内座標（上端=0）。
-   小節番号ルーラーの帯（44px）と、レーンの上下の余白はスライド操作専用とし、
-   ノーツ操作（置く／掴む／消す）はレーン帯（上下8pxの余裕つき）の中だけで受け付ける。
-   「スライドしようとしてノーツに触ってしまう」事故を防ぐための分離 */
+/* 中央レーンの外ではスクロールだけを行う。 */
 function edIsSlideZone(y, wrapH) {
-  var laneTop = (wrapH - 76) / 2; /* edRender の laneH=76 と一致させる */
-  return y < Math.max(44, laneTop - 8) || y > laneTop + 76 + 8;
+  return Math.abs(y - wrapH / 2) > edLaneHeight(wrapH) / 2;
 }
 function edPointerStep(e) {
   var wrap = $('edStageWrap');
-  var r = wrap.getBoundingClientRect();
-  var contentX = (e.clientX - r.left) + wrap.scrollLeft;
-  return contentX / ed.cellW - 0.5;
+  return (e.clientX - $('edCanvas').getBoundingClientRect().left + wrap.scrollLeft - edOrigin()) / ed.cellW;
 }
 function edSnapStep(raw) {
-  var s = Math.round(raw / ed.snap) * ed.snap;
-  return Math.max(0, Math.round(s * 2) / 2);
+  return clamp(Math.round(raw / ed.snap) * ed.snap, 0, edTotalSteps() - ed.snap);
 }
 function edCanvasDown(e) {
   if (!ed) return;
@@ -3044,7 +3070,6 @@ function edCanvasDown(e) {
   }
   /* 改善2: 追加モード（ドン/カツ）は空きマスにだけ置く。
      既存ノーツをタップしても選択・移動はしない */
-  if (idx >= 0) return;
   var step = edSnapStep(raw);
   edDrag = { paint: true, type: ed.tool, lastStep: step, undoPushed: false };
   if (!ed.notes.some(function (n) { return Math.abs(n[0] - step) < 1e-9; })) {
@@ -3087,7 +3112,7 @@ function edCanvasMove(e) {
       var cur = edDrag.lastStep;
       var guard = 0;
       while (cur !== pstep && guard < 96) {
-        cur = Math.round((cur + dir * ed.snap) * 2) / 2;
+        cur += dir * ed.snap;
         guard++;
         var cs = cur;
         if (!ed.notes.some(function (n) { return Math.abs(n[0] - cs) < 1e-9; })) {
@@ -3103,7 +3128,7 @@ function edCanvasMove(e) {
     return;
   }
   var step = edSnapStep(raw);
-  if (step !== edDrag.origStep) {
+  if (ed.notes[edDrag.idx] && step !== ed.notes[edDrag.idx][0]) {
     if (!edDrag.undoPushed) { edPushUndo(); edDrag.undoPushed = true; }
     edDrag.moved = true;
     /* 移動先に既にノーツがあれば重ねず、そのノーツを消してから動かす */
@@ -3136,7 +3161,7 @@ function edPlayStart() {
   ensureAudio();
   var song = edSong(), d = edData();
   var wrap = $('edStageWrap');
-  var startStep = Math.max(0, Math.floor(wrap.scrollLeft / ed.cellW));
+  var startStep = edStepAtLeft(wrap);
   edPlay.fromStep = startStep;
   edPlay.startSL = wrap.scrollLeft; /* 停止した時に「再生を始めたフレーム」へ戻すため記録 */
   /* 改善1: プレビューでもノーツが判定位置に来たら打撃SEを鳴らす。
@@ -3147,7 +3172,7 @@ function edPlayStart() {
   var startTime = song.real ? gridTime(song, startStep) : (startStep * d.stepDur);
   edPlay.seNotes = notesFromSteps(song, ed.notes).map(function (n) { return { t: n.t, type: n.type }; });
   edPlay.seIdx = 0;
-  while (edPlay.seIdx < edPlay.seNotes.length && edPlay.seNotes[edPlay.seIdx].t < startTime - 0.05) edPlay.seIdx++;
+  while (edPlay.seIdx < edPlay.seNotes.length && edPlay.seNotes[edPlay.seIdx].t < startTime) edPlay.seIdx++;
   edPlay.time = startTime;
   if (song.real) {
     ensureRealAudio(song);
@@ -3216,7 +3241,7 @@ function edPlayTick() {
   /* 改善3: 自動追従は follow の時だけ。ユーザーがスクロールしたら勝手に戻さない */
   if (edPlay.follow) {
     var wrap = $('edStageWrap');
-    var px = (song.real ? gridStepAt(song, edPlay.time) : (edPlay.time / d.stepDur)) * ed.cellW;
+    var px = (song.real ? gridStepAt(song, edPlay.time) : (edPlay.time / d.stepDur)) * ed.cellW + edOrigin();
     if (px < wrap.scrollLeft || px > wrap.scrollLeft + wrap.clientWidth - 60) {
       wrap.scrollLeft = Math.max(0, px - 40);
       edPlay.followSL = wrap.scrollLeft;
@@ -3250,7 +3275,7 @@ function edTestPlay() {
   edStopPlayback();
   var song = edSong(), d = edData();
   var wrap = $('edStageWrap');
-  var startStep = Math.max(0, Math.floor(wrap.scrollLeft / ed.cellW));
+  var startStep = edStepAtLeft(wrap);
   edTestData = {
     notes: ed.notes.map(function (p) { return [+p[0], p[1]]; }),
     startPos: song.real ? gridTime(song, startStep) : startStep * d.stepDur
@@ -3273,7 +3298,11 @@ function edTestPlay() {
 /* ---- 保存／アップロード／公式に戻す／書き出し・読み込み ---- */
 function edSave() {
   if (!ed) return;
-  saveCustomEntry(ed.songId, ed.diff, ed.notes.map(function (p) { return [+p[0], p[1]]; }));
+  if (!saveCustomEntry(ed.songId, ed.diff, ed.notes)) {
+    toast('保存できませんでした。端末の空き容量をご確認ください。');
+    return;
+  }
+  ed.custom = true;
   setChartSrc(ed.songId, ed.diff, 'custom');
   ed.dirty = false;
   toast('💾 カスタム譜面として保存しました');
@@ -3301,7 +3330,7 @@ function edNotesSig() {
 function edUploadBtnRefresh() {
   var b = $('edUploadBtn');
   if (!b) return;
-  b.textContent = (ed && edUploadDoneKey && edUploadDoneKey === edNotesSig()) ? '📤 送信済み（承認待ち）' : '📤 アップロード（承認を頼む）';
+  b.textContent = (ed && edUploadDoneKey && edUploadDoneKey === edNotesSig()) ? '承認待ち' : '承認を依頼';
 }
 /* v132: 送信の成否を握り潰さない（2026-11-23「アップロードしたのに
    承認欄が0件」への対応）。旧実装は「送信する」を押した瞬間にモーダルを
@@ -3353,12 +3382,13 @@ function edRevert() {
   if (!customEntry(ed.songId, ed.diff)) { toast('この譜面のカスタムはまだありません'); return; }
   if (!edRevertArmed) {
     edRevertArmed = true;
-    btn.textContent = '⚠ 本当にカスタムを消しますか？（もう一度タップで実行）';
-    setTimeout(function () { edRevertArmed = false; btn.textContent = '公式に戻す（カスタムを消す）'; }, 3500);
+    toast('もう一度押すとカスタム譜面が削除されます');
+    btn.textContent = '削除する？';
+    setTimeout(function () { edRevertArmed = false; btn.textContent = '公式に戻す'; }, 3500);
     return;
   }
   edRevertArmed = false;
-  btn.textContent = '公式に戻す（カスタムを消す）';
+  btn.textContent = '公式に戻す';
   deleteCustomEntry(ed.songId, ed.diff);
   setChartSrc(ed.songId, ed.diff, 'official');
   edLoadChart();
@@ -3391,12 +3421,13 @@ function edImportDo() {
   var notes = [];
   for (var i = 0; i < obj.notes.length; i++) {
     var p = obj.notes[i];
-    if (!Array.isArray(p) || typeof p[0] !== 'number' || !(p[0] >= 0)) { toast('読み込めませんでした（ノーツの形式が違います）'); return; }
-    notes.push([Math.round(p[0] * 2) / 2, p[1] === 'katsu' ? 'katsu' : 'don']);
+    if (!Array.isArray(p) || !Number.isFinite(p[0]) || p[0] < 0) { toast('読み込めませんでした（ノーツの形式が違います）'); return; }
+    notes.push([Math.round(p[0] / ED_FINEST) * ED_FINEST, p[1] === 'katsu' ? 'katsu' : 'don']);
   }
   edPushUndo();
   ed.notes = notes;
   edSortNotes();
+  edSelectFineGrid();
   ed.sel = null;
   $('edIoModal').classList.add('hidden');
   edRender();
@@ -3408,10 +3439,10 @@ $('edClose').addEventListener('click', function () { requestCloseEditor(); });
 $('edExitBtn').addEventListener('click', function () { requestCloseEditor(); });
 $('edSongSel').addEventListener('change', function () {
   if (!ed) return;
+  edStopPlayback();
   ed.songId = this.value;
   if (ed.diff === 'ura' && !isUraUnlocked(ed.songId)) ed.diff = 'oni';
   $('edDiffSel').value = ed.diff;
-  edStopPlayback();
   edLoadChart();
   $('edStageWrap').scrollLeft = 0;
   edRender();
@@ -3448,7 +3479,7 @@ document.querySelectorAll('.edPal').forEach(function (b) {
     }
     ed.tool = tool;
     if (tool !== 'select') ed.sel = null;
-    document.querySelectorAll('.edPal').forEach(function (y) { y.classList.toggle('on', y.dataset.tool === tool); });
+    edSyncTools();
     edRender();
   });
 });
@@ -3456,7 +3487,10 @@ document.querySelectorAll('.edSnap').forEach(function (b) {
   b.addEventListener('click', function () {
     if (!ed) return;
     ed.snap = parseFloat(b.dataset.snap);
-    document.querySelectorAll('.edSnap').forEach(function (y) { y.classList.toggle('on', parseFloat(y.dataset.snap) === ed.snap); });
+    edSyncTools();
+    /* 最初は各マスを44pxに拡大。手動ズームで広い範囲も見渡せる。 */
+    edSetZoom(44 / ed.snap);
+    edRender();
   });
 });
 $('edZoomIn').addEventListener('click', function () {
@@ -3499,6 +3533,7 @@ $('edIoCopyBtn').addEventListener('click', function () {
   cv.addEventListener('pointerdown', edCanvasDown);
   window.addEventListener('pointermove', function (e) { if (edDrag || edErasing || edScrollDrag || edPlayPan) edCanvasMove(e); });
   window.addEventListener('pointerup', edCanvasUp);
+  window.addEventListener('pointercancel', edCanvasUp);
   var wrap = $('edStageWrap');
   var rafPend = false;
   wrap.addEventListener('scroll', function () {
@@ -3520,13 +3555,22 @@ $('edIoCopyBtn').addEventListener('click', function () {
      （バーを触る＝スライド範囲そのものを触る、という分かりやすさのため） */
   var track = $('edScrollTrack');
   if (track) {
+    track.addEventListener('keydown', function (e) {
+      if (!ed) return;
+      if (e.key === 'Home') wrap.scrollLeft = 0;
+      else if (e.key === 'End') wrap.scrollLeft = wrap.scrollWidth;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') wrap.scrollLeft += (e.key === 'ArrowRight' ? 1 : -1) * 16 * ed.cellW;
+      else return;
+      e.preventDefault();
+    });
     var scrubbing = false;
     var scrubTo = function (clientX) {
       var r = track.getBoundingClientRect();
       if (r.width <= 0) return;
-      var ratio = (clientX - r.left) / r.width;
+      var thumb = $('edScrollThumb').offsetWidth;
+      var ratio = (clientX - r.left - thumb / 2) / Math.max(1, r.width - thumb);
       var max = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
-      wrap.scrollLeft = Math.min(max, Math.max(0, ratio * wrap.scrollWidth - wrap.clientWidth / 2));
+      wrap.scrollLeft = Math.min(max, Math.max(0, ratio * max));
       if (edPlay.playing) edPlay.follow = false;
     };
     track.addEventListener('pointerdown', function (e) {
@@ -3556,7 +3600,7 @@ $('edFollowBtn').addEventListener('click', function () {
   edPlay.follow = true;
   var song = edSong(), d = edData();
   var wrap = $('edStageWrap');
-  var px = (song.real ? gridStepAt(song, edPlay.time) : (edPlay.time / d.stepDur)) * ed.cellW;
+  var px = (song.real ? gridStepAt(song, edPlay.time) : (edPlay.time / d.stepDur)) * ed.cellW + edOrigin();
   wrap.scrollLeft = Math.max(0, px - 40);
   edPlay.followSL = wrap.scrollLeft;
   edRender();
@@ -3721,6 +3765,8 @@ function startSong() {
   pwCoinToken = 'taiko:' + Date.now() + ':' + Math.random().toString(36).slice(2, 9); pwCoinEarned = 0;
   laneTime = songTime = playStartPos - 3.2;
   playing = true;
+  if (!testPlayActive && !window.__pwSpectating && !isAutoPlay()) window.PWPlays?.start('taiko');
+  $('festivalPlayer').textContent = $('plName').textContent || 'ゲスト';
   // 選曲グリッドの解除をMutationObserverより先に行い、演奏用の高さで測る。
   wrapEl.classList.remove('shelf','matchShelf');
   wrapEl.classList.add('playing');
@@ -4149,54 +4195,20 @@ function sweepMiss() {
   }
 }
 /* レーン帯の配置（描画と演出で共有） */
+// ノーツ、判定、立体舞台とタッチ入力はすべて同じ座標系を使う。
 function laneGeom() {
-  /* v154: 縦画面だけ v149 時点の形状に戻した（本人の実機確認による
-     差し戻し）。横画面は v151 の形状（上端 16px）を維持する。
-     judgeX はどちらも従来どおり CW*0.20 */
-  if (CH >= CW) {
-    var hP = clamp(CH * 0.24, 84, 112);
-    return { y: CH * 0.30, h: hP, judgeX: CW * 0.20 };
-  }
-  var h = clamp(CH * 0.26, 84, 118);
-  return { y: 16 + h / 2, h: h, judgeX: CW * 0.20 };
+  var wide = matchMedia('(orientation:landscape) and (min-width:540px)').matches;
+  var h = wide ? clamp(CH * .302, 66, 192) : clamp(CH * .20, 80, Math.min(CW * .31, 156));
+  var top = Math.round(h * .18);
+  var panel = wide ? Math.round(Math.min(CW * .25, h * 2.15)) : 0;
+  return { top: top, panel: panel, y: top + h * .44, h: h,
+    judgeX: panel ? panel + h * .51 : Math.max(48, CW * .16) };
 }
-/* 下部の大太鼓の配置（描画とタップ判定で共有）：レーンの下に大きく置く */
 function bigDrumGeom() {
-  var lg = laneGeom();
-  var top = lg.y + lg.h / 2 + 8;
-  var availH = Math.max(80, CH - top - 4);
-  if (CH >= CW) {
-    /* v154: 縦画面は v149 時点の形状（幅係数 0.34・上限 142、コンボ干渉
-       ガードなし）。縦画面はレーンも旧形状で太鼓とコンボは干渉しない */
-    var Rp = Math.min(CW * 0.34, (availH - 10) / 2, 142);
-    if (Rp < 42) Rp = 42;
-    return { x: CW / 2, y: top + availH / 2, R: Rp, top: top };
-  }
-  /* v154: 横画面の太鼓は v151 で大きくした形状（幅係数 0.44、上限 200）を維持。
-     ただし左側のコンボ大表示（アンカー x=18／ベースライン＝レーン下+36、
-     字形域は最大幅124・上26・下15と見積もる）と円が重なる場合は少しずつ
-     縮める。下限は「旧式が同じ CW/CH で出す半径」で、どの画面でも
-     従来より小さくはならない（狭い画面でコンボが太鼓の面に乗るのを防ぐ）。
-     コンボは本家構成に合わせて左へ移したため、字形域も左右対称に鏡像化
-     しただけで、半径の算出結果は従来と同一になる */
-  var R = Math.min(CW * 0.44, (availH - 8) / 2, 200);
-  var cy = top + availH / 2;
-  var cbBase = lg.y + lg.h / 2 + 36;
-  var rx0 = 14, rx1 = 14 + 124, ry0 = cbBase - 26, ry1 = cbBase + 15;
-  var hOld = clamp(CH * 0.24, 84, 112);
-  var availOld = Math.max(80, CH - (CH * 0.30 + hOld / 2 + 8) - 4);
-  /* 下限は旧式半径。ただし最も狭い画面では旧式半径でも字形域に僅かに
-     届くため、下限には 96（従来の実測最小半径と同等）の上限も被せる */
-  var rFloor = Math.max(42, Math.min(CW * 0.34, (availOld - 10) / 2, 142, 96));
-  while (R > rFloor) {
-    var nx = Math.max(rx0, Math.min(CW / 2, rx1));
-    var ny = Math.max(ry0, Math.min(cy, ry1));
-    var ddx = CW / 2 - nx, ddy = cy - ny;
-    if (ddx * ddx + ddy * ddy >= (R + 2) * (R + 2)) break;
-    R -= 2;
-  }
-  if (R < 42) R = 42;
-  return { x: CW / 2, y: cy, R: R, top: top };
+  var lg = laneGeom(), top = lg.top + lg.h + 6;
+  var avail = CH - top;
+  var R = Math.max(40, Math.min(CW * .36, avail * (lg.panel ? .452 : .368), 218));
+  return {x:CW / 2, y:top + (lg.panel ? avail * .50 : Math.min(avail - R - 12, avail * .635)), R:R, top:top};
 }
 /* タップ位置→種別：大太鼓の円の内側=ドン、外側=カツ */
 function tapTypeAt(px, py) {
@@ -4238,7 +4250,7 @@ function gaugeFlyTarget(nowMs) {
 function spawnHitFx(nt, res) {
   var lg = laneGeom();
   var nowMs = performance.now();
-  hitFx.push({ x: lg.judgeX, y: lg.y, t0: nowMs, col: nt.type === 'don' ? '229,56,26' : '75,204,190' });
+  hitFx.push({ res: res, x: lg.judgeX, y: lg.y, t0: nowMs, col: nt.type === 'don' ? '229,56,26' : '75,204,190' });
   if (hitFx.length > 6) hitFx.shift();
   /* 本家再現：良／可で叩けたノーツだけが判定枠から跳ね上がり、画面上部を
      右へ飛んで魂ゲージ右端の「魂」円へ終着する。不可では飛ばない。
@@ -4254,6 +4266,7 @@ function spawnHitFx(nt, res) {
     });
     if (flyNotes.length > 24) flyNotes.shift();
   }
+  if (window.TaikoFestival) return;
   var n = Math.max(3, Math.round(10 * fxScale())); /* v156: 自動軽量化中は破片の生成数を半減 */
   for (var i = 0; i < n; i++) {
     var a = Math.random() * 6.283, sp = 40 + Math.random() * 140;
@@ -4351,6 +4364,7 @@ function updateHUD(force) {
   if (force) { displayScore = score; $('hudScore').textContent = sc.replace(/\B(?=(\d{3})+(?!\d))/g, ','); lastHud.sc = sc; }
   if (force || lastHud.gp !== gp) {
     $('gaugeFill').style.width = gauge + '%';
+    $('gaugeFill').style.setProperty('--soul-rest', (100 - gauge) + '%');
     $('gaugePct').textContent = gp;
     $('gaugeWrap').classList.toggle('clear', gauge >= CLEAR_LINE);
     lastHud.gp = gp;
@@ -4541,11 +4555,8 @@ var glowSpriteCacheT = {};
    キャッシュは全て上限つき（無制限増殖禁止）。
    ============================================================ */
 var DISPLAY_FONT = "'TaikoDisplay','Hiragino Maru Gothic ProN','Hiragino Kaku Gothic ProN',sans-serif";
-/* ノーツ・判定枠の半径は v203 以前の固定実寸へ戻す（本人の実機指定）。
-   laneH 引数は呼び出し側との互換用に残すが、寸法には使わない。
-   レーン高・judgeX/laneY・bigDrumGeom の top/R（タップ境界）は不変 */
-function noteRadius(laneH) { return 15.5; }
-function judgeRadius(laneH) { return 18.5; }
+function noteRadius(laneH) { return clamp(laneH * .208, 15.5, 38); }
+function judgeRadius(laneH) { return noteRadius(laneH) * 1.115; }
 function judgeTextPx() { return Math.round(clamp((CH || 600) * 0.045, 20, 38)); }
 function comboDigitPx() { return (CH >= CW) ? 42 : 36; }
 var displayFontReady = false, displayFontTried = false;
@@ -4971,6 +4982,43 @@ function playuiStats() {
     counts: counts, bursts: bursts.length, hitFx: hitFx.length, flyNotes: flyNotes.length, popups: popups.length
   };
 }
+function festivalBarTime(bar) {
+  var step = bar * (curSong.beatsPerBar || 4) * 4;
+  return curSong.real ? gridTime(curSong, step) : step * curData.stepDur;
+}
+function drawFestival(t, lg, playState, use3d) {
+  var now = performance.now();
+  var step = curSong.real ? gridStepAt(curSong, laneTime) : laneTime / curData.stepDur;
+  var endStep = curSong.real ? gridStepAt(curSong, laneTime + curApproach) : (laneTime + curApproach) / curData.stepDur;
+  while (popups.length && now - popups[0].t0 >= 500) popups.shift();
+  while (flyNotes.length && now - flyNotes[0].t0 >= 500) flyNotes.shift();
+  while (hitFx.length && now - hitFx[0].t0 >= 430) hitFx.shift();
+  while (drumWaves.length && now - drumWaves[0].t0 >= 520) drumWaves.shift();
+  var barSteps = (curSong.beatsPerBar || 4) * 4;
+  var state = {
+    w:CW, h:CH, dpr:DPR, lg:lg, use3d:use3d, parade:isAutoPlay() || window.__pwSpectating, drum:bigDrumGeom(), radius:noteRadius(lg.h),
+    now:now, beat:step / 4, score:displayScore, combo:combo, fever:playState === 'fever',
+    difficulty:$('hudDiff').textContent, chart:chart, first:notePtr, time:laneTime, approach:curApproach,
+    firstBar:Math.floor(step / barSteps), lastBar:Math.ceil(endStep / barSteps), barTime:festivalBarTime,
+    hits:hitFx, popups:popups, flying:flyNotes
+  };
+  if (!use3d) ctx.clearRect(0, 0, CW, CH);
+  TaikoFestival.stage(ctx, state);
+  if (!use3d) { pwSkinBackdrop(t); if (!state.parade) drawBigDrum(t); }
+  if (use3d && pw3d.holdStage) drawDrumRipples(state.drum);
+  TaikoFestival.lane(ctx, state);
+  pwSkinLaneFrame(lg.top + lg.h / 2, lg.h);
+  var age = now - milestoneT;
+  if (milestoneShown >= 50 && age >= 0 && age < 900) {
+    var banner = getBannerSprite(milestoneShown);
+    if (banner) {
+      var bx = lg.panel ? CW * .21 : CW * .5;
+      ctx.globalAlpha = Math.min(1, (900 - age) / 240);
+      ctx.drawImage(banner.c, bx - banner.w/2, lg.top + lg.h + 5, banner.w, banner.h);
+    }
+  }
+  if (songTime < countdownEndPos()) drawGuideSprite('guide', CW / 2, lg.top + lg.h + 22);
+}
 function drawScene(t, dt) {
   var theme = curSong ? curSong.theme : 'wafu';
   var nowMs0 = performance.now();
@@ -5008,6 +5056,11 @@ function drawScene(t, dt) {
     if (pwSkin3dDirty) pwSkinApply3D();
     try { pw3dRender(t, dt, lg, playState, theme); }
     catch (e) { pw3dFail(e); use3d = false; }
+  }
+  if (playing && window.TaikoFestival && !spriteKill) {
+    try { drawFestival(t, lg, playState, use3d); }
+    finally { ctx.restore(); }
+    return;
   }
   if (!use3d) {
   var bgSp = getBgSprite(theme, playState, stageTop);
@@ -5734,6 +5787,9 @@ function drawBigDrum(t) {
   /* 太鼓本体（台座付きの実物の和太鼓。面に文字なし） */
   drawDrumBody(bd.x, bd.y, bd.R);
   pwSkinDrumDecor(bd.x, bd.y, bd.R);
+  drawDrumRipples(bd);
+}
+function drawDrumRipples(bd) {
   /* 叩いた時の波紋（面から広がる輪＋外周の衝撃波） */
   var wNow = performance.now();
   drumWaves = drumWaves.filter(function (w) { return wNow - w.t0 < 520; });
@@ -5769,6 +5825,7 @@ var __pw3d = window.__PW_TAIKO_3D__({
   get laneTime() { return laneTime; }, get songTime() { return songTime; }, get combo() { return combo; },
   get curApproach() { return curApproach; }, get drumWaves() { return drumWaves; },
   get drumPulse() { return drumPulse; }, get hitFx() { return hitFx; },
+  get festivalLane() { return !!window.TaikoFestival && !spriteKill && playing; },
   get wrapEl() { return wrapEl; }
 });
 var pw3d = __pw3d.pw3d, pwView3D = __pw3d.pwView3D,

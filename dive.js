@@ -95,6 +95,7 @@ function show(){
  $('fx').replaceChildren();close();paused=false;announced=false;ptr=null;keys.clear();acc=0;lastTap=-1;tune=0;
 }
 function start(kind,seed,restore,id){
+ if (!restore) window.PWPlays?.start('rakko');
  unlock();mode=kind;dayKey=kind==='daily'?(id||day()):0;watching=false;
  run='rakko:'+(kind==='online'?id:Date.now());finished=false;rival=null;
  s=restore||D.make(seed??(dayKey||Math.floor(Math.random()*4294967296)));

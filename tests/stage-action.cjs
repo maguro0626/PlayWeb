@@ -40,6 +40,8 @@ function instrument(config){
  // moving note layer separately instead of counting idle browser frames.
  const overlay=[];
  if(config.taiko){
+  // This suite profiles WebGL explicitly. The default is now the illustrated festival.
+  localStorage.setItem('pw_view_taiko','3d');
   const context=CanvasRenderingContext2D.prototype,clear=context.clearRect;
   context.clearRect=function(...args){
    if(this.canvas.id==='cv'){overlay.push(performance.now());if(overlay.length>360)overlay.shift()}

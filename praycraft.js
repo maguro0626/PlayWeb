@@ -1642,6 +1642,9 @@ function updatePlayer(dt) {
   const sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
   let mx = input.moveX, mz = input.moveZ;
   const len = Math.hypot(mx, mz);
+  if (G.role === 'player' && (len || input.jump || input.mine || input.place)) {
+    window.PWPlays?.once('praycraft-' + WORLD_MODE);
+  }
   if (len > 1) { mx /= len; mz /= len; }
   // forward is -Z rotated by yaw
   const wishX = (-sin * -mz + cos * mx) * speedBase;
