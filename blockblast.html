@@ -187,6 +187,23 @@ html,body{overscroll-behavior:none;}
 }
 </style>
 <link rel="stylesheet" href="block_studio.css?v=273">
+<style>
+/* v275 ドパガキ演出: フィーバーのマーキー電球枠（署名要素は枠だけ） */
+#feverFrame{position:absolute;inset:0;z-index:4;pointer-events:none;border-radius:18px;opacity:0;transition:opacity .25s;
+  border:3px solid rgba(255,210,62,.0);
+  background:
+    radial-gradient(circle 5px at 14px 14px,#fff7dd 40%,#ffd23e 62%,transparent 72%) 0 0/34px 28px repeat-x,
+    radial-gradient(circle 5px at 14px 14px,#fff7dd 40%,#ff7ad9 62%,transparent 72%) 17px 100%/34px 28px repeat-x,
+    radial-gradient(circle 5px at 14px 14px,#fff7dd 40%,#69ffdb 62%,transparent 72%) 0 17px/28px 34px repeat-y,
+    radial-gradient(circle 5px at 14px 14px,#fff7dd 40%,#ffd23e 62%,transparent 72%) 100% 0/28px 34px repeat-y;
+  box-shadow:inset 0 0 0 2px rgba(255,210,62,.55),inset 0 0 34px rgba(255,170,40,.35),0 0 26px rgba(255,170,40,.45)}
+#feverFrame.on{opacity:1;animation:feverPulse .55s ease-in-out infinite alternate}
+@keyframes feverPulse{from{opacity:.72}to{opacity:1}}
+body #stage #cashout.t3{font-size:clamp(22px,6.4vw,32px);border-width:3px}
+body #stage #cashout.t4{font-size:clamp(26px,7.6vw,38px);border-width:3px;letter-spacing:.02em}
+#comboBox.fever{opacity:1;background:linear-gradient(90deg,rgba(255,122,217,.45),rgba(255,210,62,.5),rgba(105,255,219,.45));background-size:200% 100%;animation:shimmer 1s linear infinite}
+@media(prefers-reduced-motion:reduce){#feverFrame.on{animation:none}#comboBox.fever{animation:none}}
+</style>
 <script src="block_journey.js?v=273"></script>
 </head>
 <body data-puzzle="blockblast">
@@ -226,6 +243,7 @@ html,body{overscroll-behavior:none;}
   <div id="stage">
     <canvas id="cv"></canvas>
     <canvas id="lineBurst" aria-hidden="true"></canvas>
+    <div id="feverFrame" aria-hidden="true"></div>
     <div id="cashout" aria-live="polite"></div>
 
     <div class="overlay hidden" id="overOv">
@@ -569,6 +587,29 @@ function kotoku(freq, vol, when=0, opt){
     if(o.bounce > 0) hit(t0 + rnd(0.034, 0.048), vol * o.bounce * jit(0.06), freq * 0.94 * jit(0.01), 0.8);
   }catch(e){}
 }
+/* v275: 木のコトコトの上に乗せるキラキラ（コイン/鈴）。土台は置き換えず上モノだけ足す */
+function chime(freq, vol, when=0, dur=0.28){
+  if(!soundOn) return;
+  try{
+    const a = ac(), t = a.currentTime + when;
+    for(const [mul, g0] of [[1, 1], [2.99, 0.32], [5.4, 0.1]]){
+      const osc = a.createOscillator(), g = a.createGain();
+      osc.type = 'sine'; osc.frequency.value = freq * mul;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(vol * g0, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur / mul);
+      osc.connect(g); g.connect(sfxBus);
+      osc.start(t); osc.stop(t + dur + 0.03);
+    }
+  }catch(e){}
+}
+/* v275 演出の段階: 1=気持ちいい 2=派手 3=大当たり 4=フィーバー */
+function tierOf(units, stk){
+  let t = units >= 3 ? 3 : units === 2 ? 2 : 1;
+  if(stk >= 3) t = Math.min(4, t + 1);
+  if(stk >= 5) t = 4;
+  return t;
+}
 /* 旧 tap 呼び出し互換の薄いラッパ（実体は kotoku） */
 function tap(freq, vol, when=0, dur=0.09){ kotoku(freq, vol, when, { dur: Math.max(0.3, dur / 0.16) }); }
 const sfx = {
@@ -593,6 +634,16 @@ const sfx = {
       });
       t += rnd(0.055, 0.075);
     }
+    /* v275: 段階で音程が駆け上がるキラキラ＋コイン音＋大当たりファンファーレ。
+       木の連打（上）が終わる頃に重ね、報酬の「払い出し」感を作る */
+    const tier = tierOf(units, stk);
+    const scale = [880, 1108, 1318, 1568, 1760, 2093, 2637];
+    const notes = tier === 1 ? 2 : tier === 2 ? 4 : tier === 3 ? 6 : 7;
+    for(let i = 0; i < notes; i++)
+      chime(scale[Math.min(scale.length - 1, i + Math.min(stk - 1, 2))], 0.055 + tier * 0.012, 0.10 + i * 0.055, 0.34);
+    if(tier >= 2){ chime(1568, 0.09, 0.16, 0.4); chime(2093, 0.09, 0.23, 0.5); }   /* コインの払い出し */
+    if(tier >= 3) [523, 659, 784, 1047].forEach((f, i) => kotoku(f, 0.13, 0.08 + i * 0.085, { dur: 1.1, bounce: 0.2 }));
+    if(tier >= 4) [1047, 1319, 1568, 2093].forEach((f, i) => chime(f, 0.1, 0.42 + i * 0.07, 0.55));
   },
   refill(){
     /* 次の木片が触れ合う小さな音: 不規則な間隔で軽く */
@@ -1418,6 +1469,8 @@ function updateHUD(){
   const cb = $('comboBox');
   if(streak >= 2){ cb.classList.add('hot'); $('comboVal').textContent = '×' + streak; }
   else{ cb.classList.remove('hot'); $('comboVal').textContent = '×' + Math.max(1, streak); }
+  cb.classList.toggle('fever', streak >= 3);   /* v275: フィーバー中は連続消し表示も虹色に */
+  if(streak < 3 && typeof setFever === 'function') setFever(false);
   /* juice(06): ストリークが伸びた瞬間だけ STREAK 表示を脈動させて連続消しを際立たせる */
   if(streak >= 2 && streak !== lastStreakHud && cb.animate){
     try{ cb.animate([{ transform:'scale(1)' }, { transform:'scale(1.13)' }, { transform:'scale(1)' }], { duration: 240, easing: 'ease-out' }); }catch(e){}
@@ -1440,7 +1493,7 @@ function saveState(){
 }
 
 function newGame(deferSave){
-  burst=null;fxCtx.clearRect(0,0,VW,VH);
+  burst=null;coins=[];fxCtx.clearRect(0,0,VW,VH);
   $('cashout').getAnimations().forEach(a=>a.cancel());
   if(window.__pwCur) __pwCur.newRun();   /* 共通コイン報酬の二重付与防止トークンを更新 */
   board = emptyBoard();
@@ -1546,11 +1599,51 @@ function doPlace(slot, bx, by){
     afterMove();
   }
 }
+/* v275: コイン雨とフィーバー枠。2D/3D共通の重ね描画（lineBurst）で描くので
+   どちらの表示でも同じ報酬感になる。粒子は上限付き・短命（桜井: 数を絞る） */
+let coins = [], feverTimer = 0;
+function spawnCoins(n){
+  if(softMotion.matches) return;
+  for(let i = 0; i < n && coins.length < 90; i++){
+    coins.push({ x: boardX + Math.random() * boardPx, y: boardY - 14 - Math.random() * 90,
+      vx: (Math.random() - 0.5) * 46, vy: 30 + Math.random() * 70,
+      r: 6 + Math.random() * 5, spin: Math.random() * 6.28, vs: 7 + Math.random() * 8,
+      t0: fxNow, delay: i * 22, life: 1050 + Math.random() * 350 });
+  }
+}
+function setFever(on, ms){
+  const el = $('feverFrame'); if(!el) return;
+  clearTimeout(feverTimer);
+  el.classList.toggle('on', !!on);
+  if(on && ms) feverTimer = setTimeout(() => el.classList.remove('on'), ms);
+}
+/* あと1マスでそろう行・列・3x3（リーチ予告ではなく「狙い目」の金色表示）。
+   警告色・音は使わない。ピンチ演出の復活ではない */
+let reachCacheKey = '', reachCache = [];
+function reachUnits(){
+  if(!board || gameOver) return [];
+  const key = board.flat().join('');
+  if(key === reachCacheKey) return reachCache;
+  reachCacheKey = key;
+  const out = [];
+  const scan = cells => { const empty = cells.filter(([x, y]) => !board[y][x]); if(empty.length === 1) out.push({ cells, empty: empty[0] }); };
+  for(let y = 0; y < N; y++) scan(Array.from({ length: N }, (_, x) => [x, y]));
+  for(let x = 0; x < N; x++) scan(Array.from({ length: N }, (_, y) => [x, y]));
+  for(let b = 0; b < 9; b++){
+    const bx = (b % 3) * 3, by = Math.floor(b / 3) * 3, cells = [];
+    for(let y = 0; y < 3; y++) for(let x = 0; x < 3; x++) cells.push([bx + x, by + y]);
+    scan(cells);
+  }
+  reachCache = out;
+  return out;
+}
 // 消した線の両端へ白い光を走らせ、少し遅れて光の粒を飛ばす。
 // 正投影の盤面は左上と右下の2点を投影すれば全マスの中心が求まる。
 function showBurst(cl,pts){
   const units=clearUnits(cl);
-  const hue=units>=3?'#ffa0ec':units===2?'#ffd56f':'#69ffdb';
+  const tier=tierOf(units,streak);
+  window.__bbTier=tier;   /* 3D側の粒子・フラッシュ倍率に使う */
+  const hue=tier>=4?'#ff7ad9':tier===3?'#ffa0ec':tier===2?'#ffd56f':'#69ffdb';
   const lines=[];
   for(const y of cl.rows)lines.push([0,y,8,y]);
   for(const x of cl.cols)lines.push([x,0,x,8]);
@@ -1558,30 +1651,93 @@ function showBurst(cl,pts){
     const x=box%3*3,y=Math.floor(box/3)*3;
     for(let k=0;k<3;k++)lines.push([x,y+k,x+2,y+k]);
   }
-  burst={lines,hue,t:fxNow};
+  burst={lines,hue,t:fxNow,tier,dur:545+tier*90};
+  /* v275: 段階で見出しが育つ。大当たり/フィーバーは言葉でも祝う */
   const msg=$('cashout');
-  const combo=units===1?'':units===2?'ダブル':units===3?'トリプル':units+'つ同時';
+  const combo=tier>=4?'フィーバー！！':tier===3?'大当たり！':units===2?'ダブル':units===3?'トリプル':units>3?units+'つ同時':'';
   msg.textContent=[combo,streak>1?'×'+streak:'','+'+pts].filter(Boolean).join('　');
+  msg.className=tier>=3?'t'+tier:'';
   msg.style.setProperty('--glow',hue);
   msg.getAnimations().forEach(a=>a.cancel());
+  const pop=1.08+tier*0.07;
   msg.animate(softMotion.matches?[{opacity:1},{opacity:1,offset:.7},{opacity:0}]:[
-    {transform:'translate(-50%,-10%) scale(.70)',opacity:.5},
-    {transform:'translate(-50%,-50%) scale(1.08)',opacity:1,offset:.13},
+    {transform:'translate(-50%,-10%) scale(.60)',opacity:.5},
+    {transform:`translate(-50%,-50%) scale(${pop}) rotate(${(Math.random()<.5?-1:1)*(tier>=3?2.4:0)}deg)`,opacity:1,offset:.13},
     {transform:'translate(-50%,-50%) scale(1)',opacity:1,offset:.25},
     {transform:'translate(-50%,-50%) scale(1)',opacity:1,offset:.70},
     {transform:'translate(-50%,-90%) scale(.94)',opacity:0}
-  ],{duration:850,easing:'ease-out'});
+  ],{duration:780+tier*160,easing:'ease-out'});
+  spawnCoins(tier===1?7:tier===2?20:tier===3?42:64);
+  if(streak>=3) setFever(true,2800);
 }
 function drawBurst(){
-  if(!burst)return;
-  const {lines,hue,t}=burst,c=fxCtx,p=(fxNow-t)/545;
+  const c=fxCtx;
   c.clearRect(0,0,VW,VH);
-  if(p>=1||softMotion.matches){burst=null;return}
   let ox=boardX+cell/2,oy=boardY+cell/2,dx=cell,dy=cell;
   const gl=window.__pw3d;
   if(gl?.active){
     const box=gl.canvas.getBoundingClientRect(),a=gl.project(-4,.43,-4),b=gl.project(4,.43,4);
     ox=a.x-box.left;oy=a.y-box.top;dx=(b.x-a.x)/8;dy=(b.y-a.y)/8;
+  }
+  /* v275 狙い目: あと1マスの列・行・3x3を金色にそっと光らせる（ドラッグ中は
+     既存の消去予告が主役なので出さない。盤面は覆わず輪郭と空きマスだけ） */
+  if(!drag && !burst && $('modeOv').classList.contains('hidden') && $('overOv').classList.contains('hidden')){
+    const reach=reachUnits();
+    if(reach.length){
+      const pulse=softMotion.matches?0.55:0.45+0.3*Math.sin(fxNow/260);
+      c.save(); c.lineJoin='round';
+      for(const u of reach){
+        const xs=u.cells.map(v=>v[0]),ys=u.cells.map(v=>v[1]);
+        const x0=ox+(Math.min(...xs)-0.5)*dx,y0=oy+(Math.min(...ys)-0.5)*dy;
+        const w=(Math.max(...xs)-Math.min(...xs)+1)*dx,h=(Math.max(...ys)-Math.min(...ys)+1)*dy;
+        c.globalAlpha=pulse;c.strokeStyle='#ffd23e';c.lineWidth=2.6;
+        c.shadowColor='rgba(255,190,60,.8)';c.shadowBlur=9;
+        c.strokeRect(x0+2,y0+2,w-4,h-4);
+        const [ex,ey]=u.empty,px=ox+ex*dx,py=oy+ey*dy,r=dx*0.30*(softMotion.matches?1:1+0.14*Math.sin(fxNow/200));
+        c.globalAlpha=Math.min(1,pulse+0.35);c.fillStyle='#fff3c4';
+        c.beginPath();
+        c.moveTo(px,py-r);c.quadraticCurveTo(px,py,px+r,py);c.quadraticCurveTo(px,py,px,py+r);
+        c.quadraticCurveTo(px,py,px-r,py);c.quadraticCurveTo(px,py,px,py-r);c.fill();
+      }
+      c.restore();
+    }
+  }
+  /* v275 コイン雨: 払い出しのコインが盤面へ降って弾む */
+  if(coins.length){
+    coins=coins.filter(k=>fxNow-k.t0-k.delay<k.life);
+    c.save();
+    for(const k of coins){
+      const age=(fxNow-k.t0-k.delay)/1000; if(age<0)continue;
+      const x=k.x+k.vx*age;
+      let y=k.y+k.vy*age+560*age*age;
+      const floor=boardY+boardPx-k.r;
+      if(y>floor)y=floor-Math.abs(Math.sin(age*9+k.spin))*10*(1-age);
+      const fade=Math.min(1,(k.life/1000-age)/0.25);
+      c.globalAlpha=Math.max(0,fade);
+      c.save();c.translate(x,y);
+      c.scale(Math.max(0.18,Math.abs(Math.cos(k.spin+age*k.vs))),1);
+      c.fillStyle='#ffd23e';c.strokeStyle='#a86e0a';c.lineWidth=1.6;
+      c.beginPath();c.arc(0,0,k.r,0,6.2832);c.fill();c.stroke();
+      c.fillStyle='#fff3c4';c.beginPath();c.arc(-k.r*0.3,-k.r*0.3,k.r*0.32,0,6.2832);c.fill();
+      c.restore();
+    }
+    c.restore();
+  }
+  if(!burst)return;
+  const {lines,hue,t}=burst,p=(fxNow-t)/(burst.dur||545);
+  if(p>=1||softMotion.matches){burst=null;return}
+  /* v275 大当たり以上の放射光（盤面中央から回る光の扇。薄く・短く） */
+  if(burst.tier>=3){
+    c.save();c.globalCompositeOperation='lighter';
+    const cx=ox+4*dx,cy=oy+4*dy,R=boardPx*0.72;
+    for(let i=0;i<12;i++){
+      const a=fxNow/900+i*Math.PI/6,w=0.10;
+      c.globalAlpha=(1-p)*0.16;c.fillStyle=hue;
+      c.beginPath();c.moveTo(cx,cy);
+      c.lineTo(cx+Math.cos(a-w)*R,cy+Math.sin(a-w)*R);
+      c.lineTo(cx+Math.cos(a+w)*R,cy+Math.sin(a+w)*R);c.closePath();c.fill();
+    }
+    c.restore();
   }
   c.save(); c.lineCap='round';
   const reach=1-(1-Math.min(1,p*1.8))**3;
@@ -1628,22 +1784,23 @@ function resolveClears(cl, unlockAt){
   cl.boxes.forEach(b => waves.push({ x: boardX + (b % 3) * 3 * cell, y: boardY + Math.floor(b / 3) * 3 * cell, w: cell * 3, h: cell * 3, t0: now }));
   showBurst(cl,pts);
   sfx.clear(units, streak);
-  /* v161: 振動は同時消しが多いほど強く・長く（対応端末のみ。iOS は非対応） */
-  vibrate(units >= 4 ? [45, 45, 45, 45, 45] : units === 3 ? [38, 45, 38] : units === 2 ? [30, 40, 30] : 20);
+  /* v275: 振動も段階連動（対応端末のみ。iOS は非対応なので光と音で代替） */
+  const tier = tierOf(units, streak);
+  vibrate(tier >= 4 ? [50,40,50,40,80,40,120] : tier === 3 ? [45,45,45,45,70] : tier === 2 ? [32,40,45] : 22);
   /* 第2幕: 木片になって弾け、スコアが伸びる */
   setTimeout(()=>{
     /* v161: ヒットストップ（一瞬の静止）＋衝撃波リング＋残光で手応えを足す
        v162: 静止を一段強くし、画面フラッシュと盤面の微振動を同時消し連動で追加 */
-    if(!softMotion.matches)hitStop(units >= 3 ? 56 : units === 2 ? 41 : 27);
+    if(!softMotion.matches)hitStop(tier >= 4 ? 78 : tier === 3 ? 62 : tier === 2 ? 44 : 28);
     /* fx2: 1列消しでもフラッシュ＋微シェイク（trauma式に段階連動・控えめ上限） */
-    flashFx = { t0: fxNow, dur: 270, str: Math.min(0.17 + 0.065 * units + 0.02 * Math.min(streak, 4), 0.40), x: cp.x + cell/2, y: cp.y + cell/2 };
-    shakeFx={t0:fxNow,amp:Math.min(1+units*.65+Math.min(streak-1,3)*.3,3.5)};
+    flashFx = { t0: fxNow, dur: 270 + tier * 40, str: Math.min(0.16 + 0.07 * tier + 0.015 * Math.min(streak, 4), 0.46), x: cp.x + cell/2, y: cp.y + cell/2 };
+    shakeFx={t0:fxNow,amp:Math.min(0.9+tier*.85+Math.min(streak-1,3)*.25,4.6)};
     rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: fxNow, dur: 460, maxR: boardPx * (0.34 + 0.10 * units) });
     rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: fxNow + 75, dur: 500, maxR: boardPx * (0.52 + 0.08 * units) });
     if(units >= 3 || streak >= 3) rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: fxNow + 155, dur: 540, maxR: boardPx * 0.78 });
     if(units >= 4) rings.push({ x: cp.x + cell/2, y: cp.y + cell/2, t0: fxNow + 235, dur: 580, maxR: boardPx * 0.98 });
-    spawnSparks(cp.x + cell/2, cp.y + cell/2, 10 + units * 6 + Math.min(streak, 5) * 3);
-    if(units >= 3 || streak >= 3) spawnFountain(cp.x + cell/2, cp.y + cell/2, 34);
+    spawnSparks(cp.x + cell/2, cp.y + cell/2, 10 + tier * 9 + Math.min(streak, 5) * 3);
+    if(tier >= 2) spawnFountain(cp.x + cell/2, cp.y + cell/2, tier === 2 ? 20 : tier === 3 ? 40 : 58);
     chipBoost = 1 + Math.min(units - 1, 3) * 0.42 + Math.min(streak - 1, 3) * 0.12;
     const perCellBase = cells.size > 40 ? 2 : 4;
     const perCell = perCellBase + Math.min(units - 1, 3) * 2 + Math.min(streak - 1, 3);
@@ -1657,7 +1814,7 @@ function resolveClears(cl, unlockAt){
     });
     chipBoost = 1;
     addScore(pts);
-    spawnOrbs(cp.x + cell/2, cp.y + cell/2, Math.min(3 + units, 6));   /* juice(09): 消去点のオーブ吸い込み */
+    spawnOrbs(cp.x + cell/2, cp.y + cell/2, Math.min(2 + tier * 2, 8));   /* juice(09): 消去点のオーブ吸い込み（段階で増量） */
     inputLockUntil = unlockAt;
     linesTotal += units;
     if(mode === 'online') netSendScore();
@@ -2985,22 +3142,25 @@ function syncBoard(now){
       if(!prevFlat[i] && flat[i]) born.push(i);
     }
     if(!softMotion.matches && gone.length && gone.length <= 40){
-      /* fx2: 消去数で段階強化（量・勢い・リング・フラッシュ光・カメラシェイク） */
+      /* fx2: 消去数で段階強化（量・勢い・リング・フラッシュ光・カメラシェイク）
+         v275: 演出段階 tier（大当たり/フィーバー）でも底上げする */
+      var tier3=window.__bbTier||1;
       var per = gone.length>27 ? 3 : 5;
-      var power=.62+Math.min(gone.length/24,1)*.38;
+      var power=(.62+Math.min(gone.length/24,1)*.38)*(0.85+tier3*0.22);
       var gx = 0, gz = 0;
       gone.forEach(function(idx){
         gx += (idx % 9) - 4; gz += Math.floor(idx / 9) - 4;
         spawnParticles((idx % 9) - 4, Math.floor(idx / 9) - 4, prevFlat[idx], per, power);
       });
       gx /= gone.length; gz /= gone.length;
-      spawnParticles(gx, gz, prevFlat[gone[0]], 26, 1.5);
+      spawnParticles(gx, gz, prevFlat[gone[0]], 18 + tier3 * 14, 1.2 + tier3 * 0.25);
       spawnRing3(gx, gz, 3.2 + gone.length * 0.16, 0);
       spawnRing3(gx, gz, 5.2 + gone.length * 0.18, 85);
-      if(gone.length >= 18) spawnRing3(gx, gz, 8.2, 175);
-      if(flashLight){ flashLight.position.set(gx, 3.5, gz); flashLight.intensity = 2.4 + gone.length * 0.09; }
-      flash3At = now; flash3Str = Math.min(.14+gone.length*.005,.29);
-      shake3 = Math.min(.14+gone.length/80,.5);
+      if(gone.length >= 18 || tier3 >= 3) spawnRing3(gx, gz, 8.2, 175);
+      if(tier3 >= 4) spawnRing3(gx, gz, 9.6, 260);
+      if(flashLight){ flashLight.position.set(gx, 3.5, gz); flashLight.intensity = 2.0 + gone.length * 0.09 + tier3 * 0.9; }
+      flash3At = now; flash3Str = Math.min(.12+gone.length*.005+tier3*.035,.38);
+      shake3 = Math.min(.12+gone.length/80+tier3*.07,.62);
     }
     if(born.length && born.length <= 6){
       var bx2 = 0, bz2 = 0;
