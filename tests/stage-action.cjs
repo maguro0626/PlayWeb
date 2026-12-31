@@ -92,6 +92,8 @@ function instrument(config){
    await p.waitForTimeout(560);
    if(id==='taiko'||id==='starrhythm'){await tap('#dlCancelBtn',true);await p.waitForTimeout(680)}
    if(launch[id])await tap(launch[id]);
+   if(id==='taiko')await p.waitForFunction(()=>window.__taiko?.state().playing &&
+     glSample().canvases.some(([name,w,h])=>name==='cv3d'&&w>0&&h>0));
    if(id==='bandstudio'){
     await tap('#tutSkip',true);
     await tap('.song-card');await tap('#startPlayBtn');await tap('#guideStart');

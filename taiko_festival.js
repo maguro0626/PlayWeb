@@ -194,7 +194,29 @@ window.TaikoFestival = (function () {
       oval(c, -1, -82, 2.5, 2.5, '#fffbb0');
     }
     oval(c, 0, 0, 36, 36, '#ffc200', '#ffff8b', 3);
-    face(c, '#ffea1e', '#ed8006', true);
+    face(c, '#fff040', '#c75004', true);
+  }
+  // 放射状の光の筋と先端の火の粉を別々に焼き込み、打撃ごとに速さと角度を変える。
+  function embers(good, tips) {
+    return sprite(220, 220, 1.5, c => {
+      c.translate(110, 110);
+      const core = good ? '#ffaf1d' : '#ffdfa4';
+      const dash = grad(c, -93, -55, '#fffefa', core, core + '00');
+      for (let i = 0; i < (tips ? 14 : 28); i++) {
+        c.rotate(tau / (tips ? 14 : 28));
+        const r = 96 - (i * 17 % 15);
+        if (tips) {
+          oval(c, 0, -r, 5, 5, good ? '#ff8c1e8a' : '#fff7cf75');
+          oval(c, 0, -r, 2.7, 2.7, '#fffef2');
+          if (i % 2) sparkle(c, 0, -r, i % 3 ? 8 : 12, '#fffef2');
+          oval(c, 5, -r + 10, 1.8, 1.8, core);
+        } else {
+          c.beginPath(); c.moveTo(-2.4, -r); c.lineTo(0, -55); c.lineTo(2.4, -r);
+          c.fillStyle=dash; c.fill();
+          oval(c, 0, -r, 2.8, 2.8, i % 2 ? '#fffce7' : core);
+        }
+      }
+    });
   }
   function scorePlate(c, w, h) {
     c.fillStyle = grad(c, 0, h, '#cd2011', '#ff5437', '#ffb284');
@@ -245,7 +267,10 @@ window.TaikoFestival = (function () {
       path(c, 'M-13 5Q-9 15 0 6 Q8 15 13 5M-10 9Q0 34 10 9', null, '#8c8892', 2.5);
     });
     const fireworks = [crown('#00faff', '#1250d6'), crown('#ffea52', '#f31a52')];
-    cache = { w, h, scale, silver, fireworks, panel, bandH: band.h, bg:null, plate, dancers, notes, flower };
+    const shells = [false,true].map(good => ({
+      rays:embers(good,false), tips:embers(good,true), flower:good ? flower : silver
+    }));
+    cache = { w, h, scale, shells, fireworks, panel, bandH: band.h, bg:null, plate, dancers, notes };
     return cache;
   }
   function stage(c, state) {
@@ -334,81 +359,145 @@ window.TaikoFestival = (function () {
     c.drawImage(img, -size, -size, size * 2, size * 2);
     c.restore();
   }
-  // 近い次音に合わせて光を細く短く。ノーツと読み仮名は常に最前面。
-  function burst(c, age, state, good, gap) {
-    const {lg, radius, effects} = state;
-    const x = lg.judgeX, y = lg.y;
+  function smooth(p) {
+    p = Math.max(0, Math.min(1, p));
+    return p * p * (3 - 2 * p);
+  }
+  // 花の芯、開く光の筋、遅れてこぼれる火の粉はそれぞれ別の寿命を持つ。
+  // 新しい打撃では前の芯だけをクロスフェードし、外側の光は最後まで進める。
+  function bursts(c, state, speed) {
+    const {hits, popups, lg, now, effects, radius} = state;
+    if (!hits.length) return;
+    const x = lg.judgeX, y = lg.y, rich = effects === 'festive';
     const quiet = reduced.matches || effects === 'quiet';
-    const rich = effects === 'festive';
-    const space = Math.max(0, gap - radius - 4);
-    const dense = Math.min(1, space / 29);
-    const duration = quiet ? 155 : (good ? 275 : 235) * (.69 + dense * .31) + (rich ? 90 : 0);
-    if (age >= duration) return;
-    const p = age / duration;
-    const r = Math.min(lg.h * .44, good ? 48 : 42) * (rich ? 1.12 : 1);
-    const fade = Math.min(1, (1 - p) * 1.75) * (.5 + dense * .5);
+    const miss = popups[popups.length - 1];
     c.save(); c.beginPath();
     c.rect(lg.panel, lg.top, state.w - lg.panel, lg.h); c.clip();
-    if (quiet) {
-      c.globalAlpha = fade;
-      oval(c, x, y, 19, 19, good ? '#ffcf4544' : '#ffffff25', good ? '#ffe58c' : ivory, 3);
-    } else {
-      const k = 1 - (1 - Math.min(1, age / 86)) ** 3;
-      const size = Math.min(Math.max(28, space * 1.08), r * (.68 + .36 * k + .09 * p));
-      flare(c, good ? cache.flower : cache.silver, x, y, size, 0, fade);
-      if (good && space > size + 4 && state.fxScale === 1) {
-        c.globalAlpha = fade;
-        for (let i = 0; i < 6; i++) {
-          const a = i * tau / 6 + p * .22 + .22;
-          sparkle(c, x + Math.cos(a) * size, y + Math.sin(a) * size, 4.8 * (1 - p), '#fff2a0');
-        }
+    for (let i = 0; i < hits.length; i++) {
+      const hit = hits[i], good = hit.res === 'good';
+      const age = now - hit.t0;
+      const life = quiet ? 180 : (good ? 540 : 480) + (rich ? 130 : 0);
+      if (age < 0 || age >= life) continue;
+      const next = hits[i + 1] || (miss?.res === 'bad' ? miss : null);
+      const sinceNext = next ? now - next.t0 : -1;
+      const cross = smooth(sinceNext / 135);
+      if (quiet) {
+        c.globalAlpha = (1 - smooth(age / life)) * (1 - cross);
+        oval(c, x, y, 19, 19, good ? '#ffcf4544' : '#ffffff25', good ? '#ffe58c' : ivory, 3);
+        continue;
+      }
+      const shell = cache.shells[+good];
+      const roomy = smooth((hit.interval * speed - radius * 1.5) / 57);
+      const r = Math.min(lg.h * .448, good ? 52 : 47) * (.84 + .16 * roomy) * (rich ? 1.06 : 1);
+      const span = Math.min(lg.h * .515, x - lg.panel, r * 1.56);
+      const p = age / life, turn = hit.phase;
+      const opening = 1 - (1 - Math.min(age / 115, 1)) ** 3;
+      const travel = 1 - (1 - p) ** 3;
+      const fade = (1 - smooth((p - .27) / .73)) * (1 - .43 * cross);
+      // 先に外周を重ねる。中心の顔は二重に残さない。
+      const rays = r * .52 + (span - r * .52) * travel;
+      flare(c, shell.rays, x, y, rays, turn + p * .11, fade * .94);
+      const core = (1 - smooth((p - .23) / .45)) * (1 - cross);
+      if (core > 0) {
+        const size = r * (.68 + .38 * opening + .035 * Math.sin(Math.PI * p));
+        flare(c, shell.flower, x, y, size, 0, core);
+      }
+      const glints = smooth(age / 72) * fade;
+      const ring = span * (.56 + .54 * Math.sqrt(p));
+      flare(c, shell.tips, x, y + p * p * 6, ring, turn - p * .24, glints);
+      if (state.fxScale === 1 && (good || rich)) {
+        const late = smooth((p - .12) / .32) * fade;
+        flare(c, shell.tips, x, y + p * p * 10, ring * .91, turn + .45 + p * .19, late * .8);
       }
     }
     c.restore();
   }
-  // 上帯だけに短い金の尾を流す。標準では譜面と同色の飛翔ノーツは出さない。
-  function flight(upper, f, state) {
+  // 判定位置から上帯へ連続した軌道で運ぶ。初速は上向きにして譜面を早く離れる。
+  const flightMs = 450;
+  function flight(c, upper, f, state) {
+    const crowded = f.crowded;
+    const age = state.now - f.t0;
     const rich = state.effects === 'festive';
-    const age = (state.now - f.t0) / (rich ? 390 : 280);
-    if (age < 0 || age > 1 || (!rich && !f.good)) return;
-    const x = state.lg.judgeX;
-    upper.save();
-    for (let i = 5; i >= 0; --i) {
-      const t = age - i * .018;
-      if (t < 0) continue;
-      const k = 1 - (1 - t) ** 2;
-      const xx = x + (f.x1 - x) * k, yy = -4 + (f.y1 + 4) * k;
-      const r = (1 - i / 6) * (rich ? 9 : 4);
-      upper.globalAlpha = (rich ? 1 : .68) * Math.min(1, (1 - age) * 6);
-      if (rich && !i) upper.drawImage(cache.notes[+f.don], xx-r, yy-r, r*2, r*2);
-      else oval(upper, xx, yy, r, r, i ? '#ffd542' : '#fffbd3');
+    const red = f.don, color = red ? '#ff5429' : '#15d5ef';
+    if (age < 0 || age >= flightMs + 210) return;
+    if (age < flightMs) {
+      const dx = f.x1 - f.x0, dy = f.y0 - f.y1;
+      const lift = Math.min(25, Math.max(10, -f.y1 * (state.lg.panel ? 1.65 : .92)));
+      const lead = Math.min(dx * 1.7, dy * 1.6 + 208);
+      const count = Math.ceil((crowded ? 3 : rich ? 10 : f.good ? 7 : 5) * state.fxScale);
+      const alpha = Math.min(1, (flightMs - age) / 45);
+      c.save(); upper.save();
+      for (let i = count; i >= 0; --i) {
+        const t = (age - 52 * i / count) / flightMs;
+        if (t < 0) continue;
+        const u = 1 - t;
+        const x = f.x0 + dx * t * t * (3 - 2 * t) + lead * t * u * u;
+        const y = f.y1 + dy * u ** 5 - lift * Math.sin(t * Math.PI);
+        const k = 1 - i / (count + 1);
+        const r = state.radius * (1 - .32 * t - .26 * t ** 8) * (i ? k * .8 : 1);
+        // 境界をまたぐ瞬間だけ両方のCanvasに描く。
+        for (let layer = 0; layer < 2; layer++) {
+          if (layer ? y > r + 6 : y < -r - 6) continue;
+          const surface = layer ? upper : c;
+          if (i) {
+            surface.globalAlpha = alpha * k * .92 * smooth(t / .058);
+            oval(surface, x, y, r, r, i % 3 ? (f.good ? '#ffde46' : ivory) : color);
+            if (!crowded && i % 2) sparkle(surface, x, y + (i % 4 === 1 ? 1 : -1) * (r + 3), 7 * k, '#fff');
+          } else {
+            surface.globalAlpha = alpha;
+            surface.drawImage(cache.notes[+red], x - r, y - r, 2 * r, 2 * r);
+          }
+        }
+      }
+      c.restore(); upper.restore();
     }
-    upper.restore();
+    // 到着の瞬間に魂の周りだけ光らせる。重なった着弾でもゲージの文字を残す。
+    if (age >= flightMs - 42) {
+      const p = (age - flightMs + 42) / 252;
+      const size = f.targetR * (1.12 + (rich ? 1 : .66) * Math.sqrt(p));
+      for (const surface of [c, upper]) {
+        surface.save(); surface.globalAlpha = (1 - p) * (crowded ? .58 : 1);
+        oval(surface, f.x1, f.y1, size, size, null, color, 4 * (1 - p));
+        oval(surface, f.x1, f.y1, size + 1, size + 1, null, '#fff9c7', 2 * (1 - p));
+        for (let i = 0; i < 10; i++) {
+          const a = tau * (i / 10 + p * .055), r = size + (i % 2 ? 3 : 7);
+          sparkle(surface, f.x1 + Math.sin(a) * r, f.y1 + Math.cos(a) * r,
+            (rich ? 14 : 10) * (1 - p), f.good && i % 2 ? '#ffb800' : ivory);
+        }
+        surface.restore();
+      }
+    }
   }
 
   // 金色の打面の波と、10コンボごとの左右の打ち上げ。舞台の中だけで描く。
   function stageFx(c, state) {
     if (reduced.matches || state.effects === 'quiet') return;
     const rich = state.effects === 'festive';
-    const {lg, w, h, drum, hits, now, celebration, fxScale} = state;
+    const {lg, w, h, drum, hits, now, celebrations, fxScale} = state;
     const floor = lg.top + lg.h + 4, height = h - floor;
-    const hit = hits[hits.length - 1];
     c.save(); c.beginPath(); c.rect(0, floor, w, height); c.clip();
-    if (hit && hit.res === 'good' && (!state.parade || state.use3d)) {
-      const p = Math.min(1, (now - hit.t0) / (rich ? 360 : 210));
-      const r = drum.R * (1 + (rich ? .2 : .085) * Math.sqrt(p));
-      c.globalAlpha = (1 - p) * (rich ? .85 : .53);
-      oval(c, drum.x, drum.y, r, r, null, hit.don ? '#ff8c19' : '#00cddd', (rich ? 6 : 3) * (1 - p));
+    const waves = state.parade && !state.use3d ? 0 : hits.length;
+    for (let i = 0; i < waves; i++) {
+      const hit = hits[i], good = hit.res === 'good';
+      const p = (now - hit.t0) / (rich ? 420 : good ? 340 : 245);
+      if (p < 0 || p >= 1) continue;
+      const r = drum.R * (1 + (rich ? .24 : good ? .18 : .12) * Math.sqrt(p));
+      const follow = hits[i + 1];
+      const fade = follow ? 1 - .6 * smooth((now - follow.t0) / 160) : 1;
+      c.globalAlpha = fade * (1 - p) * (good ? .94 : .76);
+      oval(c, drum.x, drum.y, r, r, null, hit.don ? '#ff5715' : '#00cddd', (rich ? 8 : good ? 6 : 5) * (1 - p));
       oval(c, drum.x, drum.y, r, r, null, '#fffde1', 2.5 * (1 - p));
-      for (let i = 0; rich && i < 16 * fxScale; i++) {
-        const a = tau * i / (16 * fxScale) + p * .36;
-        const reach = r + i % 3 * 7;
+      const sparks = good ? (rich ? 16 : 8) * fxScale : 0;
+      for (let j = 0; j < sparks; j++) {
+        const a = tau * j / sparks + p * .36;
+        const reach = r + j % 3 * 7;
         sparkle(c, drum.x + reach * Math.sin(a), drum.y + reach * Math.cos(a), 11 - p * 7, '#fff');
       }
     }
-    if (celebration >= 0 && celebration < 1080) {
-      const p = celebration / 1080;
-      const big = Math.floor(state.combo / 10) % 5 === 0;
+    c.globalAlpha = 1;
+    for (const show of celebrations) {
+      const p = (now - show.t0) / 1080;
+      const big = show.combo % 50 === 0;
       const max = Math.min(w * .18, height * .44) * (rich ? 1 : big ? .70 : .46);
       for (let i = 0; i < (big ? 4 : 2); i++) {
         const k = Math.max(0, (p - .09 * i) * 1.45);
@@ -444,29 +533,44 @@ window.TaikoFestival = (function () {
       const bx = x + (state.barTime(bar) - time) * speed;
       if (bx >= panel) c.fillRect(bx - 1, top, 2, h);
     }
+    const hit = hits[hits.length - 1];
+    const gain = hit && now - hit.t0 < 405 && popups[popups.length - 1]?.res !== 'bad' ? '+' + hit.gain : '';
     if (panel) {
       c.drawImage(cache.plate, 0, top, panel, h);
+      if (gain) {
+        const k = (now - hit.t0) / 405;
+        c.save(); c.globalAlpha = Math.min(1, 4 * (1 - k));
+        label(c, gain, panel * .275, top + h * (reduced.matches ? .2 : .30 - .14 * k), h * .205, hit.res === 'good' ? '#ffed63' : ivory, panel * .48);
+        c.restore();
+      }
       label(c, difficulty, panel * .275, top + h * .567, h * .125, ivory, panel * .47);
       label(c, String(score), panel * .285, top + h * .84, h * .212, '#fff', panel * .51);
       const gold = grad(c, top + h * .16, top + h * .49, '#ffffcd', '#ffac37', '#fff9c6');
       label(c, String(combo), panel * .767, top + h * .323, h * .356, gold, panel * .327);
       label(c, 'コンボ', panel * .767, top + h * .595, h * .134, '#fff', panel * .267);
     }
+    if (!panel) {
+      const el = document.getElementById('festivalCombo');
+      if (el.dataset.gain !== gain) el.dataset.gain = gain;
+    }
     const jr = state.targetRadius;
     oval(c, x, y, jr, jr, '#fffaee14', '#fff9ee', 2.7);
     oval(c, x, y, jr * .81, jr * .81, '#00000027', '#fffcf19c', 1.5);
-    const hit = hits[hits.length - 1];
-    if (hit) {
-      let i = state.first;
-      while (i < chart.length && chart[i].judged) i++;
-      burst(c, now - hit.t0, state, hit.res === 'good', i < chart.length ? (chart[i].t - time) * speed : Infinity);
-    }
+    bursts(c, state, speed);
     const upper = document.getElementById('festivalFlight').getContext('2d');
     upper.clearRect(0, -101, w, 102);
+    let pulse = 0;
     if (!reduced.matches && state.effects !== 'quiet') {
-      const limit = state.effects === 'festive' ? 3 : 1;
-      for (let i = Math.max(0, flying.length - limit); i < flying.length; i++) flight(upper, flying[i], state);
+      // 連打でも飛行中の顔を途中で消さず、混雑時は尾と火花だけ減らす。
+      for (const f of flying) {
+        flight(c, upper, f, state);
+        const t = (now - f.t0 - flightMs + 42) / 225;
+        if (t > 0 && t < 1) pulse = Math.max(pulse, Math.sin(Math.PI * Math.sqrt(t)) * (f.good ? .17 : .11));
+      }
     }
+    const soul = document.getElementById('soulCircle');
+    const scale = pulse ? (1 + pulse).toFixed(3) : '';
+    if (soul.style.scale !== scale) soul.style.scale = scale;
     // 手前の音を最後に重ねる。密集時も次に叩く色と中心を隠さない。
     let last = state.first;
     while (last < chart.length && chart[last].t <= time + approach) last++;
@@ -474,7 +578,7 @@ window.TaikoFestival = (function () {
     let next = Infinity;
     for (let i = last - 1; i >= state.first; --i) {
       const note = chart[i], dx = note.t - time;
-      if (note.judged || dx < -.25) continue;
+      if (note.judged) continue;
       const xx = x + dx * speed, red = note.type === 'don';
       c.drawImage(cache.notes[+red], xx - radius, y - radius, radius * 2, radius * 2);
       const textH = Math.max(11, Math.min(16, h * .128));
@@ -488,7 +592,14 @@ window.TaikoFestival = (function () {
     const p = popups[popups.length - 1];
     if (p) {
       const t = (now - p.t0) / 500;
-      const scale = reduced.matches ? 1 : 1 + .21 * Math.sin(Math.min(1, t * 3) * Math.PI);
+      // 同じ判定が続いても前の文字の弾みを急にリセットしない。
+      let lift = 0;
+      if (!reduced.matches) for (let i = popups.length - 1; i >= 0; i--) {
+        const age = now - popups[i].t0;
+        if (age >= 175 || popups[i].res !== p.res) break;
+        lift = Math.max(lift, Math.sin(age / 175 * Math.PI));
+      }
+      const scale = 1 + .21 * lift;
       const size = Math.max(17, h * .224) * scale;
       c.save(); c.globalAlpha = Math.min(1, (1 - t) * 2.2);
       const gold = grad(c, top - size / 2, top + size / 2, '#fffcb0', '#ffd208', '#ff7a19');

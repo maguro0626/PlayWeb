@@ -1445,7 +1445,7 @@ function pw3dRender(t, dt, lg, playState, theme, warm) {
     pp.needsUpdate = true;
   }
   /* 大太鼓の反応（2Dと同じパルス量。沈み・色替え・撥の振り下ろし・波紋） */
-  var pd = deps.drumPulse.don, pk = deps.drumPulse.katsu;
+  var pd = pw3d.holdStage ? 0 : deps.drumPulse.don, pk = pw3d.holdStage ? 0 : deps.drumPulse.katsu;
   if (pw3d.drum) {
     var dr = pw3d.drum;
     dr.g.scale.set(1 + pd * 0.028 - pk * 0.008, 1 - pd * 0.034, 1);
@@ -1459,12 +1459,12 @@ function pw3dRender(t, dt, lg, playState, theme, warm) {
     for (var wi = 0; wi < pw3d.waves.length; wi++) {
       var wv = pw3d.waves[wi];
       var src = deps.drumWaves[deps.drumWaves.length - 1 - wi];
-      if (!src || wNow - src.t0 >= 520) { wv.m.visible = false; continue; }
+      if (pw3d.holdStage || !src || wNow - src.t0 >= 520) { wv.m.visible = false; continue; }
       var wk = (wNow - src.t0) / 520;
       wv.m.visible = true;
       var wr = wv.R * (0.30 + 0.72 * wk);
       wv.m.scale.set(wr, wr, 1);
-      wv.mat.color.set(src.col === '229,56,26' ? 0xe5381a : 0x4bccbe);
+      wv.mat.color.set(src.don ? 0xe5381a : 0x4bccbe);
       wv.mat.opacity = (1 - wk) * 0.55;
     }
   }
@@ -1504,12 +1504,14 @@ function pw3dRender(t, dt, lg, playState, theme, warm) {
   /* ヒット演出：2Dオーバーレイと同じ deps.hitFx を発生源に、衝撃波リングと
      火花を固定プールから出す（判定・時刻には触れない表示専用）。
      リングは最大半径56px・約360msで、後続ノーツを隠さない範囲に抑える */
+  // 祭りレーンはCanvasが判定を描く。背面のリングと120個の火花を二重に更新しない。
+  var laneEffects = deps.playing && !deps.festivalLane && !pw3d.holdStage;
   var fxNow = performance.now();
-  for (var hi = 0; hi < deps.hitFx.length; hi++) {
+  for (var hi = 0; laneEffects && hi < deps.hitFx.length; hi++) {
     var hf = deps.hitFx[hi];
     if (hf.t0 <= pw3d.lastHitT0) continue;
     pw3d.lastHitT0 = hf.t0;
-    var donHit = hf.col === '229,56,26';
+    var donHit = hf.don;
     var hx = pw3dX(hf.x, 0), hy = pw3dY(hf.y, 0);
     for (var rd = 0; rd < 2; rd++) {
       var rg2 = pw3d.rings[pw3d.ringCursor++ % pw3d.rings.length];
@@ -1536,14 +1538,15 @@ function pw3dRender(t, dt, lg, playState, theme, warm) {
   for (var ri2 = 0; ri2 < pw3d.rings.length; ri2++) {
     var rg3 = pw3d.rings[ri2];
     var rk = (fxNow - rg3.t0 - rg3.delay) / 360;
-    if (rk < 0 || rk >= 1) { rg3.m.visible = false; continue; }
+    if (!laneEffects || rk < 0 || rk >= 1) { rg3.m.visible = false; continue; }
     var re = 1 - Math.pow(1 - rk, 2.4);
     var rr = 19 + (rg3.maxR - 19) * re;
     rg3.m.visible = true;
     rg3.m.scale.set(rr, rr, 1);
     rg3.mat.opacity = (1 - rk) * 0.8;
   }
-  if (pw3d.sparks) {
+  if (pw3d.sparks) pw3d.sparks.visible = laneEffects;
+  if (laneEffects && pw3d.sparks) {
     if (!pw3d._sparkM) { pw3d._sparkM = new THREE.Matrix4(); pw3d._sparkQ = new THREE.Quaternion();
       pw3d._sparkE = new THREE.Euler(); pw3d._sparkV = new THREE.Vector3(); pw3d._sparkS = new THREE.Vector3(); }
     for (var si2 = 0; si2 < pw3d.sparkState.length; si2++) {

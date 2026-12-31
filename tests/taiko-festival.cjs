@@ -135,14 +135,15 @@ if(out)fs.mkdirSync(out,{recursive:true});
         try{stage(ctx,state)}finally{ctx.drawImage=draw}
       };
     });
-    for(const [combo,expected] of [[10,2],[50,4],[60,0]]){
+    // The next ten can land while the previous pair of fireworks is still opening.
+    for(const [combo,expected] of [[10,2],[20,4],[50,4],[60,0]]){
       if(combo===60)await p.emulateMedia({reducedMotion:'reduce'});
-      await p.evaluate(n=>{fxTime+=1600;testTime=notes[n-1].t+.001},combo);
+      await p.evaluate(n=>{fxTime+=n===20?55:1600;testTime=notes[n-1].t+.001},combo);
       await p.waitForFunction(n=>__taiko.state().combo===n,combo);
-      await p.evaluate(async()=>{
-        fxTime+=435;
+      await p.evaluate(async elapsed=>{
+        fxTime+=elapsed;
         await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-      });
+      },combo===20?200:435);
       assert.equal(await p.evaluate(()=>fireworks),expected);
       await snap('combo'+combo);
     }
