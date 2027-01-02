@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v277';
+const CACHE_NAME = 'game-platform-cache-v278';
 const VERSION = CACHE_NAME.split('-').pop();
 const MEDIA = 'playweb-content-v1';
 const LEGACY = 'game-platform-runtime-v1';
@@ -321,7 +321,7 @@ const ASSETS = [
   ["bandstudio.html",370436,"6926140f4ca24014a95e939105926cb5204f07ba536f63e9439d338e6ccdcfd7"],
   ["block_journey.js",8898,"630cd6a16e8989a81adcf168ff8db5dc3df708334daa807070a275596b776e17"],
   ["block_studio.css",12742,"b49ba9bef286104276ea83d1822d233e7b6b06f1bd37628719d1cd90b05ffbea"],
-  ["blockblast.html",203451,"fe25bab91aae5bbce766a9d09365110047aad0b11bbe88fe7539f3a34d640445"],
+  ["blockblast.html",223761,"9f14e034df1b204298a7b68fb46eebd5bcbe49498f75ec4211e8e2b725929508"],
   ["blockzushi.html",199923,"2002672c85d434ccc233709d5df4bca1fb3681afd7395b69b4e47a46162460b2"],
   ["caring.html",382431,"c7643bd679b532b8f5ab8236e696f42daa23f7f78948ce340688020995b6b82f"],
   ["crepe.css",15956,"4fe3ae4492a9e0a64168e24581f8e84836a2288da7de347e8142c41fc0b6ff90"],
@@ -364,7 +364,10 @@ const ASSETS = [
   ["lib/dive.png",435944,"2990f5b8c77052703bcdc7a7a5f7ac7aec403949401fcaf0cd480206117fda7e"],
   ["lib/fx/SplitText.min.js",7247,"5e519ea2470faa15ca4d4f27e9263e5906c07c034a9b4771164dee108136563a"],
   ["lib/fx/confetti.browser.js",24914,"49f4bcbc56e7ceb5c3d25d13db1d0da965b6cd1c8a54a707bb055be0685b0a95"],
+  ["lib/fx/countUp.umd.js",7074,"2b08353ed1cd319ac41a79d74cd5508855ce33fd14d981997196b7b418cb4225"],
+  ["lib/fx/fireworks.umd.js",10654,"59b24d610562ac8efa5bbcd21e9397717d8f5a73983d8d843549b17c267eb1a1"],
   ["lib/fx/gsap.min.js",72435,"96c01b81f44a3290e2b4532f55e2c9534b2adc43273a19f3756b2cb41f0fd0b6"],
+  ["lib/fx/party.min.js",26029,"e7c1d595553b7cb256fdd0004cc8d14ffb6fab34d1c85c065417ebc3789b3be9"],
   ["lib/fx/zzfxmicro.min.js",1226,"7f4b89afa67b3029d1462108a02582e7858bf9d76a04e6d7081db418a11bf150"],
   ["lib/granite_tile_diff_1k.jpg",676597,"9df48b66055588708d446e69f37ea6146b8d5d3df54cd1ff088ec688acdca95c"],
   ["lib/grassland-normal.jpg",993692,"f4f9d9671c660f4e509e96d5da3091887dfd557e1353e313fa2d1dc789499ffd"],
@@ -484,7 +487,7 @@ const ASSETS = [
   ["taiko_tones.js",5167,"e1c9c3342a26650f176d50397f47476777fb3debc812d182160ed0c745d51e25"],
   ["tetris.html",163513,"3feb304dcee40d98c5c8e1440b9f6568ed58d4e31d43af43eff785a6de9d2a88"],
   ["uno.html",225014,"f3a71eeb933df5f8d75ecf4acb24248a16a593fa13b157059e8a413395ca402e"],
-  ["updates.js",142984,"ec2157f9117854aaef5ca46a9949390d612ec82e013523f779950a66c03279aa"]
+  ["updates.js",144409,"6daa8cebfd1777680893c66954e493ed88844cb3d85ef2f3ccb6cad412e8895d"]
 ];
 const core=new Set(CORE.split(/\s+/));
 const urlFor=name=>new URL(name,self.registration.scope).href;
