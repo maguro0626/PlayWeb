@@ -29,6 +29,9 @@
 <!-- v281 追加ライブラリ（公式配布物そのまま。ライセンスは lib/fx/LICENSES.txt）:
      Matter.js 0.20.0（物理破片が弾けて積もる）、jsfxr（explosion/powerUp音色） -->
 <script src="lib/fx/matter.min.js"></script>
+<!-- v282 追加ライブラリ（公式配布物そのまま。ライセンスは lib/fx/LICENSES.txt）:
+     glsl-canvas-js 0.2.6（画面全体シェーダー歪み） -->
+<script src="lib/fx/glsl-canvas.min.js"></script>
 <script>
 /* jsfxr公式配布物はグローバル rnd を宣言し本体の const rnd と衝突するため、
    配布物自体は改変せず関数スコープで評価して sfxr だけ公開する */
@@ -265,6 +268,14 @@ body #stage #cashout.t4{background:linear-gradient(100deg,transparent 0,#5b1160 
 #stage.taming #letterTop,#stage.taming #letterBottom{height:9%}
 #stage.taming{filter:saturate(1.25) contrast(1.06)}
 @media(prefers-reduced-motion:reduce){#letterTop,#letterBottom{transition:none}#stage.taming{filter:none}}
+/* v282 画面全体シェーダー（衝撃波・色収差・熱ゆらぎ） */
+#fxShader{position:fixed;inset:0;width:100%;height:100%;z-index:40;pointer-events:none;mix-blend-mode:screen;opacity:.95}
+#holdBtn{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:2px 10px 2px 4px}
+#holdCv{width:36px;height:22px;display:block}
+#undoDayBtn{min-height:44px;font-size:12.5px;padding:2px 8px;white-space:nowrap}
+#pwCurBar{flex-wrap:wrap;justify-content:flex-start}
+#pwCurBar #pwGachaBtn{margin-left:auto}
+#undoDayBtn:disabled{opacity:.45}
 #stage{overflow:hidden;border-radius:18px}
 /* v277 期待度色の格: 緑(1か所)→赤(ダブル)→金(大当たり)→虹(フィーバー)。
    事前ヒントには使わず、消えた瞬間の演出の格だけに使う */
@@ -312,6 +323,7 @@ body #stage #cashout.t3::before,body #stage #cashout.t4::before{content:'';posit
 </head>
 <body data-puzzle="blockblast">
 <div id="cabinetGlow" aria-hidden="true"></div>
+<canvas id="fxShader" aria-hidden="true"></canvas>
 <header id="gameHeader">
   <div class="logo"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>ブロック数独</div>
   <div style="display:flex;gap:8px">
@@ -321,7 +333,7 @@ body #stage #cashout.t3::before,body #stage #cashout.t4::before{content:'';posit
   </div>
 </header>
 
-<div id="pwCurBar"><span id="pwPillSlot"></span><button id="tipBtn" class="hbtn" type="button" aria-pressed="false" hidden>ヒント</button><button type="button" id="pwGachaBtn" aria-label="スキンガチャ">スキン</button></div>
+<div id="pwCurBar"><span id="pwPillSlot"></span><button id="holdBtn" class="hbtn" type="button" aria-label="ホールド枠"><canvas id="holdCv" width="72" height="44"></canvas><span>HOLD</span></button><button id="undoDayBtn" class="hbtn" type="button">一手戻す（今日あと1回）</button><button id="tipBtn" class="hbtn" type="button" aria-pressed="false" hidden>ヒント</button><button type="button" id="pwGachaBtn" aria-label="スキンガチャ">スキン</button></div>
 
 <div id="scoreRow">
   <div class="scoreBox"><div class="lb">スコア</div><div class="vl" id="scoreVal">0</div></div>
@@ -1820,6 +1832,7 @@ function updateHUD(){
   if(typeof setFeverAura === 'function') setFeverAura(streak >= 2);   /* v279: 連チャン中は虹ビネット常駐 */
   if(typeof setFeverBgm === 'function') setFeverBgm(streak >= 2);   /* v281: 連チャンBGM */
   if(typeof setCannons === 'function') setCannons(streak >= 2);     /* v281: 両サイドキャノン連射 */
+  if(typeof setShaderHeat === 'function') setShaderHeat(streak >= 2); /* v282: 熱ゆらぎ常駐 */
   /* v276 連チャン期待表示: 次も消せば倍率が伸びることを常時見せる */
   const lb = cb.querySelector('.lb');
   if(lb) lb.textContent = streak >= 1 ? `連続消し・次×${streak + 1}` : '連続消し';
@@ -1838,6 +1851,7 @@ function saveState(){
   try{
     const json = JSON.stringify({
       board, tray: tray.map(p => p ? { cells: p.shape.cells, color: p.color, used: p.used } : null),
+      hold: (typeof holdPiece !== 'undefined' && holdPiece) ? { cells: holdPiece.shape.cells, color: holdPiece.color } : null,
       score, streak, maxStreak, linesTotal, piecesPlaced,
     });
     localStorage.setItem('blocksudoku_state', json);
@@ -1854,6 +1868,9 @@ function newGame(deferSave){
   gameOver = false; drag = null; returning = null; bannerFx = null;
   chips = []; floats = []; waves = []; cellFx = {}; rings = []; glows = {}; flashFx = null; shakeFx = null; orbs = []; bestBeatShown = false;
   overFxAt = 0; heat = 0;
+  holdPiece = null; undoSnapshot = null;
+  if(typeof drawHold === 'function') drawHold();
+  if(typeof refreshUndoBtn === 'function') refreshUndoBtn();
   tray = genTray();
   $('scoreVal').textContent = '0';
   $('overOv').classList.add('hidden'); $('battleOv').classList.add('hidden');
@@ -1884,6 +1901,9 @@ function restoreState(){
       ? { shape: shape(tp.cells), color: tp.color | 0 || 1, used: !!tp.used, bornAt: fxNow - 400, id: ++pieceSeq } : null);
     /* 使えるピースが1つも無い保存データはそのまま復元すると詰むため、トレイだけ補充する */
     if(!tray.some(p => p && !p.used)) tray = genTray();
+    holdPiece = (st.hold && Array.isArray(st.hold.cells) && st.hold.cells.length)
+      ? { shape: shape(st.hold.cells), color: st.hold.color | 0 || 1, used: false, bornAt: fxNow - 400, id: ++pieceSeq } : null;
+    if(typeof drawHold === 'function') drawHold();
     score = st.score || 0; dispScore = score; streak = st.streak || 0;
     maxStreak = st.maxStreak || 0; linesTotal = st.linesTotal || 0; piecesPlaced = st.piecesPlaced || 0;
     gameOver = false; drag = null; returning = null; bannerFx = null;
@@ -1915,6 +1935,7 @@ function tryLateRestore(){
 function doPlace(slot, bx, by){
   const p = tray[slot]; if(!p || p.used) return;
   if(mode==='journey')BlockJourney.remember();
+  if(mode === 'endless' && typeof takeUndoSnapshot === 'function') takeUndoSnapshot();
   lateRestoreArmed = false;   /* 自分のプレイが始まったら後着マージで盤面を差し替えない */
   const now = performance.now();   /* 入力ロック専用（ロジック時刻） */
   const ccx = bx + (p.shape.w - 1) / 2, ccy = by + (p.shape.h - 1) / 2;
@@ -2198,15 +2219,21 @@ function jsfxrPlay(kind, vol){
 let feverBgmTimer = 0, feverBgmStep = 0;
 function setFeverBgm(on){
   if(on && !feverBgmTimer && !softMotion.matches){
-    const seq = [659, 880, 1108, 1318, 1108, 880, 988, 1318];
+    /* v282 楽しい曲調: Cメジャー・ペンタトニックの跳ねる旋律＋
+       ウォーキングベース。半音の不安感は使わない */
+    const seq = [523, 659, 784, 880, 1046, 880, 784, 659,
+                 587, 698, 880, 1046, 1174, 1046, 880, 784];
+    const bass = [131, 196, 147, 196, 131, 196, 175, 196];
     feverBgmTimer = setInterval(() => {
       if(!soundOn) return;
       try{
-        const f = seq[feverBgmStep++ % seq.length];
-        zzfx(0.16, 0.02, f, 0.01, 0.06, 0.22, 1, 1.6);
-        if(feverBgmStep % 4 === 0) zzfx(0.2, 0.02, f / 2, 0.01, 0.08, 0.3, 1, 1.2);
+        const i = feverBgmStep++;
+        const f = seq[i % seq.length];
+        zzfx(0.17, 0.02, f, 0.01, 0.05, 0.2, 1, 2.2);
+        if(i % 2 === 0) zzfx(0.22, 0.02, bass[(i / 2 | 0) % bass.length], 0.01, 0.07, 0.26, 1, 1.4);
+        if(i % 4 === 2) zzfx(0.08, 0.01, 1568, 0.005, 0.03, 0.12, 1, 2.5);
       }catch(e){}
-    }, 190);
+    }, 165);
   } else if(!on && feverBgmTimer){
     clearInterval(feverBgmTimer);
     feverBgmTimer = 0;
@@ -2260,6 +2287,196 @@ function setCannons(on){
     clearInterval(cannonTimer);
     cannonTimer = 0;
   }
+}
+/* v282 glsl-canvas-js（actarian/glsl-canvas、MIT、公式配布物そのまま）:
+   画面全体シェーダー。解放で衝撃波リングが色収差つきで広がり、
+   熱ゆらぎと虹の屈折が画面を歪ませる。連チャン中は熱が常駐する */
+let shaderFx = null, shaderHeat = 0;
+function initShader(){
+  if(shaderFx || softMotion.matches || !window.glsl || !window.glsl.Canvas) return;
+  try{
+    const cvs = document.getElementById('fxShader');
+    if(!cvs) return;
+    const frag = `
+precision highp float;
+uniform float u_time;
+uniform vec2 u_resolution;
+uniform float u_start;
+uniform vec2 u_center;
+uniform float u_tier;
+uniform float u_heat;
+vec3 hsv(float h, float s, float v){
+  vec3 p = abs(fract(vec3(h) + vec3(0.0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0);
+  return v * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), s);
+}
+void main(){
+  vec2 uv = gl_FragCoord.xy / u_resolution;
+  vec2 p = uv - u_center;
+  p.x *= u_resolution.x / u_resolution.y;
+  float d = length(p);
+  float ang = atan(p.y, p.x);
+  float t = u_time - u_start;
+  vec3 col = vec3(0.0);
+  float alpha = 0.0;
+  if(t >= 0.0 && t < 1.6){
+    float wave = t * (0.85 + u_tier * 0.16);
+    float width = 0.05 + u_tier * 0.018;
+    float fade = exp(-t * 2.1);
+    /* 色収差: R/G/Bでリング半径をずらす */
+    float rR = exp(-pow((d - wave - 0.018) / width, 2.0));
+    float rG = exp(-pow((d - wave) / width, 2.0));
+    float rB = exp(-pow((d - wave + 0.018) / width, 2.0));
+    vec3 ring = vec3(rR, rG, rB) * fade * (0.55 + u_tier * 0.22);
+    /* 虹の屈折がリングに沿って回る */
+    vec3 rainbow = hsv(fract(ang / 6.28318 + t * 0.35), 0.85, 1.0);
+    col += ring * mix(vec3(1.0), rainbow, 0.65);
+    alpha += max(max(rR, rG), rB) * fade;
+    /* 二重衝撃波 */
+    float wave2 = wave * 0.62;
+    float r2 = exp(-pow((d - wave2) / (width * 0.7), 2.0)) * fade * 0.7;
+    col += rainbow * r2;
+    alpha += r2;
+    /* 放射光の筋が歪んで揺れる */
+    float rays = pow(abs(sin(ang * (7.0 + u_tier * 2.0) + sin(d * 22.0 - t * 14.0) * 0.6)), 6.0);
+    float rayFade = exp(-d * 2.4) * fade * (0.10 + u_tier * 0.07);
+    col += rainbow * rays * rayFade * 2.2;
+    alpha += rays * rayFade;
+  }
+  /* 連チャン中の熱ゆらぎ: 画面下から陽炎が立ちのぼる */
+  if(u_heat > 0.5){
+    float shimmer = sin(uv.y * 60.0 - u_time * 7.0 + sin(uv.x * 34.0 + u_time * 3.0) * 2.2);
+    float band = smoothstep(0.75, 1.0, shimmer) * (1.0 - uv.y) * 0.10;
+    col += hsv(fract(uv.y * 0.6 + u_time * 0.08), 0.8, 1.0) * band;
+    alpha += band;
+    float vig = smoothstep(0.55, 1.05, length(uv - 0.5) * 1.5);
+    col += hsv(fract(u_time * 0.05), 0.85, 1.0) * vig * 0.10;
+    alpha += vig * 0.10;
+  }
+  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+}`;
+    shaderFx = new window.glsl.Canvas(cvs, {
+      fragmentString: frag, alpha: true, antialias: false,
+      depth: false, stencil: false, powerPreference: 'low-power',
+    });
+    window.__shaderEpoch = performance.now() / 1000;
+    shaderFx.setUniform('u_start', -10);
+    shaderFx.setUniform('u_center', 0.5, 0.5);
+    shaderFx.setUniform('u_tier', 2);
+    shaderFx.setUniform('u_heat', 0);
+  }catch(e){ shaderFx = null; }
+}
+function shaderBurst(tier){
+  initShader();
+  if(!shaderFx) return;
+  try{
+    const stage = document.getElementById('stage');
+    let cx = 0.5, cy = 0.5;
+    if(stage){
+      const r = stage.getBoundingClientRect();
+      cx = (r.left + r.width / 2) / window.innerWidth;
+      cy = 1 - (r.top + r.height * 0.42) / window.innerHeight;
+    }
+    /* u_timeはライブラリ開始からの秒。開始時刻はperformance基準で近似し、
+       ずれても衝撃波が少し遅れて出るだけに留める */
+    shaderFx.setUniform('u_center', cx, cy);
+    shaderFx.setUniform('u_tier', tier);
+    shaderFx.setUniform('u_start', performance.now() / 1000 - (window.__shaderEpoch || 0));
+  }catch(e){}
+}
+function setShaderHeat(on){
+  const v = on ? 1 : 0;
+  if(v === shaderHeat) return;
+  shaderHeat = v;
+  initShader();
+  try{ if(shaderFx) shaderFx.setUniform('u_heat', v); }catch(e){}
+}
+/* v282 ホールド枠: トレイのピースを短くタップで預ける／入れ替える。
+   HOLDボタン単体タップは空きスロット（なければ先頭の未使用）と入れ替え */
+let holdPiece = null;
+function drawHold(){
+  const cvs = document.getElementById('holdCv');
+  if(!cvs) return;
+  const c = cvs.getContext('2d');
+  c.clearRect(0, 0, cvs.width, cvs.height);
+  c.strokeStyle = 'rgba(232,196,138,.55)';
+  c.setLineDash([4, 3]);
+  c.strokeRect(1, 1, cvs.width - 2, cvs.height - 2);
+  c.setLineDash([]);
+  if(!holdPiece) return;
+  const cells = holdPiece.shape.cells;
+  const cs = Math.min((cvs.width - 8) / holdPiece.shape.w, (cvs.height - 8) / holdPiece.shape.h);
+  const ox = (cvs.width - cs * holdPiece.shape.w) / 2, oy = (cvs.height - cs * holdPiece.shape.h) / 2;
+  c.fillStyle = COLORS[holdPiece.color] || '#ffd23e';
+  for(const [x, y] of cells){
+    c.beginPath();
+    c.roundRect(ox + x * cs + 0.5, oy + y * cs + 0.5, cs - 1, cs - 1, 2);
+    c.fill();
+  }
+}
+function holdSwap(slot){
+  if(gameOver || mode !== 'endless') return false;
+  const p = tray[slot];
+  if(!p || p.used) return false;
+  const tmp = holdPiece;
+  holdPiece = p;
+  tray[slot] = tmp ? { ...tmp, used: false, bornAt: fxNow } : null;
+  if(!tray[slot]){
+    /* 預けた分トレイが空いたら、その場で新しいピースを1個補充する */
+    tray[slot] = newPiece(0);
+  }
+  drawHold();
+  sfx.click();
+  saveState();
+  updateHUD();
+  return true;
+}
+/* v282 1日1回だけ一手戻す: 配置直前の状態を保持し、日付で制限する */
+let undoSnapshot = null;
+function undoDayKey(){
+  const d = new Date();
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+function undoUsedToday(){
+  try{ return localStorage.getItem('blocksudoku_undo_day') === undoDayKey(); }catch(e){ return false; }
+}
+function refreshUndoBtn(){
+  const b = document.getElementById('undoDayBtn');
+  if(!b) return;
+  const used = undoUsedToday();
+  b.disabled = used || !undoSnapshot;
+  b.textContent = used ? '一手戻す（今日は使用済み）' : '一手戻す（今日あと1回）';
+}
+function takeUndoSnapshot(){
+  try{
+    undoSnapshot = JSON.stringify({
+      board, tray: tray.map(p => p ? { cells: p.shape.cells, color: p.color, used: p.used } : null),
+      hold: holdPiece ? { cells: holdPiece.shape.cells, color: holdPiece.color } : null,
+      score, streak, maxStreak, linesTotal, piecesPlaced,
+    });
+  }catch(e){ undoSnapshot = null; }
+  refreshUndoBtn();
+}
+function doUndoDay(){
+  if(!undoSnapshot || undoUsedToday() || mode !== 'endless') return;
+  try{
+    const st = JSON.parse(undoSnapshot);
+    board = st.board.map(r => r.map(v => v | 0));
+    tray = st.tray.map(tp => (tp && Array.isArray(tp.cells) && tp.cells.length)
+      ? { shape: shape(tp.cells), color: tp.color | 0 || 1, used: !!tp.used, bornAt: fxNow - 400, id: ++pieceSeq } : null);
+    holdPiece = st.hold ? { shape: shape(st.hold.cells), color: st.hold.color | 0 || 1, used: false, bornAt: fxNow - 400, id: ++pieceSeq } : null;
+    score = st.score || 0; dispScore = score; streak = st.streak || 0;
+    maxStreak = st.maxStreak || 0; linesTotal = st.linesTotal || 0; piecesPlaced = st.piecesPlaced || 0;
+    gameOver = false;
+    $('overOv').classList.add('hidden');
+    localStorage.setItem('blocksudoku_undo_day', undoDayKey());
+    undoSnapshot = null;
+    drawHold();
+    $('scoreVal').textContent = score.toLocaleString();
+    sfx.click();
+    saveState();
+    updateHUD();
+    refreshUndoBtn();
+  }catch(e){}
 }
 function cabinetReact(tier){
   if(softMotion.matches) return;
@@ -2521,6 +2738,7 @@ function resolveClears(cl, unlockAt){
       sfx.clear(units, streak, tier);
       /* v281 物理破片＋jsfxr爆発音で解放をもう一段厚く */
       spawnMatterDebris([...cells].map(k => k.split(',').map(Number)), tier);
+      if(typeof shaderBurst === 'function') shaderBurst(tier);
       jsfxrPlay('explosion', tier >= 4 ? 0.5 : tier === 3 ? 0.42 : 0.32);
       if(tier >= 3) setTimeout(() => jsfxrPlay('powerUp', 0.4), 160);
       if(premium){ kyuin(4, 0.18); cabinetReact(4); setFever(true, 1400, 'fever'); }
@@ -2675,6 +2893,7 @@ cv.addEventListener('pointerdown', e => {
       grabDY: gy + Math.min(1, Math.max(0, (pos.y - (oy + gy * tcs)) / tcs)),
       px: pos.x, py: pos.y - (isTouch ? cell * 1.15 : cell * 0.55),
       pointerId: e.pointerId,
+      startT: performance.now(), startX: pos.x, startY: pos.y,
     };
     try{ cv.setPointerCapture(e.pointerId); }catch(err){}
     cv.classList.add('dragging');
@@ -2703,6 +2922,12 @@ function endDrag(e){
     d.px = pos.x; d.py = pos.y - (isTouch ? cell * 1.15 : cell * 0.55);
   }
   const { gx, gy, ok } = dragTargetFor(d);
+  /* v282 短いタップ（移動ほぼなし）はホールドへの預け／入れ替え */
+  if(!ok && d.startT && performance.now() - d.startT < 280 &&
+     Math.hypot(d.px - d.startX, d.py - (d.startY - cell * 0.55)) < cell * 1.4 &&
+     typeof holdSwap === 'function' && holdSwap(d.slot)){
+    return;
+  }
   if(ok){
     doPlace(d.slot, gx, gy);
   } else {
@@ -3150,6 +3375,16 @@ $('endlessBtn').addEventListener('click', ()=>{
 });
 $('modeCloseBtn').addEventListener('click', ()=>{ sfx.click(); closeModeSelect(); });
 $('modeBtn').addEventListener('click', ()=>{ sfx.click(); openModeSelect(); });
+/* v282 ホールド／1日1回一手戻すボタン */
+$('holdBtn').addEventListener('click', ()=>{
+  if(!holdPiece){ addFloat('ピースをタップで預けられるよ', VW / 2, boardY + 30, 17, '#ffd23e'); return; }
+  let slot = tray.findIndex(p => !p || p.used);
+  if(slot < 0) slot = tray.findIndex(p => p && !p.used);
+  if(slot >= 0) holdSwap(slot);
+});
+$('undoDayBtn').addEventListener('click', ()=>{ doUndoDay(); });
+if(typeof drawHold === 'function') drawHold();
+if(typeof refreshUndoBtn === 'function') refreshUndoBtn();
 $('restartBtn').addEventListener('click', ()=>{
   if(mode==='online'||drag||performance.now()<inputLockUntil)return;
   if(mode==='journey')return BlockJourney.retry();
