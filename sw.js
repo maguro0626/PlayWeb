@@ -1,4 +1,4 @@
-const CACHE_NAME = 'game-platform-cache-v278';
+const CACHE_NAME = 'game-platform-cache-v279';
 const VERSION = CACHE_NAME.split('-').pop();
 const MEDIA = 'playweb-content-v1';
 const LEGACY = 'game-platform-runtime-v1';
@@ -321,7 +321,7 @@ const ASSETS = [
   ["bandstudio.html",370436,"6926140f4ca24014a95e939105926cb5204f07ba536f63e9439d338e6ccdcfd7"],
   ["block_journey.js",8898,"630cd6a16e8989a81adcf168ff8db5dc3df708334daa807070a275596b776e17"],
   ["block_studio.css",12742,"b49ba9bef286104276ea83d1822d233e7b6b06f1bd37628719d1cd90b05ffbea"],
-  ["blockblast.html",223761,"9f14e034df1b204298a7b68fb46eebd5bcbe49498f75ec4211e8e2b725929508"],
+  ["blockblast.html",225004,"5a0bffda8d5b5cbade4c61cabfa7db93b846d2d2b0f9f945f8a03f9f2a14ec82"],
   ["blockzushi.html",199923,"2002672c85d434ccc233709d5df4bca1fb3681afd7395b69b4e47a46162460b2"],
   ["caring.html",382431,"c7643bd679b532b8f5ab8236e696f42daa23f7f78948ce340688020995b6b82f"],
   ["crepe.css",15956,"4fe3ae4492a9e0a64168e24581f8e84836a2288da7de347e8142c41fc0b6ff90"],
@@ -487,7 +487,7 @@ const ASSETS = [
   ["taiko_tones.js",5167,"e1c9c3342a26650f176d50397f47476777fb3debc812d182160ed0c745d51e25"],
   ["tetris.html",163513,"3feb304dcee40d98c5c8e1440b9f6568ed58d4e31d43af43eff785a6de9d2a88"],
   ["uno.html",225014,"f3a71eeb933df5f8d75ecf4acb24248a16a593fa13b157059e8a413395ca402e"],
-  ["updates.js",144409,"6daa8cebfd1777680893c66954e493ed88844cb3d85ef2f3ccb6cad412e8895d"]
+  ["updates.js",145304,"53c3318bf297ac579648113a5a3d4fc4a398e3e6454f8b33e32763e5f5e491b5"]
 ];
 const core=new Set(CORE.split(/\s+/));
 const urlFor=name=>new URL(name,self.registration.scope).href;
