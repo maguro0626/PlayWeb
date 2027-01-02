@@ -26,6 +26,22 @@
 <script src="lib/fx/fireworks.umd.js"></script>
 <script src="lib/fx/party.min.js"></script>
 <script src="lib/fx/countUp.umd.js"></script>
+<!-- v281 追加ライブラリ（公式配布物そのまま。ライセンスは lib/fx/LICENSES.txt）:
+     Matter.js 0.20.0（物理破片が弾けて積もる）、jsfxr（explosion/powerUp音色） -->
+<script src="lib/fx/matter.min.js"></script>
+<script>
+/* jsfxr公式配布物はグローバル rnd を宣言し本体の const rnd と衝突するため、
+   配布物自体は改変せず関数スコープで評価して sfxr だけ公開する */
+window.__sfxrReady = (async () => {
+  try {
+    for (const [f, tail] of [['lib/fx/riffwave.js', ';window.RIFFWAVE=RIFFWAVE;'],
+                             ['lib/fx/sfxr.js', ';window.sfxr=sfxr;']]) {
+      const t = await (await fetch(f)).text();
+      (0, eval)('(function(){' + t + tail + '\n})()');
+    }
+  } catch (e) {}
+})();
+</script>
 <style>
   :root{ --bg:#17100a; --walnut:#2b1c10; --walnut2:#3d2817; --line:rgba(232,196,138,.22); --txt:#f7ecd8; --sub:#c9b18c; --acc:#e8a83e; --brass:#c9963c; }
   *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -241,6 +257,14 @@ body #stage #cashout.t4{background:linear-gradient(100deg,transparent 0,#5b1160 
 #fxConfetti{position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none}
 #fxFireworks{position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden}
 #fxFireworks canvas{display:block}
+/* v281 物理破片レイヤー＋溜めのレターボックス（映画の黒帯が閉じて解放で開く） */
+#fxMatter{position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none}
+#letterTop,#letterBottom{position:absolute;left:0;right:0;height:0;z-index:5;pointer-events:none;
+  background:linear-gradient(180deg,#000,#0a0618);transition:height .38s cubic-bezier(.7,0,.3,1)}
+#letterTop{top:0}#letterBottom{bottom:0;transform:scaleY(-1)}
+#stage.taming #letterTop,#stage.taming #letterBottom{height:9%}
+#stage.taming{filter:saturate(1.25) contrast(1.06)}
+@media(prefers-reduced-motion:reduce){#letterTop,#letterBottom{transition:none}#stage.taming{filter:none}}
 #stage{overflow:hidden;border-radius:18px}
 /* v277 期待度色の格: 緑(1か所)→赤(ダブル)→金(大当たり)→虹(フィーバー)。
    事前ヒントには使わず、消えた瞬間の演出の格だけに使う */
@@ -326,6 +350,9 @@ body #stage #cashout.t3::before,body #stage #cashout.t4::before{content:'';posit
     <canvas id="lineBurst" aria-hidden="true"></canvas>
     <canvas id="fxConfetti" aria-hidden="true"></canvas>
     <div id="fxFireworks" aria-hidden="true"></div>
+    <canvas id="fxMatter" aria-hidden="true"></canvas>
+    <div id="letterTop" aria-hidden="true"></div>
+    <div id="letterBottom" aria-hidden="true"></div>
     <div id="feverFrame" aria-hidden="true"></div>
     <div id="cashout" aria-live="polite"></div>
 
@@ -721,7 +748,7 @@ function kyuin(tier, when=0){
     /* v279 ギュインギュインギュインと長く続く（本人の指定）:
        格で回数が増え、1回ごとに音程が上がって終わらない感を出す。
        tier2=3連・約0.7秒、tier3=5連・約1.1秒、tier4=8連・約1.7秒 */
-    const n = tier >= 4 ? 8 : tier >= 3 ? 5 : 3;
+    const n = tier >= 4 ? 12 : tier >= 3 ? 8 : 5;
     for(let i = 0; i < n; i++){
       const tt = t + i * 0.17;
       for(const [mul, g0] of [[1, 0.17], [2.76, 0.055], [4.1, 0.022]]){
@@ -1791,6 +1818,8 @@ function updateHUD(){
   else{ cb.classList.remove('hot'); $('comboVal').textContent = '×' + Math.max(1, streak); }
   cb.classList.toggle('fever', streak >= 2);   /* v279: 連続2回からフィーバー表示 */
   if(typeof setFeverAura === 'function') setFeverAura(streak >= 2);   /* v279: 連チャン中は虹ビネット常駐 */
+  if(typeof setFeverBgm === 'function') setFeverBgm(streak >= 2);   /* v281: 連チャンBGM */
+  if(typeof setCannons === 'function') setCannons(streak >= 2);     /* v281: 両サイドキャノン連射 */
   /* v276 連チャン期待表示: 次も消せば倍率が伸びることを常時見せる */
   const lb = cb.querySelector('.lb');
   if(lb) lb.textContent = streak >= 1 ? `連続消し・次×${streak + 1}` : '連続消し';
@@ -2068,6 +2097,170 @@ function sparkleAt(stageX, stageY, tier){
     setTimeout(() => anchor.remove(), 60);
   }catch(e){}
 }
+/* v281 Matter.js（liabru/matter-js、MIT、公式配布物そのまま）:
+   消えたブロックの破片が物理で弾けて床に積もり、跳ねて消える。
+   コインではなく「壊れたブロックそのもの」の手応え */
+let matterFx = null;
+function spawnMatterDebris(cellsXY, tier){
+  if(softMotion.matches || !window.Matter) return;
+  try{
+    const stage = document.getElementById('stage');
+    const cvs = document.getElementById('fxMatter');
+    if(!stage || !cvs) return;
+    const W = stage.clientWidth, H = stage.clientHeight;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if(cvs.width !== Math.round(W * dpr)){ cvs.width = Math.round(W * dpr); cvs.height = Math.round(H * dpr); }
+    const ratio = W / VW;
+    if(!matterFx){
+      const engine = Matter.Engine.create();
+      engine.gravity.y = 1.35;
+      const floor = Matter.Bodies.rectangle(W / 2, H + 24, W * 2, 48, { isStatic: true });
+      const wallL = Matter.Bodies.rectangle(-24, H / 2, 48, H * 2, { isStatic: true });
+      const wallR = Matter.Bodies.rectangle(W + 24, H / 2, 48, H * 2, { isStatic: true });
+      Matter.Composite.add(engine.world, [floor, wallL, wallR]);
+      matterFx = { engine, bodies: [], raf: 0, last: 0 };
+    }
+    const colors = TIER_COLORS[tier] || TIER_COLORS[2];
+    const per = tier >= 4 ? 5 : tier === 3 ? 4 : 3;
+    for(const [cx, cy] of cellsXY){
+      for(let i = 0; i < per; i++){
+        if(matterFx.bodies.length > 240) break;
+        const s = (5 + Math.random() * 9) * ratio * 2;
+        const b = Matter.Bodies.rectangle(
+          (boardX + (cx + 0.5) * cell) * ratio + (Math.random() - 0.5) * cell * ratio,
+          (boardY + (cy + 0.5) * cell) * ratio + (Math.random() - 0.5) * cell * ratio,
+          s, s * (0.6 + Math.random() * 0.7),
+          { restitution: 0.55, friction: 0.35, angle: Math.random() * Math.PI });
+        Matter.Body.setVelocity(b, {
+          x: (Math.random() - 0.5) * (7 + tier * 2.4),
+          y: -(5 + Math.random() * (6 + tier * 2)),
+        });
+        Matter.Body.setAngularVelocity(b, (Math.random() - 0.5) * 0.45);
+        b.plugin = { color: colors[(Math.random() * colors.length) | 0], born: performance.now(), w: s, h: s * 0.8 };
+        Matter.Composite.add(matterFx.engine.world, b);
+        matterFx.bodies.push(b);
+      }
+    }
+    if(!matterFx.raf){
+      const step = now => {
+        if(!matterFx){ return; }
+        const dt = Math.min(33, now - (matterFx.last || now));
+        matterFx.last = now;
+        Matter.Engine.update(matterFx.engine, dt || 16.6);
+        const ctx2 = cvs.getContext('2d');
+        ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx2.clearRect(0, 0, W, H);
+        matterFx.bodies = matterFx.bodies.filter(b => {
+          const age = now - b.plugin.born;
+          if(age > 2800 || b.position.y > H + 80){
+            Matter.Composite.remove(matterFx.engine.world, b);
+            return false;
+          }
+          ctx2.save();
+          ctx2.translate(b.position.x, b.position.y);
+          ctx2.rotate(b.angle);
+          ctx2.globalAlpha = age > 2100 ? Math.max(0, 1 - (age - 2100) / 700) : 1;
+          ctx2.fillStyle = b.plugin.color;
+          ctx2.shadowColor = b.plugin.color;
+          ctx2.shadowBlur = 6;
+          ctx2.fillRect(-b.plugin.w / 2, -b.plugin.h / 2, b.plugin.w, b.plugin.h);
+          ctx2.restore();
+          return true;
+        });
+        if(matterFx.bodies.length){
+          matterFx.raf = requestAnimationFrame(step);
+        } else {
+          matterFx.raf = 0;
+          ctx2.clearRect(0, 0, W, H);
+        }
+      };
+      matterFx.raf = requestAnimationFrame(step);
+    }
+  }catch(e){}
+}
+/* v281 jsfxr（chr15m/jsfxr、Unlicense、公式配布物そのまま）:
+   explosion/powerUp の音色を解放に重ねる。ZzFXと音色族が違うので厚みが出る */
+function jsfxrPlay(kind, vol){
+  if(!soundOn || !window.sfxr || typeof sfxr.generate !== 'function') return;
+  try{
+    const a = ac();
+    const params = sfxr.generate(kind, { sound_vol: vol });
+    const src = sfxr.toWebAudio(params, a);
+    if(!src) return;
+    const g = a.createGain();
+    g.gain.value = 0.9;
+    src.connect(g); g.connect(sfxBus);
+    src.start();
+  }catch(e){}
+}
+/* v281 フィーバーBGM: 連続2回以上で短い旋律が回り続ける（連チャン中だけ）。
+   途切れたら即止まる落差が「終わった」感を作る */
+let feverBgmTimer = 0, feverBgmStep = 0;
+function setFeverBgm(on){
+  if(on && !feverBgmTimer && !softMotion.matches){
+    const seq = [659, 880, 1108, 1318, 1108, 880, 988, 1318];
+    feverBgmTimer = setInterval(() => {
+      if(!soundOn) return;
+      try{
+        const f = seq[feverBgmStep++ % seq.length];
+        zzfx(0.16, 0.02, f, 0.01, 0.06, 0.22, 1, 1.6);
+        if(feverBgmStep % 4 === 0) zzfx(0.2, 0.02, f / 2, 0.01, 0.08, 0.3, 1, 1.2);
+      }catch(e){}
+    }, 190);
+  } else if(!on && feverBgmTimer){
+    clearInterval(feverBgmTimer);
+    feverBgmTimer = 0;
+  }
+}
+/* v281 溜め中の心拍: 暗転の間ドクン、ドクンと低く鳴る */
+function heartbeat(durMs){
+  if(!soundOn) return;
+  const n = Math.max(1, Math.floor(durMs / 240));
+  for(let i = 0; i < n; i++){
+    setTimeout(() => {
+      try{
+        const a = ac(), t = a.currentTime;
+        for(const [f, g0, off] of [[52, 0.5, 0], [47, 0.34, 0.13]]){
+          const osc = a.createOscillator(), g = a.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(f * 1.5, t + off);
+          osc.frequency.exponentialRampToValueAtTime(f, t + off + 0.08);
+          g.gain.setValueAtTime(0, t + off);
+          g.gain.linearRampToValueAtTime(g0, t + off + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + off + 0.16);
+          osc.connect(g); g.connect(sfxBus);
+          osc.start(t + off); osc.stop(t + off + 0.2);
+        }
+      }catch(e){}
+    }, i * 240);
+  }
+}
+/* v281 フィーバー中は両サイドキャノンが撃ち続ける */
+let cannonTimer = 0;
+function setCannons(on){
+  if(on && !cannonTimer && !softMotion.matches){
+    cannonTimer = setInterval(() => {
+      if(typeof confetti !== 'function') return;
+      try{
+        const cvs = document.getElementById('fxConfetti');
+        if(!confettiFx && cvs) confettiFx = confetti.create(cvs, { resize: true, useWorker: false });
+        if(!confettiFx) return;
+        for(const side of [0, 1]){
+          confettiFx({
+            particleCount: 26, angle: side ? 115 : 65, spread: 55,
+            startVelocity: 52, origin: { x: side ? 1 : 0, y: 0.85 },
+            colors: TIER_COLORS[4], shapes: ['square', 'circle'],
+            scalar: 0.9, ticks: 150, gravity: 0.9, decay: 0.94, zIndex: 3,
+            disableForReducedMotion: true,
+          });
+        }
+      }catch(e){}
+    }, 420);
+  } else if(!on && cannonTimer){
+    clearInterval(cannonTimer);
+    cannonTimer = 0;
+  }
+}
 function cabinetReact(tier){
   if(softMotion.matches) return;
   const el = document.getElementById('cabinetGlow');
@@ -2307,6 +2500,10 @@ function resolveClears(cl, unlockAt){
   if(tier >= 2 && !softMotion.matches){
     tameFx = { t0: fxNow, dur: tameMs, tier, ccx, ccy };
     sfx.riser(tier, tameMs / 1000);
+    /* v281 レターボックスが閉じ、心拍が鳴り、盤面がゆっくり寄る */
+    document.getElementById('stage')?.classList.add('taming');
+    heartbeat(tameMs);
+    if(window.gsap) gsap.to('#stage', { scale: 1.035 + tier * 0.008, duration: tameMs / 1000, ease: 'sine.inOut', overwrite: 'auto' });
     if(tier >= 3) setTimeout(() => duck(110, 0.12), Math.max(0, tameMs - 120));
     vibrate(tier >= 3 ? [30, 60, 30] : 18);
   } else {
@@ -2319,8 +2516,13 @@ function resolveClears(cl, unlockAt){
     if(tier >= 2 && !softMotion.matches){
       /* 解放の瞬間にカットイン・ファンファーレ・破片バーストを一斉に放つ */
       tameFx = null;
+      document.getElementById('stage')?.classList.remove('taming');
       showBurst(cl,pts,special);
       sfx.clear(units, streak, tier);
+      /* v281 物理破片＋jsfxr爆発音で解放をもう一段厚く */
+      spawnMatterDebris([...cells].map(k => k.split(',').map(Number)), tier);
+      jsfxrPlay('explosion', tier >= 4 ? 0.5 : tier === 3 ? 0.42 : 0.32);
+      if(tier >= 3) setTimeout(() => jsfxrPlay('powerUp', 0.4), 160);
       if(premium){ kyuin(4, 0.18); cabinetReact(4); setFever(true, 1400, 'fever'); }
       if(special === 'allclear') kyuin(4, 0.3);
       vibrate(tier >= 4 ? [50,40,50,40,80,40,120] : tier === 3 ? [45,45,45,45,70] : [32,40,45]);
